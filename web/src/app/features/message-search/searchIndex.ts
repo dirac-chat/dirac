@@ -18,10 +18,10 @@ export const ENCRYPTED_SEARCH_DISABLED_REASON =
   'Encrypted channel search is turned off. Enable encrypted channel indexing in Settings, then enable continuous backfetching in each room you want to search.';
 
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
-  'Persistent local storage is unavailable in this runtime, so encrypted search cannot work here. In a browser, close other Dirac tabs and reload, or leave private browsing.';
+  'Encrypted search is unavailable in this window because Dirac cannot access the private storage it needs to keep the search index. Try a regular browser window if you are browsing privately.';
 
 export const ENCRYPTED_SEARCH_FAILED_REASON =
-  'The search index on this device cannot be read: it may be damaged. Delete it and make it again under Settings, Search.';
+  'Encrypted search is unavailable in this window because Dirac could not start or read the search index. Try reloading, or reset the index under Settings, Search.';
 
 export const ENCRYPTED_SEARCH_NEWER_REASON =
   'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again under Settings, Search.';

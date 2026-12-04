@@ -176,8 +176,8 @@ const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
 const REVOKE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The most deleting an account's stores may take, all of it: in a browser
-/// the list of its databases, each deletion and the search index. What is
-/// not done by then is finished later, as after a failure.
+/// the list of its databases and each deletion. What is not done by then
+/// is finished later, as after a failure.
 #[cfg(not(test))]
 const STORES_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(40);
 #[cfg(test)]
@@ -336,20 +336,6 @@ async fn forget_unended(host: &dyn Host, slot: &str, session: &StoredSession) ->
     .context("recording the sessions to end")
 }
 
-/// Writes down, before a session is removed, that the search index of the
-/// stores `delete_own_stores` deletes goes with them
-/// (`Host::search_index_deleting`): nothing opens it again meanwhile.
-async fn index_deleting(host: &dyn Host, slot: &str, own: Option<Stores<'_>>) -> Result<()> {
-    let marked = if host.runs_slots_alone() {
-        host.search_index_deleting(slot, None).await
-    } else if let Some(own) = own {
-        host.search_index_deleting(slot, Some(own)).await
-    } else {
-        Ok(())
-    };
-    marked.context("recording that the search index is deleted")
-}
-
 /// Deletes the stores of a slot this backend may delete: all of them where
 /// it provably runs the slot alone, otherwise only `own`'s, those of a login
 /// of the slot that it knows of (none when None). Stores it cannot name may
@@ -408,7 +394,6 @@ pub async fn wipe_stored(host: &dyn Host, slot: &str) -> Result<bool> {
     if let Err(error) = host.set_media_session(slot, None).await {
         tracing::warn!(%error, "could not withdraw the media session from the host");
     }
-    index_deleting(host, slot, stored.as_ref().map(StoredSession::stores)).await?;
     host.remove(&session_key)
         .await
         .context("removing the stored session")?;
@@ -1302,9 +1287,6 @@ impl Inner {
                 .restore_session(session.clone())
                 .await
                 .context("starting the session")?;
-            // Before the session is stored: a login that stops after it
-            // still clears what the slot's search index held.
-            super::search::mark_fresh(&client).await?;
             self.save_session(&client, Some(&stores)).await?;
             self.activate(client, Some(stores.clone()), true).await
         }
@@ -1320,8 +1302,6 @@ impl Inner {
             // go now are deleted before the slot is used again, and keep it
             // from being offered to a login until then.
             let cleared = async {
-                index_deleting(self.host.as_ref(), &self.slot, Some(Stores::Login(&stores)))
-                    .await?;
                 self.host
                     .remove(&self.session_key())
                     .await
@@ -1507,7 +1487,7 @@ impl Inner {
                     .host
                     .store_location(&self.slot, Stores::named(stores.as_deref())),
                 super::search::owner_of(&client),
-                fresh || super::search::is_fresh(&client).await,
+                fresh,
                 Some(client.clone()),
             ),
             emoji: Default::default(),
@@ -1781,11 +1761,6 @@ impl Inner {
             active.stop_tasks();
             // Closed before its file goes with the stores.
             active.search.close().await;
-            // Streams end once they see the phase change, and commands still
-            // under way stop: an identity reset waiting on the user, say.
-            // Those that come after find no session.
-            self.phase.send_replace(Phase::NoSession);
-            self.stop_commands();
             drop(active);
             Some(ended)
         } else if self
@@ -1823,16 +1798,12 @@ impl Inner {
             Ok(Some(json)) => serde_json::from_str::<StoredSession>(&json).ok(),
             _ => None,
         };
-        index_deleting(
-            self.host.as_ref(),
-            &self.slot,
-            stored.as_ref().map(StoredSession::stores),
-        )
-        .await?;
-        self.host
-            .remove(&self.session_key())
-            .await
-            .context("removing the stored session")?;
+        let removed = self.host.remove(&self.session_key()).await;
+        // Publish the sign-out once its session change has completed.
+        // Commands and streams for this login end together.
+        self.phase.send_replace(Phase::NoSession);
+        self.stop_commands();
+        removed.context("removing the stored session")?;
         self.forget_unread_rules().await;
         // Nothing waits for the old client to let go of its files: requests
         // the SDK still has under way keep it a while (until the homeserver

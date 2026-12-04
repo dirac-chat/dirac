@@ -279,9 +279,6 @@ enum Transport {
         location: String,
         /// The account the index is for (see [`owner_of`]).
         owner: String,
-        /// A login's: whatever the location holds is deleted before the
-        /// claim.
-        fresh: bool,
         /// Whether the index is known to be this account's (`Op::Claim`);
         /// nothing else is asked of it before.
         claimed: tokio::sync::Mutex<bool>,
@@ -509,11 +506,8 @@ pub(crate) fn owner_of(client: &matrix_sdk::Client) -> String {
 
 impl SearchIndex {
     /// Opens the index of one login, for `owner`, at `location`, the
-    /// login's stores: in a file there, on its own thread, on a native
-    /// host; through the host where it keeps the index.
-    /// An index that is not `owner`'s, as an earlier account may have left,
-    /// is deleted before anything is read from it; for a `fresh` login,
-    /// whatever the location holds is.
+    /// login's stores. The native index opens on its own thread; the web
+    /// host checks ownership before the browser worker opens its index.
     pub(crate) fn open(
         host: &Arc<dyn Host>,
         location: &str,
@@ -526,7 +520,6 @@ impl SearchIndex {
                 host: host.clone(),
                 location: location.to_owned(),
                 owner,
-                fresh,
                 claimed: tokio::sync::Mutex::new(false),
             }
         } else {
@@ -722,7 +715,6 @@ impl SearchIndex {
                 host,
                 location,
                 owner,
-                fresh,
                 claimed,
             } => {
                 let failure = |e| match e {
@@ -743,7 +735,16 @@ impl SearchIndex {
                 {
                     let mut claimed = claimed.lock().await;
                     if !*claimed {
-                        if *fresh || !claim().await? {
+                        let legacy_fresh = match &self.store {
+                            Some(client) => client
+                                .state_store()
+                                .get_custom_value(LEGACY_FRESH)
+                                .await
+                                .map_err(|error| IndexError::Failed(error.to_string()))?
+                                .is_some(),
+                            None => false,
+                        };
+                        if legacy_fresh || !claim().await? {
                             tracing::info!("deleting what the slot's search index held");
                             host.clear_search_index(location).await.map_err(failure)?;
                             if !claim().await? {
@@ -751,6 +752,13 @@ impl SearchIndex {
                                     "the index of another account could not be deleted".to_owned(),
                                 ));
                             }
+                        }
+                        if legacy_fresh
+                            && let Some(client) = &self.store
+                            && let Err(error) =
+                                client.state_store().remove_custom_value(LEGACY_FRESH).await
+                        {
+                            tracing::warn!(%error, "could not record that the search index was cleared");
                         }
                         *claimed = true;
                     }
@@ -1178,20 +1186,10 @@ impl SearchIndex {
                     tracing::warn!("the search index did not close in time");
                 }
             }
-            // The index's worker may be gone, or stuck: the account does
-            // not wait on it for long.
-            Transport::Host { host, location, .. } => {
-                if matrix_sdk::timeout::timeout(
-                    host.search_index(location, Op::Close),
-                    Duration::from_secs(5),
-                )
-                .await
-                .is_err()
-                {
-                    tracing::warn!("the search index did not close in time");
-                }
-            }
-            Transport::None => {}
+            // The web worker closes with the account worker, or deletes
+            // its files when the session is removed. Neither requires an
+            // answer from it to finish the account's lifecycle.
+            Transport::Host { .. } | Transport::None => {}
         }
     }
 }
@@ -1953,42 +1951,9 @@ fn read_event(room_id: &str, event: &Value, me: &OwnedUserId) -> Option<Change> 
     }
 }
 
-/// Recorded in a new login's state store before its session is stored, and
-/// removed once the slot's index was cleared for it: a login that stopped
-/// in between clears it when the account starts again, whoever the index
-/// says it is for.
-const FRESH: &[u8] = b"dirac.search.fresh";
-
-/// Records that `client`'s login is new (`FRESH`).
-pub(crate) async fn mark_fresh(client: &matrix_sdk::Client) -> Result<()> {
-    use crate::error::Context;
-    client
-        .state_store()
-        .set_custom_value(FRESH, vec![1])
-        .await
-        .context("recording a new login")?;
-    Ok(())
-}
-
-/// Whether `client`'s login is new and the slot's index not cleared for it
-/// yet. A store that cannot say is taken as yes: clearing costs only what
-/// the index fetched.
-pub(crate) async fn is_fresh(client: &matrix_sdk::Client) -> bool {
-    !matches!(client.state_store().get_custom_value(FRESH).await, Ok(None))
-}
-
-impl SearchIndex {
-    /// Forgets that the login is new once the index, opened as new for it,
-    /// has been cleared and opens.
-    async fn settle_fresh(&self, client: &matrix_sdk::Client) {
-        if is_fresh(client).await
-            && self.run(Op::State).await.is_ok()
-            && let Err(error) = client.state_store().remove_custom_value(FRESH).await
-        {
-            tracing::warn!(%error, "could not record that the search index was cleared");
-        }
-    }
-}
+// A prior build marked a new login in its SDK state store. Finish any
+// such reset on the search path so upgrading never opens an old index.
+const LEGACY_FRESH: &[u8] = b"dirac.search.fresh";
 
 /// What the index knows redacted, from its answer: `None` while it cannot
 /// say, whatever the reason, as an index that exists may know more than
@@ -2119,7 +2084,6 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
         let seen = || (search.seen(), search.choice_now());
         feeding(&feed, updates, search, &setup.user_id, seen, async {
             search.load().await;
-            search.settle_fresh(&setup.client).await;
             search.settle_old_removals().await;
             // The app was closed, or the index off: what came meanwhile is
             // fetched for the picked rooms.
@@ -3369,7 +3333,7 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
-    async fn a_login_that_stopped_before_its_index_was_cleared_clears_it_on_restart() {
+    async fn a_native_login_does_not_open_an_earlier_logins_index() {
         use dirac_index::model::{Body, Message, MessageKind};
         let dir = std::env::temp_dir().join(format!("dirac-fresh-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -3422,23 +3386,16 @@ mod tests {
         );
         assert_eq!(found(search.clone()).await, 1);
         search.close().await;
-        // The new login recorded itself, then stopped before the index was
-        // cleared for it.
-        let store = dir.join("state");
-        mark_fresh(&stored_client(&store).await).await.unwrap();
-        // The next start finds the record: the index is cleared, unread.
-        let client = stored_client(&store).await;
-        assert!(is_fresh(&client).await);
+        // The new login has its own stores, also when first opened on a
+        // restart with the same user and device ID.
         let search = SearchIndex::open(
             &host,
-            &host.store_location("slot", crate::host::Stores::Legacy),
-            owner.clone(),
-            is_fresh(&client).await,
+            &host.store_location("slot", crate::host::Stores::Login("new")),
+            owner,
+            false,
             None,
         );
         assert_eq!(found(search.clone()).await, 0);
-        search.settle_fresh(&client).await;
-        assert!(!is_fresh(&client).await);
         search.close().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }

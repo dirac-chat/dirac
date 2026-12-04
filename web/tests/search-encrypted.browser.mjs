@@ -134,7 +134,9 @@ const run = async () => {
       .waitFor(PATIENCE)
       .then(() => true),
     first
-      .getByText('Persistent local storage is unavailable')
+      .getByText(
+        /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
+      )
       .waitFor(PATIENCE)
       .then(() => false),
   ]);

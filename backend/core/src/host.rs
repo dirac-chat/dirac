@@ -62,13 +62,12 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     fn store_location(&self, slot: &str, stores: Stores<'_>) -> String;
 
     /// Deletes every store of the account in `slot` but those of `keep`,
-    /// whatever login made them: all of them when `keep` is None, the
-    /// search index the host keeps among them.
+    /// whatever login made them: all of them when `keep` is None. A host
+    /// with a separate search index can finish its deletion independently.
     async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String>;
 
     /// Deletes the stores of one login of the account in `slot` and
-    /// nothing else of the slot's, but for a search index the host keeps
-    /// for the slot rather than the login, which goes with them.
+    /// nothing else of the slot's.
     async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String>;
 
     /// Whether this backend provably runs the accounts it runs alone: no
@@ -184,20 +183,6 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     async fn clear_search_index(&self, _location: &str) -> Result<(), IndexFailure> {
         Ok(())
     }
-
-    /// Writes down, before the session of the account in `slot` is
-    /// removed, that the search index of its login `stores` (every one of
-    /// the slot's, when `None`) is to be deleted, on a host that
-    /// `keeps_search_index`: until the deletion settles, nothing opens it
-    /// again, a request queued before included.
-    async fn search_index_deleting(
-        &self,
-        _slot: &str,
-        _stores: Option<Stores<'_>>,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
     /// Changes each time the search index at `location` comes or goes, on
     /// a host that `keeps_search_index`: the index's state is read again
     /// then. `None` where nothing tells.

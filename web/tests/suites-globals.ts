@@ -61,7 +61,8 @@ declare global {
     freeValues: any;
     heard: any;
     heldDatabase: any;
-    heldIndexFile: any;
+    pruneStarted: boolean;
+    pruneStore: IDBDatabase;
     heldStore: any;
     hiddenListWrites: any;
     indexLockGranted: any;

@@ -82,19 +82,13 @@ extern "C" {
     fn index_fail();
     #[wasm_bindgen(js_name = indexRequest, catch)]
     async fn index_request(location: &str, dir: &str, op: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(js_name = indexDestroy, catch)]
-    async fn index_destroy(dir: &str, lock: &str, reopen: bool) -> Result<(), JsValue>;
-    #[wasm_bindgen(js_name = indexDeleting, catch)]
-    async fn index_deleting(dir: &str, slot: &str) -> Result<(), JsValue>;
-    #[wasm_bindgen(js_name = indexDestroySlot, catch)]
-    async fn index_destroy_slot(
-        root: &str,
-        legacy: &str,
-        prefix: &str,
-        keep: Option<String>,
-        slot: &str,
-        lock_prefix: &str,
-    ) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = indexReset, catch)]
+    async fn index_reset(dir: &str, lock: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = indexAbandonSlot, catch)]
+    async fn index_abandon_slot(slot: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(js_name = retrySearchCleanup)]
+    fn retry_search_cleanup(slot: &str);
+
 }
 
 /// Takes the port to this account's search index, in the dedicated worker a
@@ -284,44 +278,6 @@ impl WebHost {
         write.await.map_err(js_error)
     }
 
-    /// Deletes the search index in `dir`, in the origin's private file
-    /// system, under its Web Lock: busy while another still holds it, and
-    /// written down as to be deleted until it is gone. Where the browser
-    /// has none there is none to delete. An index that is not its login's
-    /// is never opened in any case (`Op::Claim`, and the worker's checks).
-    async fn delete_search_index(&self, dir: &str) -> Result<(), String> {
-        let lock = dirac_index::web_lock(dir);
-        match self.write(index_destroy(dir, &lock, false)).await {
-            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
-            other => other,
-        }
-    }
-
-    /// Deletes the search indexes of the logins of the account in `slot`,
-    /// and the one of its session from before each login had stores of its
-    /// own, but the one in `keep`.
-    async fn delete_slot_search_indexes(
-        &self,
-        slot: &str,
-        keep: Option<String>,
-    ) -> Result<(), String> {
-        let legacy = index_directory(&Self::store_prefix(slot));
-        let deleted = self
-            .write(index_destroy_slot(
-                dirac_index::WEB_ROOT,
-                &legacy,
-                &dirac_index::web_slot_prefix(slot),
-                keep,
-                slot,
-                &dirac_index::web_lock(""),
-            ))
-            .await;
-        match deleted {
-            Err(error) if error.starts_with("unavailable:noStorage") => Ok(()),
-            other => other,
-        }
-    }
-
     /// Lets no write start from here on, and waits for those under way,
     /// and for every deletion this worker asked for to finish in the
     /// browser: one whose caller stopped waiting still keeps the database
@@ -380,46 +336,21 @@ impl Host for WebHost {
             .map_err(|e| IndexFailure::Failed(e.to_string()))
     }
 
-    async fn search_index_deleting(
-        &self,
-        slot: &str,
-        stores: Option<Stores<'_>>,
-    ) -> Result<(), String> {
-        // Every index of the slot, or the one of a login.
-        let dir = stores
-            .map(|stores| index_directory(&self.store_location(slot, stores)))
-            .unwrap_or_default();
-        self.write(index_deleting(&dir, if dir.is_empty() { slot } else { "" }))
-            .await
-    }
-
     async fn delete_stores(&self, slot: &str, keep: Option<Stores<'_>>) -> Result<(), String> {
         let kept = keep.map(|keep| self.store_location(slot, keep));
-        if kept.is_none() {
-            self.search_index_deleting(slot, None).await?;
-        }
-        self.write(delete_databases(
-            &Self::store_prefix(slot),
-            kept.clone(),
-            false,
-        ))
-        .await?;
-        // Each login's index goes with its stores; the kept login's stays.
-        self.delete_slot_search_indexes(slot, kept.as_deref().map(index_directory))
-            .await
+        self.write(delete_databases(&Self::store_prefix(slot), kept, false))
+            .await?;
+        retry_search_cleanup(slot);
+        Ok(())
     }
 
     async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
-        self.search_index_deleting(slot, Some(stores)).await?;
         self.write(delete_databases(
             &self.store_location(slot, stores),
             None,
             true,
         ))
-        .await?;
-        // That login's own, and nothing else of the slot's.
-        self.delete_search_index(&index_directory(&self.store_location(slot, stores)))
-            .await
+        .await
     }
 
     fn runs_slots_alone(&self) -> bool {
@@ -428,10 +359,7 @@ impl Host for WebHost {
 
     async fn clear_search_index(&self, location: &str) -> Result<(), IndexFailure> {
         let dir = index_directory(location);
-        self.write(index_deleting(&dir, ""))
-            .await
-            .map_err(index_failure)?;
-        self.write(index_destroy(&dir, &dirac_index::web_lock(&dir), true))
+        self.write(index_reset(&dir, &dirac_index::web_lock(&dir)))
             .await
             .map_err(index_failure)
     }
@@ -1037,11 +965,13 @@ impl Hub {
             let Ok(release) = release.dyn_into::<js_sys::Function>() else {
                 continue;
             };
-            // What the slot holds goes first: a login forgotten while its
-            // stores or search index could not be deleted would leave them
-            // with nothing to delete them later. Until they are gone, the
-            // login stays, and the next start tries again. Its session, if
-            // any, is kept for `prune_abandoned` to move.
+            // Record the cleanup before either the stores or the slot go.
+            // Keep the session available to prune_abandoned.
+            if let Err(error) = index_abandon_slot(&slot).await {
+                tracing::warn!(error = %js_error(error), %slot, "could not record search index cleanup");
+                let _ = release.call0(&JsValue::NULL);
+                continue;
+            }
             if let Err(error) = host.delete_stores(&slot, None).await {
                 tracing::warn!(%error, %slot, "could not delete what an unfinished login left");
                 let _ = release.call0(&JsValue::NULL);
@@ -1058,6 +988,7 @@ impl Hub {
             }
             let _ = release.call0(&JsValue::NULL);
         }
+        retry_search_cleanup("");
         app.end_unended_later();
         let hub = Rc::new(Hub {
             host,

@@ -52,6 +52,11 @@ const startProblem = (error: Error): { text: string; detail?: string; reload: bo
         text: 'An older version of Dirac is open in another tab. Close or reload the other Dirac tabs, then reload this one.',
         reload: true,
       };
+    case 'storage':
+      return {
+        text: 'Dirac cannot start in this browser window because IndexedDB storage is unavailable. Dirac needs it to keep your accounts and encryption keys. Allow site data or open a regular browser window, then try again.',
+        reload: false,
+      };
     default:
       return { text: 'Failed to start the app.', detail: error.message, reload: false };
   }

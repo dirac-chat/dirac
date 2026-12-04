@@ -51,14 +51,17 @@ pub struct IndexDb {
     pool: OpfsSAHPoolUtil,
 }
 
+/// The pool is prepared asynchronously without a key or a SQLite handle.
 #[wasm_bindgen]
-impl IndexDb {
-    /// Opens the index in `directory` (`indexDirectory`), creating it. The
-    /// worker script holds the directory's Web Lock (`indexLock`) first,
-    /// and until it closed or destroyed it. Fails while another worker (of
-    /// a tab that is closing) still holds its files: the caller tries again
-    /// a moment later.
-    pub async fn open(directory: String) -> Result<IndexDb, JsValue> {
+pub struct IndexPool {
+    name: String,
+    pool: Option<OpfsSAHPoolUtil>,
+}
+
+#[wasm_bindgen]
+impl IndexPool {
+    /// Prepares the file handles while the worker holds the directory lock.
+    pub async fn prepare(directory: String) -> Result<IndexPool, JsValue> {
         console_error_panic_hook::set_once();
         let name = vfs_name(&directory);
         let config = OpfsSAHPoolCfgBuilder::new()
@@ -76,17 +79,63 @@ impl IndexDb {
         if pool.is_paused() {
             pool.resume().await.map_err(failure)?;
         }
+        Ok(Self {
+            name,
+            pool: Some(pool),
+        })
+    }
+
+    /// The caller checks the login and supplies its key in the same IndexedDB
+    /// transaction as this synchronous open.
+    pub fn open(&mut self, key: &[u8]) -> Result<IndexDb, JsValue> {
         let connection =
-            Connection::open_with_flags_and_vfs(FILE, OpenFlags::default(), name.as_str())
+            Connection::open_with_flags_and_vfs(FILE, OpenFlags::default(), self.name.as_str())
                 .map_err(failure)?;
+        let key: &[u8; 32] = key.try_into().map_err(|_| failure("invalid index key"))?;
+        // SQLCipher interprets this form as a raw 256-bit key.
+        let mut literal = [b'\''; 67];
+        literal[0] = b'x';
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for (byte, hex) in key.iter().zip(literal[2..66].chunks_exact_mut(2)) {
+            hex[0] = HEX[usize::from(byte >> 4)];
+            hex[1] = HEX[usize::from(byte & 15)];
+        }
+        // SAFETY: the live connection belongs to this worker, and the codec
+        // copies the supplied key before returning.
+        let rc = unsafe {
+            sqlite_wasm_rs::sqlite3_key(connection.handle(), literal.as_ptr().cast(), 67)
+        };
+        literal.fill(0);
+        if rc != sqlite_wasm_rs::SQLITE_OK {
+            return Err(failure(format!("could not key the search index: {rc}")));
+        }
+        connection
+            .pragma_update(None, "temp_store", "MEMORY")
+            .map_err(failure)?;
         // The pool has no shared memory for a write-ahead log.
         let index = Index::setup(connection, Journal::Truncate).map_err(failure)?;
         Ok(IndexDb {
             index: RefCell::new(Some(index)),
-            pool,
+            pool: self.pool.take().expect("prepared pool"),
         })
     }
+}
 
+impl Drop for IndexPool {
+    fn drop(&mut self) {
+        if let Some(pool) = self.pool.take() {
+            // SAFETY: this pool was not transferred to an open connection.
+            if let Err(error) = unsafe { pool.uninstall() } {
+                web_log(&format!(
+                    "could not release the search index file handles: {error}"
+                ));
+            }
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl IndexDb {
     /// Answers a request, both as JSON (`dirac_index::model::Op` and
     /// `Reply`).
     pub fn handle(&self, op: &str) -> Result<String, JsValue> {
@@ -121,6 +170,12 @@ impl IndexDb {
             }
             drop(index);
         }
+        self.revoke();
+    }
+
+    /// Discards an ended login's handle, without issuing any SQLite query.
+    pub fn revoke(&self) {
+        drop(self.index.borrow_mut().take());
         // SAFETY: the only connection on this pool's VFS was just closed,
         // and nothing else in this worker uses it.
         if let Err(error) = unsafe { self.pool.uninstall() } {

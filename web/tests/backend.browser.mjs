@@ -858,22 +858,13 @@ try {
     return pending.find((l) => l.name === name)?.clientId;
   }, aliceLock);
   assert.ok(holderClient, 'the page did not queue for the lock behind the open index');
-  // Who else waits for the lock, by client: the index worker, or a deletion.
-  const lockWaiters = () =>
-    lockHolder.evaluate(
-      async ([name, own]) =>
-        (await navigator.locks.query()).pending
-          .filter((l) => l.name === name && l.clientId !== own)
-          .map((l) => l.clientId),
-      [aliceLock, holderClient]
-    );
   const pollUntil = async (what, check) => {
     const giveUp = Date.now() + PATIENCE;
     for (;;) {
       const value = await check();
       if (value) return value;
       if (Date.now() > giveUp) throw new Error(`timed out waiting for ${what}`);
-      await second.waitForTimeout(100);
+      await new Promise((resolve) => setTimeout(resolve, 100));
     }
   };
   // The tab reloads, and the page takes the lock its index worker let go.
@@ -949,12 +940,8 @@ try {
   );
   assert.equal(await sameWorker(contended.worker), true, 'the index opened in another worker');
 
-  // The same again, and the account signs out meanwhile. Its index is to
-  // be deleted, and it is written down first; the deletion waits for the
-  // lock for 10 s and fails as busy. The account is shown signed out
-  // with its teardown unfinished; the index, its directory and that it is
-  // to be deleted all stay. Signing out again fails the same way while the
-  // lock is held: nothing deletes or opens the index under the other tab.
+  // Keep the worker that already opened Alice's encrypted index. Another
+  // tab waits to take its directory lock, delaying physical removal.
   await lockHolder.evaluate(async (name) => {
     window.indexLockGranted = undefined;
     navigator.locks.request(
@@ -966,66 +953,95 @@ try {
         })
     );
   }, aliceLock);
-  const held = await busyIndex('a sign-out behind another tab');
-  // The index worker waits for the lock as well, again and again; the
-  // deletion is the waiter that is not that worker.
-  const [indexWorkerClient] = await pollUntil('the index worker waiting for the lock', async () => {
-    const waiting = await lockWaiters();
-    return waiting.length > 0 ? waiting : undefined;
-  });
+  await pollUntil('the second holder waiting for the open index', () =>
+    lockHolder.evaluate(
+      async (name) => (await navigator.locks.query()).pending.some((l) => l.name === name),
+      aliceLock
+    )
+  );
+  const observer = await openTab(context, errors);
+  const oldSession = JSON.parse(await appValue(second, `session/${aliceSlot}`));
+  const indexKey = `search-key/${aliceIndex}`;
   const marker = `search-deleting/${aliceIndex}`;
-  const refusedSignOut = async (what) => {
-    const asked = Date.now();
-    let deletionWaits;
-    const signingOut = request(second, 'auth.logout', {}, alice).then(
-      () => 'it signed out',
-      (error) => error.message
-    );
-    let outcome;
-    signingOut.then((message) => {
-      outcome = message;
-    });
-    while (outcome === undefined) {
-      if (
-        deletionWaits === undefined &&
-        (await lockWaiters()).some((client) => client !== indexWorkerClient)
-      ) {
-        deletionWaits = Date.now();
-      }
-      await second.waitForTimeout(100);
-    }
-    const ended = Date.now();
-    assert.match(outcome, /busy/, what);
-    assert.ok(deletionWaits, `the deletion never waited for the lock (${what})`);
-    // The deletion's own wait for the lock, apart from what it waited for
-    // the index worker's answer before.
-    const lockWaitMs = ended - deletionWaits;
-    assert.ok(
-      lockWaitMs >= 8_000 && lockWaitMs < 15_000,
-      `the deletion waited ${lockWaitMs} ms for the lock (${what})`
-    );
-    assert.ok(ended - asked < 40_000, `signing out took ${ended - asked} ms (${what})`);
-    await until(second, reloaded, `the teardown unfinished (${what})`, (s) =>
-      s.items.some((a) => a.attention === 'teardownUnfinished')
-    );
-    assert.equal(await appValue(second, marker), '1', `the deletion not written down (${what})`);
-    assert.deepEqual(await loginDirectories(second, aliceSlot), aliceDirectories, what);
+  const oldOp = {
+    t: 'op',
+    id: 1,
+    dir: aliceIndex,
+    location: `dirac-${aliceSlot}:${oldSession.stores}`,
+    op: JSON.stringify({ search: { rooms: [sealedId], terms: 'gulls', limit: 20 } }),
   };
-  await refusedSignOut('the first sign-out');
-  await refusedSignOut('a sign-out again while the lock is held');
-  assert.equal(await sameWorker(held.worker), true, 'the index worker gave no answer in time');
-
-  // Once the lock is let go, signing out again deletes the index, and what
-  // said it was to be deleted with it.
-  await lockHolder.evaluate(() => window.releaseIndexLock());
-  await lockHolder.close();
-  await request(second, 'auth.logout', {}, alice);
+  const replay = () =>
+    second.evaluate(
+      ([worker, ask]) =>
+        new Promise((resolve, reject) => {
+          const channel = new MessageChannel();
+          const timer = setTimeout(
+            () => reject(new Error('the index worker gave no reply')),
+            5_000
+          );
+          channel.port1.onmessage = ({ data }) => {
+            clearTimeout(timer);
+            channel.port1.close();
+            resolve(data);
+          };
+          worker.postMessage({ t: 'probe', ask }, [channel.port2]);
+        }),
+      [contended.worker, oldOp]
+    );
+  const oldReply = await replay();
+  assert.equal(oldReply.ok, true, 'the old worker did not have its index open');
+  assert.match(oldReply.reply, /gulls along the pier/);
+  const elapsedLogout = Date.now();
+  await request(observer, 'auth.logout', {}, alice);
+  assert.ok(Date.now() - elapsedLogout < 10_000, 'sign-out waited for index deletion');
+  await pollUntil('the retiring worker released its index', () =>
+    lockHolder.evaluate(() => window.indexLockGranted)
+  );
+  assert.equal(await appValue(observer, marker), '1', 'no deletion was recorded');
+  assert.equal(await appValue(observer, indexKey), null, 'the old key survived sign-out');
+  await assert.rejects(
+    request(
+      second,
+      'search.messages',
+      {
+        rooms: [sealedId],
+        terms: 'gulls',
+        order: 'newest',
+        limit: 20,
+      },
+      alice
+    )
+  );
+  assert.equal((await replay()).error, 'unavailable:busy', 'the old worker accepted a replay');
+  const retained = await second.evaluate(
+    async ([name, text]) => {
+      const root = await navigator.storage.getDirectory();
+      const search = await root.getDirectoryHandle('.dirac-search');
+      const dir = await search.getDirectoryHandle(name);
+      let bytes = 0;
+      let plaintext = false;
+      async function readFiles(folder) {
+        for await (const handle of folder.values()) {
+          if (handle.kind === 'directory') {
+            await readFiles(handle);
+          } else {
+            const file = await handle.getFile();
+            bytes += file.size;
+            const contents = await file.text();
+            plaintext ||= contents.includes('SQLite format 3') || contents.includes(text);
+          }
+        }
+      }
+      await readFiles(dir);
+      return { bytes, plaintext };
+    },
+    [aliceDirectories[0], 'gulls along the pier']
+  );
+  assert.ok(retained.bytes > 4096, 'the held directory must still contain the real index');
+  assert.equal(retained.plaintext, false, 'another tab read the old index in plaintext');
   await storesGone(second, aliceSlot);
-  await indexGone(second, aliceSlot);
-  assert.equal(await appValue(second, marker), null, 'the deletion still written down');
-  assert.equal(await appValue(second, `search-deleting-slot/${aliceSlot}`), null);
-  // Only this slot is left, so the checks, which run in the page, need no
-  // names from here.
+  await observer.close();
+
   const blank = `pending:${aliceSlot}`;
   const loggedOut = await until(
     second,
@@ -1070,12 +1086,26 @@ try {
   await searchUntil(second, alice, [sealedId], 'zqxplantedmark', 'the new index', (found) =>
     found.every((body) => !String(body).startsWith('error'))
   );
-  assert.equal(await plantedKept(second, aliceSlot), false, 'a left index was opened');
-  // The new login's index has a directory of its own, and the only one the
-  // slot has left: the deletion took the old login's and nothing else.
+  assert.ok(
+    (await loginDirectories(second, aliceSlot)).includes(aliceDirectories[0]),
+    'replacement login should be able to search while the old directory is held'
+  );
+  await lockHolder.evaluate(() => window.releaseIndexLock());
+  await lockHolder.close();
+  await pollUntil(
+    'the retiring index removed after releasing the lock',
+    async () => !(await loginDirectories(second, aliceSlot)).includes(aliceDirectories[0])
+  );
+  await pollUntil(
+    'the old marker acknowledged',
+    async () => (await appValue(second, marker)) === null
+  );
+  await pollUntil(
+    'the other stale index removed',
+    async () => !(await plantedKept(second, aliceSlot))
+  );
   const newDirectories = await loginDirectories(second, aliceSlot);
   assert.equal(newDirectories.length, 1, JSON.stringify(newDirectories));
-  assert.notEqual(newDirectories[0], plantedDirectory(aliceSlot));
   assert.notEqual(newDirectories[0], aliceDirectories[0]);
   await send(second, sealedId, 'herons on the breakwater', alice);
   await searchUntil(second, alice, [sealedId], 'herons', 'the new login indexing', (found) =>
@@ -1373,26 +1403,11 @@ try {
     const [hub] = window.releaseLocks.splice(1, 1);
     hub();
   });
-  const registered = async (page) =>
-    page.evaluate(
-      (slot) =>
-        new Promise((resolve, reject) => {
-          const opening = indexedDB.open('dirac-app');
-          opening.onerror = () => reject(opening.error);
-          opening.onsuccess = () => {
-            const database = opening.result;
-            const reading = database.transaction('values').objectStore('values').get('registry');
-            reading.onsuccess = () => {
-              database.close();
-              const value = reading.result;
-              const registry = typeof value === 'string' ? JSON.parse(value) : value;
-              resolve(registry.accounts.some((entry) => entry.slot === slot));
-            };
-            reading.onerror = () => reject(reading.error);
-          };
-        }),
-      unfinishedSlot
-    );
+  const registered = async (page) => {
+    const value = await appValue(page, 'registry');
+    const registry = typeof value === 'string' ? JSON.parse(value) : value;
+    return registry.accounts.some((entry) => entry.slot === unfinishedSlot);
+  };
   const fourth = await openTab(context, errors);
   await until(
     fourth,
@@ -1405,34 +1420,61 @@ try {
   await releaseLocks();
   await holdLock('dirac-worker:dirac-hub');
   await releaseLocks();
-  // The hub deletes the slot's search index itself: no account's worker
-  // runs there to do it. While it cannot, the login is not forgotten, and
-  // the next start tries again: forgotten, nothing would delete it later.
+  // Interrupt pruning at account-store deletion. The recovery record
+  // must already exist while both the store and registry entry survive.
   await plantIndex(holder, unfinishedSlot);
-  await holder.evaluate(async (d) => {
-    const root = await navigator.storage.getDirectory();
-    const all = await root.getDirectoryHandle('.dirac-search');
-    const dir = await all.getDirectoryHandle(d);
-    const file = await dir.getFileHandle('planted-by-the-suite');
-    window.heldIndexFile = await file.createWritable({ keepExistingData: true });
-  }, plantedDirectory(unfinishedSlot));
+  const abandonedMarker = `search-abandoned-slot/${unfinishedSlot}`;
+  const abandonedIndex = `search-deleting/.dirac-search/${plantedDirectory(unfinishedSlot)}`;
+  await holdLock(`dirac-search-index:.dirac-search/${plantedDirectory(unfinishedSlot)}`);
+  await holder.evaluate(
+    (slot) =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open(`dirac-${slot}:prune-fixture`);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          window.pruneStore = opening.result;
+          window.pruneStore.onversionchange = () => {
+            window.pruneStarted = true;
+          };
+          resolve();
+        };
+      }),
+    unfinishedSlot
+  );
   const blocked = await openTab(context, errors);
-  await until(
-    blocked,
-    await open(blocked, 'accounts', {}),
-    'the hub started',
-    (s) => s.status === 'ready'
+  const pruningAccounts = await open(blocked, 'accounts', {});
+  await pollUntil('pruning asked to delete the held store', () =>
+    holder.evaluate(() => window.pruneStarted === true)
   );
   assert.equal(
-    await registered(blocked),
-    true,
-    'a login whose search index could not be deleted was forgotten'
+    await appValue(holder, abandonedMarker),
+    '1',
+    'cleanup was not recorded before pruning'
   );
+  assert.equal(
+    await registered(holder),
+    true,
+    'the registry changed before the slot stores were deleted'
+  );
+  await holder.evaluate(() => window.pruneStore.close());
+  await until(blocked, pruningAccounts, 'the hub started', (s) => s.status === 'ready');
+  assert.equal(await registered(blocked), false, 'search cleanup held up account startup');
   assert.equal(await plantedKept(blocked, unfinishedSlot), true);
+  await pollUntil(
+    'the held index still has its deletion record',
+    async () => (await appValue(blocked, abandonedIndex)) === '1'
+  );
   await blocked.close();
-  await holder.evaluate(() => window.heldIndexFile.close());
   await releaseLocks();
   await holdLock('dirac-worker:dirac-hub');
+  // A past crash could also leave a session and index without a registry
+  // entry or a cleanup record. Neither grants the orphan ownership.
+  const unrecordedSlot = `${unfinishedSlot}-orphan`;
+  await plantIndex(holder, unrecordedSlot);
+  const orphanLocation = { stores: 'left-by-the-suite' };
+  await appValue(holder, `session/${unrecordedSlot}`, JSON.stringify(orphanLocation));
+  const orphanMarker = `search-deleting/.dirac-search/${plantedDirectory(unrecordedSlot)}`;
+  assert.equal(await appValue(holder, orphanMarker), null);
   await releaseLocks();
   const fifth = await openTab(context, errors);
   await until(
@@ -1448,6 +1490,9 @@ try {
   }
   await storesGone(fifth, unfinishedSlot);
   await indexGone(fifth, unfinishedSlot);
+  await indexGone(fifth, unrecordedSlot);
+  assert.equal(await appValue(fifth, abandonedIndex), null);
+  assert.equal(await appValue(fifth, orphanMarker), null);
   await holder.close();
   await fifth.close();
 
