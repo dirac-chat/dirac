@@ -56,6 +56,8 @@ use tokio::sync::{Notify, broadcast, watch};
 
 use self::extract::{ENCRYPTED, change_of, sealed_of};
 pub(crate) use self::targets::{MemoryTargets, Pending, Revision, SdkTargets, TargetStore};
+use matrix_sdk_base::store::redaction_targets::targets_of_json;
+
 use self::targets::{Target, What};
 use super::Active;
 use crate::{conn::Emitter, error::Result, host::Host, util::raw_value};
@@ -2693,16 +2695,39 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
         return Err(error.into());
     }
     let room = room.expect("checked above");
-    let response = page_of(&active.client, room.room_id(), token.clone()).await?;
+    // What the page says was redacted, its bundled events' included, as it
+    // came and as it decrypts, is recorded before anything decides what of
+    // the page is written: past its stop, or for a job called off. Until
+    // then an intent stands for it, which a later start takes as an
+    // invalidation of the room if this run stops first.
+    let targets = &active.search.targets;
+    let intent = targets.begin_fetch(room_id).await?;
+    let response = match page_of(&active.client, room.room_id(), token.clone()).await {
+        Ok(response) => response,
+        Err(failure) => {
+            targets.finish_fetch(intent, room_id, Vec::new()).await?;
+            return Err(failure);
+        }
+    };
+    let rules = room.clone_info().room_version_rules_or_default().redaction;
+    let mut found = std::collections::BTreeSet::new();
+    for raw in &response.chunk {
+        targets_of_json(raw.json(), &rules, &mut found);
+    }
     let page = read_page(active, &room, &response.chunk).await;
-    // What the page says was redacted is recorded before anything decides
-    // what of the page is written: past its stop, or for a job called off.
-    let redactions: Vec<Change> = page
-        .iter()
-        .filter_map(|(_, change)| change.clone())
-        .filter(|change| matches!(change, Change::Redaction { .. }))
-        .collect();
-    active.search.record_targets(&redactions).await;
+    let mut redacted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (event, change) in &page {
+        if let Ok(raw) = serde_json::value::to_raw_value(event) {
+            targets_of_json(&raw, &rules, &mut found);
+        }
+        if let Some(Change::Redaction { event_id, .. }) = change {
+            redacted.insert(event_id.clone());
+        }
+    }
+    redacted.extend(found.into_iter().map(|id| id.to_string()));
+    targets
+        .finish_fetch(intent, room_id, redacted.into_iter().collect())
+        .await?;
     // The first page from a room's newest event says where its head is.
     let head = if token.is_none() {
         page.first().and_then(|(event, _)| head_of(room_id, event))
@@ -4048,6 +4073,132 @@ mod tests {
             }
         })
         .await;
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page of history the index fetches itself: while it is under way,
+    /// a start of a later run would find its room invalidated, and once it
+    /// is done, the deletion of an edit it bundles is kept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_history_page_stands_for_its_deletions_until_they_are_kept() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use matrix_sdk::ruma::RoomId;
+        use matrix_sdk_base::store::redaction_targets::{
+            RedactionTargetKind, RedactionTargetsAnswer, RedactionTargetsRequest,
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let page = json!({
+            "chunk": [{
+                "type": "m.room.message", "event_id": "$m", "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": "hello" },
+                "unsigned": { "m.relations": { "m.replace": {
+                    "type": "m.room.message", "event_id": "$e", "room_id": HALL,
+                    "sender": "@other:example.org", "origin_server_ts": 2, "content": {},
+                    "unsigned": { "redacted_because": {
+                        "type": "m.room.redaction", "event_id": "$r",
+                        "sender": "@other:example.org", "origin_server_ts": 3,
+                        "redacts": "$e", "content": { "redacts": "$e" },
+                    } },
+                } } },
+            }],
+            "start": "s1",
+        });
+        let arrived = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
+        let first = Arc::new(AtomicBool::new(true));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (arrived, release) = (arrived.clone(), release.clone());
+            move |received| {
+                let path = received.path.as_str();
+                if received.method == "POST" && path.contains("/join") {
+                    Some((200, json!({ "room_id": HALL })))
+                } else if received.method == "GET" && path.ends_with("/messages") {
+                    if first.swap(false, Ordering::SeqCst) {
+                        arrived.store(true, Ordering::SeqCst);
+                        while !release.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    }
+                    Some((200, page.clone()))
+                } else {
+                    None
+                }
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+
+        let fetching = tokio::spawn({
+            let active = active.clone();
+            async move {
+                let job = Job::Back {
+                    room_id: HALL.to_owned(),
+                    token: None,
+                    epoch: 0,
+                };
+                let _ = fetch(&active, &job).await;
+            }
+        });
+        for _ in 0..400 {
+            if arrived.load(Ordering::SeqCst) {
+                break;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        if !arrived.load(Ordering::SeqCst) {
+            release.store(true, Ordering::SeqCst);
+            panic!("the page was not asked for");
+        }
+        // As a later run reads the store: the page under way invalidates
+        // its room.
+        let loaded = active
+            .client
+            .state_store()
+            .redaction_targets(RedactionTargetsRequest::Load {
+                incarnation: "a later run".to_owned(),
+            })
+            .await;
+        // The homeserver answers whatever the test finds.
+        release.store(true, Ordering::SeqCst);
+        fetching.await.unwrap();
+        let Ok(RedactionTargetsAnswer::Held(held)) = loaded else {
+            panic!("a load answers what is held: {loaded:?}");
+        };
+        assert!(
+            held.rooms.iter().any(|room| room.as_str() == HALL),
+            "nothing stood for the page under way: {held:?}"
+        );
+
+        let kept: HashSet<String> = active
+            .client
+            .redaction_targets()
+            .read(1_000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|target| match target.kind {
+                RedactionTargetKind::Event(id) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect();
+        let applied = active
+            .search_known_redacted(HALL, vec!["$e".to_owned()])
+            .await
+            .is_some_and(|known| known.contains("$e"));
+        assert!(
+            kept.contains("$e") || applied,
+            "the bundled edit's deletion was not kept: {kept:?}"
+        );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -152,6 +152,25 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// changes nothing.
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String>;
 
+    /// Writes, before a fetch of `room_id`'s history is sent, that it was:
+    /// a run that stops before the targets of its answer were recorded
+    /// leaves the room invalidated at the next start. `None` where nothing
+    /// outlasts the run.
+    async fn begin_fetch(&self, _room_id: &str) -> Result<Option<u64>, String> {
+        Ok(None)
+    }
+
+    /// Records the targets the fetch begun as `intent` brought, then lets
+    /// go of the intent.
+    async fn finish_fetch(
+        &self,
+        _intent: Option<u64>,
+        room_id: &str,
+        event_ids: Vec<String>,
+    ) -> Result<(), String> {
+        self.record_many(&[(room_id.to_owned(), event_ids)]).await
+    }
+
     /// Whether the SDK writes a sync's targets itself, with the sync: the
     /// live feed then records none of its own. Recorded again once the index
     /// applied them, they would withhold their rooms a second time.
@@ -710,6 +729,35 @@ impl TargetStore for SdkTargets {
 
     fn sync_kept(&self) -> bool {
         true
+    }
+
+    async fn begin_fetch(&self, room_id: &str) -> Result<Option<u64>, String> {
+        let room_id = OwnedRoomId::try_from(room_id).map_err(|e| e.to_string())?;
+        let intent = self
+            .sdk
+            .begin(&room_id, "search history")
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(Some(intent))
+    }
+
+    async fn finish_fetch(
+        &self,
+        intent: Option<u64>,
+        room_id: &str,
+        event_ids: Vec<String>,
+    ) -> Result<(), String> {
+        // Recorded first: a stop in between leaves the intent, which
+        // invalidates the room.
+        self.record_many(&[(room_id.to_owned(), event_ids)]).await?;
+        if let Some(intent) = intent {
+            let room_id = OwnedRoomId::try_from(room_id).map_err(|e| e.to_string())?;
+            self.sdk
+                .finish(intent, &room_id, Default::default())
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String> {
