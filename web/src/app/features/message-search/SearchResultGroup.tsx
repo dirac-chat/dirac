@@ -66,6 +66,7 @@ import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { RoomSummary } from '../../../backend/protocol.gen';
+import { readPollStart } from '../../utils/pollContent';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 
@@ -143,25 +144,10 @@ function getAttachmentPlaceholder(event: SearchEvent): { label: string; name?: s
   return label ? { label, name } : null;
 }
 
-const textOf = (value: unknown): string | undefined => {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as Record<string, unknown>;
-  const text = record['m.text'] ?? record['org.matrix.msc1767.text'] ?? record.body;
-  return typeof text === 'string' ? text : undefined;
-};
-
 function getPollPreview(event: SearchEvent): { question: string; answers: string[] } | null {
-  const pollData = POLL_START_TYPES.map((type) => event.content[type]).find(
-    (data) => data && typeof data === 'object'
-  ) as Record<string, unknown> | undefined;
-  if (!pollData) return null;
-
-  const question = textOf(pollData.question) ?? '';
-  const answers = Array.isArray(pollData.answers)
-    ? pollData.answers.flatMap((answer) => textOf(answer) ?? [])
-    : [];
-
-  return question ? { question, answers } : null;
+  const poll = readPollStart(event.content);
+  if (!poll?.question) return null;
+  return { question: poll.question, answers: poll.answers.map(({ text }) => text) };
 }
 
 function AttachmentPlaceholder({ label, name }: { label: string; name?: string }) {
@@ -537,8 +523,8 @@ export function SearchResultGroup({
                 </Box>
                 {renderBody(event, displayName)}
                 {item.indexed && item.indexed.reactions.length > 0 && (
-                    <SearchResultReactions reactions={item.indexed.reactions} />
-                  )}
+                  <SearchResultReactions reactions={item.indexed.reactions} />
+                )}
               </ModernLayout>
             </SequenceCard>
           );

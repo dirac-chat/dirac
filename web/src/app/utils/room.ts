@@ -16,8 +16,7 @@ import {
   RoomMember,
 } from 'matrix-js-sdk';
 import { CryptoBackend } from 'matrix-js-sdk/lib/common-crypto/CryptoBackend';
-import { M_POLL_START, M_POLL_END } from 'matrix-js-sdk/lib/@types/polls';
-import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
+import { M_POLL_END } from 'matrix-js-sdk/lib/@types/polls';
 import { AccountDataEvent } from '../../types/matrix/accountData';
 import {
   IRoomCreateContent,
@@ -30,6 +29,7 @@ import {
   StateEvent,
   UnreadInfo,
 } from '../../types/matrix/room';
+import { readPollStart, textOf } from './pollContent';
 
 export const getStateEvent = (
   room: Room,
@@ -409,15 +409,6 @@ export const trimReplyFromFormattedBody = (formattedBody: string): string => {
   return formattedBody.slice(i + suffix.length);
 };
 
-const getExtensibleText = (content: Record<string, unknown>): string | undefined => {
-  const text =
-    (content[M_TEXT.name] as string | undefined) ||
-    (content[M_TEXT.altName] as string | undefined) ||
-    (content.body as string | undefined);
-
-  return typeof text === 'string' && text.trim().length > 0 ? text : undefined;
-};
-
 export const getEventDisplayBody = (
   eventType: string,
   content: Record<string, unknown>
@@ -426,22 +417,12 @@ export const getEventDisplayBody = (
   if (body) return body;
 
   if (eventType === MessageEvent.PollStart || eventType === StablePollStart) {
-    const pollData =
-      (content[M_POLL_START.name] as Record<string, unknown> | undefined) ||
-      (content[M_POLL_START.altName] as Record<string, unknown> | undefined);
-    if (!pollData) return 'Poll';
-
-    const { question } = pollData;
-    const questionText =
-      question && typeof question === 'object'
-        ? getExtensibleText(question as Record<string, unknown>)
-        : undefined;
-
-    return questionText ? `Poll: ${questionText}` : 'Poll';
+    const question = readPollStart(content)?.question;
+    return question ? `Poll: ${question}` : 'Poll';
   }
 
   if (eventType === MessageEvent.PollEnd || eventType === StablePollEnd) {
-    return getExtensibleText(content) ?? 'Poll ended';
+    return textOf(content) ?? 'Poll ended';
   }
 
   if (eventType === MessageEvent.Sticker) return 'Sticker';

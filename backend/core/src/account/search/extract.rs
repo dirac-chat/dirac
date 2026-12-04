@@ -15,6 +15,9 @@ const REACTION: &str = "m.reaction";
 const REDACTION: &str = "m.room.redaction";
 /// A poll's start, under its stable name and the one from before.
 const POLL_START: [&str; 2] = ["m.poll.start", "org.matrix.msc3381.poll.start"];
+/// The part of a poll's start that holds the poll: `m.poll` in the stable
+/// event, the event type's own name in the one from before.
+const POLL_BLOCK: [&str; 2] = ["m.poll", "org.matrix.msc3381.poll.start"];
 /// Text in extensible events, under its stable name and the one from before.
 const TEXT_KEYS: [&str; 2] = ["m.text", "org.matrix.msc1767.text"];
 
@@ -80,7 +83,7 @@ fn text_part(value: &Value) -> Option<String> {
 
 /// A poll's question and answers.
 fn poll_texts(content: &Value) -> Vec<String> {
-    let Some(poll) = POLL_START.iter().find_map(|key| content.get(*key)) else {
+    let Some(poll) = POLL_BLOCK.iter().find_map(|key| content.get(*key)) else {
         return Vec::new();
     };
     let mut texts = Vec::new();
@@ -435,11 +438,11 @@ mod tests {
             &event(
                 "m.poll.start",
                 json!({
-                    "m.poll.start": {
+                    "m.poll": {
                         "question": { "m.text": [{ "body": "Lunch where?" }] },
                         "answers": [{ "m.id": "a", "m.text": [{ "body": "Tacos" }] }],
                     },
-                    "m.text": [{ "body": "Lunch where?\n1. Tacos" }],
+                    "m.text": [{ "body": "Lunch where? (a poll)" }],
                 }),
             ),
             me(),
@@ -447,7 +450,12 @@ mod tests {
             panic!("a poll");
         };
         assert_eq!(poll.kind, MessageKind::Poll);
-        assert!(poll.body.text.starts_with("Lunch where?\nTacos"));
+        // The question and answers, from the poll itself.
+        assert!(
+            poll.body.text.contains("Lunch where?\nTacos"),
+            "{}",
+            poll.body.text
+        );
         assert!(change_of("!r", &event("m.room.member", json!({})), me()).is_none());
     }
 
