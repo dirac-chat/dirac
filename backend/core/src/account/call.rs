@@ -1154,36 +1154,12 @@ fn not_implemented(error: &BackendError) -> bool {
 }
 
 /// Whether a transport is LiveKit's, in a shape Element Call can use: a JWT
-/// service, an SFU address (MSC4195), or both, each it names a web address
-/// Element Call can reach. An address with a query, a fragment or user info
-/// is refused: Element Call appends its endpoints to the address as text, so
-/// they would land in the query or the fragment, outside the path that
-/// Element Call's frame recognizes a token request by.
+/// service, an SFU address (MSC4195), or both, each a plain web address
+/// ([`call_members::addresses_usable`]).
 fn is_livekit(transport: &Value) -> bool {
-    let kind = transport.get("type").and_then(Value::as_str);
-    // None when the transport does not name it; whether it is good otherwise.
-    let address = |key: &str, schemes: &[&str]| {
-        let value = transport.get(key)?;
-        Some(
-            value
-                .as_str()
-                .and_then(|text| url::Url::parse(text).ok())
-                .is_some_and(|url| {
-                    schemes.contains(&url.scheme())
-                        && url.host().is_some()
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                }),
-        )
-    };
-    let service = address("livekit_service_url", &["https", "http"]);
-    let sfu = address("url", &["https", "http", "wss", "ws"]);
-    matches!(kind, Some("livekit" | "m.livekit"))
-        && (service.is_some() || sfu.is_some())
-        && service != Some(false)
-        && sfu != Some(false)
+    call_members::is_livekit_kind(transport)
+        && (transport.get("livekit_service_url").is_some() || transport.get("url").is_some())
+        && call_members::addresses_usable(transport)
 }
 
 /// One `.well-known` list of foci, when it has a LiveKit one Element Call can

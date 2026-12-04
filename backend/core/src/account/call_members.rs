@@ -19,7 +19,11 @@
 //! write a key starting with `_`, so a key alone proves nothing about whose
 //! membership it is. The times a membership gives itself are its sender's
 //! word: one made later than the homeserver received it, or that lasts past
-//! `MOST_AHEAD` from then, does not count.
+//! `MOST_AHEAD` from then, does not count. Nor does one whose LiveKit focus
+//! names an address Element Call cannot append its endpoints to
+//! ([`addresses_usable`]): the frame would ask that service with them in a
+//! query or a fragment, by the same rule that keeps such an address out of
+//! the account's own transports.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -116,6 +120,17 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
             if !membership.is_room_call() || !call.call_id.is_empty() {
                 continue;
             }
+            let foci: Vec<Value> = membership
+                .foci_preferred()
+                .iter()
+                .filter_map(|focus| serde_json::to_value(focus).ok())
+                .collect();
+            if foci
+                .iter()
+                .any(|focus| is_livekit_kind(focus) && !addresses_usable(focus))
+            {
+                continue;
+            }
             let device_id = membership.device_id().to_string();
             if !key_agrees(state_key, sender, &device_id, &membership) {
                 continue;
@@ -124,11 +139,9 @@ pub(crate) fn call_devices(events: &[Value], joined: impl Fn(&str) -> bool) -> V
                 .created_ts()
                 .or(origin)
                 .map_or(0, |ts| u64::from(ts.0));
-            let transports = membership
-                .foci_preferred()
+            let transports = foci
                 .iter()
-                .filter_map(|focus| serde_json::to_value(focus).ok())
-                .filter_map(|focus| livekit_transport(&focus, sender))
+                .filter_map(|focus| livekit_transport(focus, sender))
                 .collect();
             let member_id =
                 content_member_id(event).unwrap_or_else(|| format!("{sender}:{device_id}"));
@@ -202,16 +215,48 @@ fn key_agrees(
     }
 }
 
+/// Whether a focus or transport names itself LiveKit's.
+pub(crate) fn is_livekit_kind(focus: &Value) -> bool {
+    matches!(
+        focus.get("type").and_then(Value::as_str),
+        Some("livekit" | "m.livekit")
+    )
+}
+
+/// Whether each address a LiveKit focus or transport names, its JWT service
+/// (`livekit_service_url`) and its SFU (`url`), is a plain web address: of
+/// the kind's schemes, with a host, and with no query, fragment or user
+/// info. Element Call appends its endpoints to the address as text, so they
+/// would land in the query or the fragment, outside the path that Element
+/// Call's frame recognizes a token request by. One it does not name is no
+/// matter.
+pub(crate) fn addresses_usable(focus: &Value) -> bool {
+    let plain = |key: &str, schemes: &[&str]| {
+        focus.get(key).is_none_or(|value| {
+            value
+                .as_str()
+                .and_then(|text| url::Url::parse(text).ok())
+                .is_some_and(|url| {
+                    schemes.contains(&url.scheme())
+                        && url.host().is_some()
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                })
+        })
+    };
+    plain("livekit_service_url", &["https", "http"])
+        && plain("url", &["https", "http", "wss", "ws"])
+}
+
 /// A LiveKit focus as (SFU address, server name): the server name the focus
 /// names, or else its advertiser's. The SFU address (`url`, MSC4195) is what
 /// a token request through the homeserver names; a focus with only a JWT
 /// service (`livekit_service_url`) has none, and Element Call asks that
 /// service itself.
 pub(crate) fn livekit_transport(focus: &Value, advertiser: &str) -> Option<(String, String)> {
-    if !matches!(
-        focus.get("type").and_then(Value::as_str),
-        Some("livekit" | "m.livekit")
-    ) {
+    if !is_livekit_kind(focus) {
         return None;
     }
     let url = focus.get("url").and_then(Value::as_str)?;
@@ -414,6 +459,41 @@ mod tests {
             // service of the same focus.
             [("wss://sfu.example.org".to_owned(), "example.org".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_device_whose_service_address_takes_no_endpoint_is_not_in_the_call() {
+        let with = |key: &str, address: &str| {
+            let mut event = session(ALICE, &format!("_{ALICE}_PHONE_m.call"), "PHONE");
+            event["content"]["foci_preferred"][0][key] = json!(address);
+            call_devices(&[event], everyone).len()
+        };
+        for address in [
+            "https://jwt.example.org/x?v=1",
+            "https://jwt.example.org/x?",
+            "https://jwt.example.org/x#part",
+            "https://jwt.example.org/x#",
+            "https://user:secret@jwt.example.org",
+            "https://user@jwt.example.org",
+            "ftp://jwt.example.org",
+            "not an address",
+        ] {
+            assert_eq!(with("livekit_service_url", address), 0, "{address}");
+        }
+        assert_eq!(with("url", "wss://sfu.example.org/?room=1"), 0);
+        // A plain one, with a path, counts.
+        assert_eq!(
+            with("livekit_service_url", "https://jwt.example.org/livekit/jwt"),
+            1
+        );
+        assert_eq!(with("url", "wss://sfu.example.org/rtc"), 1);
+        // A focus of another kind is not this rule's.
+        let mut other = session(ALICE, &format!("_{ALICE}_PHONE_m.call"), "PHONE");
+        other["content"]["foci_preferred"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "type": "other", "url": "https://x.example.org/?q" }));
+        assert_eq!(call_devices(&[other], everyone).len(), 1);
     }
 
     #[test]
