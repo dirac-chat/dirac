@@ -72,12 +72,11 @@ export const replySenderOf = async (
   const target = item.inReplyTo;
   if (!target) return undefined;
   if (target.event.t === 'ready') return target.event.event.sender;
-  try {
-    const sender = ((await fetchEvent(target.eventId)) as { sender?: unknown } | null)?.sender;
-    return typeof sender === 'string' ? sender : undefined;
-  } catch {
-    return undefined;
+  const sender = ((await fetchEvent(target.eventId)) as { sender?: unknown } | null)?.sender;
+  if (typeof sender !== 'string' || sender.length === 0) {
+    throw new Error('The reply target has no available sender');
   }
+  return sender;
 };
 
 export const getMessageEdit = (
@@ -221,11 +220,20 @@ export const saveMessageEdit = async ({
 }: SaveEditOptions): Promise<boolean> => {
   const snapshot = { children };
   if (signal.aborted) throw new EditAborted();
-  if (!getMessageEdit(ownUserId, item, snapshot, isMarkdown)) return false;
-  const replySender = await replySenderOf(item, fetchEvent);
-  if (signal.aborted) throw new EditAborted();
-  const edit = getMessageEdit(ownUserId, item, snapshot, isMarkdown, replySender);
+  let edit = getMessageEdit(ownUserId, item, snapshot, isMarkdown);
   if (!edit) return false;
+
+  const target = item.inReplyTo;
+  const previous = messageContent(item)?.['m.mentions'] as Mentions | undefined;
+  if (target && target.event.t !== 'ready' && previous?.user_ids?.length) {
+    const replySender = await replySenderOf(item, fetchEvent).catch((error: unknown) => {
+      if (signal.aborted) throw new EditAborted();
+      throw error;
+    });
+    if (signal.aborted) throw new EditAborted();
+    edit = getMessageEdit(ownUserId, item, snapshot, isMarkdown, replySender);
+    if (!edit) return false;
+  }
   onHandOver();
   await sendEdit(edit);
   return true;

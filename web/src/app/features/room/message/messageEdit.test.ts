@@ -199,21 +199,6 @@ test('editing a reply whose target is not loaded asks who sent it, and keeps the
   assert.deepEqual(result.mentions, {});
 });
 
-test('a reply target that cannot be fetched leaves the sender unknown', async () => {
-  const replyTo: InReplyTo = { eventId: '$gone', event: { t: 'loading' } };
-  const item = message({ msgtype: 'm.text', body: 'Hello' }, replyTo);
-  assert.equal(
-    await replySenderOf(item, async () => {
-      throw new Error('not found');
-    }),
-    undefined
-  );
-  assert.equal(
-    await replySenderOf(message({ msgtype: 'm.text', body: 'Hi' }), async () => ({})),
-    undefined
-  );
-});
-
 /** A reply to a message that is not loaded, and the text of its edit. */
 const farReply = () => {
   const item = message(
@@ -288,6 +273,47 @@ test('a save sends what the editor held when Save was pressed, with the implicit
   assert.equal(backend.sent[0].content.body, 'Hello there');
   assert.deepEqual(backend.sent[0].content['m.mentions'], { user_ids: [alice] });
   assert.deepEqual(backend.handedOver, [0]);
+});
+
+test('a failed sender lookup leaves an edit unsent so it can be retried', async () => {
+  const { item, children } = farReply();
+  const backend = slowLookup();
+  const options = {
+    ownUserId: sender,
+    item,
+    children,
+    isMarkdown: false,
+    signal: new AbortController().signal,
+    ...backend,
+  };
+  await assert.rejects(saveMessageEdit({
+    ...options,
+    fetchEvent: async () => { throw new Error('not found'); },
+  }), /not found/);
+  assert.deepEqual(backend.sent, []);
+  assert.deepEqual(backend.handedOver, []);
+  backend.answer();
+  assert.equal(await saveMessageEdit(options), true);
+  assert.deepEqual(backend.sent[0].content['m.mentions'], { user_ids: [alice] });
+});
+
+test('a reply with no previous user mention can be edited without a lookup', async () => {
+  const { children } = farReply();
+  const item = message(
+    { msgtype: 'm.text', body: 'Hello' },
+    { eventId: '$gone', event: { t: 'unavailable' } }
+  );
+  const backend = slowLookup();
+  assert.equal(await saveMessageEdit({
+    ownUserId: sender,
+    item,
+    children,
+    isMarkdown: false,
+    signal: new AbortController().signal,
+    ...backend,
+    fetchEvent: async () => assert.fail('sender looked up'),
+  }), true);
+  assert.deepEqual(backend.sent[0].content['m.mentions'], {});
 });
 
 test('an edit that changes nothing ends at once, without a lookup', async () => {
