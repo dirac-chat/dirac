@@ -28,6 +28,13 @@ import { hiddenMediaKey, hiddenUserMediaKey, revealedMediaKey } from '../../stat
 import { useHiddenMediaAtom, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
 import { resolveMediaVisibility } from '../../state/mediaVisibility';
 import { TimelineImage, downloadOf, galleryHolds, timelineImages } from './timelineImages';
+import {
+  ViewerState,
+  ViewerTarget,
+  beginShowing,
+  failShowing,
+  finishShowing,
+} from './timelineImageViewerState';
 
 const metadataOf = (image: TimelineImage): ImageViewerMetadata => ({
   sourceUrl: image.url,
@@ -52,18 +59,6 @@ const metadataOf = (image: TimelineImage): ImageViewerMetadata => ({
 const safeAlt = (alt: string): string => {
   const trimmed = alt.trim();
   return trimmed.length > 0 ? trimmed : 'Image';
-};
-
-type ViewerState = {
-  eventId: string;
-  alt: string;
-  /** The picture was in the gallery when it was opened. */
-  inGallery: boolean;
-  src?: string;
-  ownedSrc: boolean;
-  navigating: boolean;
-  showLoadingIndicator: boolean;
-  metadata?: ImageViewerMetadata;
 };
 
 const LOADING_INDICATOR_DELAY_MS = 150;
@@ -94,6 +89,8 @@ type OverlayProps = {
   onNavigateNext: () => void;
   onClose: () => void;
   onSelect: (eventId: string) => void;
+  /** Tries again to load a picture that failed to. */
+  onRetry: () => void;
   /** What Download saves: the picture that was sent. */
   original?: StartDownloadParams;
   resolveThumbnail: (
@@ -115,6 +112,7 @@ function TimelineImageViewerOverlay({
   onNavigateNext,
   onClose,
   onSelect,
+  onRetry,
   original,
   resolveThumbnail,
 }: OverlayProps) {
@@ -161,6 +159,8 @@ function TimelineImageViewerOverlay({
         onNavigateNext={onNavigateNext}
         navigationBusy={state.navigating}
         imageLoading={state.showLoadingIndicator}
+        loadFailed={state.failed}
+        onRetry={onRetry}
         galleryItems={galleryItems}
         galleryCurrentId={state.eventId}
         onGalleryItemSelect={onSelect}
@@ -317,27 +317,29 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
     [resolveImage, loadOriginal]
   );
 
-  // Shows a picture: its name and details at once, the picture itself once
-  // it has loaded, and a spinner if that takes a moment.
+  // Shows a picture once it has loaded, with a spinner if that takes a
+  // moment. The picture on screen stays until then, and stays if the next
+  // one fails to load (see `beginShowing`).
   const show = useCallback(
     async (image: TimelineImage | undefined, eventId: string, alt: string) => {
       sequenceRef.current += 1;
       const sequence = sequenceRef.current;
       clearLoadingTimeout();
-      setState((current) => {
-        if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
-        return {
-          eventId,
-          alt: image?.alt ?? safeAlt(alt),
-          inGallery: !!image,
-          src: undefined,
-          ownedSrc: false,
-          navigating: true,
-          showLoadingIndicator: false,
-          metadata: image ? metadataOf(image) : undefined,
-        };
-      });
-      if (!image) return;
+      const target: ViewerTarget = {
+        eventId,
+        alt: image?.alt ?? safeAlt(alt),
+        inGallery: !!image,
+        metadata: image ? metadataOf(image) : undefined,
+      };
+      if (!image) {
+        // Not a picture of the gallery: its details alone.
+        setState((current) => {
+          if (current?.ownedSrc && current.src) URL.revokeObjectURL(current.src);
+          return beginShowing(null, target);
+        });
+        return;
+      }
+      setState((current) => beginShowing(current, target));
 
       loadingTimeoutRef.current = window.setTimeout(() => {
         if (sequenceRef.current !== sequence) return;
@@ -366,18 +368,13 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
             if (resolved.ownedSrc) URL.revokeObjectURL(resolved.src);
             return s;
           }
-          return {
-            ...s,
-            src: resolved.src,
-            ownedSrc: resolved.ownedSrc,
-            navigating: false,
-            showLoadingIndicator: false,
-          };
+          if (s.ownedSrc && s.src) URL.revokeObjectURL(s.src);
+          return finishShowing(target, resolved);
         });
       } catch {
         if (sequenceRef.current !== sequence) return;
         clearLoadingTimeout();
-        setState((s) => (s ? { ...s, navigating: false, showLoadingIndicator: false } : s));
+        setState((s) => (s ? failShowing(s) : s));
       }
     },
     [resolveImage]
@@ -425,6 +422,13 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
     });
   }, []);
 
+  const handleRetry = useCallback(() => {
+    const { current } = stateRef;
+    if (!current || current.navigating) return;
+    const image = images.find((entry) => entry.eventId === current.eventId);
+    if (image) show(image, image.eventId, image.alt);
+  }, [images, show]);
+
   const handleGallerySelect = useCallback(
     (eventId: string) => {
       if (stateRef.current?.eventId === eventId) return;
@@ -465,6 +469,7 @@ export const useTimelineImageViewer = (items: ReadonlyArray<TimelineItem>): Time
         onNavigateNext={handleNext}
         onClose={handleClose}
         onSelect={handleGallerySelect}
+        onRetry={handleRetry}
         original={original}
         resolveThumbnail={resolveThumbnail}
       />

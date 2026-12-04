@@ -432,6 +432,9 @@ export type ImageViewerProps = {
   onNavigateNext?: () => void;
   navigationBusy?: boolean;
   imageLoading?: boolean;
+  // The picture could not be loaded; `onRetry` tries again.
+  loadFailed?: boolean;
+  onRetry?: () => void;
   galleryItems?: ImageViewerGalleryItem[];
   galleryCurrentId?: string;
   onGalleryItemSelect?: (itemId: string) => void;
@@ -501,6 +504,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       onNavigateNext,
       navigationBusy,
       imageLoading,
+      loadFailed,
+      onRetry,
       galleryItems,
       galleryCurrentId,
       onGalleryItemSelect,
@@ -1716,6 +1721,23 @@ export const ImageViewer = as<'div', ImageViewerProps>(
               >
                 <Spinner variant="Secondary" size="400" />
                 <Text size="B300">Loading image...</Text>
+              </Box>
+            )}
+            {loadFailed && !src && !imageLoading && (
+              <Box
+                style={{ position: 'absolute', inset: 0, zIndex: 1 }}
+                alignItems="Center"
+                justifyContent="Center"
+                direction="Column"
+                gap="300"
+                data-testid="image-viewer-failed"
+              >
+                <Text size="B300">The image could not be loaded.</Text>
+                {onRetry && (
+                  <Chip variant="Secondary" radii="Pill" size="500" outlined onClick={onRetry}>
+                    <Text size="B300">Try again</Text>
+                  </Chip>
+                )}
               </Box>
             )}
             {onNavigateNext && (
