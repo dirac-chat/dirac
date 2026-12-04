@@ -265,6 +265,10 @@ commands! {
     "timeline.redact" => TimelineRedact(RedactParams) -> (), Account;
     /// Adds the reaction, or removes it if the account already sent it.
     "timeline.react" => TimelineReact(ReactParams) -> (), Account;
+    /// Takes in what v1.9.3 kept in this browser of the account's emoji
+    /// usage, which may hold uses it never wrote to the account's data.
+    /// Answers once they are in this device's stores.
+    "emoji.importUsage" => EmojiImportUsage(ImportEmojiUsageParams) -> (), Account;
     "timeline.retry" => TimelineRetry(ItemParams) -> (), Account;
     /// Takes back a message that has not gone out. A message that is being
     /// sent goes out anyway, and the answer says so. The item may also be

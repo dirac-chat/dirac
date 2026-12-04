@@ -589,6 +589,12 @@ reportRoomUnstable: boolean, };
  */
 export type HostKind = "web" | "native" | "bouncer";
 
+/**
+ * What v1.9.3 kept in the browser of one account's emoji usage, for
+ * `emoji.importUsage`.
+ */
+export type ImportEmojiUsageParams = { entries: Array<KeptEmojiUsage>, };
+
 export type ImportKeysParams = {
 /**
  * The passphrase the export was made with.
@@ -711,6 +717,16 @@ missing: number, };
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
 export type JoinParams = { idOrAlias: string, via: Array<string>, };
+
+/**
+ * One value v1.9.3 kept, by its name after the account's part of the key:
+ * a journal (`chat.dirac.emoji_usage.v1.<writer>.<n>`) or `floor`.
+ */
+export type KeptEmojiUsage = { name: string,
+/**
+ * As v1.9.3 kept it, parsed.
+ */
+value: JsonValue, };
 
 /**
  * The `keyBackup` stream: this device's part in the account's backup of room
@@ -2498,6 +2514,7 @@ export interface Commands {
   'timeline.edit': { params: EditParams; result: null };
   'timeline.redact': { params: RedactParams; result: null };
   'timeline.react': { params: ReactParams; result: null };
+  'emoji.importUsage': { params: ImportEmojiUsageParams; result: null };
   'timeline.retry': { params: ItemParams; result: null };
   'timeline.cancel': { params: ItemParams; result: Cancelled };
   'timeline.markRead': { params: MarkReadParams; result: null };
@@ -2640,6 +2657,7 @@ export const COMMANDS = {
   'timeline.edit': { scope: 'account' },
   'timeline.redact': { scope: 'account' },
   'timeline.react': { scope: 'account' },
+  'emoji.importUsage': { scope: 'account' },
   'timeline.retry': { scope: 'account' },
   'timeline.cancel': { scope: 'account' },
   'timeline.markRead': { scope: 'account' },

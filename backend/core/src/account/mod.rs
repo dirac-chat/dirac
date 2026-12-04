@@ -56,19 +56,19 @@ use dirac_protocol::{
     CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey,
     CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
     CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
-    CryptoStagedRecoveryKey, DevicesDelete, DevicesRename, ErrorCode, EventItemGet, EventRaw,
-    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
-    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
-    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    CryptoStagedRecoveryKey, DevicesDelete, DevicesRename, EmojiImportUsage, ErrorCode,
+    EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
+    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
+    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions,
+    RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia,
+    RoomWarm, RoomsListShown, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
+    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
+    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -1053,6 +1053,9 @@ impl Inner {
             Request::TimelineReact(p) => {
                 op!(reply::<TimelineReact>(self.active().await?.react(p).await?))
             }
+            Request::EmojiImportUsage(p) => op!(reply::<EmojiImportUsage>(
+                self.active().await?.import_emoji_usage(p).await?
+            )),
             Request::TimelineRetry(p) => {
                 op!(reply::<TimelineRetry>(self.active().await?.retry(p).await?))
             }

@@ -600,6 +600,24 @@ pub struct EmojiUse {
     pub shortcode: Option<String>,
 }
 
+/// What v1.9.3 kept in the browser of one account's emoji usage, for
+/// `emoji.importUsage`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportEmojiUsageParams {
+    pub entries: Vec<KeptEmojiUsage>,
+}
+
+/// One value v1.9.3 kept, by its name after the account's part of the key:
+/// a journal (`chat.dirac.emoji_usage.v1.<writer>.<n>`) or `floor`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptEmojiUsage {
+    pub name: String,
+    /// As v1.9.3 kept it, parsed.
+    pub value: Json,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemParams {

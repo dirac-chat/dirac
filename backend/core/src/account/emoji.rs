@@ -41,7 +41,7 @@ use std::{
 };
 
 use dirac_protocol::RawRequestParams;
-use dirac_protocol::timeline::{EmojiUse, RecentEmoji};
+use dirac_protocol::timeline::{EmojiUse, ImportEmojiUsageParams, RecentEmoji};
 use eyeball::SharedObservable;
 use futures_util::StreamExt;
 use matrix_sdk::{
@@ -81,6 +81,9 @@ const LEGACY: &str = "chat.dirac.emoji_usage.v1.";
 const STORED: &[u8] = b"chat.dirac.emoji_usage";
 /// Where it keeps v1.9.3's.
 const STORED_LEGACY: &[u8] = b"chat.dirac.emoji_usage.legacy";
+/// What v1.9.3 kept in the browser is kept among its journals under its
+/// name there after this, apart from the account's data of the same type.
+const BROWSER: &str = "browser:";
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// A use counts half as much after this long.
@@ -1237,6 +1240,9 @@ pub(crate) struct Usage {
     /// read and the account's data was searched for them.
     secret_store: Mutex<Option<SecretStore>>,
     unlocked: Notify,
+    /// Held while v1.9.3's journals are stored, so that an import is
+    /// answered only once a write holding it is done.
+    storing_legacy: tokio::sync::Mutex<()>,
 }
 
 impl Default for Usage {
@@ -1248,6 +1254,7 @@ impl Default for Usage {
             intended: Notify::new(),
             secret_store: Mutex::new(None),
             unlocked: Notify::new(),
+            storing_legacy: Default::default(),
         }
     }
 }
@@ -1358,6 +1365,18 @@ impl Usage {
     pub(super) fn secret_storage_opened(&self, store: SecretStore) {
         *self.secret_store.lock().unwrap() = Some(store);
         self.unlocked.notify_one();
+    }
+
+    /// Takes in what v1.9.3 kept in this browser of the account's emoji
+    /// usage: its journals, which may hold uses it never wrote to the
+    /// account's data, and its floor. Each counts as a journal of v1.9.3's.
+    fn kept_in_browser(&self, params: ImportEmojiUsageParams) {
+        let mut state = self.state.lock().unwrap();
+        for entry in params.entries {
+            if entry.name == "floor" || entry.name.starts_with(LEGACY) {
+                state.legacy_opened(&format!("{BROWSER}{}", entry.name), entry.value);
+            }
+        }
     }
 
     /// Ranks the journals again.
@@ -1577,6 +1596,13 @@ impl Active {
     }
 
     async fn store_legacy(&self) {
+        if let Err(error) = self.save_legacy().await {
+            tracing::warn!(%error, "could not store the older emoji usage");
+        }
+    }
+
+    async fn save_legacy(&self) -> Result<()> {
+        let _storing = self.emoji.storing_legacy.lock().await;
         let stored = {
             let state = self.emoji.state.lock().unwrap();
             StoredLegacy {
@@ -1584,16 +1610,33 @@ impl Active {
                 open: state.legacy_open.clone(),
             }
         };
-        self.store_value(STORED_LEGACY, &stored).await;
+        self.save_value(STORED_LEGACY, &stored).await
     }
 
     async fn store_value(&self, key: &[u8], value: &impl Serialize) {
-        let Ok(bytes) = serde_json::to_vec(value) else {
-            return;
-        };
-        if let Err(error) = self.client.state_store().set_custom_value(key, bytes).await {
+        if let Err(error) = self.save_value(key, value).await {
             tracing::warn!(%error, "could not store the emoji usage");
         }
+    }
+
+    async fn save_value(&self, key: &[u8], value: &impl Serialize) -> Result<()> {
+        let bytes = serde_json::to_vec(value).context("the emoji usage")?;
+        self.client
+            .state_store()
+            .set_custom_value(key, bytes)
+            .await
+            .context("storing the emoji usage")?;
+        Ok(())
+    }
+
+    /// `emoji.importUsage`: answers once what v1.9.3 kept in this browser
+    /// is in this device's stores, so that the browser's copy is not
+    /// needed any more.
+    pub(super) async fn import_emoji_usage(&self, params: ImportEmojiUsageParams) -> Result<()> {
+        self.emoji.kept_in_browser(params);
+        self.save_legacy().await?;
+        self.emoji.publish();
+        Ok(())
     }
 
     fn device(&self) -> String {
@@ -1725,11 +1768,7 @@ impl Active {
             }
         }
         if failed || !discovered {
-            self.emoji
-                .secret_store
-                .lock()
-                .unwrap()
-                .get_or_insert(store);
+            self.emoji.secret_store.lock().unwrap().get_or_insert(store);
         }
         (changed, failed)
     }
@@ -2944,5 +2983,50 @@ mod tests {
             legacy_plaintext(Some((100, "$A")), &[]),
         );
         assert_eq!(message_keys(&state, 200), ["🚀"]);
+    }
+
+    #[test]
+    fn what_v1_9_3_kept_in_the_browser_counts() {
+        use dirac_protocol::timeline::KeptEmojiUsage;
+        let usage = Usage::default();
+        let event_type = "chat.dirac.emoji_usage.v1.w.0";
+        // Written to the account's data before the browser's copy was.
+        usage
+            .state
+            .lock()
+            .unwrap()
+            .legacy_opened(event_type, legacy_plaintext(None, &[("$sent", 120, "🦊")]));
+        // In the browser only: confirmed, never written to the account's
+        // data, and the floor it kept.
+        let mut kept = legacy_plaintext(None, &[("$sent", 120, "🦊"), ("$unsent", 150, "🐙")]);
+        kept["dirty"] = json!(true);
+        usage.kept_in_browser(ImportEmojiUsageParams {
+            entries: vec![
+                KeptEmojiUsage {
+                    name: event_type.to_owned(),
+                    value: kept,
+                },
+                KeptEmojiUsage {
+                    name: "floor".to_owned(),
+                    value: json!({ "floor": { "at": 100, "id": "$f" } }),
+                },
+                KeptEmojiUsage {
+                    name: "reaction:$x".to_owned(),
+                    value: json!({ "at": 150 }),
+                },
+            ],
+        });
+        let mut state = usage.state.lock().unwrap();
+        assert_eq!(state.legacy.len(), 3);
+        assert!(state.legacy_for_secret_storage().is_empty());
+        let mut keys = message_keys(&state, 200);
+        keys.sort();
+        assert_eq!(keys, ["🐙", "🦊"]);
+        // A journal of the account's data of the same type, delivered again,
+        // leaves the browser's copy alone.
+        state.legacy_arrived(event_type, json!({}));
+        let mut keys = message_keys(&state, 200);
+        keys.sort();
+        assert_eq!(keys, ["🐙", "🦊"]);
     }
 }

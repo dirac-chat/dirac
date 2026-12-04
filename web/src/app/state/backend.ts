@@ -7,6 +7,7 @@ import type { Transport } from '../../backend/client';
 import { announceSessionLeft } from '../utils/sessionLeft';
 import { queryClient } from './queryClient';
 import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys';
+import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -187,6 +188,14 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   // What a login's searches found goes with it, whichever tab removed it.
   dropSearchesOfLoginsGone(
     queryClient,
+    () => accounts.all(),
+    (listener) => accounts.subscribe(listener)
+  );
+  // The emoji usage v1.9.3 kept in this browser, some of which it may never
+  // have written to the account's data.
+  importEmojiUsageOfAccounts(
+    () => window.localStorage,
+    (entries, account) => client.request('emoji.importUsage', { entries }, account),
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)
   );
