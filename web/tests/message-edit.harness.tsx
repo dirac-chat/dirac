@@ -17,13 +17,14 @@ import {
   deferred,
   exposeMockBackend,
 } from './support/mockBackend';
-import { eventItem, textBody } from './support/fixtures';
+import { eventItem } from './support/fixtures';
 
 const roomId = '!edits:example.org';
 const focus: Focus = { t: 'live' };
 const backend = new MockBackend();
 const scenario = new URLSearchParams(window.location.search);
 const quotedAuthor = '@reader:example.org';
+const unloadedReply = scenario.has('unloaded-reply');
 
 // The message being edited, still a local echo: its send is pending.
 const echo = eventItem({
@@ -33,13 +34,16 @@ const echo = eventItem({
   isOwn: true,
   editable: true,
   sendState: { t: 'pending' },
-  body: textBody(
-    'Original message',
-    scenario.has('unloaded-reply') ? { 'm.mentions': { user_ids: [quotedAuthor] } } : {}
-  ),
-  inReplyTo: scenario.has('unloaded-reply')
-    ? { eventId: '$quoted', event: { t: 'unavailable' } }
-    : undefined,
+  body: {
+    t: 'message',
+    eventType: 'm.room.message',
+    content: {
+      msgtype: 'm.text',
+      body: 'Original message',
+      ...(unloadedReply && { 'm.mentions': { user_ids: [quotedAuthor] } }),
+    },
+  },
+  inReplyTo: unloadedReply ? { eventId: '$quoted', event: { t: 'unavailable' } } : undefined,
 });
 const timelineParams = { roomId, focus, showHidden: false };
 const timeline = backend.list('timeline', timelineParams, [echo]);
