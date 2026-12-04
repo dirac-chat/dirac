@@ -39,18 +39,18 @@ const realClock: Clock = {
 };
 
 /**
- * Calls `onEnd` when the first of `rings` that rings now stops ringing by
- * its own end, whether or not the backend says anything more. The result
+ * Calls `onEnd` when the first of `drawn`, the rings the page drew, stops
+ * ringing by its own end, whether or not the backend says anything more:
+ * at once if that end passed between the drawing and this call. The result
  * stops watching.
  */
 export const watchRingEnds = (
-  rings: IncomingCall[],
+  drawn: IncomingCall[],
   onEnd: () => void,
   clock: Clock = realClock
 ): (() => void) => {
-  const now = clock.now();
-  const ends = ringing(rings, now).map((ring) => ring.expiresTs);
-  if (ends.length === 0) return () => undefined;
-  const timer = clock.setTimeout(onEnd, Math.min(...ends) - now);
+  if (drawn.length === 0) return () => undefined;
+  const first = Math.min(...drawn.map((ring) => ring.expiresTs));
+  const timer = clock.setTimeout(onEnd, Math.max(0, first - clock.now()));
   return () => clock.clearTimeout(timer);
 };

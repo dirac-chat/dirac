@@ -206,8 +206,14 @@ export function IncomingCalls() {
   // A ring ends at its end by the page's own clock, with no new snapshot,
   // and is looked at again when the page comes back from the background.
   const [looked, setLooked] = useState(0);
-  // Each end is waited for in turn: the next once the one before came.
-  useEffect(() => watchRingEnds(rings, () => setLooked((n) => n + 1)), [rings, looked]);
+  // A ring for the call being joined here stops at once, before the
+  // homeserver tells the backend.
+  const shown = ringing(rings, Date.now()).filter((ring) => ring.roomId !== callEmbed?.roomId);
+  // Each end of a drawn card is waited for in turn: the next once the one
+  // before came.
+  const drawn = shown.map((ring) => `${ringRevision(ring)}:${ring.expiresTs}`).join('\n');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => watchRingEnds(shown, () => setLooked((n) => n + 1)), [drawn, looked]);
   useEffect(() => {
     const look = () => setLooked((n) => n + 1);
     window.addEventListener('focus', look);
@@ -217,9 +223,6 @@ export function IncomingCalls() {
       document.removeEventListener('visibilitychange', look);
     };
   }, []);
-  // A ring for the call being joined here stops at once, before the
-  // homeserver tells the backend.
-  const shown = ringing(rings, Date.now()).filter((ring) => ring.roomId !== callEmbed?.roomId);
   if (shown.length === 0) return null;
   return (
     <div className={css.IncomingCalls} data-testid="incoming-calls">

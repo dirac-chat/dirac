@@ -48,11 +48,28 @@ test('a ring past its end is not shown, and the page learns its end by its own t
       ['!den:example.org']
     );
     stop();
-    // A ring already over is never waited for.
     const none: number[] = [];
-    watchRingEnds([ring({ expiresTs: 500 })], () => none.push(1));
+    watchRingEnds([], () => none.push(1));
     mock.timers.tick(60_000);
     assert.deepEqual(none, []);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
+test('a ring drawn just before its end, and watched just after, goes at once', () => {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10_000 });
+  try {
+    const rings = [ring({ expiresTs: 10_005 })];
+    const drawn = ringing(rings, Date.now());
+    assert.equal(drawn.length, 1);
+    // The effect that watches runs after the end.
+    mock.timers.tick(10);
+    const ended: number[] = [];
+    watchRingEnds(drawn, () => ended.push(Date.now()));
+    mock.timers.tick(0);
+    assert.deepEqual(ended, [10_010]);
+    assert.deepEqual(ringing(rings, Date.now()), []);
   } finally {
     mock.timers.reset();
   }
