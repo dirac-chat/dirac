@@ -30,10 +30,11 @@
 //! as v1.9.3 had them: per scope, what the homeserver counted beyond the
 //! pushes of the unread messages held in that scope, never below nothing,
 //! where the scope is not covered (its history may be missing) or something
-//! unread in it is still sealed (`Parts`). Those counts come from a sample
-//! of the room's own (`samples`): Synapse and Tuwunel count the room's own
-//! timeline and each thread apart there; Continuwuity gives one count for
-//! the room, which stands for the room's own timeline, as it did in v1.9.3.
+//! unread in it is still sealed (`Parts`). On Synapse and Tuwunel, which
+//! count the room's own timeline and each thread apart, those counts come
+//! from a sample of the room's own (`samples`). Continuwuity gives one count
+//! for the room, never sampled: the one its sync gave stands for the room's
+//! own timeline, as it did in v1.9.3.
 //! A sample counts for the room while its newest event is held and its
 //! receipts are the ones held here; meanwhile the last one's parts stand,
 //! where their scope is still uncovered, and the room is sampled again.
@@ -50,7 +51,7 @@
 //! for before is counted then.
 
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{Arc, Mutex},
 };
@@ -87,7 +88,7 @@ use super::{
 use crate::util::{BoxStream, boxed, clamp_u32};
 
 mod samples;
-use samples::{Samples, Slot, sliding_of};
+use samples::{Sample, Samples, Slot, sliding_of};
 
 /// What a room's counts were made by. When any of it changes, what was
 /// worked out from the edits counts for nothing any more.
@@ -1027,20 +1028,39 @@ impl Book {
         let main_applies = main_given && (!main_covered || sealed_main);
 
         let sliding = sliding_of(room);
-        let agrees = sample.as_ref().is_some_and(|sample| {
+        // A homeserver that does not count threads apart is never sampled:
+        // the pair its sync gave with what is held stands for the room's own
+        // timeline, as in v1.9.3 (`samples`).
+        let own_sync = self.samples.counts_apart() == Some(false);
+        let sample = if own_sync {
+            Some(Sample {
+                head: walk.newest.clone(),
+                main: Some((
+                    clamp_u32(sliding.0.unwrap_or(0)),
+                    clamp_u32(sliding.1.unwrap_or(0)),
+                )),
+                threads: BTreeMap::new(),
+                receipts: BTreeSet::new(),
+                sliding,
+            })
+        } else {
             sample
-                .head
-                .as_ref()
-                .is_some_and(|head| walk.at.contains_key(head))
-                && sample.agrees(&reads.slots)
-        });
+        };
+        let agrees = own_sync
+            || sample.as_ref().is_some_and(|sample| {
+                sample
+                    .head
+                    .as_ref()
+                    .is_some_and(|head| walk.at.contains_key(head))
+                    && sample.agrees(&reads.slots)
+            });
         // Sampled again when it no longer agrees, or when something newer
         // than its newest event is held (Synapse's sliding sync counts are
         // placeholders that never move) or the running sync's counts moved.
         let stale = sample
             .as_ref()
             .is_some_and(|s| s.head != walk.newest || s.sliding != sliding);
-        if needs && (!agrees || stale) {
+        if needs && !own_sync && (!agrees || stale) {
             let mut hasher = DefaultHasher::new();
             (&reads.slots, &walk.newest, sliding).hash(&mut hasher);
             self.samples.want(&room_id.to_owned(), hasher.finish());

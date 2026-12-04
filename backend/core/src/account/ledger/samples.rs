@@ -6,11 +6,18 @@
 //! the room's own timeline. Classic sync can: asked with
 //! `unread_thread_notifications`, Synapse and Tuwunel count the room's own
 //! timeline and each thread apart, a thread left out of the map counting
-//! nothing. Continuwuity gives one pair for the whole room either way. So a
-//! room whose history is not all held here is sampled with a classic sync
-//! of its own: since-less, so it changes no position of the account's sync,
-//! for a few rooms at a time, with no timeout, presence left alone, and
-//! just the room's newest event and the account's receipts.
+//! nothing. So, on a homeserver that says it counts threads apart (it
+//! advertises `org.matrix.msc3771`), a room whose history is not all held
+//! here is sampled with a classic sync of its own: since-less, so it
+//! changes no position of the account's sync, for a few rooms at a time,
+//! with no timeout, presence left alone, and just the room's newest event
+//! and the account's receipts.
+//!
+//! Any other homeserver is never sampled: Continuwuity gives the same one
+//! pair for the whole room in either sync, and it hands a since-less classic
+//! sync the device's to-device messages, which then never reach the
+//! account's own sync (room keys, verification). There the room's pair from
+//! the account's own sync stands for the room's own timeline, as in v1.9.3.
 //!
 //! A sample is what the homeserver counted up to its newest event, read up
 //! to the receipts it lists. It stands for the room as long as that event
@@ -126,6 +133,26 @@ impl Samples {
         self.state.lock().unwrap().split.unwrap_or(false)
     }
 
+    /// Whether the homeserver counts threads apart, and so is sampled:
+    /// `None` until its features are known.
+    pub fn counts_apart(&self) -> Option<bool> {
+        self.state.lock().unwrap().split
+    }
+
+    /// Learns whether the homeserver counts threads apart, once.
+    async fn learn_split(&self, client: &Client) -> matrix_sdk::Result<bool> {
+        if let Some(split) = self.counts_apart() {
+            return Ok(split);
+        }
+        let split = client
+            .unstable_features()
+            .await?
+            .iter()
+            .any(|feature| feature.as_str() == "org.matrix.msc3771");
+        let mut state = self.state.lock().unwrap();
+        Ok(*state.split.get_or_insert(split))
+    }
+
     /// Asks for a sample of the room, unless one was asked for with the
     /// same `held` (a key of what the room holds here: its receipts and its
     /// newest event) and came back.
@@ -193,7 +220,23 @@ impl Samples {
             }
             let rooms: Vec<OwnedRoomId> =
                 batch.iter().map(|(room_id, _)| room_id.clone()).collect();
-            let fetched = self.fetch(client, &rooms).await;
+            let fetched = match self.learn_split(client).await {
+                Ok(true) => self.fetch(client, &rooms).await,
+                Ok(false) => {
+                    // Never sampled: every room wished for is counted again
+                    // from the account's own sync.
+                    let rest: Vec<OwnedRoomId> = {
+                        let mut state = self.state.lock().unwrap();
+                        state.asked.clear();
+                        std::mem::take(&mut state.wanted).into_keys().collect()
+                    };
+                    for room_id in rooms.into_iter().chain(rest) {
+                        let _ = self.arrived.send(room_id);
+                    }
+                    continue;
+                }
+                Err(error) => Err(error),
+            };
             if fetched.is_err() {
                 // Asked again: the same wish is no longer answered.
                 let mut state = self.state.lock().unwrap();
@@ -217,16 +260,9 @@ impl Samples {
     }
 
     /// Samples these rooms now, and keeps what comes back for every room
-    /// the response has (Synapse lists other rooms too).
+    /// the response has (Synapse lists other rooms too). Only for a
+    /// homeserver that counts threads apart (`run`).
     pub async fn fetch(&self, client: &Client, rooms: &[OwnedRoomId]) -> matrix_sdk::Result<()> {
-        if self.state.lock().unwrap().split.is_none() {
-            let split = match client.unstable_features().await {
-                Ok(features) => features.iter().any(|f| f.as_str() == "org.matrix.msc3771"),
-                Err(_) => false,
-            };
-            let mut state = self.state.lock().unwrap();
-            state.split = Some(state.split.unwrap_or(false) || split);
-        }
         let sliding: HashMap<OwnedRoomId, (Option<u64>, Option<u64>)> = rooms
             .iter()
             .filter_map(|room_id| {

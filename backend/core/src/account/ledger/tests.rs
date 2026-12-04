@@ -875,19 +875,17 @@ async fn r4_an_unseen_threads_mention_shows_in_a_room_read_to_its_end() {
     assert_eq!(counting.notifying.as_slice(), [id("$unseen")]);
 }
 
-/// A homeserver that does not count threads apart (Continuwuity): its one
-/// count stands for the room's own timeline, as v1.9.3 had it, and adds
-/// nothing where that timeline is held back to where it was read.
+/// A homeserver that does not count threads apart (Continuwuity): the one
+/// count its sync gives stands for the room's own timeline, as v1.9.3 had
+/// it, and adds nothing where that timeline is held back to where it was
+/// read.
 #[tokio::test]
 async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     let mut lab = Lab::with_join(false).await;
     lab.split(false);
     let main = lab.message("$main");
     let receipt = lab.receipt("$main", Some("main"));
-    lab.sync_with(vec![main], (1, 1), None, Some(receipt.clone()))
-        .await;
-    lab.sample("$main", Some((1, 1)), json!({}), vec![receipt])
-        .await;
+    lab.sync_with(vec![main], (1, 1), None, Some(receipt)).await;
     let counting = lab.count().await;
     assert!(!counting.pending);
     assert_eq!(counting.unknown, Unknown::default());
@@ -898,8 +896,8 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
     lab.split(false);
     let main = lab.message("$main");
     lab.sync(vec![main], (3, 1)).await;
-    lab.sample("$main", Some((3, 1)), json!({}), vec![]).await;
     let counting = lab.count().await;
+    assert!(!counting.pending);
     let known = pushes(&counting);
     assert!(known.notifications > 0);
     assert_eq!(
@@ -909,6 +907,52 @@ async fn r4_a_count_for_the_whole_room_stands_for_its_own_timeline() {
             highlight: 1 - known.mentions,
         }
     );
+}
+
+/// A homeserver that does not say it counts threads apart (no
+/// `org.matrix.msc3771`, as Continuwuity) is never sampled: a since-less
+/// classic sync there takes the device's to-device messages away from its
+/// own sync. A room that wished for a sample before that was known is
+/// counted again, from what its sync gave.
+#[tokio::test]
+async fn r4_a_homeserver_without_thread_counts_is_never_sampled() {
+    let mut lab = Lab::with_join(false).await;
+    lab.server
+        .mock_sync()
+        .set_presence("offline")
+        .ok_json(json!({ "next_batch": "sample", "rooms": {} }))
+        .with_priority(1)
+        .expect(0)
+        .named("no samples")
+        .mount()
+        .await;
+    lab.server.mock_versions().ok().mount().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (3, 1)).await;
+    let mut arrived = lab.book.samples.arrived();
+    let book = lab.book.clone();
+    let client = lab.client.clone();
+    let sampling = tokio::spawn(async move { book.samples.run(&client).await });
+    // Wished for while the homeserver's features are not known yet.
+    assert!(lab.count().await.pending);
+    tokio::time::timeout(Duration::from_secs(30), arrived.recv())
+        .await
+        .expect("the room is counted again")
+        .unwrap();
+    let counting = lab.count().await;
+    sampling.abort();
+    assert_eq!(lab.book.samples.counts_apart(), Some(false));
+    assert!(!counting.pending);
+    assert!(!lab.book.samples.is_wanted(&lab.room_id));
+    let known = pushes(&counting);
+    assert_eq!(
+        counting.unknown,
+        Unknown {
+            total: 3 - known.notifications,
+            highlight: 1 - known.mentions,
+        }
+    );
+    lab.server.server().verify().await;
 }
 
 /// A sample's counts take off every unread message held, also one newer
