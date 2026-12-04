@@ -3928,10 +3928,10 @@ async fn an_invite_shares_the_keys_of_the_history() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // The accounts of `a_recent_room_is_ready_before_it_is_opened` and
-    // `rooms_made_elsewhere_arrive_with_their_names`, which neither look at
-    // the rooms made here nor at the account's identity.
-    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    // Accounts no other test signs in to: a new device of an account may set
+    // up its identity at any moment, which leaves a device of this test
+    // unable to share keys.
+    assert!(accounts.len() >= 12, "this test needs a twelfth account");
     // Ivan's client goes through a proxy that can refuse the to-device
     // messages that carry keys.
     let refuse_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -3957,12 +3957,12 @@ async fn an_invite_shares_the_keys_of_the_history() {
     let dir = data_dir("keys-with-invite");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let ivan = login(&mut ui, &proxy.url, &accounts[9]).await;
-    let olga = login(&mut ui, &homeserver, &accounts[3]).await;
+    let ivan = login(&mut ui, &proxy.url, &accounts[10]).await;
+    let olga = login(&mut ui, &homeserver, &accounts[11]).await;
     // Keys are shared only by a device of a cross-signed identity, and only
     // with the devices the invitee's identity signed.
-    hold_the_identity(&mut ui, &ivan, &accounts[9].password).await;
-    hold_the_identity(&mut ui, &olga, &accounts[3].password).await;
+    hold_the_identity(&mut ui, &ivan, &accounts[10].password).await;
+    hold_the_identity(&mut ui, &olga, &accounts[11].password).await;
 
     let room_id = ui
         .request::<p::RoomCreate>(
@@ -6292,13 +6292,14 @@ async fn an_edited_message_keeps_what_it_said_before() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // The account of `a_thread_keeps_its_replies_together`, which does not
-    // look at the rooms made here.
-    assert!(accounts.len() >= 3, "this test needs a third account");
+    // An account no other test signs in to: the rooms and devices of the
+    // tests that share one slow its sync, and the 60 messages below then
+    // outlast the waits.
+    assert!(accounts.len() >= 13, "this test needs a thirteenth account");
     let dir = data_dir("drafts");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let kim = login(&mut ui, &homeserver, &accounts[2]).await;
+    let kim = login(&mut ui, &homeserver, &accounts[12]).await;
     let room_id = ui
         .request::<p::RoomCreate>(
             Some(&kim),
@@ -6345,12 +6346,18 @@ async fn an_edited_message_keeps_what_it_said_before() {
         ui.request::<p::TimelineSend>(Some(&kim), send(&format!("in between {n}")))
             .await;
     }
-    ui.wait(timeline, "the messages in between to be sent", |r| {
-        messages(&r.list)
-            .iter()
-            .any(|(item, body)| *body == "in between 59" && item["eventId"].is_string())
-            .then_some(())
-    })
+    // Sent one after another, they take a while when every live test shares
+    // the homeserver.
+    ui.until_within(
+        std::time::Duration::from_secs(180),
+        "the messages in between to be sent",
+        |ui| {
+            messages(&ui.replica(timeline).list)
+                .iter()
+                .any(|(item, body)| *body == "in between 59" && item["eventId"].is_string())
+                .then_some(())
+        },
+    )
     .await;
     let bodies = |item: &Value| -> Vec<String> {
         item["previousContents"]
