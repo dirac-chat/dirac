@@ -86,6 +86,13 @@ export class WebTransport implements Transport {
 
   private accountsKnown = false;
 
+  private accountsArrived!: () => void;
+
+  /** Resolves once the account list first arrived (`accountsKnown`). */
+  private readonly accountsListed = new Promise<void>((resolve) => {
+    this.accountsArrived = resolve;
+  });
+
   /** Messages for accounts whose slot is not known yet. */
   private waiting: Up[] = [];
 
@@ -191,6 +198,8 @@ export class WebTransport implements Transport {
   async stage(account: string | undefined, file: Blob, signIn?: string): Promise<FileRef> {
     // Bound before the bytes are read, and checked again once they are: a
     // slow read never lands on a worker that runs another sign-in by then.
+    // A tab that just opened learns its accounts first, as `send` does.
+    if (!this.accountsKnown) await this.accountsListed;
     const worker = this.workerOf(account);
     const current = () =>
       worker !== undefined &&
@@ -594,6 +603,7 @@ export class WebTransport implements Transport {
     }
     if (!this.accountsKnown) {
       this.accountsKnown = true;
+      this.accountsArrived();
       const { waiting } = this;
       this.waiting = [];
       waiting.forEach((up) => this.send(up));
