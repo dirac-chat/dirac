@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { QrCode } from '../../../backend/protocol.gen';
-import { CameraHold } from './camera';
+import { CameraHold, cameraFrame } from './camera';
 import { captureGrant } from '../../utils/captureGrant';
 
 /** The light modules around a QR code that a camera needs to find it. */
@@ -90,7 +90,9 @@ export function QrScanner({ onScan }: QrScannerProps) {
     // The shell's grant of the camera, for as long as the scanner is open and
     // has not failed.
     const grant = captureGrant('scan');
-    const hold = new CameraHold(grant);
+    // Asked from a frame of its own, which goes when the camera is let go of.
+    const frame = cameraFrame(document);
+    const hold = new CameraHold(grant, frame);
     let timer: number | undefined;
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -114,7 +116,9 @@ export function QrScanner({ onScan }: QrScannerProps) {
         // while it is open.
         await grant.ready;
         if (hold.ended) return;
-        const media = await navigator.mediaDevices.getUserMedia({
+        const devices = frame.contentWindow?.navigator.mediaDevices;
+        if (!devices) throw new Error('The camera frame did not open.');
+        const media = await devices.getUserMedia({
           video: { facingMode: 'environment' },
           audio: false,
         });
