@@ -100,6 +100,28 @@ const signIn = async (account, userId) => {
     ([key, value]) => window.localStorage.setItem(key, value),
     [`callPreferences${userId}`, JSON.stringify({ microphone: true, video: true, sound: true })]
   );
+  // A call the page starts can be held on its way to the backend, as a
+  // click the app took late: `__holdCallStarts`, then `__releaseCallStarts()`.
+  await context.addInitScript(() => {
+    const held = [];
+    const page = /** @type {any} */ (window);
+    page.__holdCallStarts = false;
+    const hold = (send) =>
+      /** @this {any} */
+      function holding(message, ...rest) {
+        if (page.__holdCallStarts && message?.t === 'sub' && message.stream === 'call') {
+          held.push(() => send.call(this, message, ...rest));
+          return undefined;
+        }
+        return send.call(this, message, ...rest);
+      };
+    MessagePort.prototype.postMessage = hold(MessagePort.prototype.postMessage);
+    Worker.prototype.postMessage = hold(Worker.prototype.postMessage);
+    page.__releaseCallStarts = () => {
+      page.__holdCallStarts = false;
+      held.splice(0).forEach((send) => send());
+    };
+  });
   const page = await context.newPage();
   const lines = [];
   page.on('pageerror', (error) => errors.push(`${userId}: ${error.message}`));
@@ -698,9 +720,56 @@ const run = async (sessions) => {
   await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
   await hangUp(caller, one.page);
 
+  // An Answer that reaches the backend once the call it answers is over:
+  // the callee joins nothing, and the chat says the call ended, also once
+  // the call's frame is gone. First the caller hangs up; then the caller
+  // hangs up and calls again, and the new ring can still be answered.
+  const pause = (ms) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  const calleeIn = async () => (await dmMembership(callee)).length > 0;
+  const staleAnswer = async (meanwhile) => {
+    await rung();
+    await two.page.evaluate(() => {
+      /** @type {any} */ (window).__holdCallStarts = true;
+    });
+    await ring.getByRole('button', { name: 'Voice' }).click();
+    await meanwhile();
+    // Time for the callee's backend to see it (the homeserver is local).
+    await pause(4_000);
+    await two.page.evaluate(() => /** @type {any} */ (window).__releaseCallStarts());
+    const notice = two.page.getByTestId('call-ended-notice');
+    await notice.waitFor(PATIENCE);
+    await two.page
+      .locator('iframe[title="Call Embed"]')
+      .waitFor({ state: 'detached', ...PATIENCE });
+    await pause(3_000);
+    assert.ok(await notice.isVisible(), 'the notice outlives the call frame');
+    assert.equal(await calleeIn(), false, 'the refused answer wrote no membership');
+  };
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
-  await rung();
+  await staleAnswer(async () => {
+    await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
+    await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
+  });
+  await two.page.getByTestId('call-ended-notice').getByRole('button', { name: 'Dismiss' }).click();
+  await one.page.getByTestId('room-call').waitFor(PATIENCE);
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  const first = (await dmMembership(caller))[0].event_id;
+  await staleAnswer(async () => {
+    await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
+    await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
+    await callButton(one.page).click(PATIENCE);
+    await eventually(async () => {
+      const now = await dmMembership(caller);
+      return now.length === 1 && now[0].event_id !== first;
+    }, PATIENCE);
+  });
+  results.staleAnswer = 'refused after a hang up and after a new ring; notice kept';
+  // The new ring is still there to answer.
   await ring.getByRole('button', { name: 'Voice' }).click();
   await eventually(async () => (await dmMembership(callee)).length === 1, PATIENCE);
   await ring.waitFor({ state: 'detached', ...PATIENCE });

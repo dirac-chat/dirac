@@ -351,7 +351,18 @@ export class CallEmbed {
   }
 
   /** The driver could not start the call (the stream ended before the widget was ready). */
+  /** The call ended before the widget was ready; told also when that was before this. */
   public onPreparingError(callback: (error: unknown) => void) {
+    const early = this.call.preparingError;
+    if (early !== undefined) {
+      let removed = false;
+      queueMicrotask(() => {
+        if (!removed) callback(early);
+      });
+      return () => {
+        removed = true;
+      };
+    }
     return this.listenEvent<unknown>('error:preparing', callback);
   }
 

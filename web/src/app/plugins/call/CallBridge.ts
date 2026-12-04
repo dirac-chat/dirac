@@ -133,6 +133,8 @@ export class CallBridge extends EventTarget {
 
   private readyState = false;
 
+  private preparingErrorState: BackendError | undefined;
+
   private stopped = false;
 
   private readonly unsubscribe: () => void;
@@ -164,6 +166,14 @@ export class CallBridge extends EventTarget {
   }
 
   /** Whether the driver has told the widget what it may do. */
+  /**
+   * Why the call ended before the widget was ready, if it did: kept for a
+   * listener that comes after, as `ready` is.
+   */
+  get preparingError(): BackendError | undefined {
+    return this.preparingErrorState;
+  }
+
   get ready(): boolean {
     return this.readyState;
   }
@@ -315,6 +325,7 @@ export class CallBridge extends EventTarget {
   private ended(error: BackendError) {
     if (this.stopped) return;
     if (!this.readyState) {
+      this.preparingErrorState = error;
       this.dispatchEvent(new CustomEvent('error:preparing', { detail: error }));
     } else {
       this.dispatchEvent(new CustomEvent('error:driver', { detail: error }));

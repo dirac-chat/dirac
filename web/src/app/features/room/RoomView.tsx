@@ -24,6 +24,7 @@ import { PanelErrorBoundary } from '../../components/error-boundary';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
+import { CallEndedNotice } from '../call/CallEndedNotice';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -190,6 +191,7 @@ export function RoomView({
           />
         </PanelErrorBoundary>
       )}
+      {!callChat && <CallEndedNotice roomId={roomId} />}
       <Box grow="Yes" direction="Column" style={{ minHeight: 0 }}>
         {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
         <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
