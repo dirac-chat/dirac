@@ -13,18 +13,37 @@ export type HistoryShareState =
   /** Trying again, after `share`, which was not done. */
   | { status: 'sharing'; share: HistoryShare };
 
-type Entry = { state: HistoryShareState; attempt: number };
+// `state` is absent while the first invite is on its way.
+type Entry = { state?: HistoryShareState; attempt: number };
 
 const entries = new Map<string, Entry>();
 const listeners = new Set<() => void>();
-// Every invite and every Try Again is an attempt of its own; only the
-// latest one for an invitee may say what became of the keys.
+// Every invite and every Try Again is an attempt of its own, taken before it
+// is sent; only the latest one for an invitee may say what became of the
+// keys. Forgetting an account drops its entries, and with them the attempts
+// still on their way.
 let attempts = 0;
 
 const keyOf = (account: string, roomId: string, userId: string): string =>
   JSON.stringify([account, roomId, userId]);
 
 const notify = () => listeners.forEach((listener) => listener());
+
+/** Takes the next attempt for `key`, showing `state` until it settles. */
+const begin = (key: string, state: HistoryShareState | undefined): number => {
+  attempts += 1;
+  entries.set(key, { state, attempt: attempts });
+  notify();
+  return attempts;
+};
+
+/** Settles `attempt` with `state`, unless a newer attempt or a forget came first. */
+const settle = (key: string, attempt: number, state: HistoryShareState | undefined) => {
+  if (entries.get(key)?.attempt !== attempt) return;
+  if (state) entries.set(key, { state, attempt });
+  else entries.delete(key);
+  notify();
+};
 
 export const subscribeHistoryShare = (listener: () => void): (() => void) => {
   listeners.add(listener);
@@ -44,21 +63,31 @@ export const historyShareDone = (share: HistoryShare): boolean =>
   share.t === 'sent' || share.t === 'noKeys';
 
 /**
- * Records how an invite went: `history` is what became of the keys, or
- * nothing when the room's history is not for new members. A new invite
- * replaces whatever an earlier one, or a Try Again still on its way, left.
+ * Sends an invite through `invite`, which answers what became of the keys,
+ * or nothing when the room's history is not for new members, and records
+ * that. A new invite supersedes an earlier one or a Try Again still on its
+ * way: until it is answered, what the last one said stays shown, no longer
+ * as trying again. An invite that fails leaves what was there; its error is
+ * the caller's.
  */
-export const inviteSent = (
+export const sendInvite = async (
   account: string,
   roomId: string,
   userId: string,
-  history: HistoryShare | undefined
-) => {
-  attempts += 1;
+  invite: () => Promise<HistoryShare | undefined>
+): Promise<HistoryShare | undefined> => {
   const key = keyOf(account, roomId, userId);
-  if (history) entries.set(key, { state: { status: 'done', share: history }, attempt: attempts });
-  else entries.delete(key);
-  notify();
+  const shown = entries.get(key)?.state;
+  const attempt = begin(key, shown && { status: 'done', share: shown.share });
+  let history: HistoryShare | undefined;
+  try {
+    history = await invite();
+  } catch (error) {
+    settle(key, attempt, shown && { status: 'done', share: shown.share });
+    throw error;
+  }
+  settle(key, attempt, history && { status: 'done', share: history });
+  return history;
 };
 
 const reasonOf = (error: unknown): string =>
@@ -77,23 +106,16 @@ export const shareHistoryAgain = async (
   share: () => Promise<HistoryShare>
 ): Promise<void> => {
   const key = keyOf(account, roomId, userId);
-  const current = entries.get(key);
-  if (!current || (current.state.status === 'done' && historyShareDone(current.state.share))) {
-    return;
-  }
-  attempts += 1;
-  const attempt = attempts;
-  entries.set(key, { state: { status: 'sharing', share: current.state.share }, attempt });
-  notify();
+  const current = entries.get(key)?.state;
+  if (!current || (current.status === 'done' && historyShareDone(current.share))) return;
+  const attempt = begin(key, { status: 'sharing', share: current.share });
   let next: HistoryShare;
   try {
     next = await share();
   } catch (error) {
     next = { t: 'failed', error: reasonOf(error) };
   }
-  if (entries.get(key)?.attempt !== attempt) return;
-  entries.set(key, { state: { status: 'done', share: next }, attempt });
-  notify();
+  settle(key, attempt, { status: 'done', share: next });
 };
 
 /** Forgets everything recorded for an account that is signed out. */

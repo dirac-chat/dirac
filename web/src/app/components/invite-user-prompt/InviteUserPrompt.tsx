@@ -45,7 +45,7 @@ import { Drawer } from '../drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { HistoryShareNotice } from './HistoryShareNotice';
-import { useInviteSent } from '../../state/hooks/historyShare';
+import { useSendInvite } from '../../state/hooks/historyShare';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,
@@ -90,16 +90,19 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
 
   // The last user invited from here, whose history keys the notice follows.
   const [invited, setInvited] = useState<string>();
-  const inviteSent = useInviteSent();
+  const sendInvite = useSendInvite();
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
         setInvited(undefined);
-        const { history } = await command('room.invite', { roomId, userId, reason });
-        inviteSent(roomId, userId, history);
+        await sendInvite(
+          roomId,
+          userId,
+          async () => (await command('room.invite', { roomId, userId, reason })).history
+        );
         setInvited(userId);
       },
-      [command, roomId, inviteSent]
+      [command, roomId, sendInvite]
     )
   );
 

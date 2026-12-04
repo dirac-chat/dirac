@@ -4,7 +4,7 @@ import { HistoryShare } from '../../../backend/protocol.gen';
 import {
   HistoryShareState,
   historyShareState,
-  inviteSent,
+  sendInvite,
   shareHistoryAgain,
   subscribeHistoryShare,
 } from '../historyShare';
@@ -29,12 +29,12 @@ export const useHistoryShare = (
   return [state, tryAgain];
 };
 
-/** Records how an invite sent by the current account went. */
-export const useInviteSent = () => {
+/** Sends an invite as the current account and records what became of the keys. */
+export const useSendInvite = () => {
   const account = useAccount();
   return useCallback(
-    (roomId: string, userId: string, history: HistoryShare | undefined) =>
-      inviteSent(account, roomId, userId, history),
+    (roomId: string, userId: string, invite: () => Promise<HistoryShare | undefined>) =>
+      sendInvite(account, roomId, userId, invite),
     [account]
   );
 };

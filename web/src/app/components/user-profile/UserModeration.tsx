@@ -6,7 +6,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useCommand } from '../../../backend/hooks';
 import { useProfileRoomId } from './context';
 import { BreakWord } from '../../styles/Text.css';
-import { useInviteSent } from '../../state/hooks/historyShare';
+import { useSendInvite } from '../../state/hooks/historyShare';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { timeDayMonYear, timeHourMinute } from '../../utils/time';
@@ -240,13 +240,16 @@ export function UserModeration({ userId, canKick, canBan, canInvite }: UserModer
     }, [command, roomId, userId, getReason])
   );
 
-  const inviteSent = useInviteSent();
+  const sendInvite = useSendInvite();
   const [inviteState, invite] = useAsyncCallback<undefined, Error, []>(
     useCallback(async () => {
-      const result = await command('room.invite', { roomId, userId, reason: getReason() });
       // Whether the room's history went with it; the profile shows it.
-      inviteSent(roomId, userId, result.history);
-    }, [command, roomId, userId, getReason, inviteSent])
+      await sendInvite(
+        roomId,
+        userId,
+        async () => (await command('room.invite', { roomId, userId, reason: getReason() })).history
+      );
+    }, [command, roomId, userId, getReason, sendInvite])
   );
 
   const disabled =
