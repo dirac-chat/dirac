@@ -275,10 +275,26 @@ const run = async (sessions) => {
     invite: [callee.userId],
   });
   await callee.join(lowDmId);
-  await caller.setAccountData('m.direct', { [callee.userId]: [dmId, lowDmId] });
-  await callee.setAccountData('m.direct', { [caller.userId]: [dmId, lowDmId] });
+  // A third, for the late answers: a caller rings a room three times in ten
+  // minutes at most.
+  const staleDmId = await caller.createRoom({
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [callee.userId],
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  await callee.join(staleDmId);
+  await caller.setAccountData('m.direct', { [callee.userId]: [dmId, lowDmId, staleDmId] });
+  await callee.setAccountData('m.direct', { [caller.userId]: [dmId, lowDmId, staleDmId] });
   await caller.send(lowDmId, 'no calls for you');
   await caller.send(dmId, 'calling you');
+  await caller.send(staleDmId, 'calling you again');
 
   const [one, two] = await Promise.all([
     signIn(accounts[0], caller.userId),
@@ -666,10 +682,10 @@ const run = async (sessions) => {
     }
   };
 
-  const hangUp = async (who, page) => {
+  const hangUp = async (who, page, room = dmId) => {
     const end = page.getByRole('button', { name: 'End', exact: true }).first();
     if (await end.isVisible()) await end.click();
-    await eventually(async () => (await dmMembership(who)).length === 0, PATIENCE);
+    await eventually(async () => (await dmMembership(who, room)).length === 0, PATIENCE);
   };
 
   // While the callee's level does not let it join the chat's calls, the ring
@@ -724,11 +740,15 @@ const run = async (sessions) => {
   // the callee joins nothing, and the chat says the call ended, also once
   // the call's frame is gone. First the caller hangs up; then the caller
   // hangs up and calls again, and the new ring can still be answered.
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, staleDmId);
+  await one.page.getByTestId('timeline').getByText('calling you again').waitFor(PATIENCE);
   const pause = (ms) =>
     new Promise((resolve) => {
       setTimeout(resolve, ms);
     });
-  const calleeIn = async () => (await dmMembership(callee)).length > 0;
+  const calleeIn = async () => (await dmMembership(callee, staleDmId)).length > 0;
   const staleAnswer = async (meanwhile) => {
     await rung();
     await two.page.evaluate(() => {
@@ -749,36 +769,43 @@ const run = async (sessions) => {
     assert.equal(await calleeIn(), false, 'the refused answer wrote no membership');
   };
   await callButton(one.page).click(PATIENCE);
-  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  await eventually(async () => (await dmMembership(caller, staleDmId)).length === 1, PATIENCE);
   await staleAnswer(async () => {
     await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
-    await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
+    await eventually(async () => (await dmMembership(caller, staleDmId)).length === 0, PATIENCE);
   });
   await two.page.getByTestId('call-ended-notice').getByRole('button', { name: 'Dismiss' }).click();
   await one.page.getByTestId('room-call').waitFor(PATIENCE);
   await callButton(one.page).click(PATIENCE);
-  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
-  const first = (await dmMembership(caller))[0].event_id;
+  await eventually(async () => (await dmMembership(caller, staleDmId)).length === 1, PATIENCE);
+  const first = (await dmMembership(caller, staleDmId))[0].event_id;
   await staleAnswer(async () => {
     await one.page.getByRole('button', { name: 'End', exact: true }).first().click();
-    await eventually(async () => (await dmMembership(caller)).length === 0, PATIENCE);
+    await eventually(async () => (await dmMembership(caller, staleDmId)).length === 0, PATIENCE);
     await callButton(one.page).click(PATIENCE);
     await eventually(async () => {
-      const now = await dmMembership(caller);
+      const now = await dmMembership(caller, staleDmId);
       return now.length === 1 && now[0].event_id !== first;
     }, PATIENCE);
   });
   results.staleAnswer = 'refused after a hang up and after a new ring; notice kept';
   // The new ring is still there to answer.
   await ring.getByRole('button', { name: 'Voice' }).click();
-  await eventually(async () => (await dmMembership(callee)).length === 1, PATIENCE);
+  await eventually(async () => (await dmMembership(callee, staleDmId)).length === 1, PATIENCE);
   await ring.waitFor({ state: 'detached', ...PATIENCE });
   await callBar(one.page, 2).waitFor(PATIENCE);
   // Each hears the other through the call's encryption.
   await hearEachOther([one.page, two.page]);
-  await hangUp(caller, one.page);
-  await hangUp(callee, two.page);
+  await hangUp(caller, one.page, staleDmId);
+  await hangUp(callee, two.page, staleDmId);
   results.ring = 'decline, answer (encrypted, heard both ways)';
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
+  }, dmId);
+  await one.page
+    .getByTestId('timeline')
+    .getByText('calling you', { exact: true })
+    .waitFor(PATIENCE);
 
   // The first account logs out in a call: the call is left before the
   // session ends, since the session cannot leave it afterwards.
