@@ -6,7 +6,7 @@ use dirac_protocol::{
     BackendError, ErrorCode, RawRequestParams,
     notifications::{
         ListNotificationsParams, ListedNotification, MuteRoomParams, Notification,
-        NotificationsPage,
+        NotificationsPage, StillUnreadParams,
     },
 };
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -482,6 +482,30 @@ impl Active {
             }
         }
         listed.into_iter().flatten().collect()
+    }
+
+    /// Which messages of the homeserver's record may still be unread, as
+    /// the rooms' counts have them now (`may_be_unread`).
+    pub(super) async fn still_unread(&self, params: StillUnreadParams) -> Vec<bool> {
+        let rules = self.rules();
+        let mut unread = Vec::with_capacity(params.messages.len());
+        for message in params.messages {
+            let room = RoomId::parse(&message.room_id)
+                .ok()
+                .and_then(|room_id| self.client.get_room(&room_id));
+            let source = OwnedEventId::try_from(message.event_id).ok();
+            let root = message
+                .thread_root_id
+                .and_then(|root| OwnedEventId::try_from(root).ok());
+            unread.push(match (room, source) {
+                (Some(room), Some(source)) if room.state() == matrix_sdk::RoomState::Joined => {
+                    self.may_be_unread(&room, &rules, &source, root.as_deref())
+                        .await
+                }
+                _ => true,
+            });
+        }
+        unread
     }
 
     /// A page of the homeserver's record of notifications.

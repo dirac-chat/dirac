@@ -336,6 +336,12 @@ commands! {
     /// rules alone; encrypted events are decrypted here. Fails `unsupported`
     /// where the homeserver keeps no such record.
     "notifications.list" => NotificationsList(ListNotificationsParams) -> NotificationsPage, Account;
+    /// Which of these messages of the homeserver's record may still be
+    /// unread, in the same order, as the rooms' counts have them now: a
+    /// message held here is unread while its room counts it, one not held
+    /// while no receipt held reads it. A message of a room left, or not
+    /// counted yet, is unread or read as the record said.
+    "notifications.stillUnread" => NotificationsStillUnread(StillUnreadParams) -> Vec<bool>, Account;
     /// The messages this device's rules count as unread notifications, in
     /// rooms the account is in and has not muted, among the events held
     /// here: what the room list counts, one message at a time, as each

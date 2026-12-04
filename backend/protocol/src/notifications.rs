@@ -85,6 +85,27 @@ pub struct ListNotificationsParams {
     pub only_highlights: bool,
 }
 
+/// Messages of the homeserver's record of notifications, to be told which
+/// of them may still be unread.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct StillUnreadParams {
+    pub messages: Vec<NotifiedMessage>,
+}
+
+/// A message the homeserver notified about: its room, its own event ID
+/// (an edit's own, not the message it edits), and the thread it is a reply
+/// in, if any.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifiedMessage {
+    pub room_id: String,
+    pub event_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_root_id: Option<String>,
+}
+
 /// An event the homeserver's push rules notified about, from its record of
 /// them.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

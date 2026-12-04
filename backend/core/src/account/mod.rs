@@ -62,14 +62,14 @@ use dirac_protocol::{
     CryptoStagedRecoveryKey, DevicesDelete, DevicesRename, EmojiImportUsage, ErrorCode,
     EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
     NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
-    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
-    RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates,
-    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
-    RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomShareHistory,
-    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji, SearchForgetRoom,
-    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
-    Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
+    RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
+    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
     VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
     VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -1245,6 +1245,9 @@ impl Inner {
             )),
             Request::NotificationsList(p) => op!(reply::<NotificationsList>(
                 self.active().await?.list_notifications(p).await?
+            )),
+            Request::NotificationsStillUnread(p) => op!(reply::<NotificationsStillUnread>(
+                self.active().await?.still_unread(p).await
             )),
             Request::NotificationsSetRules(p) => op!(reply::<NotificationsSetRules>(
                 self.set_unread_rules(p).await?

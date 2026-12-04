@@ -1167,6 +1167,13 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
 
 /**
+ * A message the homeserver notified about: its room, its own event ID
+ * (an edit's own, not the message it edits), and the thread it is a reply
+ * in, if any.
+ */
+export type NotifiedMessage = { roomId: string, eventId: string, threadRootId?: string, };
+
+/**
  * What the account last told its homeserver about itself.
  */
 export type OwnPresence = { presence: PresenceState,
@@ -2228,6 +2235,12 @@ action?: SsoAction, };
  */
 export type StagedRecoveryKey = { key?: RecoveryKey, };
 
+/**
+ * Messages of the homeserver's record of notifications, to be told which
+ * of them may still be unread.
+ */
+export type StillUnreadParams = { messages: Array<NotifiedMessage>, };
+
 export type StopMentionsParams = { scan: string, };
 
 /**
@@ -2664,6 +2677,7 @@ export interface Commands {
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
+  'notifications.stillUnread': { params: StillUnreadParams; result: Array<boolean> };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
@@ -2810,6 +2824,7 @@ export const COMMANDS = {
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
+  'notifications.stillUnread': { scope: 'account' },
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },

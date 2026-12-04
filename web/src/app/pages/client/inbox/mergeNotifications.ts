@@ -1,4 +1,4 @@
-import { ListedNotification } from '../../../../backend/protocol.gen';
+import { ListedNotification, NotifiedMessage } from '../../../../backend/protocol.gen';
 
 /** The message a notification is about: an edit stands for the message it edits. */
 export const notifiedMessage = (notification: ListedNotification): string => {
@@ -13,6 +13,46 @@ export const notifiedMessage = (notification: ListedNotification): string => {
       : event?.event_id;
   return `${notification.roomId} ${typeof id === 'string' ? id : ''}`;
 };
+
+/**
+ * The event a notification of the homeserver's list is (an edit's own, not
+ * the message it edits), with the thread it is a reply in: what the backend
+ * is asked about to tell whether it is still unread.
+ */
+export const notifiedSource = (notification: ListedNotification): NotifiedMessage | undefined => {
+  const event = notification.event as {
+    event_id?: unknown;
+    content?: { 'm.relates_to'?: { rel_type?: unknown; event_id?: unknown } };
+  } | null;
+  if (typeof event?.event_id !== 'string') return undefined;
+  const relation = event.content?.['m.relates_to'];
+  const threadRootId =
+    relation?.rel_type === 'm.thread' && typeof relation.event_id === 'string'
+      ? relation.event_id
+      : undefined;
+  return { roomId: notification.roomId, eventId: event.event_id, threadRootId };
+};
+
+/** A key for a notification's own event (`notifiedSource`). */
+export const sourceKey = (message: NotifiedMessage): string =>
+  `${message.roomId} ${message.eventId}`;
+
+/**
+ * The homeserver's rows with the ones read since it listed them marked
+ * read: `readNow` holds the `sourceKey`s the rooms' counts no longer have
+ * unread.
+ */
+export const markReadSince = (
+  server: ListedNotification[],
+  readNow: ReadonlySet<string>
+): ListedNotification[] =>
+  server.map((notification) => {
+    if (notification.read) return notification;
+    const source = notifiedSource(notification);
+    return source && readNow.has(sourceKey(source))
+      ? { ...notification, read: true }
+      : notification;
+  });
 
 /**
  * The homeserver's unread notifications, with the messages this device's own
