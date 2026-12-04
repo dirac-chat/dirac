@@ -2,6 +2,7 @@ import React, {
   ChangeEventHandler,
   MouseEventHandler,
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -50,6 +51,8 @@ import { Member } from '../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
+import { AvatarPresence, PresenceBadge } from '../../components/presence';
+import { Presence, useRoomPresence } from '../../hooks/useUserPresence';
 import {
   MEMBER_FILTERS,
   MEMBER_ORDERS,
@@ -106,30 +109,40 @@ function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
 
 type MemberItemProps = {
   member: Member;
+  /** `undefined` until the homeserver said: shown as offline. */
+  presence?: Presence;
+  /** Presence is turned off: nobody is shown as offline either. */
+  noPresence?: boolean;
   onClick: MouseEventHandler<HTMLButtonElement>;
   pressed?: boolean;
   typing?: boolean;
 };
-function MemberItem({ member, onClick, pressed, typing }: MemberItemProps) {
+function MemberItem({ member, presence, noPresence, onClick, pressed, typing }: MemberItemProps) {
   const name = memberName(member, member.userId);
+  const offline = !noPresence && (!presence || presence === Presence.Offline);
 
   return (
     <MenuItem
-      style={{ padding: `0 ${config.space.S200}` }}
+      style={{ padding: `0 ${config.space.S200}`, opacity: offline ? 0.62 : undefined }}
       aria-pressed={pressed}
       data-user-id={member.userId}
       variant="Background"
       radii="400"
       onClick={onClick}
       before={
-        <Avatar size="200">
-          <UserAvatar
-            userId={member.userId}
-            src={member.avatarUrl}
-            alt={name}
-            renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-          />
-        </Avatar>
+        <AvatarPresence
+          variant="Background"
+          badge={!offline && presence && <PresenceBadge presence={presence} size="200" />}
+        >
+          <Avatar size="200">
+            <UserAvatar
+              userId={member.userId}
+              src={member.avatarUrl}
+              alt={name}
+              renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+            />
+          </Avatar>
+        </AvatarPresence>
       }
       after={
         typing && (
@@ -202,10 +215,25 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
   );
   if (!result && searchInputRef.current?.value) search(searchInputRef.current.value);
 
+  // Presence is asked about while the list shows: the rows in view first,
+  // then every other joined member.
+  const [inView, setInView] = useState<readonly string[]>(NOBODY);
+  const presence = useRoomPresence(roomId, inView);
+  // As before, members are grouped by presence only in the list of joined
+  // members, where everyone not known to be online sits under "Offline".
+  const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  const isOffline = useMemo(
+    () =>
+      showPresence && filter === MEMBER_FILTERS[0]
+        ? (userId: string) => (presence.get(userId) ?? Presence.Offline) === Presence.Offline
+        : undefined,
+    [showPresence, filter, presence]
+  );
+
   const shownMembers = result ? result.items : sortedMembers;
   const listItems = useMemo(
-    () => memberListItems(shownMembers, creators, getPowerTag),
-    [shownMembers, creators, getPowerTag]
+    () => memberListItems(shownMembers, creators, getPowerTag, isOffline, order.compare),
+    [shownMembers, creators, getPowerTag, isOffline, order]
   );
 
   const virtualizer = useVirtualizer({
@@ -214,6 +242,14 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
     estimateSize: () => 40,
     overscan: 10,
   });
+  const virtualItems = virtualizer.getVirtualItems();
+  const inViewKey = virtualItems
+    .map((vItem) => listItems[vItem.index])
+    .flatMap((item) => (item && !isMemberListHeader(item) ? [item.userId] : []))
+    .join('\n');
+  useEffect(() => {
+    setInView(inViewKey ? inViewKey.split('\n') : NOBODY);
+  }, [inViewKey]);
 
   const handleSearchChange: ChangeEventHandler<HTMLInputElement> = useDebounce(
     useCallback(
@@ -381,7 +417,7 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
                   height: virtualizer.getTotalSize(),
                 }}
               >
-                {virtualizer.getVirtualItems().map((vItem) => {
+                {virtualItems.map((vItem) => {
                   const item = listItems[vItem.index];
                   if (isMemberListHeader(item)) {
                     return (
@@ -412,6 +448,8 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
                     >
                       <MemberItem
                         member={item}
+                        presence={presence.get(item.userId)}
+                        noPresence={!showPresence}
                         onClick={handleMemberClick}
                         pressed={openProfileUserId === item.userId}
                         typing={typing.includes(item.userId)}

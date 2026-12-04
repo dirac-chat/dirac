@@ -22,6 +22,7 @@ import { CallView } from '../call/CallView';
 import { CallChatView } from './CallChatView';
 import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
+import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { BackRouteHandler } from '../../components/BackRouteHandler';
@@ -70,6 +71,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const permissions = useOwnPermissions(details);
   const direct = useAtomValue(mDirectAtom).has(roomId);
   const markAsRead = useMarkAsRead();
+  useCheckMembership(roomId);
 
   // A call room is its call; another room shows its call while the account
   // is in it here, with the chat beside it or, on a phone, instead of it.

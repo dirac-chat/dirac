@@ -276,11 +276,17 @@ pub struct PollVotes {
     pub voters: Vec<String>,
 }
 
+/// The reactions with one key, and the shortcode a custom emoji (an `mxc://`
+/// key) was sent with. Groups come in the order they are shown: the most
+/// given first, and equal counts in the order they reached that count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReactionGroup {
     pub key: String,
     pub senders: Vec<ReactionSender>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shortcode: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -684,4 +690,15 @@ pub struct Mention {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub item: Option<EventItem>,
+}
+
+/// One event of a room, with the focus of the timeline it is shown in, which
+/// tells a thread's events from the room's.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ReadersParams {
+    pub room_id: String,
+    pub event_id: String,
+    #[serde(default)]
+    pub focus: Focus,
 }

@@ -108,3 +108,52 @@ test('a search matches the user ID only when the query looks like one', () => {
     '@bo:example.org',
   ]);
 });
+
+test('offline members follow everyone else under their own heading', () => {
+  const members = [
+    member('@kzt:example.org'),
+    member('@wob:example.org', { powerLevel: 100 }),
+    member('@yrr:example.org'),
+    member('@plo:example.org', { powerLevel: 100 }),
+  ];
+  const tag = (userId: string) =>
+    userId === '@wob:example.org' || userId === '@plo:example.org' ? ADMIN : MEMBER;
+  const offline = new Set(['@wob:example.org', '@yrr:example.org']);
+  assert.deepEqual(
+    describe(memberListItems(members, new Set(), tag, (userId) => offline.has(userId))),
+    [
+      'Admin — 1',
+      '@plo:example.org',
+      'Member — 1',
+      '@kzt:example.org',
+      'Offline — 2',
+      '@wob:example.org',
+      '@yrr:example.org',
+    ]
+  );
+  assert.deepEqual(
+    describe(memberListItems(members, new Set(), tag, () => false)),
+    describe(memberListItems(members, new Set(), tag))
+  );
+});
+
+test('offline members found by a search keep the chosen order', () => {
+  // A search hands the members over by how well they match.
+  const found = [
+    member('@w9:example.org'),
+    member('@d1:example.org'),
+    member('@b2:example.org'),
+    member('@r4:example.org'),
+  ];
+  const online = new Set(['@b2:example.org']);
+  const isOffline = (userId: string) => !online.has(userId);
+  const zToA = MEMBER_ORDERS[1].compare;
+  assert.deepEqual(describe(memberListItems(found, new Set(), () => MEMBER, isOffline, zToA)), [
+    'Member — 1',
+    '@b2:example.org',
+    'Offline — 3',
+    '@w9:example.org',
+    '@r4:example.org',
+    '@d1:example.org',
+  ]);
+});

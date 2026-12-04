@@ -1,11 +1,15 @@
 import React, { useCallback } from 'react';
+import classNames from 'classnames';
 import { Box, Button, Spinner, Text, color } from 'folds';
 
 import * as css from './RoomTombstone.css';
+import { BreakWord, LineClamp3 } from '../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { StateEvent } from '../../../types/matrix/room';
+import { tombstoneText } from '../../utils/tombstone';
 import { useRoomSummary } from '../../hooks/useRooms';
 
 type RoomTombstoneProps = { roomId: string; body?: string; replacementRoomId?: string };
@@ -13,6 +17,15 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
   const command = useCommand();
   const { navigateRoom } = useRoomNavigate();
   const replacementRoom = useRoomSummary(replacementRoomId ?? '');
+  // The text the upgrade left in the old room, when the caller has none.
+  const tombstone = useStreamItem(
+    'roomState',
+    { roomId, type: StateEvent.RoomTombstone },
+    useAccount(),
+    ''
+  );
+  const tombstoneBody = (tombstone?.content as { body?: unknown } | undefined)?.body;
+  const text = tombstoneText(body, tombstoneBody);
 
   const [joinState, handleJoin] = useAsyncCallback(
     useCallback(async () => {
@@ -29,9 +42,17 @@ export function RoomTombstone({ roomId, body, replacementRoomId }: RoomTombstone
   };
 
   return (
-    <RoomInputPlaceholder alignItems="Center" gap="600" className={css.RoomTombstone}>
-      <Box direction="Column" grow="Yes">
-        <Text size="T400">{body || 'This room has been replaced and is no longer active.'}</Text>
+    <RoomInputPlaceholder
+      alignItems="Center"
+      gap="600"
+      className={css.RoomTombstone}
+      data-testid="room-tombstone"
+    >
+      <Box direction="Column" grow="Yes" style={{ minWidth: 0 }}>
+        {/* Another client's text can be long or one unbroken word. */}
+        <Text size="T400" className={classNames(BreakWord, LineClamp3)} title={text}>
+          {text || 'This room has been replaced and is no longer active.'}
+        </Text>
         {joinState.status === AsyncStatus.Error && (
           <Text style={{ color: color.Critical.Main }} size="T200">
             {(joinState.error as Error | undefined)?.message ?? 'Failed to join replacement room!'}

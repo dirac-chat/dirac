@@ -35,6 +35,7 @@ import { execFileSync } from 'node:child_process';
 import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
 import { device, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 
@@ -1197,6 +1198,45 @@ const run = async () => {
     'the exported keys are readable by others'
   );
 
+  // The account shows online while the window shows, and while it is
+  // hidden (minimized or in the tray) too, as Dirac 1.9 did for as long as
+  // it ran: sampled for longer than a homeserver keeps a device it does not
+  // hear from, every sample online.
+  const myPresence = async () =>
+    (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
+  await eventually(async () => (await myPresence()) === 'online', {
+    ...PATIENCE,
+    what: 'the account online',
+  });
+  const windows = execFileSync(xdotool, ['search', '--onlyvisible', '--class', '[Dd]irac'], {
+    encoding: 'utf8',
+  })
+    .split('\n')
+    .filter(Boolean);
+  assert.ok(windows.length > 0, 'the app window is found');
+  windows.forEach((win) =>
+    execFileSync(xdotool, ['windowunmap', '--sync', win], { stdio: 'ignore' })
+  );
+  await eventually(() => js("return document.visibilityState === 'hidden'"), {
+    what: 'the page hidden with its window',
+  });
+  const hiddenUntil = Date.now() + 70_000;
+  while (Date.now() < hiddenUntil) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await myPresence(), 'online', 'the account while its window is hidden');
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 5_000);
+    });
+  }
+  windows.forEach((win) =>
+    execFileSync(xdotool, ['windowmap', '--sync', win], { stdio: 'ignore' })
+  );
+  await eventually(() => js("return document.visibilityState === 'visible'"), {
+    what: 'the page shown with its window',
+  });
+  assert.equal(await myPresence(), 'online', 'the account once its window shows again');
+
   // Restarting the app (a new proxy, an installed update) while a message is
   // still being prepared asks first, as quitting does. Declined, nothing
   // restarts: the page is the same one.
@@ -1261,6 +1301,37 @@ const run = async () => {
   `);
   const support = await probe();
   console.log(`call support: ${JSON.stringify(support)}`);
+  // Dirac's script in the packaged Element Call frame, checked without a
+  // call, which this WebKit may not have: loaded before Element Call's
+  // module, and a token request at an older service's missing `/get_token`
+  // is offered at its `/sfu/get`.
+  const old = await startOldService();
+  try {
+    const found = await session.executeAsync(
+      `const done = arguments[arguments.length - 1];
+       const service = arguments[0];
+       const query = new URLSearchParams({
+         roomId: '!frame-check:example.invalid',
+         userId: '@frame-check:example.invalid',
+         deviceId: 'FRAMECHECK',
+       });
+       const frame = document.createElement('iframe');
+       frame.style.display = 'none';
+       frame.addEventListener('load', () => {
+         (${probeFrame.toString()})(frame.contentWindow, service).then(
+           (found) => { frame.remove(); done(found); },
+           (problem) => { frame.remove(); done({ failed: String(problem) }); }
+         );
+       }, { once: true });
+       frame.src = '/public/element-call/index.html?' + query;
+       document.body.appendChild(frame);`,
+      old.url
+    );
+    checkFrame(assert, found, old.requests);
+    console.log('call frame: legacy-jwt.js runs first, /sfu/get is asked after /get_token');
+  } finally {
+    old.close();
+  }
   // The shell gives the page the microphone, the camera and the screen only
   // while it has a call open, and the camera alone while the QR scanner is
   // open, as the app tells it. WebKitGTK gives its fake devices without

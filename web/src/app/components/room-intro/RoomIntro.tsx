@@ -1,15 +1,20 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useState } from 'react';
 import { Avatar, Box, Button, Spinner, Text, as } from 'folds';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { RoomAvatar } from '../room-avatar';
 import { nameInitials } from '../../utils/common';
 import { RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
 import { useRoomSummary } from '../../hooks/useRooms';
 import { useMediaUrl } from '../../hooks/useMediaClient';
 import { roomAvatarMxc } from '../../state/rooms';
 import { memberName, useMember } from '../../hooks/useMembers';
+import { IRoomCreateContent, StateEvent } from '../../../types/matrix/room';
+import { timeDayMonthYear, timeHourMinute } from '../../utils/time';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
+import { InviteUserPrompt } from '../invite-user-prompt';
 
 export type RoomIntroProps = {
   room: RoomSummary;
@@ -21,6 +26,18 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
   const command = useCommand();
   const mediaUrl = useMediaUrl();
   const { navigateRoom } = useRoomNavigate();
+  const [invitePrompt, setInvitePrompt] = useState(false);
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const createEvent = useStreamItem(
+    'roomState',
+    { roomId: room.roomId, type: StateEvent.RoomCreate },
+    useAccount(),
+    ''
+  );
+  const created = createEvent?.ts;
+  // The last event of the old room, where opening it lands.
+  const prevEventId = (createEvent?.content as IRoomCreateContent | undefined)?.predecessor
+    ?.event_id;
 
   const avatarMxc = roomAvatarMxc(room, direct);
   const { name, topic } = room;
@@ -60,14 +77,22 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
             <Text size="T200" priority="300">
               {'Created by '}
               <b>@{memberName(creator, creatorId)}</b>
+              {created !== undefined &&
+                ` on ${timeDayMonthYear(created)} ${timeHourMinute(created, hour24Clock)}`}
             </Text>
           )}
         </Box>
         <Box gap="200" wrap="Wrap">
+          <Button onClick={() => setInvitePrompt(true)} variant="Secondary" size="300" radii="300">
+            <Text size="B300">Invite Member</Text>
+          </Button>
+          {invitePrompt && (
+            <InviteUserPrompt roomId={room.roomId} requestClose={() => setInvitePrompt(false)} />
+          )}
           {typeof prevRoomId === 'string' &&
             (prevRoom?.membership === 'joined' ? (
               <Button
-                onClick={() => navigateRoom(prevRoomId)}
+                onClick={() => navigateRoom(prevRoomId, prevEventId)}
                 variant="Success"
                 size="300"
                 fill="Soft"

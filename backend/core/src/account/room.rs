@@ -834,6 +834,18 @@ impl Active {
             } else {
                 Vec::new()
             };
+        let encrypted = params
+            .request
+            .get("initial_state")
+            .and_then(Value::as_array)
+            .is_some_and(|state| {
+                state.iter().any(|event| {
+                    event.get("type").and_then(Value::as_str) == Some("m.room.encryption")
+                })
+            });
+        // A send into the room while it is being made waits until it is
+        // made: the homeserver may list it before its encryption.
+        let creating = encrypted.then(|| self.client.begin_encrypted_create());
         let response = self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
@@ -846,6 +858,15 @@ impl Active {
             .get("room_id")
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
+        if encrypted {
+            // Nothing goes out in plaintext to it until the homeserver says
+            // it is encrypted.
+            let id = Self::room_id(room_id)?;
+            if let Some(creating) = creating {
+                creating.created(&id).await;
+            }
+            self.settle_encryption(&id).await;
+        }
         if !direct_with.is_empty() {
             let id = Self::room_id(room_id)?;
             if let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await {
@@ -855,6 +876,28 @@ impl Active {
         Ok(RoomIdResult {
             room_id: room_id.to_owned(),
         })
+    }
+
+    /// Waits until a room this backend created encrypted is known as
+    /// encrypted, asking the homeserver: a sync can list a new room before
+    /// its encryption event, which reads as "not encrypted". Gives up after a
+    /// few seconds; the SDK holds back what is sent to the room until then
+    /// (`Client::expect_room_encryption`).
+    async fn settle_encryption(&self, room_id: &RoomId) {
+        let settled = async {
+            let room = self.client.await_room_remote_echo(room_id).await;
+            room.confirm_encryption_state().await
+        };
+        tokio::select! {
+            answer = settled => {
+                if let Err(error) = answer {
+                    tracing::warn!(room = %room_id, %error, "could not ask whether the new room is encrypted");
+                }
+            }
+            () = matrix_sdk::sleep::sleep(std::time::Duration::from_secs(10)) => {
+                tracing::warn!(room = %room_id, "the new room did not arrive in time to ask whether it is encrypted");
+            }
+        }
     }
 
     pub(super) async fn join(&self, params: JoinParams) -> Result<RoomIdResult> {
@@ -949,14 +992,32 @@ impl Active {
 
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
         let room = self.room(&params.room_id)?;
-        let response = room
+        // Encryption turned on here counts at once: nothing goes out in
+        // plaintext until the homeserver confirms it, and a write that fails
+        // without a refusal from the homeserver may have been taken.
+        let writing = (params.event_type == "m.room.encryption")
+            .then(|| self.client.begin_encryption_write(room.room_id()));
+        let response = match room
             .send_state_event_raw(
                 &params.event_type,
                 &params.state_key,
                 params.content.clone(),
             )
             .await
-            .context("sending the state event")?;
+        {
+            Ok(response) => {
+                if let Some(writing) = writing {
+                    writing.succeeded().await;
+                }
+                response
+            }
+            Err(error) => {
+                if let Some(writing) = writing {
+                    writing.failed(&error);
+                }
+                return Err(error).context("sending the state event");
+            }
+        };
         // Open streams show it until the homeserver's state has it.
         let sent = serde_json::json!({
             "type": params.event_type,

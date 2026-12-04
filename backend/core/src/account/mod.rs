@@ -23,8 +23,11 @@ mod media;
 mod membership;
 mod mentions;
 mod notifications;
+mod presence;
+pub use presence::set_in_background;
 mod profile;
 mod raw;
+mod readers;
 mod reconcile;
 mod rings;
 mod room;
@@ -44,17 +47,17 @@ use std::sync::{Arc, Mutex};
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
     AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
-    CallFromWidget, CallOldServers, CallTransports, Command, CryptoBackupInfo,
-    CryptoChangeRecoveryKey, CryptoDisableRecovery, CryptoDisableRecoveryPlan,
-    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
-    CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity, CryptoRestoreBackup, DevicesDelete,
-    DevicesRename, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
-    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
-    NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan,
-    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave,
-    RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState,
-    RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount,
-    SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    CallFromWidget, CallTransports, Command, CryptoBackupInfo, CryptoChangeRecoveryKey,
+    CryptoDisableRecovery, CryptoDisableRecoveryPlan, CryptoDropRecoveryKey, CryptoEnableRecovery,
+    CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover, CryptoResetIdentity,
+    CryptoRestoreBackup, DevicesDelete, DevicesRename, ErrorCode, EventItemGet, EventRaw,
+    HomeserverFeaturesOf, MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal,
+    NotificationsMuteRoom, NotificationsSetRules, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
+    RoomGetState, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention,
+    RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
+    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
     SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineEdit, TimelineMarkRead,
     TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
@@ -186,6 +189,8 @@ pub(crate) struct Active {
     /// A comparison with the homeserver that started before such a change
     /// records nothing for that room.
     pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
+    /// What the checks of the account's membership keep between them.
+    pub membership_checks: std::sync::Mutex<reconcile::Checks>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
@@ -200,6 +205,8 @@ pub(crate) struct Active {
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
     pub restoring: tokio::sync::Mutex<()>,
+    /// The checks of other users' presence, and the account's own.
+    pub presence: presence::Presence,
     /// The call the account is in, from this device.
     pub calls: call::Calls,
     /// Who owns this device's call membership in each room.
@@ -348,6 +355,33 @@ pub(crate) struct Inner {
     uploads: Mutex<Uploads>,
     /// Stops each `room.mentions` look that has a `scan` name, by name.
     scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    /// Stops each command in flight that works on the session, by a number
+    /// of its own: an identity reset waiting on the user, say, which would
+    /// otherwise outlive a logout and go on with the old client.
+    commands: Mutex<Commands>,
+}
+
+#[derive(Default)]
+struct Commands {
+    running: std::collections::HashMap<u64, futures_util::future::AbortHandle>,
+    next: u64,
+}
+
+/// Whether a command works on the account's session, and ends with it:
+/// all but those that log in, out, or need no session.
+fn ends_with_session(request: &Request) -> bool {
+    !matches!(
+        request,
+        Request::AuthDiscover(_)
+            | Request::AuthLoginPassword(_)
+            | Request::AuthSsoUrl(_)
+            | Request::AuthLoginToken(_)
+            | Request::AuthLoginSso(_)
+            | Request::AuthRegisterFlows(_)
+            | Request::AuthRegister(_)
+            | Request::AuthResetPassword(_)
+            | Request::AuthLogout(_)
+    )
 }
 
 /// The uploads in flight that have a progress name, each attempt with a
@@ -394,6 +428,55 @@ impl Uploads {
     }
 }
 
+/// Runs a command and answers it. Every command's future is as large as the
+/// largest one's, which grows with each command: it goes on the heap from
+/// the start, never held inline in the task or moved by value (into
+/// `Abortable`, say), which in a debug build copies it onto a worker
+/// thread's stack, enough to overflow it. What stays inline is small
+/// (`spawned_command_futures_stay_small`).
+async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Request) {
+    let asker = Asker::new(conn.clone(), id);
+    let room = reconcile::room_of(&request);
+    // The session the command was accepted on, if it had one by then.
+    let session = match &*inner.phase.borrow() {
+        Phase::Active(active) => Some(Arc::downgrade(active)),
+        _ => None,
+    };
+    let ends = ends_with_session(&request);
+    let dispatch = Box::pin(inner.dispatch(request, &asker));
+    let result = if ends {
+        let (abort, registration) = futures_util::future::AbortHandle::new_pair();
+        let number = inner.keep_command(abort);
+        // Stopping drops the command where it stands, and with it the
+        // question it may be waiting on, which the UI withdraws.
+        let result = futures_util::future::Abortable::new(dispatch, registration)
+            .await
+            .unwrap_or_else(|_| {
+                Err(BackendError::new(
+                    ErrorCode::Cancelled,
+                    "the account was signed out",
+                ))
+            });
+        inner.commands.lock().unwrap().running.remove(&number);
+        result
+    } else {
+        dispatch.await
+    };
+    // A homeserver that never signals a kick or a ban still refuses what
+    // the account then does in the room. Only for the session that was
+    // refused, while it still runs: a command cancelled by a sign-out
+    // has no homeserver refusal to go by, and a session signed in since
+    // is not the one that was refused.
+    if let (Some(room_id), Err(error)) = (&room, &result)
+        && reconcile::may_mean_removed(error)
+        && let Some(active) = session.and_then(|session| session.upgrade())
+        && matches!(&*inner.phase.borrow(), Phase::Active(now) if Arc::ptr_eq(now, &active))
+    {
+        active.check_in_background(room_id);
+    }
+    conn.respond(id, result);
+}
+
 #[derive(Clone)]
 pub struct AccountBackend {
     inner: Arc<Inner>,
@@ -436,6 +519,7 @@ impl AccountBackend {
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
             scans: Default::default(),
+            commands: Default::default(),
         });
         let starting = inner.clone();
         spawn(async move {
@@ -480,7 +564,7 @@ impl AccountBackend {
                 let key = key.unwrap_or_else(|| inner.slot.clone());
                 // Stopping drops the upload, and with it its request.
                 let result = futures_util::future::Abortable::new(
-                    inner.upload(&conn, &key, request, attempt),
+                    Box::pin(inner.upload(&conn, &key, request, attempt)),
                     registration,
                 )
                 .await
@@ -513,9 +597,10 @@ impl AccountBackend {
             }
             spawn(async move {
                 let asker = Asker::new(conn.clone(), id);
-                // Stopping drops the look, and with it its requests.
+                // Stopping drops the look, and with it its requests. On the
+                // heap, as a command's below.
                 let result = futures_util::future::Abortable::new(
-                    inner.dispatch(request, &asker),
+                    Box::pin(inner.dispatch(request, &asker)),
                     registration,
                 )
                 .await
@@ -537,18 +622,15 @@ impl AccountBackend {
             conn.respond(id, reply::<MediaCancelUpload>(()));
             return;
         }
-        spawn(async move {
-            let asker = Asker::new(conn.clone(), id);
-            let result = inner.dispatch(request, &asker).await;
-            conn.respond(id, result);
-        });
+        spawn(command(inner, conn, id, request));
     }
 
     pub fn subscribe(&self, conn: &Arc<Connection>, id: u32, subscribe: Subscribe) {
         let inner = self.inner.clone();
         let emitter = Emitter::new(conn.clone(), id);
         let task = spawn(async move {
-            if let Err(error) = inner.stream(subscribe, &emitter).await {
+            // On the heap, as a command's (see `command`).
+            if let Err(error) = Box::pin(inner.stream(subscribe, &emitter)).await {
                 emitter.end(error);
             }
         });
@@ -623,6 +705,13 @@ impl AccountBackend {
 
     /// Stops syncing. The stores stay. A restore or a login under way ends
     /// first, without starting the account.
+    /// Wakes the account's presence to look at the app's background again.
+    pub(crate) fn wake_presence(&self) {
+        if let Phase::Active(active) = &*self.inner.phase.borrow() {
+            active.presence.woken();
+        }
+    }
+
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
         // A logout or a removal can take a while on a slow homeserver. The
@@ -661,6 +750,30 @@ impl Inner {
     pub(super) fn stop_uploads(&self) {
         let uploads = self.uploads.lock().unwrap().drain();
         for abort in uploads {
+            abort.abort();
+        }
+    }
+
+    fn keep_command(&self, abort: futures_util::future::AbortHandle) -> u64 {
+        let mut commands = self.commands.lock().unwrap();
+        commands.next += 1;
+        let number = commands.next;
+        commands.running.insert(number, abort);
+        number
+    }
+
+    /// Stops every command in flight that works on the session, for a
+    /// session that ended: none goes on with its client.
+    pub(super) fn stop_commands(&self) {
+        let commands: Vec<_> = self
+            .commands
+            .lock()
+            .unwrap()
+            .running
+            .drain()
+            .map(|(_, abort)| abort)
+            .collect();
+        for abort in commands {
             abort.abort();
         }
     }
@@ -939,6 +1052,12 @@ impl Inner {
             Request::SearchSetIndexing(p) => {
                 reply::<SearchSetIndexing>(self.active().await?.search_set_indexing(p).await?)
             }
+            Request::RoomCheckMembership(p) => {
+                let active = self.active().await?;
+                let room_id = Active::room_id(&p.room_id)?;
+                active.check_room(&room_id).await?;
+                reply::<RoomCheckMembership>(())
+            }
             Request::NotificationsLocal(_) => {
                 reply::<NotificationsLocal>(self.active().await?.local_notifications().await)
             }
@@ -1070,12 +1189,6 @@ impl Inner {
             Request::CallTransports(_) => {
                 reply::<CallTransports>(self.active().await?.rtc_transports().await?)
             }
-            Request::CallOldServers(p) => reply::<CallOldServers>(
-                self.active()
-                    .await?
-                    .old_call_servers(&p.call_id, asker.connection())
-                    .await?,
-            ),
 
             other => Err(BackendError::bad_request(format!(
                 "{} is not an account command",
@@ -1108,7 +1221,10 @@ impl Inner {
                 Subscribe::UserVerificationStream(p) => {
                     active.user_verification_stream(p, emitter).await
                 }
+                Subscribe::ReadersStream(p) => active.readers_stream(p, emitter).await,
                 Subscribe::AccountData(p) => active.account_data_stream(p, emitter).await,
+                Subscribe::PresenceStream(p) => active.presence_stream(p, emitter).await,
+                Subscribe::OwnPresenceStream(_) => active.own_presence_stream(emitter).await,
                 Subscribe::Call(p) => active.call_stream(p, emitter).await,
                 Subscribe::IncomingCalls(_) => active.incoming_calls_stream(emitter).await,
                 other => Err(BackendError::bad_request(format!(
@@ -1161,6 +1277,49 @@ mod tests {
         let cancelled = uploads.start("other".into(), handle());
         assert!(uploads.cancel("other").is_some());
         assert!(!uploads.end("other", cancelled));
+    }
+
+    /// What a spawned command holds inline stays small, whatever the
+    /// commands are: each command's own future is on the heap. A task the
+    /// size of the largest command overflowed a worker thread's stack in a
+    /// debug build once the commands grew.
+    #[tokio::test]
+    async fn spawned_command_futures_stay_small() {
+        use std::sync::Arc;
+
+        use dirac_protocol::{Request, common::Empty};
+
+        let dir = std::env::temp_dir().join(format!("dirac-size-{}", crate::util::random_id()));
+        let host: Arc<dyn crate::host::Host> =
+            Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let app = crate::app::AppBackend::load(host.clone())
+            .await
+            .unwrap()
+            .app;
+        let account = super::AccountBackend::new(host, "slot", app);
+        let conn = crate::Connection::new(Arc::new(|_| {}));
+        let task = super::command(
+            account.inner.clone(),
+            conn.clone(),
+            1,
+            Request::AuthLogout(Empty {}),
+        );
+        let dispatch = {
+            let asker = crate::conn::Asker::new(conn.clone(), 2);
+            std::mem::size_of_val(
+                &account
+                    .inner
+                    .dispatch(Request::AuthLogout(Empty {}), &asker),
+            )
+        };
+        let spawned = std::mem::size_of_val(&task);
+        assert!(
+            spawned <= 2048,
+            "a spawned command holds {spawned} bytes inline (a command's future is {dispatch})"
+        );
+        drop(task);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

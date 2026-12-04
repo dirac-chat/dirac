@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
 import { allowCalls, device, eventually, png } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
+import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.mjs';
 import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
@@ -870,6 +871,74 @@ const run = async () => {
     });
   }
 
+  // The account is online for as long as the app is in front. In the
+  // background it tells nothing and its sync says offline, so the homeserver
+  // lets it go after its own timeout, as it did for Dirac 1.9, whose page
+  // Android froze: Synapse within about a minute, Tuwunel at the next sync
+  // request. Continuwuity keeps an account online for half an hour; there,
+  // no change in the background shows in the last-active time, which every
+  // change sets back to zero. Back in front, it is online again.
+  const presenceOf = async () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
+  const myPresence = async () => (await presenceOf()).presence;
+  const isServer = async (name) => {
+    try {
+      return (await fetch(`${homeserver}/_${name}/server_version`)).ok;
+    } catch {
+      return false;
+    }
+  };
+  const continuwuity = await isServer('continuwuity');
+  const sample = async (ms) => {
+    const seen = [];
+    const until = Date.now() + ms;
+    while (Date.now() < until) {
+      // eslint-disable-next-line no-await-in-loop
+      seen.push(await presenceOf());
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 5_000);
+      });
+    }
+    return seen;
+  };
+  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+  // Longer than Synapse keeps a device it does not hear from.
+  const front = await sample(70_000);
+  console.log(`  presence in front, every 5 s: ${front.map((p) => p.presence).join(' ')}`);
+  assert.ok(
+    front.every((p) => p.presence === 'online'),
+    `offline in front: ${front.map((p) => p.presence).join(' ')}`
+  );
+  await phone.shell('input keyevent KEYCODE_HOME');
+  const AWAY = 100_000;
+  const away = await sample(AWAY);
+  console.log(
+    `  presence in the background, every 5 s: ${away
+      .map((p) => `${p.presence}/${Math.round((p.last_active_ago ?? 0) / 1000)}s`)
+      .join(' ')}`
+  );
+  const last = away[away.length - 1];
+  if (continuwuity) {
+    assert.ok(
+      last.last_active_ago >= AWAY - 15_000,
+      `told in the background: ${JSON.stringify(last)}`
+    );
+  } else {
+    assert.equal(last.presence, 'offline', `online after the timeout: ${JSON.stringify(last)}`);
+  }
+  // Gone offline, it stays so: nothing tells it online again behind the
+  // homeserver's back.
+  const firstOffline = away.findIndex((p) => p.presence === 'offline');
+  if (firstOffline >= 0) {
+    assert.ok(
+      away.slice(firstOffline).every((p) => p.presence === 'offline'),
+      `online again in the background: ${away.map((p) => p.presence).join(' ')}`
+    );
+  }
+  await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  await eventually(async () => (await myPresence()) === 'online', PATIENCE);
+  await timeline.getByText('sent from the phone').waitFor(PATIENCE);
+
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);
   const picture = await friend.upload(sunsetPng);
@@ -1448,6 +1517,26 @@ const run = async () => {
     await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
     await eventually(async () => (await memberships(me)) === 1, PATIENCE);
     await shot('4-call');
+    // Dirac's script in the call's frame, as the app packages it: loaded
+    // before Element Call's module, and a token request at an older
+    // service's missing `/get_token` is offered at its `/sfu/get`.
+    const old = await startOldService();
+    try {
+      execFileSync('adb', ['-s', phone.serial(), 'reverse', `tcp:${old.port}`, `tcp:${old.port}`]);
+      const found = await page
+        .frameLocator('iframe[title="Call Embed"]')
+        .locator('body')
+        .evaluate(probeFrame, old.url);
+      checkFrame(assert, found, old.requests);
+      console.log('call frame: legacy-jwt.js runs first, /sfu/get is asked after /get_token');
+    } finally {
+      old.close();
+      try {
+        execFileSync('adb', ['-s', phone.serial(), 'reverse', '--remove', `tcp:${old.port}`]);
+      } catch {
+        // The device went away: nothing to remove.
+      }
+    }
 
     // The other side: the second account in a browser, with the web client,
     // joins and must hear the phone.
