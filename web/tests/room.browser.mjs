@@ -673,27 +673,17 @@ const run = async (page) => {
     // eslint-disable-next-line no-await-in-loop
     await me.send(minutes, `before ${index}`);
   }
-  const startMinute = Math.floor((await sentAt(await me.send(minutes, 'tick 0'))) / 60_000);
-  // Each second a message that is deleted later, then one that stays: the
-  // first event of the new minute is a deleted message, which the timeline
-  // has no row for, and the time opens on the next one.
-  let tick = 0;
-  let tickTs;
-  let tickId;
-  let goneId;
-  do {
-    tick += 1;
-    // eslint-disable-next-line no-await-in-loop
-    await new Promise((resolve) => {
-      setTimeout(resolve, 1000);
-    });
-    // eslint-disable-next-line no-await-in-loop
-    goneId = await me.send(minutes, `gone ${tick}`);
-    // eslint-disable-next-line no-await-in-loop
-    tickId = await me.send(minutes, `tick ${tick}`);
-    // eslint-disable-next-line no-await-in-loop
-    tickTs = await sentAt(goneId);
-  } while (Math.floor(tickTs / 60_000) === startMinute);
+  const lastEarlier = await sentAt(await me.send(minutes, 'last message before the minute'));
+  const boundary = (Math.floor(lastEarlier / 60_000) + 1) * 60_000;
+  // Start the pair after the homeserver's previous minute, so a kept message
+  // from a pair straddling the boundary cannot become the first match.
+  await eventually(() => Date.now() >= boundary, { timeout: 65_000 });
+  const goneId = await me.send(minutes, 'first message, later deleted');
+  const tickId = await me.send(minutes, 'first visible message');
+  const tickTs = await sentAt(tickId);
+  const goneTs = await sentAt(goneId);
+  assert.ok(goneTs >= boundary);
+  assert.equal(Math.floor(goneTs / 60_000), Math.floor(tickTs / 60_000));
   await me.put(
     `/rooms/${encodeURIComponent(minutes)}/redact/${encodeURIComponent(goneId)}/test-gone`,
     {}
@@ -732,7 +722,7 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Open Timeline', exact: true }).click();
   // The timeline opens on that message itself, not one near it.
   await eventually(() => page.url().includes(encodeURIComponent(tickId)), PATIENCE);
-  await onScreen(`tick ${tick}`);
+  await onScreen('first visible message');
   // What came before is above it, back to the room's first messages, and
   // what came after below it, to the newest.
   await eventually(
