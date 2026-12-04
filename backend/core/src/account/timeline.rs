@@ -167,18 +167,18 @@ impl Timelines {
         let Some(event_id) = &ending.event_id else {
             return marks.may_end_polls_of_others(&ending.sender);
         };
-        if let Some(counts) = self.poll_ends.lock().unwrap().get(event_id) {
+        // One lock for the lookup and the first verdict: two timelines that
+        // show the end at once keep the same one.
+        let mut verdicts = self.poll_ends.lock().unwrap();
+        if let Some(counts) = verdicts.get(event_id) {
             return *counts;
         }
         if marks.power.is_none() {
             return false;
         }
-        let counts = marks.may_end_polls_of_others(&ending.sender);
-        self.poll_ends
-            .lock()
-            .unwrap()
-            .insert(event_id.clone(), counts);
-        counts
+        *verdicts
+            .entry(event_id.clone())
+            .or_insert_with(|| marks.may_end_polls_of_others(&ending.sender))
     }
 
     /// The built live timelines of a room: one for each way of showing
