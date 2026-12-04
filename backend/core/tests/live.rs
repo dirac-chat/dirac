@@ -5496,6 +5496,199 @@ fn poll_ends<'a>(list: &'a [Value], poll_event_id: &str) -> Vec<(&'a str, &'a Va
         .collect()
 }
 
+/// A poll whose votes are undisclosed tells nobody how anyone voted while it
+/// is open, and once it ended only how many chose each answer. Its maker may
+/// change it until the first vote, which the backend checks itself.
+///
+/// The accounts of `state_the_sync_leaves_out_is_fetched`, in a room of
+/// their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
+    const POLL: &str = "org.matrix.msc3381.poll";
+    const QUESTION: &str = "Where shall we meet?";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("undisclosed-poll");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &homeserver, &accounts[6]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({ "name": "Secret ballot", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    for account in [&frank, &grace] {
+        let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+        ui.wait(rooms, "the room to be joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    }
+    let franks = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&room_id))
+        .await;
+    let graces = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    let send = |event_type: &str, content: Value| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content,
+        event_type: Some(event_type.to_owned()),
+        reply_to: None,
+        txn_id: None,
+    };
+    let reference = |event_id: &str| json!({ "rel_type": "m.reference", "event_id": event_id });
+    let start_block = |question: &str| {
+        json!({
+            "question": { "org.matrix.msc1767.text": question },
+            "kind": format!("{POLL}.undisclosed"),
+            "max_selections": 1,
+            "answers": [
+                { "id": "park", "org.matrix.msc1767.text": "The park" },
+                { "id": "pier", "org.matrix.msc1767.text": "The pier" },
+            ],
+        })
+    };
+
+    ui.request::<p::TimelineSend>(
+        Some(&frank),
+        send(
+            &format!("{POLL}.start"),
+            json!({
+                format!("{POLL}.start"): start_block("Where to meet?"),
+                "org.matrix.msc1767.text": "Where to meet?",
+            }),
+        ),
+    )
+    .await;
+    // Every vote known and none cast: Frank may change his poll.
+    let poll_id = ui
+        .wait(franks, "the poll, open to change", |r| {
+            let item = poll_item(&r.list, "Where to meet?")?;
+            let poll = &item["body"]["poll"];
+            (poll["kind"] == "undisclosed" && poll["editable"] == true)
+                .then(|| item["eventId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let edit = || {
+        send(
+            &format!("{POLL}.start"),
+            json!({
+                "m.new_content": {
+                    format!("{POLL}.start"): start_block(QUESTION),
+                    "org.matrix.msc1767.text": QUESTION,
+                },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": poll_id },
+                format!("{POLL}.start"): start_block(QUESTION),
+                "org.matrix.msc1767.text": format!("* {QUESTION}"),
+            }),
+        )
+    };
+    ui.request::<p::TimelineSend>(Some(&frank), edit()).await;
+    ui.wait(graces, "the poll as changed", |r| {
+        poll_item(&r.list, QUESTION).map(|_| ())
+    })
+    .await;
+
+    ui.request::<p::TimelineSend>(
+        Some(&grace),
+        send(
+            &format!("{POLL}.response"),
+            json!({
+                "m.relates_to": reference(&poll_id),
+                format!("{POLL}.response"): { "answers": ["pier"] },
+            }),
+        ),
+    )
+    .await;
+    // Grace sees her own choice, and Frank that his poll can't change any
+    // more; neither sees a vote.
+    ui.wait(graces, "Grace's own choice", |r| {
+        (poll_item(&r.list, QUESTION)?["body"]["poll"]["ownAnswers"] == json!(["pier"]))
+            .then_some(())
+    })
+    .await;
+    ui.wait(franks, "the poll closed to change", |r| {
+        (poll_item(&r.list, QUESTION)?["body"]["poll"]["editable"] == false).then_some(())
+    })
+    .await;
+    for timeline in [franks, graces] {
+        let poll = &poll_item(&ui.replica(timeline).list, QUESTION).unwrap()["body"]["poll"];
+        assert_eq!(
+            poll["votes"],
+            json!([]),
+            "no vote shows while it is open: {poll}"
+        );
+        assert_eq!(poll["voterCount"], 0, "{poll}");
+        assert!(
+            !poll.to_string().contains(grace.as_str()),
+            "nobody's choice shows: {poll}"
+        );
+    }
+
+    // A change now is refused by the backend itself.
+    let refused = ui
+        .try_request::<p::TimelineSend>(Some(&frank), edit())
+        .await;
+    let error = refused.expect_err("a change after a vote is refused");
+    assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+
+    // Once it ended, how many chose each answer shows, and still not who.
+    ui.request::<p::TimelineSend>(
+        Some(&frank),
+        send(
+            &format!("{POLL}.end"),
+            json!({
+                "m.relates_to": reference(&poll_id),
+                format!("{POLL}.end"): {},
+                "org.matrix.msc1767.text": "ended",
+                "body": "ended",
+            }),
+        ),
+    )
+    .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        let poll = ui
+            .wait(timeline, &format!("the result in {whose} timeline"), |r| {
+                let poll = &poll_item(&r.list, QUESTION)?["body"]["poll"];
+                poll["endTs"].is_u64().then(|| poll.clone())
+            })
+            .await;
+        assert_eq!(poll["voterCount"], 1, "{poll}");
+        assert_eq!(
+            poll["votes"],
+            json!([
+                { "answerId": "park", "count": 0, "voters": [] },
+                { "answerId": "pier", "count": 1, "voters": [] },
+            ]),
+            "{poll}"
+        );
+        assert!(
+            !poll.to_string().contains(grace.as_str()),
+            "nobody's choice shows: {poll}"
+        );
+    }
+}
+
 /// A poll ends where its end was sent, and only by whoever made it or may
 /// remove it: an end from anyone else leaves it open.
 ///

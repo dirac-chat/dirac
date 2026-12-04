@@ -260,12 +260,29 @@ pub struct Change {
 #[serde(rename_all = "camelCase")]
 pub struct PollState {
     pub question: String,
-    /// `disclosed` or `undisclosed`.
+    /// `disclosed` or `undisclosed`: an undisclosed poll shows its votes only
+    /// once it ended, and never who cast them. A kind not known is
+    /// undisclosed.
     pub kind: String,
     pub max_selections: u32,
     pub answers: Vec<PollAnswer>,
-    /// Answer ID to the users who chose it.
+    /// How many chose each answer, and who, in the order of the answers.
+    /// Empty while an undisclosed poll is open; who chose is never told of an
+    /// undisclosed poll.
     pub votes: Vec<PollVotes>,
+    /// How many people voted; 0 while an undisclosed poll is open.
+    pub voter_count: u32,
+    /// The answers the account itself chose.
+    pub own_answers: Vec<String>,
+    /// How many events referring to the poll, votes perhaps, couldn't be
+    /// decrypted; 0 while an undisclosed poll is open.
+    pub unreadable: u32,
+    /// Reading the votes the homeserver has for the poll failed: those read
+    /// so far count.
+    pub incomplete: bool,
+    /// Whether the account may still change the poll: it made the poll, which
+    /// is open, and nobody voted, every vote known.
+    pub editable: bool,
     /// When the poll ended: the earliest end sent by its creator or by
     /// someone who may remove it. Ends by anyone else are left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -294,6 +311,8 @@ pub struct PollAnswer {
 #[serde(rename_all = "camelCase")]
 pub struct PollVotes {
     pub answer_id: String,
+    pub count: u32,
+    /// Who chose it; empty for an undisclosed poll.
     pub voters: Vec<String>,
 }
 

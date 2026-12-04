@@ -1,18 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { PollCreateDialog } from '../../../components/poll-create/PollCreateDialog';
-import { useAccount, useCommand } from '../../../../backend/hooks';
+import { useCommand } from '../../../../backend/hooks';
 import { Focus, JsonValue, PollState } from '../../../../backend/protocol.gen';
-import {
-  mayHaveVotes,
-  nextSelection,
-  pollEditRefusal,
-  pollEnd,
-  pollReferencesRequest,
-  pollResponse,
-  pollTally,
-} from './poll';
+import { nextSelection, pollEnd, pollResponse, pollTally } from './poll';
 
 const wrappingTextStyle: React.CSSProperties = {
   minWidth: 0,
@@ -75,13 +67,12 @@ export function PollView({
   closedCard = false,
 }: PollViewProps) {
   const command = useCommand();
-  const myUserId = useAccount();
   const [busy, setBusy] = useState(false);
   const [endConfirmOpen, setEndConfirmOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [votersOf, setVotersOf] = useState<string>();
 
-  const tally = useMemo(() => pollTally(poll, myUserId), [poll, myUserId]);
+  const tally = useMemo(() => pollTally(poll), [poll]);
   const ended = closedCard || poll.endTs !== undefined;
   const undisclosed = poll.kind === 'undisclosed';
   // An open poll that keeps its result to itself shows nothing until it ends.
@@ -124,50 +115,10 @@ export function PollView({
     setEndConfirmOpen(false);
   };
 
-  // Whoever made a poll may change it until the first vote arrives (MSC3381).
-  // The timeline holds only the votes it has loaded (a poll opened from a
-  // link shows those around it), so the homeserver confirms there is none.
-  const mayEdit = !ended && isOwn && tally.voters === 0 && !!eventId && !!content;
-  const [noVotesOnServer, setNoVotesOnServer] = useState(false);
-  const askForVotes = useCallback(async (): Promise<boolean> => {
-    if (!eventId) return true;
-    try {
-      return await mayHaveVotes((from) =>
-        command('raw.request', pollReferencesRequest(roomId, eventId, from))
-      );
-    } catch {
-      return true;
-    }
-  }, [command, roomId, eventId]);
-  useEffect(() => {
-    setNoVotesOnServer(false);
-    if (!mayEdit) return undefined;
-    let current = true;
-    askForVotes().then((votes) => {
-      if (current) setNoVotesOnServer(!votes);
-    });
-    return () => {
-      current = false;
-    };
-  }, [mayEdit, askForVotes]);
-  const canEdit = mayEdit && noVotesOnServer;
-  const handleEditClick = async () => {
-    // A vote may have arrived since: ask again.
-    const votes = await askForVotes();
-    setNoVotesOnServer(!votes);
-    if (!votes) setEditOpen(true);
-  };
-  // And again when the change is saved: answers are matched to votes by
-  // their ids, so a change must not cross a vote.
-  const endedRef = useRef(ended);
-  endedRef.current = ended;
-  const votersRef = useRef(tally.voters);
-  votersRef.current = tally.voters;
-  const checkEdit = useCallback(async () => {
-    const votes = (await askForVotes()) || votersRef.current > 0;
-    if (votes) setNoVotesOnServer(false);
-    return pollEditRefusal({ ended: endedRef.current, mayHaveVotes: votes });
-  }, [askForVotes]);
+  // Whoever made a poll may change it until the first vote arrives
+  // (MSC3381). The backend knows every vote the homeserver has, and checks
+  // again when the change is sent.
+  const canEdit = !ended && isOwn && poll.editable && !!eventId && !!content;
 
   const voters = votersOf
     ? poll.votes.find((votes) => votes.answerId === votersOf)?.voters ?? []
@@ -300,6 +251,19 @@ export function PollView({
         })}
       </Box>
 
+      {poll.unreadable > 0 && (
+        <Text size="T200" priority="300">
+          <i>
+            {poll.unreadable} {poll.unreadable === 1 ? 'vote' : 'votes'} couldn&apos;t be decrypted
+          </i>
+        </Text>
+      )}
+      {poll.incomplete && showResults && (
+        <Text size="T200" priority="300" data-testid="poll-incomplete">
+          <i>Some votes couldn&apos;t be loaded</i>
+        </Text>
+      )}
+
       {!ended && (
         <Box justifyContent="SpaceBetween" alignItems="Center" gap="200">
           <Text size="T200" priority="300">
@@ -309,7 +273,7 @@ export function PollView({
           </Text>
           <Box alignItems="Center" gap="300" shrink="No">
             {canEdit && (
-              <button type="button" onClick={handleEditClick} style={linkButtonStyle}>
+              <button type="button" onClick={() => setEditOpen(true)} style={linkButtonStyle}>
                 <Text as="span" size="T200" style={{ color: color.Primary.Main }}>
                   Edit
                 </Text>
@@ -330,7 +294,7 @@ export function PollView({
         <PollCreateDialog
           roomId={roomId}
           focus={focus}
-          edit={{ eventId, content, check: checkEdit }}
+          edit={{ eventId, content }}
           onClose={() => setEditOpen(false)}
         />
       )}
