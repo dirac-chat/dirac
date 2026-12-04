@@ -14470,8 +14470,15 @@ async fn a_call_ends_with_the_accounts_place_in_its_room() {
             "{ended:?}"
         );
         if !rejoin {
-            ui.request::<p::RawRequest>(Some(&alice), raw("POST", join.clone(), json!({})))
-                .await;
+            // As the app joins.
+            ui.request::<p::RoomJoin>(
+                Some(&alice),
+                JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: vec![],
+                },
+            )
+            .await;
             ui.wait(rooms, "the room to be joined again", |r| {
                 (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
             })

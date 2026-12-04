@@ -248,7 +248,7 @@ const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The account's place in a room: the ID of its member event as stored,
-/// a new one at every leave and join.
+/// a new one at every join.
 async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
     let found = room
         .get_state_event(StateEventType::RoomMember, room.own_user_id().as_str())
@@ -257,7 +257,19 @@ async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
     let matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) = found else {
         return None;
     };
-    raw.get_field::<String>("event_id").ok().flatten()
+    place_of(
+        raw.get_field::<String>("event_id").ok().flatten(),
+        raw.get_field::<Value>("content").ok().flatten(),
+    )
+}
+
+/// A member event's place: its ID, if it is a join. A leave the sync had
+/// not replaced yet when the account joined again is none: the join that
+/// follows it is not another place.
+fn place_of(event_id: Option<String>, content: Option<Value>) -> Option<String> {
+    (content?.get("membership")?.as_str()? == "join")
+        .then_some(event_id)
+        .flatten()
 }
 
 /// The account's place in a call's room: the one it had when the call
@@ -1236,6 +1248,21 @@ impl CapabilitiesProvider for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_join_is_a_place() {
+        let id = || Some("$event".to_owned());
+        assert_eq!(place_of(id(), Some(json!({ "membership": "join" }))), id());
+        for membership in ["leave", "invite", "ban", "knock"] {
+            assert_eq!(
+                place_of(id(), Some(json!({ "membership": membership }))),
+                None
+            );
+        }
+        assert_eq!(place_of(id(), Some(json!({}))), None);
+        assert_eq!(place_of(id(), None), None);
+        assert_eq!(place_of(None, Some(json!({ "membership": "join" }))), None);
+    }
 
     #[test]
     fn a_place_not_known_at_the_start_is_the_first_read_after() {
