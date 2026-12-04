@@ -60,10 +60,10 @@ use dirac_protocol::{
     EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
     NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
     ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
-    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin,
-    RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions,
-    RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban, RoomVia,
-    RoomWarm, RoomsListShown, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
+    RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates,
+    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
+    RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban,
+    RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
     SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
     TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
     TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
@@ -1075,6 +1075,9 @@ impl Inner {
             Request::RoomCreate(p) => {
                 op!(reply::<RoomCreate>(self.active().await?.create(p).await?))
             }
+            Request::RoomFinishEncryption(p) => op!(reply::<RoomFinishEncryption>(
+                self.active().await?.finish_encryption(p).await?
+            )),
             Request::RoomJoin(p) => op!(reply::<RoomJoin>(self.active().await?.join(p).await?)),
             Request::RoomLeave(p) => op!(reply::<RoomLeave>(self.active().await?.leave(p).await?)),
             Request::RoomForget(p) => {

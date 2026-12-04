@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 14;
+export const PROTOCOL_VERSION = 15;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -360,6 +360,12 @@ export type EnableRecoveryParams = {
  * A passphrase that recovers the account as well as the key does.
  */
 passphrase?: string, };
+
+/**
+ * Why a message is held back from a room that is not known as encrypted
+ * (see `SendState::Failed`).
+ */
+export type EncryptionHold = "storage" | "finishing" | "notOn" | "refused";
 
 /**
  * What another device of the account did with a request this device
@@ -1915,7 +1921,13 @@ export type SendState = { "t": "pending", progress?: Progress, } | { "t": "faile
 /**
  * The homeserver refused a file as larger than it takes.
  */
-tooLarge: boolean, } | { "t": "sent" };
+tooLarge: boolean,
+/**
+ * Held because the room is not known as encrypted while this
+ * device was turning encryption on in it, or creating it encrypted:
+ * nothing was sent.
+ */
+encryptionHold?: EncryptionHold, } | { "t": "sent" };
 
 export type Sent = {
 /**
@@ -2529,6 +2541,7 @@ export interface Commands {
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
+  'room.finishEncryption': { params: RoomParams; result: null };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
@@ -2672,6 +2685,7 @@ export const COMMANDS = {
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
+  'room.finishEncryption': { scope: 'account' },
   'room.getState': { scope: 'account' },
   'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },

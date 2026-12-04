@@ -14,11 +14,11 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
     timeline::{
-        Cancelled, Change, Direction, EditParams, Embedded, EventBody, EventItem, EventParams,
-        EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams, Paginated,
-        PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup, ReactionSender,
-        Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent, Shield,
-        ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Embedded, EncryptionHold, EventBody, EventItem,
+        EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams,
+        Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup,
+        ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent,
+        Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -565,6 +565,7 @@ impl Active {
                 recoverable: *is_recoverable,
                 error: error.to_string(),
                 too_large: too_large(error),
+                encryption_hold: encryption_hold(error),
             },
             EventSendState::Sent { .. } => SendState::Sent,
         });
@@ -1654,6 +1655,27 @@ fn too_large(error: &matrix_sdk::Error) -> bool {
     })
 }
 
+/// Why a send was held back from a room not known as encrypted, if it was:
+/// as it happened, or as the send queue kept it (a message shown again after
+/// a restart).
+fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
+    use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
+    let hold = match error {
+        matrix_sdk::Error::EncryptionHeld(hold) => hold,
+        matrix_sdk::Error::SendQueueWedgeError(wedged) => match wedged.as_ref() {
+            QueueWedgeError::EncryptionHeld { hold } => hold,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(match hold {
+        Held::Storage => EncryptionHold::Storage,
+        Held::Finishing => EncryptionHold::Finishing,
+        Held::NotOn => EncryptionHold::NotOn,
+        Held::Refused => EncryptionHold::Refused,
+    })
+}
+
 fn attachment_config(
     object: &mut serde_json::Map<String, Value>,
     filename: &str,
@@ -1742,6 +1764,24 @@ mod tests {
 
     fn keys(groups: &[ReactionGroup]) -> Vec<&str> {
         groups.iter().map(|g| g.key.as_str()).collect()
+    }
+
+    #[test]
+    fn a_held_message_says_why_also_as_the_send_queue_kept_it() {
+        use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
+        let live = matrix_sdk::Error::EncryptionHeld(Held::Refused);
+        assert_eq!(encryption_hold(&live), Some(EncryptionHold::Refused));
+        // Shown again after a restart: the queue's own record of the failure.
+        let kept =
+            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::EncryptionHeld {
+                hold: Held::NotOn,
+            }));
+        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::NotOn));
+        let other =
+            matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
+                msg: "no".to_owned(),
+            }));
+        assert_eq!(encryption_hold(&other), None);
     }
 
     #[test]

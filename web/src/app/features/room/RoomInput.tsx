@@ -94,6 +94,7 @@ import {
   outboxAtom,
   registerOutboxThumbnailClient,
 } from '../../state/outbox';
+import { composerSent } from '../../state/room/movedTexts';
 import { buildStickerSend } from '../../state/outbox/sends';
 import { RoomOutboxTray } from '../outbox';
 import { textToDraft } from '../share/stageShare';
@@ -201,6 +202,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // that saves it) and brings the other's back, as moving to another room
     // does.
     const draftId = draftKey(ownUserId, roomId, focus.t === 'thread' ? focus.rootId : undefined);
+    // Texts moved here from a held message go into the room's own composer,
+    // never a thread's (see `movedTexts`).
+    const movedTextsRoom = focus.t === 'thread' ? undefined : roomId;
     const [msgDraft, setMsgDraft] = useAtom(roomIdToMsgDraftAtomFamily(draftId));
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;
@@ -750,6 +754,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
         setPollDialog(true);
+        composerSent(ownUserId, movedTextsRoom);
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
@@ -761,6 +766,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         commandContent.exe(plainText);
+        composerSent(ownUserId, movedTextsRoom);
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
@@ -787,6 +793,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           };
         }
         enqueueAttachments(caption);
+        composerSent(ownUserId, movedTextsRoom);
         resetEditor(editor);
         resetEditorHistory(editor);
         setReplyDraft(undefined);
@@ -820,6 +827,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       }
       sendMessage(content, replyDraft?.eventId);
       onSent?.();
+      composerSent(ownUserId, movedTextsRoom);
       resetEditor(editor);
       resetEditorHistory(editor);
       setReplyDraft(undefined);
@@ -828,6 +836,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       command,
       ownUserId,
       roomId,
+      movedTextsRoom,
       focus,
       editFocus,
       onSent,
