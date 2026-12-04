@@ -37,23 +37,74 @@ const PATIENCE = 60_000;
 // all.
 const uploads = await uploadGate(upstream);
 
+// A stalled Playwright operation has no rejection stack. Log the operation
+// and ask the still-live page what the backend is waiting for, before cleanup.
+const watched = new Set();
+const pages = new Set();
+let lastProgress = Date.now();
+const trace = async (label, run) => {
+  lastProgress = Date.now();
+  const operation = { label, at: lastProgress };
+  watched.add(operation);
+  console.log(`backend browser: ${label}`);
+  try {
+    return await run();
+  } finally {
+    watched.delete(operation);
+    lastProgress = Date.now();
+  }
+};
+const stallReport = setInterval(() => {
+  const now = Date.now();
+  if (now - lastProgress < 45_000) return;
+  lastProgress = now;
+  const waiting = [...watched].map(({ label, at }) => `${label} for ${now - at}ms`);
+  console.error(
+    `backend browser still running: ${waiting.join(', ') || 'between traced operations'}`
+  );
+  pages.forEach((page) => {
+    if (page.isClosed()) return;
+    let timer;
+    Promise.race([
+      page.evaluate(() => ({
+        document: document.readyState,
+        backend: window.backendHarness?.diagnostics(),
+      })),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve('page did not answer the diagnostic request'), 5_000);
+      }),
+    ])
+      .then((state) => console.error(`backend browser page: ${JSON.stringify(state)}`))
+      .catch((error) => console.error(`backend browser page: ${error.message}`))
+      .finally(() => clearTimeout(timer));
+  });
+}, 15_000);
+stallReport.unref();
+
 /** Opens a tab on the harness page. */
 const openTab = async (context, errors) => {
   const page = await context.newPage();
+  pages.add(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text());
   });
-  await page.goto(`${base}/tests/backend.html`);
-  await page.waitForFunction(() => window.backendHarness !== undefined);
+  await trace('load backend harness', () => page.goto(`${base}/tests/backend.html`));
+  await trace('backend harness is ready', () =>
+    page.waitForFunction(() => window.backendHarness !== undefined)
+  );
   return page;
 };
 
 const request = (page, method, params, account) =>
-  page.evaluate(([m, p, a]) => window.backendHarness.request(m, p, a), [method, params, account]);
+  trace(method, () =>
+    page.evaluate(([m, p, a]) => window.backendHarness.request(m, p, a), [method, params, account])
+  );
 
 const open = (page, stream, params, account) =>
-  page.evaluate(([s, p, a]) => window.backendHarness.open(s, p, a), [stream, params, account]);
+  trace(`open ${stream}`, () =>
+    page.evaluate(([s, p, a]) => window.backendHarness.open(s, p, a), [stream, params, account])
+  );
 
 /**
  * Waits until the stream's state satisfies `check`, and returns the state.
@@ -61,14 +112,16 @@ const open = (page, stream, params, account) =>
  */
 const until = async (page, handle, what, check) => {
   try {
-    const result = await page.waitForFunction(
-      ([h, source]) => {
-        const state = window.backendHarness.read(h);
-        // eslint-disable-next-line no-new-func
-        return state && new Function('state', `return (${source})(state)`)(state) ? state : false;
-      },
-      [handle, check.toString()],
-      { timeout: PATIENCE }
+    const result = await trace(`wait for ${what}`, () =>
+      page.waitForFunction(
+        ([h, source]) => {
+          const state = window.backendHarness.read(h);
+          // eslint-disable-next-line no-new-func
+          return state && new Function('state', `return (${source})(state)`)(state) ? state : false;
+        },
+        [handle, check.toString()],
+        { timeout: PATIENCE }
+      )
     );
     return await result.jsonValue();
   } catch (error) {

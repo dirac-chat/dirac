@@ -49,6 +49,8 @@ const harness = () => {
 };
 const open = new Map<number, StreamStore>();
 let nextHandle = 1;
+let nextRequest = 1;
+const pending = new Map<number, string>();
 
 const read = (store: StreamStore) => {
   const state = { status: store.status, error: store.error?.message };
@@ -73,8 +75,27 @@ const api = {
   bus: `dirac-backend:${BUILD}`,
   fatal,
   versions,
-  request: <M extends keyof Commands>(method: M, params: Commands[M]['params'], account?: string) =>
-    harness().client.request(method, params, account),
+  request: async <M extends keyof Commands>(
+    method: M,
+    params: Commands[M]['params'],
+    account?: string
+  ) => {
+    const id = nextRequest;
+    nextRequest += 1;
+    pending.set(id, method);
+    try {
+      return await harness().client.request(method, params, account);
+    } finally {
+      pending.delete(id);
+    }
+  },
+  diagnostics: () => ({
+    pending: [...pending.values()],
+    streams: [...open].map(([handle, store]) => ({ handle, state: store.status })),
+    fatal,
+    startWaits: startWaits.slice(-5),
+    appLost: appLost.slice(-5),
+  }),
   open: <S extends keyof Streams>(stream: S, params: Streams[S]['params'], account?: string) => {
     const { replica } = harness();
     const store: StreamStore = replica.store(stream, params, account);
