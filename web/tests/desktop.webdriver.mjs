@@ -1662,13 +1662,14 @@ const run = async () => {
       what: 'the notification to still open the inbox after a refused replacement',
     });
 
-    // Reading the room closes its notification.
+    // Reading the room on another device closes its notification too.
+    // Reopening the timeline can restore a position above this event.
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${talk}"]`);
     before = daemon.notifications.length;
-    await mentionMe('one more for the room');
+    const read = await mentionMe('one more for the room');
     const unread = await newNotification(before);
-    await clickText(`[data-room-id="${talk}"] *`, 'Talk');
+    await me.readUpTo(talk, read);
     await eventually(() => daemon.closed.includes(unread.id) || undefined, {
       ...PATIENCE,
       what: 'the notification of the room just read to close',
