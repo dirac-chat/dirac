@@ -34,6 +34,7 @@
 //! user opens recovery.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeSet, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
@@ -400,6 +401,59 @@ impl Op {
     fn above(&self, floor: &Floor) -> bool {
         (self.at, self.id.as_str()) > (floor.at, floor.id.as_str())
     }
+
+    /// `above` as v1.9.3 told it, for its own journals and floors.
+    fn above_legacy(&self, floor: &Floor) -> bool {
+        legacy_order(self.at, &self.id, floor) == Ordering::Greater
+    }
+}
+
+/// Where a change at `at` with ID `id` is against a floor, as v1.9.3 put
+/// them: by time, then at the same millisecond by the browser's collation
+/// of the IDs, not by their bytes. The collation is that of the Unicode
+/// root locale, which the browser's default for these IDs follows: spaces
+/// and punctuation, then symbols, then digits, then letters, a letter's
+/// case only telling apart IDs that are otherwise alike (lowercase first),
+/// and control characters ignored. Other characters, which the IDs v1.9.3
+/// wrote do not hold, come after letters, by code point.
+fn legacy_order(at: u64, id: &str, floor: &Floor) -> Ordering {
+    const ROOT: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$0123456789abcdefghijklmnopqrstuvwxyz";
+    fn weights(id: &str) -> (Vec<u32>, Vec<bool>) {
+        let mut primary = Vec::new();
+        let mut upper = Vec::new();
+        for c in id.chars() {
+            if c.is_ascii() {
+                let lower = c.to_ascii_lowercase();
+                let Some(at) = ROOT.find(lower) else {
+                    continue;
+                };
+                primary.push(at as u32);
+                upper.push(c != lower);
+            } else {
+                primary.push(0x10000 + u32::from(c));
+                upper.push(false);
+            }
+        }
+        (primary, upper)
+    }
+    at.cmp(&floor.at).then_with(|| {
+        let (primary, upper) = weights(id);
+        let (floor_primary, floor_upper) = weights(&floor.id);
+        primary
+            .cmp(&floor_primary)
+            .then_with(|| upper.cmp(&floor_upper))
+    })
+}
+
+/// The latest of v1.9.3's floors, as it told them apart.
+fn legacy_latest<'a>(floors: impl IntoIterator<Item = &'a Floor>) -> Floor {
+    floors.into_iter().fold(Floor::default(), |latest, floor| {
+        if legacy_order(floor.at, &floor.id, &latest) == Ordering::Greater {
+            floor.clone()
+        } else {
+            latest
+        }
+    })
 }
 
 /// Drops from a journal what is at or before `floor` or too old to count,
@@ -698,15 +752,9 @@ impl State {
     /// Every change the journals hold that counts.
     fn counting(&self) -> Vec<&Op> {
         let floor = self.effective_floor();
-        // v1.9.3's journals shared their floor, the latest of theirs.
-        let legacy_floor = self
-            .legacy
-            .values()
-            .map(|legacy| &legacy.floor)
-            .max()
-            .cloned()
-            .unwrap_or_default()
-            .max(floor.clone());
+        // v1.9.3's journals shared their floor, the latest of theirs, and
+        // the journals of now theirs.
+        let legacy_floor = legacy_latest(self.legacy.values().map(|legacy| &legacy.floor));
         self.own
             .iter()
             .chain(self.others.values().flat_map(|journal| &journal.ops))
@@ -715,7 +763,7 @@ impl State {
                 self.legacy
                     .values()
                     .flat_map(|legacy| &legacy.ops)
-                    .filter(|op| op.above(&legacy_floor)),
+                    .filter(|op| op.above_legacy(&legacy_floor) && op.above(&floor)),
             )
             .collect()
     }
@@ -1433,7 +1481,7 @@ fn read_legacy(value: &Value) -> Legacy {
                 act,
             })
         })
-        .filter(|op| op.above(&floor))
+        .filter(|op| op.above_legacy(&floor))
         .collect();
     Legacy { floor, ops }
 }
@@ -2853,5 +2901,48 @@ mod tests {
             }}}),
         );
         assert!(usage.wants_secret_storage());
+    }
+
+    #[test]
+    fn the_floor_of_v1_9_3_breaks_ties_as_it_did() {
+        let floor = |id: &str| Floor {
+            at: 100,
+            id: id.to_owned(),
+        };
+        // Its collation, not bytes: case second, digits before letters,
+        // symbols before digits.
+        assert_eq!(legacy_order(100, "$B", &floor("$a")), Ordering::Greater);
+        assert_eq!(legacy_order(100, "$a", &floor("$A")), Ordering::Less);
+        assert_eq!(legacy_order(100, "$ab", &floor("$Aa")), Ordering::Greater);
+        assert_eq!(legacy_order(100, "$9", &floor("$a")), Ordering::Less);
+        assert_eq!(legacy_order(100, "$_", &floor("$0")), Ordering::Less);
+        assert_eq!(legacy_order(100, "$a", &floor("$a")), Ordering::Equal);
+        assert_eq!(legacy_order(101, "$0", &floor("$z")), Ordering::Greater);
+        assert_eq!(
+            legacy_latest([&floor("$B"), &floor("$a"), &floor("$0")]),
+            floor("$B")
+        );
+
+        // A change v1.9.3 kept at its floor's millisecond counts.
+        let mut state = State::default();
+        state.legacy_opened(
+            "chat.dirac.emoji_usage.v1.a.0",
+            json!({
+                "floor": { "at": 100, "id": "$a" },
+                "operations": [
+                    { "id": "$B", "at": 100, "target": "$B", "kind": "message",
+                      "emojis": [{ "key": "🚀" }] },
+                    { "id": "$0", "at": 100, "target": "$0", "kind": "message",
+                      "emojis": [{ "key": "🐌" }] },
+                ],
+            }),
+        );
+        assert_eq!(message_keys(&state, 200), ["🚀"]);
+        // Also against another journal's floor at that millisecond.
+        state.legacy_opened(
+            "chat.dirac.emoji_usage.v1.b.0",
+            legacy_plaintext(Some((100, "$A")), &[]),
+        );
+        assert_eq!(message_keys(&state, 200), ["🚀"]);
     }
 }
