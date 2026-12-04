@@ -169,6 +169,16 @@ fn teardown_key(slot: &str) -> String {
     format!("teardown/{slot}")
 }
 
+/// A login on a slot that another login signed in on meanwhile: two forms
+/// on one pending slot, in two tabs, sent at once. The second is told so
+/// in words the forms show, and asks again on a slot of its own.
+fn signed_in_already() -> BackendError {
+    BackendError::new(
+        ErrorCode::Conflict,
+        "Another tab or window signed in with this sign-in form at the same time. Try again to sign in here.",
+    )
+}
+
 /// Whether the homeserver no longer knows the session: it is over already.
 fn already_ended(error: &BackendError) -> bool {
     error
@@ -1478,7 +1488,7 @@ impl Inner {
             return Err(error);
         }
         if matches!(*self.phase.borrow(), Phase::Active(_)) {
-            return Err(BackendError::bad_request("already logged in"));
+            return Err(signed_in_already());
         }
         match self.sign_out().await {
             Ok(None) => {}
@@ -1492,7 +1502,7 @@ impl Inner {
             }
         }
         match &*self.phase.borrow() {
-            Phase::Active(_) => return Err(BackendError::bad_request("already logged in")),
+            Phase::Active(_) => return Err(signed_in_already()),
             Phase::Failed(_) => {
                 return Err(BackendError::bad_request(
                     "this account's stored session could not be used; remove the account first",
@@ -2852,7 +2862,8 @@ pub(super) mod tests {
             (Ok(signed_in), Err(refused)) | (Err(refused), Ok(signed_in)) => (signed_in, refused),
             (first, second) => panic!("expected one login: {first:?} {second:?}"),
         };
-        assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+        assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+        assert!(refused.message.contains("Try again"), "{refused:?}");
         assert_eq!(logins.load(Ordering::SeqCst), 1);
         assert_eq!(logouts.load(Ordering::SeqCst), 0);
         assert_eq!(
