@@ -469,6 +469,8 @@ const run = async (sessions) => {
       device_id: OTHER_DEVICE,
       focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
       foci_preferred: [],
+      // As Element Call writes it: a membership says how long it lasts.
+      expires: 4 * 3600 * 1000,
     }
   );
   await two.page
