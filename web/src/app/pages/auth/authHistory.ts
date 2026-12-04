@@ -137,13 +137,17 @@ export const leaveAuthHistory = (open: () => void): void => {
     open();
     return;
   }
-  window.addEventListener(
-    'popstate',
-    () => {
-      // The router handles the same event first.
-      window.setTimeout(open, 0);
-    },
-    { once: true }
-  );
+  let fallback: number;
+  const onPop = () => {
+    window.clearTimeout(fallback);
+    // The router handles the same event first.
+    window.setTimeout(open, 0);
+  };
+  // A browser can evict the first auth entry without changing our depth.
+  fallback = window.setTimeout(() => {
+    window.removeEventListener('popstate', onPop);
+    open();
+  }, 500);
+  window.addEventListener('popstate', onPop, { once: true });
   window.history.go(-extra);
 };

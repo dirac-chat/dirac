@@ -11,6 +11,7 @@ import {
 
 const tab = (t: TestContext) => {
   const storage = new Map<string, string>();
+  const events = new EventTarget();
   let reloaded = 0;
   let traversed = 0;
   const history = {
@@ -27,6 +28,10 @@ const tab = (t: TestContext) => {
     configurable: true,
     value: {
       history,
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      setTimeout: (callback: () => void, delay: number) => setTimeout(callback, delay),
+      clearTimeout: (timer: ReturnType<typeof setTimeout>) => clearTimeout(timer),
       location: {
         reload: () => {
           reloaded += 1;
@@ -40,7 +45,12 @@ const tab = (t: TestContext) => {
     },
   });
   t.after(() => Reflect.deleteProperty(globalThis, 'window'));
-  return { history, reloaded: () => reloaded, traversed: () => traversed };
+  return {
+    history,
+    pop: () => events.dispatchEvent(new Event('popstate')),
+    reloaded: () => reloaded,
+    traversed: () => traversed,
+  };
 };
 
 const restored = { persisted: true } as PageTransitionEvent;
@@ -64,6 +74,40 @@ test('password login works after Back cancels SSO and leaves a provider forward 
   assert.equal(window.traversed(), 0);
   assert.equal(window.reloaded(), 0);
   assert.equal(opened, true);
+});
+
+test('a stalled sign-in rewind opens the client once and removes its pop listener', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const window = tab(t);
+  window.history.state = { __diracAuthDepth: 8 };
+  let opened = 0;
+  leaveAuthHistory(() => {
+    opened += 1;
+  });
+  assert.equal(window.traversed(), -7);
+  assert.equal(opened, 0);
+  t.mock.timers.tick(500);
+  assert.equal(opened, 1);
+  window.pop();
+  t.mock.timers.tick(500);
+  assert.equal(opened, 1);
+});
+
+test('a completed sign-in rewind opens the client once and cancels the fallback', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const window = tab(t);
+  window.history.state = { __diracAuthDepth: 2 };
+  let opened = 0;
+  leaveAuthHistory(() => {
+    opened += 1;
+  });
+  assert.equal(window.traversed(), -1);
+  window.pop();
+  assert.equal(opened, 0);
+  t.mock.timers.tick(0);
+  assert.equal(opened, 1);
+  t.mock.timers.tick(500);
+  assert.equal(opened, 1);
 });
 
 test('the completed SSO attempt revalidates its own auth entry and restores its event link once', (t) => {

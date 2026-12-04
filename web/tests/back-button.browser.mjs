@@ -60,10 +60,21 @@ const testSso = async (talk, event) => {
       await page.goto(`${base}/#/login/`);
       await leaveForProvider();
       await page.goBack({ waitUntil: 'commit' });
-      await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+      const username = page.locator('input[name="usernameInput"]');
+      await username.waitFor(PATIENCE);
+      // The forward entry counts toward history.length but is not reachable
+      // by the rewind. Leave the depth an evicted first auth entry would.
+      await page.evaluate(() => {
+        history.replaceState({ ...history.state, __diracAuthDepth: history.length }, '');
+      });
+      await username.fill(accounts[0].user);
       await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
       await page.getByRole('button', { name: 'Login', exact: true }).click();
       await page.waitForURL(/#\/home\/$/, PATIENCE);
+      await page
+        .locator(`[data-room-id="${talk}"]`)
+        .getByText('Talk', { exact: true })
+        .waitFor(PATIENCE);
     });
     await withProvider(async (page, leaveForProvider) => {
       const roomEvent = `${base}/#/home/${encodeURIComponent(talk)}/${encodeURIComponent(event)}/`;
