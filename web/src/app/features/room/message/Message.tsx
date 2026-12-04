@@ -42,6 +42,7 @@ import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import * as css from './styles.css';
 import { messageViewerAtom } from './messageViewer';
+import { EncryptionHeld } from './EncryptionHeld';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
@@ -597,6 +598,18 @@ function QueueWait({ roomId }: { roomId: string }) {
 function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
   const { resend, discard } = useEchoActions(roomId, focus, item);
   const failed = item.sendState?.t === 'failed' ? item.sendState : undefined;
+  if (failed?.encryptionHold) {
+    return (
+      <EncryptionHeld
+        roomId={roomId}
+        focus={focus}
+        item={item}
+        hold={failed.encryptionHold}
+        resend={resend}
+        discard={discard}
+      />
+    );
+  }
   let label: React.ReactNode = 'Failed to send';
   if (failed?.tooLarge) label = 'Too large for your homeserver';
   else if (failed?.recoverable) label = <QueueWait roomId={roomId} />;
