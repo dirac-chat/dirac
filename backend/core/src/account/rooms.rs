@@ -297,7 +297,7 @@ pub(crate) async fn room_call(room: &Room) -> Option<RoomCall> {
     if !room.has_active_room_call() {
         return None;
     }
-    let devices = super::call_members::devices_in(room).await;
+    let devices = super::call_members::devices_in(room).await.ok()?;
     if devices.is_empty() {
         return None;
     }

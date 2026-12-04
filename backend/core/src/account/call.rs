@@ -247,7 +247,9 @@ fn in_call_now(room: matrix_sdk::Room) -> matrix_sdk::widget::RecipientCheck {
     Arc::new(move |listed| {
         let room = room.clone();
         Box::pin(async move {
-            let devices = call_scope::Room::of(&call_members::devices_in(&room).await).devices;
+            // A store that cannot be read fails the send: nothing goes out,
+            // and the widget is answered an error.
+            let devices = call_scope::Room::of(&call_members::devices_in(&room).await?).devices;
             Ok(listed
                 .into_iter()
                 .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
@@ -311,6 +313,8 @@ const RETRY: &str = "dirac-retry-";
 /// The request IDs of the state updates made here, when the widget's view of
 /// the call changes without a state update of the driver's.
 const RESTATED: &str = "dirac-state-";
+/// The request IDs of the keys sent here to devices a send left out.
+const RESENT: &str = "dirac-resent-";
 /// The widget's request to read events.
 const READ_EVENTS: &str = "org.matrix.msc2876.read_events";
 /// When a to-device send is tried again for the devices it did not reach.
@@ -463,7 +467,10 @@ impl Active {
                 Some((None, _)) => {
                     return Err(BackendError::internal("the call's widget driver stopped"));
                 }
-                None => self.restate(&room, &scope, &params.widget_id).await,
+                None => {
+                    self.restate(&room, &handle, &scope, &params.widget_id)
+                        .await
+                }
             };
             for message in given {
                 emitter.snap(&CallUpdate::ToWidget { message });
@@ -620,7 +627,11 @@ impl Active {
         let room = match Scope::needs(action) {
             call_scope::Needs::Nothing => call_scope::Room::default(),
             call_scope::Needs::Room => match self.client.get_room(room_id) {
-                Some(room) => call_scope::Room::of(&call_members::devices_in(&room).await),
+                Some(room) => call_scope::Room::of(
+                    &call_members::devices_in(&room)
+                        .await
+                        .map_err(|_| "the call's members could not be read")?,
+                ),
                 None => call_scope::Room::default(),
             },
         };
@@ -686,14 +697,27 @@ impl Active {
                     matrix_sdk::sleep::sleep(wait).await;
                     // Only to the devices still in the call: one that left
                     // meanwhile gets nothing more.
-                    let devices = call_scope::Room::of(&call_members::devices_in(&room).await);
+                    let Ok(devices) = call_members::devices_in(&room).await else {
+                        return;
+                    };
+                    let devices = call_scope::Room::of(&devices);
                     if call_scope::only_to(&mut again, &devices.devices) {
                         driver.send(again.to_string());
                     }
                 });
             }
-            // The answers to the sends tried again here are not the widget's.
-            if attempt_of(&parsed).is_some() {
+            // A device the send left out gets its key if it joins soon.
+            if from_driver && action == "send_to_device" {
+                scope.lock().unwrap().omitted.keep(now_ms(), &parsed);
+            }
+            // The answers to the sends tried again or made here are not the
+            // widget's.
+            if attempt_of(&parsed).is_some()
+                || parsed
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.starts_with(RESENT))
+            {
                 return Vec::new();
             }
             if action == READ_EVENTS
@@ -714,7 +738,7 @@ impl Active {
                 }
                 // A member that joined or left changes who is in the call.
                 let mut given = vec![parsed.to_string()];
-                given.extend(self.restate(room, scope, widget_id).await);
+                given.extend(self.restate(room, driver, scope, widget_id).await);
                 given
             }
             "send_event" => {
@@ -727,12 +751,14 @@ impl Active {
                 }
                 let mut given = vec![parsed.to_string()];
                 if changes_who {
-                    given.extend(self.restate(room, scope, widget_id).await);
+                    given.extend(self.restate(room, driver, scope, widget_id).await);
                 }
                 given
             }
             "send_to_device" => {
-                let devices = call_members::devices_in(room).await;
+                // Unreadable members: the key waits, as for a device not in
+                // the call yet.
+                let devices = call_members::devices_in(room).await.unwrap_or_default();
                 match call_scope::incoming(&parsed, room.room_id().as_str(), &devices) {
                     call_scope::Incoming::Pass => vec![message],
                     call_scope::Incoming::Wait => {
@@ -756,10 +782,21 @@ impl Active {
         {
             return;
         }
-        let stored = call_members::call_state(room).await;
-        let all = call_members::with_delivered(&stored.events, events);
-        let joined = call_members::joined(room, &all).await;
-        let devices = call_members::call_devices(&all, |user| joined.contains(user));
+        // A store that cannot be read gives the widget no device as in the
+        // call; the next state update gives them again.
+        let read = match call_members::call_state(room).await {
+            Ok(stored) => {
+                let all = call_members::with_delivered(&stored.events, events);
+                call_members::joined(room, &all).await.map(|joined| {
+                    (
+                        call_members::call_devices(&all, |user| joined.contains(user)),
+                        joined,
+                    )
+                })
+            }
+            Err(error) => Err(error),
+        };
+        let (devices, joined) = read.unwrap_or_default();
         let mut scope = scope.lock().unwrap();
         for event in events.iter_mut() {
             if event.get("type").and_then(Value::as_str) != Some(MEMBERSHIP) {
@@ -779,14 +816,18 @@ impl Active {
     /// What the widget is given when who is in the call changed without the
     /// driver saying so (a member joined or left, the member list came in):
     /// a state update of the memberships it was given that count otherwise
-    /// now, and the keys that waited for a device now in the call.
+    /// now, and the keys that waited for a device now in the call. A key a
+    /// send left out goes to its device now if it joined.
     async fn restate(
         &self,
         room: &matrix_sdk::Room,
+        driver: &WidgetDriverHandle,
         scope: &Mutex<Scope>,
         widget_id: &str,
     ) -> Vec<String> {
-        let stored = call_members::call_state(room).await;
+        let Ok(stored) = call_members::call_state(room).await else {
+            return Vec::new();
+        };
         let devices = stored.devices();
         let joined = |user: &str| stored.joined.contains(user);
         let (changed, released) = {
@@ -812,6 +853,18 @@ impl Active {
             let released = scope
                 .early
                 .release(now_ms(), room.room_id().as_str(), &devices);
+            for data in scope.omitted.due(now_ms(), &devices) {
+                driver.send(
+                    json!({
+                        "api": "fromWidget",
+                        "widgetId": widget_id,
+                        "requestId": format!("{RESENT}{}", crate::util::random_id()),
+                        "action": "send_to_device",
+                        "data": data,
+                    })
+                    .to_string(),
+                );
+            }
             (changed, released)
         };
         let mut given = Vec::new();

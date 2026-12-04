@@ -426,8 +426,11 @@ fn joins_call(raw: &Raw<AnySyncTimelineEvent>) -> bool {
 /// What a ring's room is like, for the live check.
 async fn room_facts(active: &Active, room_id: &RoomId, sender: &UserId) -> Option<RoomFacts> {
     let room = active.client.get_room(room_id)?;
+    // A store that cannot be read says nothing about the call: the ring is
+    // not decided on now.
     let in_call = call_members::devices_in(&room)
         .await
+        .ok()?
         .into_iter()
         .filter_map(|device| {
             Some((

@@ -61,6 +61,8 @@ pub(crate) struct Scope {
     discoveries: u64,
     /// Keys from devices not in the call yet.
     pub(crate) early: EarlyKeys,
+    /// Keys for devices a send left out.
+    pub(crate) omitted: Omitted,
     /// The call memberships the widget was given, by state key: whether each
     /// was given as a device in the call.
     pub(crate) given: std::collections::HashMap<String, bool>,
@@ -469,6 +471,92 @@ impl EarlyKeys {
     }
 }
 
+/// The most keys kept for devices a send left out, and how long one is kept.
+const OMITTED: usize = 32;
+const OMITTED_WAIT_MS: u64 = 60_000;
+
+/// The keys a send left out because their devices were not in the call when
+/// it went (`call::in_call_now`): Element Call takes every device it named
+/// as served and never sends again, so a device that joins the call within
+/// [`OMITTED_WAIT_MS`] gets its key from here, through the same checked
+/// send. At most [`OMITTED`] are kept, the oldest given up first.
+#[derive(Default)]
+pub(crate) struct Omitted {
+    waiting: VecDeque<OmittedKey>,
+}
+
+struct OmittedKey {
+    since: u64,
+    user: String,
+    device: String,
+    kind: String,
+    content: Value,
+}
+
+impl Omitted {
+    /// Keeps the keys the driver's answer `answer` to a send says it left
+    /// out, as they were written for each device.
+    pub(crate) fn keep(&mut self, now: u64, answer: &Value) {
+        let Some(omitted) = answer
+            .pointer("/response/omitted")
+            .and_then(Value::as_object)
+        else {
+            return;
+        };
+        let kind = text(answer, "/data/type").unwrap_or_default();
+        for (user, devices) in omitted {
+            for device in devices
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let Some(content) = answer
+                    .pointer("/data/messages")
+                    .and_then(|messages| messages.get(user))
+                    .and_then(|devices| devices.get(device))
+                else {
+                    continue;
+                };
+                self.waiting.push_back(OmittedKey {
+                    since: now,
+                    user: user.clone(),
+                    device: device.to_owned(),
+                    kind: kind.to_owned(),
+                    content: content.clone(),
+                });
+            }
+        }
+        while self.waiting.len() > OMITTED {
+            self.waiting.pop_front();
+        }
+    }
+
+    /// The sends due now: one for each kept key whose device is in the call,
+    /// to that device alone, as the `data` of a `send_to_device` request.
+    /// Keys kept too long are given up.
+    pub(crate) fn due(&mut self, now: u64, devices: &[CallDevice]) -> Vec<Value> {
+        let mut due = Vec::new();
+        self.waiting.retain(|key| {
+            if now.saturating_sub(key.since) > OMITTED_WAIT_MS {
+                return false;
+            }
+            let joined = devices
+                .iter()
+                .any(|known| known.user_id == key.user && known.device_id == key.device);
+            if joined {
+                due.push(serde_json::json!({
+                    "type": key.kind,
+                    "encrypted": true,
+                    "messages": { &key.user: { &key.device: key.content } },
+                }));
+            }
+            !joined
+        });
+        due
+    }
+}
+
 /// Whether a message of the driver is a to-device message for the widget.
 pub(crate) fn is_incoming_to_device(message: &Value) -> bool {
     message.get("action").and_then(Value::as_str) == Some("send_to_device")
@@ -770,6 +858,53 @@ mod tests {
         assert_eq!(early.len(), EARLY_KEYS);
         let released = early.release(20_000, ROOM, &devices());
         assert_eq!(released[0]["data"]["content"]["n"], 5);
+    }
+
+    #[test]
+    fn a_device_a_send_left_out_gets_its_key_once_it_is_in_the_call() {
+        let answer = json!({ "api": "fromWidget", "action": "send_to_device",
+            "data": { "type": "io.element.call.encryption_keys", "encrypted": true, "messages": {
+                "@bob:example.org": { "BOBDEVICE": { "k": 1 } },
+                "@carol:example.org": { "CAROLDEVICE": { "k": 2 } } } },
+            "response": { "omitted": { "@carol:example.org": ["CAROLDEVICE"] } } });
+        let mut omitted = Omitted::default();
+        omitted.keep(1_000, &answer);
+        // Carol is not in the call yet: nothing is due.
+        assert!(omitted.due(2_000, &devices()).is_empty());
+        // Carol's membership comes in, as it was when the key was sent: her
+        // key alone goes to her alone, once.
+        let carol = super::super::call_members::call_devices(
+            &[membership(
+                "@carol:example.org",
+                "CAROLDEVICE",
+                "https://sfu.example.org",
+            )],
+            |_| true,
+        );
+        assert_eq!(
+            omitted.due(3_000, &carol),
+            [
+                json!({ "type": "io.element.call.encryption_keys", "encrypted": true,
+                     "messages": { "@carol:example.org": { "CAROLDEVICE": { "k": 2 } } } })
+            ]
+        );
+        assert!(omitted.due(4_000, &carol).is_empty());
+        // One kept past the bound is given up.
+        omitted.keep(10_000, &answer);
+        assert!(omitted.due(10_000 + OMITTED_WAIT_MS + 1, &carol).is_empty());
+        assert!(omitted.due(10_000 + OMITTED_WAIT_MS + 2, &carol).is_empty());
+        // No more than the bound are kept, the oldest given up first.
+        for n in 0..(OMITTED + 3) {
+            let mut answer = answer.clone();
+            answer["data"]["messages"]["@carol:example.org"]["CAROLDEVICE"]["k"] = json!(n);
+            omitted.keep(20_000, &answer);
+        }
+        let due = omitted.due(20_000, &carol);
+        assert_eq!(due.len(), OMITTED);
+        assert_eq!(
+            due[0]["messages"]["@carol:example.org"]["CAROLDEVICE"]["k"],
+            3
+        );
     }
 
     #[test]

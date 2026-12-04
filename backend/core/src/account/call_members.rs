@@ -243,8 +243,9 @@ impl CallState {
     }
 }
 
-/// Of the senders of `events`, those joined to the room as stored.
-pub(crate) async fn joined(room: &Room, events: &[Value]) -> BTreeSet<String> {
+/// Of the senders of `events`, those joined to the room as stored; `Err` when
+/// the store cannot be read.
+pub(crate) async fn joined(room: &Room, events: &[Value]) -> Result<BTreeSet<String>, String> {
     let senders: BTreeSet<String> = events
         .iter()
         .filter_map(|event| event.get("sender").and_then(Value::as_str))
@@ -255,35 +256,38 @@ pub(crate) async fn joined(room: &Room, events: &[Value]) -> BTreeSet<String> {
         let Ok(user) = UserId::parse(&sender) else {
             continue;
         };
-        if matches!(
-            room.get_member_no_sync(&user).await,
-            Ok(Some(member)) if *member.membership() == MembershipState::Join
-        ) {
+        let member = room
+            .get_member_no_sync(&user)
+            .await
+            .map_err(|error| format!("the room's members could not be read: {error}"))?;
+        if member.is_some_and(|member| *member.membership() == MembershipState::Join) {
             joined.insert(sender);
         }
     }
-    joined
+    Ok(joined)
 }
 
-/// The room's call memberships as stored.
-pub(crate) async fn call_state(room: &Room) -> CallState {
+/// The room's call memberships as stored; `Err` when the store cannot be
+/// read, which is never taken for a call without them.
+pub(crate) async fn call_state(room: &Room) -> Result<CallState, String> {
     let events: Vec<Value> = room
         .get_state_events(StateEventType::from(MEMBERSHIP))
         .await
-        .unwrap_or_default()
+        .map_err(|error| format!("the room's call memberships could not be read: {error}"))?
         .iter()
         .filter_map(|event| match event {
             RawAnySyncOrStrippedState::Sync(raw) => serde_json::from_str(raw.json().get()).ok(),
             RawAnySyncOrStrippedState::Stripped(_) => None,
         })
         .collect();
-    let joined = joined(room, &events).await;
-    CallState { events, joined }
+    let joined = joined(room, &events).await?;
+    Ok(CallState { events, joined })
 }
 
-/// The devices in a room's call, as the stored state has them.
-pub(crate) async fn devices_in(room: &Room) -> Vec<CallDevice> {
-    call_state(room).await.devices()
+/// The devices in a room's call, as the stored state has them; `Err` when
+/// the store cannot be read.
+pub(crate) async fn devices_in(room: &Room) -> Result<Vec<CallDevice>, String> {
+    Ok(call_state(room).await?.devices())
 }
 
 /// A call membership event as the call's widget is given it: unchanged when
