@@ -1270,6 +1270,27 @@ async fn whole_room_read_uses_event_order_for_kept_thread_replies() {
     lab.assert_never_back();
 }
 
+/// A room forgotten (left) after its count made its checks and before it
+/// published: the count publishes nothing, and the list shows no badge for
+/// the room it left.
+#[tokio::test]
+async fn a_room_forgotten_as_its_count_publishes_shows_nothing() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.book
+        .forget_before_publishing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let room = lab.room();
+    let _ = lab.book.count(&room, &lab.rules).await;
+    assert!(
+        lab.book.published(&lab.room_id).is_none(),
+        "a count published a room forgotten meanwhile"
+    );
+    // Counted again, from nothing kept.
+    assert_eq!(lab.count().await.counts, counts(1, 0));
+}
+
 /// A count that fails (a panic) ends only itself: the driver goes on, and
 /// the room's next count publishes what it holds.
 #[tokio::test]

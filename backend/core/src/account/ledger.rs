@@ -1708,6 +1708,10 @@ pub(crate) struct Book {
     /// Tests: the next count panics.
     #[cfg(test)]
     pub panic_once: std::sync::atomic::AtomicBool,
+    /// Tests: the room is forgotten once the next count has made every
+    /// check before it publishes.
+    #[cfg(test)]
+    pub forget_before_publishing: std::sync::atomic::AtomicBool,
     /// Tests: how many times counts read the receipts from the store.
     #[cfg(test)]
     pub receipt_reads: std::sync::atomic::AtomicU32,
@@ -1741,6 +1745,8 @@ impl Default for Book {
             publications: Mutex::default(),
             #[cfg(test)]
             panic_once: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            forget_before_publishing: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             receipt_reads: std::sync::atomic::AtomicU32::new(0),
         }
@@ -1960,9 +1966,24 @@ impl Book {
             Chase::Keep => {}
         }
         #[cfg(test)]
-        self.publications.lock().unwrap().push(counting.counts);
+        if self
+            .forget_before_publishing
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            self.forget(room.room_id());
+        }
         let changed = {
             let mut published = self.published.lock().unwrap();
+            // Forgotten since the check above: `forget` marks the room before
+            // it clears what was published under this lock, so a count that
+            // finds no mark here publishes before that clearing.
+            if self.forgotten.lock().unwrap().remove(room.room_id()) {
+                drop(published);
+                *ledger = Ledger::default();
+                return counting;
+            }
+            #[cfg(test)]
+            self.publications.lock().unwrap().push(counting.counts);
             let before = published.insert(room.room_id().to_owned(), counting.clone());
             before.is_none_or(|before| {
                 before.counts != counting.counts
