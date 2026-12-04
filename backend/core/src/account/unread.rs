@@ -1474,18 +1474,18 @@ pub(super) fn sdk_counts(room: &Room) -> Counts {
 /// The homeserver's counts, each as it last gave it: a response that leaves
 /// one out changes nothing, a zero it gives clears it. Synapse's sliding
 /// sync gives none: they stay absent there. A count is absent too once the
-/// read position the SDK counts from has moved past the one it was counted
-/// from onto a receipt of the account's (it read the room, here or
-/// elsewhere), until the homeserver gives it again from there: a stale count
-/// never comes back, not even when a late response gives it again. A message
-/// of the account's own moves nothing here (`ReadAt::passed_by`).
+/// room is read past the position it was counted from by a receipt of the
+/// account's (it read the room, here or elsewhere), until the homeserver
+/// gives it again from there: a stale count never comes back, not even when
+/// a late response gives it again or the account writes in the room. A
+/// message of the account's own moves nothing here (`ReadAt::passed_by`).
 pub(crate) fn server_counts(room: &Room) -> ServerUnread {
     let given = room.given_notification_counts();
     let receipts = room.read_receipts();
-    let now = room.own_read_at();
+    let read_up_to = room.own_read_up_to();
     let current = |count: Option<u64>, at: &matrix_sdk::sync::ReadAt| {
         count
-            .filter(|_| !at.passed_by(&receipts, &now))
+            .filter(|_| !at.passed_by(&receipts, read_up_to.as_deref()))
             .map(clamp_u32)
     };
     ServerUnread {

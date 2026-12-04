@@ -3205,6 +3205,46 @@ async fn a_timeline_is_built_between_the_counts_pages_and_knows_of_them() {
     lab.book.stop();
 }
 
+/// The homeserver's count, retired by a read elsewhere, stays retired when
+/// the account then writes in the room without the homeserver counting
+/// again: the account's own message is where the SDK's read position goes,
+/// but it is no receipt. A count given after the read stays as given.
+#[tokio::test]
+async fn a_count_a_read_retired_stays_retired_after_an_own_message() {
+    let mut lab = Lab::new().await;
+    let one = lab.message("$one");
+    let two = lab.message("$two");
+    let given = |n: u64| json!({ "notification_count": n, "highlight_count": 0 });
+    lab.sync_given(vec![one, two], given(2), None, None).await;
+    assert_eq!(unread::server_counts(&lab.room()).notifications, Some(2));
+    // Read on another device: the receipt alone.
+    let receipt = lab.receipt("$two", None);
+    lab.sync_given(vec![], json!({}), None, Some(receipt)).await;
+    assert_eq!(unread::server_counts(&lab.room()).notifications, None);
+    // The account writes; the homeserver leaves its count out.
+    let me = lab.me();
+    let mine = lab.message_from(&me, "$mine", json!({ "msgtype": "m.text", "body": "hi" }));
+    lab.sync_given(vec![mine], json!({}), None, None).await;
+    assert_eq!(
+        lab.room().read_receipts().latest_active.unwrap().event_id,
+        "$mine"
+    );
+    assert_eq!(
+        unread::server_counts(&lab.room()).notifications,
+        None,
+        "a message of the account's own brought back a count a read retired"
+    );
+    // Counted again from the read: current, and the account's next message
+    // leaves it so.
+    let three = lab.message("$three");
+    lab.sync_given(vec![three], given(1), None, None).await;
+    assert_eq!(unread::server_counts(&lab.room()).notifications, Some(1));
+    let mine = lab.message_from(&me, "$mine2", json!({ "msgtype": "m.text", "body": "hi" }));
+    lab.sync_given(vec![mine], json!({}), None, None).await;
+    assert_eq!(unread::server_counts(&lab.room()).notifications, Some(1));
+    lab.book.stop();
+}
+
 /// A room whose history the counts page back, until a page of it is under
 /// way for them, with what tells whether one is.
 async fn a_page_for_the_counts_under_way(
