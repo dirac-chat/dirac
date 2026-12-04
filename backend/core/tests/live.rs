@@ -3149,7 +3149,7 @@ async fn a_direct_chat_names_the_member_it_is_with() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 5, "this test needs five accounts");
+    assert!(accounts.len() >= 6, "this test needs six accounts");
     let friend_dir = data_dir("partner-friend");
     let friend_backend = start(&friend_dir).await;
     let mut there = Ui::connect(&friend_backend);
@@ -3157,7 +3157,8 @@ async fn a_direct_chat_names_the_member_it_is_with() {
     let dir = data_dir("partner");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    // The unread suite writes its own complete m.direct on account 2.
+    let me = login(&mut ui, &homeserver, &accounts[5]).await;
     let server = me.split_once(':').expect("a user ID has a server").1;
     let invited = match accounts[4].user.strip_prefix('@') {
         Some(_) => accounts[4].user.clone(),
@@ -3199,20 +3200,23 @@ async fn a_direct_chat_names_the_member_it_is_with() {
         },
     )
     .await;
-    let room = ui
-        .wait(rooms, "the chat to be direct and joined", |r| {
-            let room = r.keyed.get(&chat)?;
-            (room["isDirect"] == true
-                && room["membership"] == "joined"
-                && room["dmPartner"].is_string())
-            .then(|| room.clone())
-        })
-        .await;
     // The direct list names the one who never joined (the SDK may add the
     // inviter beside it); the partner is the friend, who is in the chat.
-    let targets = room["directTargets"].as_array().expect("a list of targets");
-    assert!(targets.contains(&json!(invited)), "{targets:?}");
-    assert_eq!(room["dmPartner"], friend.as_str());
+    let mapped_target = json!(invited);
+    ui.wait(
+        rooms,
+        "the joined member to be the direct chat's partner",
+        |r| {
+            let room = r.keyed.get(&chat)?;
+            let targets = room["directTargets"].as_array()?;
+            (room["isDirect"] == true
+                && room["membership"] == "joined"
+                && targets.contains(&mapped_target)
+                && room["dmPartner"] == friend.as_str())
+            .then_some(())
+        },
+    )
+    .await;
 
     drop(ui);
     drop(there);
