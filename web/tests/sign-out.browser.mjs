@@ -63,6 +63,54 @@ try {
   );
   assert.deepEqual(removal.params, { account: 'pending:slot-1' }, 'that very slot');
 
+  // A sign-out that fails before it starts, from the loading screen: the
+  // account stays, and the screen says so.
+  const loading = await open('loading');
+  await loading.getByRole('button', { name: 'Options' }).click();
+  await loading.getByText('Logout', { exact: true }).click();
+  await shown(
+    loading,
+    loading
+      .getByTestId('sign-out-failed')
+      .getByText('Still signed in: signing out failed. the account registry did not answer', {
+        exact: true,
+      })
+      .waitFor(PATIENCE)
+  );
+  assert.equal(await loading.getByTestId('teardown-unfinished').count(), 0);
+
+  // A session the homeserver ended is signed out of this device without
+  // being asked; when that fails, it can be tried again.
+  const ended = await open('ended');
+  const endedScreen = ended.getByTestId('session-ended');
+  await shown(
+    ended,
+    endedScreen.getByText(/^Couldn't sign it out of this device: /).waitFor(PATIENCE)
+  );
+  await endedScreen.getByRole('button', { name: 'Try again' }).click();
+  await ended.waitForFunction(
+    () =>
+      window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length === 2
+  );
+
+  // A session that expired says so and waits for the user.
+  const expired = await open('expired');
+  await shown(
+    expired,
+    expired
+      .getByText('The session of @someone:example.org has expired. Log in again to continue.', {
+        exact: true,
+      })
+      .waitFor(PATIENCE)
+  );
+  assert.equal(
+    (await expired.evaluate(() => window.mockBackend.calls())).filter(
+      (call) => call.method === 'accounts.remove'
+    ).length,
+    0,
+    'an expired session is not signed out by itself'
+  );
+
   // A sign-in that could not start: the form says why, in the backend's
   // words, and keeps what was typed.
   const login = await open('login');
@@ -82,7 +130,17 @@ try {
   assert.equal(await login.locator('input[name="passwordInput"]').inputValue(), 'a password');
 
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ browser: browserName, running: true, stopped: true, login: true }));
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      running: true,
+      stopped: true,
+      loading: true,
+      ended: true,
+      expired: true,
+      login: true,
+    })
+  );
 } finally {
   await browser.close();
 }

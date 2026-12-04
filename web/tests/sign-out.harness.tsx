@@ -1,7 +1,10 @@
 // What the user is told about a sign-out and a failed sign-in, on a backend
 // the suite (`sign-out.browser.mjs`) plays. `?view=running`: a sign-out
 // under way; `?view=stopped`: one that stopped part way; `?view=login`: a
-// sign-in the homeserver accepted that could not start on this device.
+// sign-in the homeserver accepted that could not start on this device;
+// `?view=loading`: an account still loading, whose sign-out fails before it
+// starts; `?view=ended`: a session the homeserver ended, whose sign-out
+// fails once; `?view=expired`: a session that expired.
 
 import React from 'react';
 import { createRoot } from 'react-dom/client';
@@ -33,7 +36,11 @@ const summary: AccountSummary = {
   order: 0,
   sync: 'running',
   unread: { notifications: 0, mentions: 0 },
-  cleaning: { removing: true, running: view === 'running' },
+  cleaning:
+    view === 'running' || view === 'stopped'
+      ? { removing: true, running: view === 'running' }
+      : undefined,
+  attention: ({ ended: 'loggedOut', expired: 'softLogout' } as const)[view as 'ended'],
 };
 backend.fixture('accounts', {}, null)?.upsert(summary, {
   ...summary,
@@ -45,7 +52,14 @@ backend.fixture('accounts', {}, null)?.upsert(summary, {
   cleaning: undefined,
   order: 1,
 });
-backend.handle('accounts.remove', () => ({ sessionEnded: true, neverReached: false }));
+let removals = 0;
+backend.handle('accounts.remove', () => {
+  removals += 1;
+  if (view === 'loading' || (view === 'ended' && removals === 1)) {
+    throw new BackendError({ code: 'internal', message: 'the account registry did not answer' });
+  }
+  return { sessionEnded: true, neverReached: false };
+});
 backend.handle('auth.loginPassword', () => {
   throw new BackendError({
     code: 'internal',
