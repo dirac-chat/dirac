@@ -5183,6 +5183,102 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An upgrade from the version that kept its targets as custom values,
+    /// whose room invalidations the index applied up to number 100: the
+    /// SDK's table numbers its own from 1 again, and its invalidation of
+    /// the same room is applied, not passed as applied.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_upgrade_applies_the_new_tables_invalidation_of_an_old_room() {
+        use std::collections::BTreeSet;
+
+        use matrix_sdk::ruma::OwnedRoomId;
+        use matrix_sdk_base::store::redaction_targets::RedactionTargetsWrite;
+
+        let dir = std::env::temp_dir().join(format!("dirac-upgrade-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let location = host.store_location("slot", crate::host::Stores::Legacy);
+        let a = "!a:x";
+        let client = stored_client(&dir.join("state")).await;
+        // The earlier version's record of its places.
+        client
+            .state_store()
+            .set_custom_value(
+                b"dirac.search.targets",
+                serde_json::to_vec(
+                    &serde_json::json!({ "source": "state-old", "first": 101, "next": 101 }),
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        let search = SearchIndex::open(
+            &host,
+            &location,
+            "@me:example.org DEVICE".to_owned(),
+            false,
+            Some(client.clone()),
+        );
+        search.known_for_tests().await;
+        search.change(Op::SetEnabled(true)).await.unwrap();
+        search
+            .change(Op::Pick {
+                room_id: a.to_owned(),
+                picked: true,
+            })
+            .await
+            .unwrap();
+        // That version's invalidation of the room, number 100, was applied.
+        let Reply::Count(cut) = search
+            .change(Op::Invalidate {
+                room_id: a.to_owned(),
+                source: "state-old".to_owned(),
+                seq: 100,
+            })
+            .await
+            .unwrap()
+        else {
+            panic!("no cut");
+        };
+        search
+            .cuts
+            .fetch_max(cut, std::sync::atomic::Ordering::SeqCst);
+        // Indexed since.
+        assert!(
+            search
+                .apply(
+                    vec![said("$a1", a, "zqxsince")],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    search.seen(),
+                    None,
+                )
+                .await
+        );
+        assert_eq!(count_of(&search, &[a], "zqxsince").await, 1);
+        // The table's first: an invalidation of the same room.
+        client
+            .redaction_targets()
+            .record(RedactionTargetsWrite {
+                rooms: BTreeSet::from([OwnedRoomId::try_from(a).unwrap()]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(search.targets.read(10).await.unwrap()[0].seq <= 100);
+        assert!(search.drain_targets().await);
+        assert!(search.targets.pending_rooms().unwrap().is_empty());
+        assert_eq!(
+            count_of(&search, &[a], "zqxsince").await,
+            0,
+            "the room's text outlived its invalidation"
+        );
+        search.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A request its caller stopped waiting for, and took as failed, is not
     /// run later; and the queue is bounded.
     #[cfg(not(target_family = "wasm"))]

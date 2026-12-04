@@ -687,7 +687,10 @@ impl SdkTargets {
                 tracing::debug!(%error, seq, "could not delete a moved redaction's old record");
             }
         }
-        *self.source.lock().unwrap() = places.source;
+        // The SDK's table numbers its targets from 1 again: under the old
+        // name, a number the index already applied for a room in the old
+        // places would pass a new one of the table's as applied.
+        *self.source.lock().unwrap() = format!("{}/sdk", places.source);
         Ok(())
     }
 }
@@ -1041,8 +1044,9 @@ mod tests {
     }
 
     /// What an earlier version kept as custom values is moved into the
-    /// SDK's table once, under the same name, and the old records go; one
-    /// that cannot be read, whose room is inside it, invalidates everything.
+    /// SDK's table once, under a name of the table's own, and the old
+    /// records go; one that cannot be read, whose room is inside it,
+    /// invalidates everything.
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test]
     async fn an_earlier_versions_targets_move_into_the_sdk_store() {
@@ -1085,7 +1089,7 @@ mod tests {
         let targets = SdkTargets::new(Arc::new(Revision::new()), client.clone());
         targets.load().await.unwrap();
         targets.queue_known().await.unwrap();
-        assert_eq!(targets.source(), "state-old");
+        assert_eq!(targets.source(), "state-old/sdk");
         assert_eq!(
             targets.pending_rooms().unwrap().rooms,
             HashSet::from(["!a:x".to_owned(), "!b:x".to_owned(), "!c:x".to_owned()])
