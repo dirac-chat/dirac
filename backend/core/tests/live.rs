@@ -2692,6 +2692,99 @@ async fn a_new_device_is_verified_by_another() {
     fourth_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&fourth_dir);
 
+    // The first resets the account's identity while it compares emoji with
+    // the second. What the two compared is no longer the account's identity:
+    // the verification ends on both without going through, and the second is
+    // not verified by the new identity, nor given its secrets.
+    let shown_before = first.replica(first_flow).value["flowId"].clone();
+    second
+        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+        .await;
+    let overtaken = first
+        .wait(first_flow, "the request the reset overtakes", |r| {
+            (r.value["phase"] == "requested"
+                && r.value["incoming"] == true
+                && r.value["flowId"] != shown_before)
+                .then(|| r.value["flowId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    first
+        .request::<p::VerificationAccept>(
+            Some(&ivan),
+            AcceptVerificationParams {
+                flow_id: overtaken.clone(),
+                can_scan: false,
+            },
+        )
+        .await;
+    first
+        .wait(first_flow, "emoji before the reset", emojis)
+        .await;
+    second
+        .wait(second_flow, "emoji before the reset", emojis)
+        .await;
+    let new_key = answer_passwords::<p::CryptoResetIdentity>(
+        &mut first,
+        &ivan,
+        ResetIdentityParams { passphrase: None },
+        &[account.password.as_str()],
+    )
+    .await
+    .expect("the reset with the password")
+    .0;
+    let overtaken_flow = || VerificationParams {
+        flow_id: overtaken.clone(),
+    };
+    // Each says that the emoji match, as a user who did not notice would;
+    // either may be refused, the verification having ended.
+    let _ = second
+        .try_request::<p::VerificationConfirm>(Some(&ivan), overtaken_flow())
+        .await;
+    let _ = first
+        .try_request::<p::VerificationConfirm>(Some(&ivan), overtaken_flow())
+        .await;
+    let ended = |r: &support::Replica| {
+        assert_ne!(
+            r.value["phase"], "done",
+            "a verification the reset overtook went through"
+        );
+        (r.value["flowId"] == overtaken.as_str() && r.value["phase"] == "cancelled").then_some(())
+    };
+    first
+        .wait(
+            first_flow,
+            "the first to end the overtaken verification",
+            ended,
+        )
+        .await;
+    second
+        .wait(
+            second_flow,
+            "the second to end the overtaken verification",
+            ended,
+        )
+        .await;
+    keep_key(&mut first, &ivan, &new_key).await;
+    let second_session = second
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    second
+        .wait(second_session, "the second to need verifying again", |r| {
+            (r.value["verified"] == false && r.value["identityReplaced"] == true).then_some(())
+        })
+        .await;
+    // Nothing the first holds of the new identity reached the second.
+    let second_status = second
+        .request::<p::CryptoBackupInfo>(Some(&ivan), Empty {})
+        .await;
+    assert_ne!(
+        second_status.key_matches,
+        Some(true),
+        "the second holds the new backup's key"
+    );
+    second.unsubscribe(second_session);
+
     // A request still waiting for its answer when its device logs out goes
     // with the account: what follows it holds the client.
     second
