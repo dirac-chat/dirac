@@ -145,7 +145,13 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
     /** How many of the refusals asked for are still to come. */
     const refusalsLeft = () => refusals;
     server.listen(port, '127.0.0.1', () => {
-      boundPort = server.address().port;
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        close();
+        reject(new Error('the proxy did not bind a TCP port'));
+        return;
+      }
+      boundPort = address.port;
       resolve({
         port: boundPort,
         close,

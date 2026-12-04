@@ -1592,12 +1592,12 @@ const run = async () => {
       body: `${me.userId} are you there?`,
       'm.mentions': { user_ids: [me.userId] },
     });
-    const shown = await newNotification(before);
-    assert.equal(shown.body, `New message from ${friendName}`);
-    assert.match(shown.appName, /^Dirac/);
-    assert.ok(shown.actions.includes('default'), JSON.stringify(shown.actions));
+    const notification = await newNotification(before);
+    assert.equal(notification.body, `New message from ${friendName}`);
+    assert.match(notification.appName, /^Dirac/);
+    assert.ok(notification.actions.includes('default'), JSON.stringify(notification.actions));
     // Dirac plays its own sound, when the user wants one.
-    assert.equal(shown.hints['suppress-sound'], true, JSON.stringify(shown.hints));
+    assert.equal(notification.hints['suppress-sound'], true, JSON.stringify(notification.hints));
     await eventually(() => shownWindows().length > 0 || undefined, {
       ...PATIENCE,
       what: 'the window to come back',
@@ -1608,7 +1608,7 @@ const run = async () => {
     );
     await shot('7-notification-clicked');
     assert.equal(daemon.notifications.length - before, 1, JSON.stringify(daemon.notifications));
-    console.log(`notification: ${JSON.stringify(shown)}`);
+    console.log(`notification: ${JSON.stringify(notification)}`);
 
     // The page cannot make up a notification: the app shows none for an
     // event the backend did not announce, and a burst of requests for one
@@ -1726,16 +1726,16 @@ const run = async () => {
     // Leave an invitation notification from a second account on the
     // desktop while the first account is shown. Clicking it selects the
     // other account before opening its invitations.
-    const accountCommand = (commands) =>
+    const accountCommand = (steps) =>
       session.executeAsync(
-        `const [commands, done] = arguments;
+        `const [steps, done] = arguments;
          const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
          let connection;
          let account;
          let index = 0;
          function next() {
-           if (index === commands.length) return done(true);
-           const [method, params, scoped] = commands[index];
+           if (index === steps.length) return done(true);
+           const [method, params, scoped] = steps[index];
            invoke('plugin:dirac-host-tauri|send', {
              connection,
              messages: [{ t: 'req', id: index + 1, method, params,
@@ -1746,7 +1746,7 @@ const run = async () => {
            const list = Array.isArray(batch) ? batch : batch?.message ?? [];
            for (const reply of list) {
              if (reply.t !== 'res' || reply.id !== index + 1) continue;
-             if (!reply.ok) return done({ failed: commands[index][0], code: reply.error?.code });
+             if (!reply.ok) return done({ failed: steps[index][0], code: reply.error?.code });
              if (reply.result?.account) account = reply.result.account;
              index += 1;
              next();
@@ -1754,10 +1754,10 @@ const run = async () => {
          });
          invoke('plugin:dirac-host-tauri|connect', { channel: '__CHANNEL__:' + id })
            .then((n) => { connection = n; next(); }, () => done(false));`,
-        commands
+        steps
       );
-    const runAccountCommands = async (commands) => {
-      const result = await accountCommand(commands);
+    const runAccountCommands = async (steps) => {
+      const result = await accountCommand(steps);
       assert.equal(result, true, JSON.stringify(result));
       await reload();
     };

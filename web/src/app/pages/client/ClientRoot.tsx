@@ -22,7 +22,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { ListShownContext } from '../../hooks/useListShown';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
@@ -303,6 +303,11 @@ function ClientSession({ children }: { children: ReactNode }) {
   );
 }
 
+function reportNotificationError(error: unknown) {
+  // eslint-disable-next-line no-console
+  console.error('could not use a system notification:', error);
+}
+
 function useShellNotifications(active: AccountSummary | undefined) {
   const backend = useAppBackend();
   const navigate = useNavigate();
@@ -342,11 +347,6 @@ function useShellNotifications(active: AccountSummary | undefined) {
     navigate(clicked.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
     setClicked(undefined);
   }, [account, clicked, navigate]);
-}
-
-function reportNotificationError(error: unknown) {
-  // eslint-disable-next-line no-console
-  console.error('could not use a system notification:', error);
 }
 
 type ClientRootProps = {

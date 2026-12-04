@@ -580,9 +580,9 @@ const run = async () => {
   // goes through the predictive back callbacks; by the Back key otherwise.
   const gestures =
     (await phone.shell('settings get secure navigation_mode')).toString().trim() === '2';
-  const size = (await phone.shell('wm size')).toString().match(/(\d+)x(\d+)\s*$/);
-  assert.ok(size, 'no screen size');
-  const [width, height] = [Number(size[1]), Number(size[2])];
+  const screenSize = (await phone.shell('wm size')).toString().match(/(\d+)x(\d+)\s*$/);
+  assert.ok(screenSize, 'no screen size');
+  const [width, height] = [Number(screenSize[1]), Number(screenSize[2])];
   const back = () =>
     gestures
       ? phone.shell(
@@ -684,13 +684,13 @@ const run = async () => {
       bottom: seen.height - seen.app.bottom,
       left: seen.app.left,
     };
-    for (const side of ['top', 'right', 'bottom', 'left']) {
+    ['top', 'right', 'bottom', 'left'].forEach((side) => {
       const expected = Math.max(seen.reported[side], seen.env[side]);
       assert.ok(
         Math.abs(gap[side] - expected) < 1,
         `${name}: ${side}: ${gap[side]} vs ${expected}`
       );
-    }
+    });
     assert.ok(seen.header >= gap.top - 0.5, `${name}: the header is under the status bar`);
     if (shots) writeFileSync(join(shots, `2-${name}.png`), await phone.screenshot());
     return seen;
