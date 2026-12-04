@@ -70,6 +70,9 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
     for (const action of ['SEND', 'SEND_MULTIPLE']) assert.equal(main.split(`android.intent.action.${action}"`).length, 2);
     assert.ok(activity.startsWith(`package ${identity}\n`));
     assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+  assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
+  assert.match(activity, /bars.bottom - ime/);
+  assert.match(activity, /--android-cutout-bottom-scale/);
     // A capture request is asked of the app again after Android's prompt.
     assert.match(activity, /class RecheckingChromeClient/);
     assert.match(activity, /webView.webChromeClient = RecheckingChromeClient\(inner\)/);
@@ -319,6 +322,9 @@ test('MainActivity: the page gets the system bars and the cutout', (t) => {
   // On every page it loads and whenever they change; the keyboard stays
   // the activity's padding.
   assert.match(activity, /view.setPadding\(0, 0, 0, ime\)/);
+  assert.match(activity, /showInsets\(insets.getInsets\(insetTypes\), ime\)/);
+  assert.match(activity, /bars.bottom - ime/);
+  assert.match(activity, /--android-cutout-bottom-scale/);
   assert.match(activity, /Type\.systemBars\(\) or WindowInsetsCompat\.Type\.displayCutout\(\)/);
   assert.match(activity, /--android-inset-\$side/);
   assert.match(activity, /addDocumentStartJavaScript\(/);

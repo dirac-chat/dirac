@@ -280,7 +280,7 @@ class MainActivity : TauriActivity() {
     ViewCompat.setOnApplyWindowInsetsListener(content) { view, insets ->
       val ime = insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
       view.setPadding(0, 0, 0, ime)
-      showInsets(insets.getInsets(insetTypes))
+      showInsets(insets.getInsets(insetTypes), ime)
       insets
     }
   }
@@ -318,13 +318,14 @@ class MainActivity : TauriActivity() {
   // the system bars and the cutout together, in CSS pixels, as the
   // --android-inset-top, -right, -bottom and -left properties of its root
   // element, on every page it loads and whenever they change.
-  private fun showInsets(bars: Insets) {
+  private fun showInsets(bars: Insets, ime: Int = 0) {
     val density = resources.displayMetrics.density
-    val sides = listOf("top" to bars.top, "right" to bars.right, "bottom" to bars.bottom, "left" to bars.left)
+    val sides = listOf("top" to bars.top, "right" to bars.right, "bottom" to (bars.bottom - ime).coerceAtLeast(0), "left" to bars.left)
     val origins = insetOrigins.joinToString(",") { org.json.JSONObject.quote(it) }
     val js = "(function(){if(window!==top||![\$origins].includes(location.origin))return;" +
       "function apply(){var e=document.documentElement;if(!e)return false;" +
       sides.joinToString("") { (side, px) -> "e.style.setProperty('--android-inset-\$side','\${px / density}px');" } +
+      "e.style.setProperty('--android-cutout-bottom-scale','\${if (ime > 0) 0 else 1}');" +
       "return true;}if(!apply()){var observer=new MutationObserver(function(){" +
       "if(apply())observer.disconnect();});observer.observe(document,{childList:true});}})();"
     val updated = js != insetsJs

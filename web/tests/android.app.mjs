@@ -263,9 +263,6 @@ const { phone, page } = await (async () => {
       authorityPlaced = authorityOutcome(placing, { target: userAuthority, serial }).installed;
       adb('shell', 'am', 'force-stop', pkg);
       adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
-      await new Promise((resolve) => {
-        setTimeout(resolve, 6000);
-      });
     }
     const phones = await android.devices();
     const found = serial ? phones.find((one) => one.serial() === serial) : phones[0];
@@ -632,7 +629,7 @@ const run = async () => {
     assert.equal(await running(), appProcess, 'leaving the app ended it');
   };
   const navScrim = page.getByRole('button', { name: 'Close navigation' });
-  const composer = page.locator('[contenteditable="true"]').last();
+  const composer = page.locator('[data-editable-name="RoomInput"]');
 
   assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
   await back();
@@ -642,8 +639,8 @@ const run = async () => {
   // The header opens the list without changing the route. System Back
   // leaves in one gesture even though the room entry has a predecessor.
   await row.click();
-  const timeline = page.getByTestId('timeline');
-  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+  const backTimeline = page.getByTestId('timeline');
+  await backTimeline.getByText('morning from the other side').waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Back', exact: true }).click();
   await navScrim.waitFor(PATIENCE);
   assert.ok(await navScrim.isEnabled());
@@ -658,15 +655,37 @@ const run = async () => {
   const roomUrl = page.url();
   await page.evaluate(() => window.history.replaceState({ ...window.history.state, idx: 0 }, ''));
   await page.reload();
-  await timeline.getByText('morning from the other side').waitFor(PATIENCE);
+  await backTimeline.getByText('morning from the other side').waitFor(PATIENCE);
   assert.equal(await page.evaluate(() => window.history.state?.idx), 0);
   const draft = 'unsent through Android Back';
+  const keyboardShown = async () =>
+    /mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString());
+  const composerEdges = () =>
+    composer.evaluate((editor) => {
+      const { bottom } = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      return {
+        bottom,
+        height: window.innerHeight,
+        gap: bottom - editor.getBoundingClientRect().bottom,
+      };
+    });
+  const beforeKeyboard = await composerEdges();
+  await composer.click();
   await composer.fill(draft);
-  await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
-  await eventually(
-    async () => !/mInputShown=true/.test((await phone.shell('dumpsys input_method')).toString()),
-    { timeout: 15_000 }
-  );
+  await eventually(keyboardShown, { timeout: 15_000 });
+  await eventually(async () => {
+    const { bottom, height: viewHeight, gap } = await composerEdges();
+    return (
+      viewHeight < beforeKeyboard.height &&
+      Math.abs(bottom - viewHeight) < 2 &&
+      Math.abs(gap - beforeKeyboard.gap) < 3
+    );
+  }, PATIENCE);
+  await phone.shell('input keyevent 4');
+  await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
+  assert.equal(page.url(), roomUrl, 'first Back changed the room with the keyboard open');
+  assert.ok(await navScrim.isDisabled(), 'first Back opened the list with the keyboard open');
+  await composer.getByText(draft).waitFor(PATIENCE);
   await back();
   await eventually(() => navScrim.isEnabled(), PATIENCE);
   assert.ok(await inFront(), 'Back from the restored room left the app');
@@ -692,6 +711,14 @@ const run = async () => {
   assert.ok(Date.now() - leftAt >= 27_000, 'the app stopped syncing before the grace period');
   proxy.holdSync(false);
   const polls = proxy.syncCount();
+  const quietUntil = Date.now() + 2_000;
+  await eventually(
+    () => {
+      assert.equal(proxy.syncCount(), polls, 'sync restarted while the app was still hidden');
+      return Date.now() >= quietUntil;
+    },
+    { timeout: 5_000 }
+  );
   const backgroundText = 'received when the app returns to the foreground';
   await friend.send(talk, backgroundText);
 
@@ -1188,7 +1215,6 @@ const run = async () => {
   );
   await picker.waitFor(PATIENCE);
   await page.getByText('Talk', { exact: true }).last().click();
-  const composer = page.locator('[data-editable-name="RoomInput"]');
   await composer.getByText(sharedText).waitFor(PATIENCE);
   const editedText = `${sharedText} (edited)`;
   const sharedEvents = async (text) =>

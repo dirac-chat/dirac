@@ -76,7 +76,10 @@ body[data-platform='android'] {
 body[data-platform='android'] {
   --safe-area-top: max(env(safe-area-inset-top, 0px), var(--android-inset-top, 0px));
   --safe-area-right: max(env(safe-area-inset-right, 0px), var(--android-inset-right, 0px));
-  --safe-area-bottom: max(env(safe-area-inset-bottom, 0px), var(--android-inset-bottom, 0px));
+  --safe-area-bottom: max(
+    calc(env(safe-area-inset-bottom, 0px) * var(--android-cutout-bottom-scale, 1)),
+    var(--android-inset-bottom, 0px)
+  );
   --safe-area-left: max(env(safe-area-inset-left, 0px), var(--android-inset-left, 0px));
 }
 

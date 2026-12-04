@@ -1,12 +1,29 @@
-import React, { ReactNode, createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
+import React, {
+  ReactNode,
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import { Box, color } from 'folds';
 import { useStore } from 'jotai';
+import { useNavigate } from 'react-router-dom';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
-import { mobileNavOpenAtom, useMobileNavOpenValue, useSetMobileNavOpen } from '../../state/mobileNav';
+import {
+  mobileNavOpenAtom,
+  useMobileNavOpenValue,
+  useSetMobileNavOpen,
+} from '../../state/mobileNav';
 import { useSwipeToRevealNav } from '../../hooks/useSwipeToRevealNav';
-import { useCloseMobileNavOnRoute } from '../../hooks/useCloseMobileNavOnRoute';
+import {
+  useCloseMobileNavOnRoute,
+  useIsMobileIndexRoute,
+} from '../../hooks/useCloseMobileNavOnRoute';
 import { hasEarlierRoute } from '../../hooks/useModalHistoryClose';
 import { setClientBackHandler } from './androidBack';
+import { getHomePath } from '../pathUtils';
 import { useAndroidSafeAreaBackground } from '../../hooks/useAndroidSafeAreaBackground';
 import * as css from './MobileLayout.css';
 
@@ -133,18 +150,32 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
   );
 }
 
-export function ClientLayout({ nav, children }: ClientLayoutProps) {
-  const screenSize = useScreenSizeContext();
+function WideClientLayout({ nav, children }: ClientLayoutProps) {
+  const navigate = useNavigate();
+  const isIndexRoute = useIsMobileIndexRoute();
+  useLayoutEffect(
+    () =>
+      setClientBackHandler(() => {
+        if (hasEarlierRoute(window.history.state)) window.history.back();
+        else if (!isIndexRoute) navigate(getHomePath(), { replace: true });
+        else return false;
+        return true;
+      }),
+    [isIndexRoute, navigate]
+  );
 
-  if (screenSize === ScreenSize.Mobile) {
-    return <MobileClientLayout nav={nav}>{children}</MobileClientLayout>;
-  }
-
-  // Desktop/Tablet: unchanged side-by-side layout
   return (
     <Box grow="Yes">
       <Box shrink="No">{nav}</Box>
       <Box grow="Yes">{children}</Box>
     </Box>
   );
+}
+
+export function ClientLayout({ nav, children }: ClientLayoutProps) {
+  const screenSize = useScreenSizeContext();
+  if (screenSize === ScreenSize.Mobile) {
+    return <MobileClientLayout nav={nav}>{children}</MobileClientLayout>;
+  }
+  return <WideClientLayout nav={nav}>{children}</WideClientLayout>;
 }
