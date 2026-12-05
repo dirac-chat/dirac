@@ -5452,10 +5452,13 @@ async fn a_stopped_queue_goes_on_without_sync() {
 
 /// A room key sent to a device while it is away is read when the device
 /// comes back, also when it has not searched the account's data for emoji
-/// usage yet. The device never makes a classic sync: one without `since`
-/// takes the room keys waiting for the device before the encryption sync
-/// reads them, and Continuwuity deletes them once it answered, so that the
-/// message stayed unreadable for good.
+/// usage yet, and after a question about its membership of the room asked
+/// before its encryption sync read anything. A classic sync without `since`
+/// hands the device's waiting room keys to whoever asked, and Continuwuity
+/// deletes them once it answered, so that the message stayed unreadable for
+/// good. So no classic sync reaches Continuwuity at all, and the others get
+/// only the unread counts' samples (`classic_sync`); the membership question
+/// is none on any of them.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_key_sent_while_away_is_read_on_return() {
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -5475,11 +5478,13 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
     // 1: the device's first run. Its room list's sync never answers, so it
     // never finishes searching the account's data for emoji usage, as a
     // device stopped early or upgraded does; a classic sync fails.
-    // 2: it comes back. Its encryption sync's first request is slow, as
-    // over a busy link, so that anything else that would read its room
-    // keys comes first.
+    // 2: it comes back. Its encryption sync's first request is held, as
+    // over a busy link, until the device has asked about its membership of
+    // the room, so that anything else that would read its room keys comes
+    // first.
     let phase = Arc::new(AtomicU8::new(1));
     let held = Arc::new(AtomicBool::new(false));
+    let (release, released) = tokio::sync::watch::channel(false);
     let proxy = {
         let (phase, held) = (phase.clone(), held.clone());
         Proxy::start(&homeserver, move |seen| {
@@ -5495,7 +5500,11 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
                     && connection == "encryption"
                     && !held.swap(true, Ordering::SeqCst) =>
                 {
-                    Verdict::Hold(std::time::Duration::from_secs(5))
+                    let mut released = released.clone();
+                    Verdict::Wait(Box::pin(async move {
+                        let _ = released.wait_for(|open| *open).await;
+                        Verdict::Forward
+                    }))
                 }
                 _ => Verdict::Forward,
             }
@@ -5510,6 +5519,10 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let bob = login(&mut ui, &proxy.url, &accounts[15]).await;
+    let continuwuity =
+        matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|a| a.status().is_success());
     let whoami = ui
         .request::<p::RawRequest>(
             Some(&bob),
@@ -5642,6 +5655,29 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
     let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
     ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
         .await;
+    // It asks about its membership of the room while the key waits, its
+    // encryption sync held.
+    let waited = std::time::Instant::now();
+    while !held.load(Ordering::SeqCst) {
+        assert!(
+            waited.elapsed() < PATIENCE,
+            "the encryption sync never asked for anything"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let reads_before = proxy.count_all(&["GET /_matrix/client/v3/rooms/", "/state/m.room.member/"]);
+    ui.request::<p::RoomCheckMembership>(
+        Some(&bob),
+        RoomParams {
+            room_id: room_id.clone(),
+        },
+    )
+    .await;
+    assert!(
+        proxy.count_all(&["GET /_matrix/client/v3/rooms/", "/state/m.room.member/"]) > reads_before,
+        "the question read the account's own member event"
+    );
+    release.send_replace(true);
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
         .await;
@@ -5681,10 +5717,10 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
             path.starts_with("/_matrix/client/") && path.trim_end_matches('/').ends_with("/sync")
         })
         // The unread counts' samples (`ledger::samples`) go only to a
-        // homeserver that counts threads apart, whose since-less classic sync
-        // leaves the device's to-device messages to its own sync (Synapse,
-        // Tuwunel); never to Continuwuity, where none at all may go.
-        .filter(|line| !line.contains("chat.dirac.sample."))
+        // homeserver that keeps the device's to-device messages for its own
+        // sync (Synapse, Tuwunel; `classic_sync`); never to Continuwuity,
+        // where none at all may go.
+        .filter(|line| continuwuity || !line.contains("chat.dirac.sample."))
         .collect();
     assert_eq!(classics, Vec::<String>::new(), "classic sync requests");
 
