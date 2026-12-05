@@ -1472,6 +1472,11 @@ impl Inner {
             Request::DevicesDelete(p) => op!(reply::<DevicesDelete>(
                 self.active().await?.delete_devices(p, asker).await?
             )),
+            Request::DevicesAccountManagement(p) => {
+                op!(reply::<dirac_protocol::DevicesAccountManagement>(
+                    self.active().await?.account_management(p).await
+                ))
+            }
             // Goes through `Account::request`, which knows who asked.
             Request::MediaUpload(_) | Request::MediaCancelUpload(_) => {
                 op!(Err(BackendError::internal("an upload went astray")))

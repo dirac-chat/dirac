@@ -3,8 +3,10 @@
 // cannot be made to show on demand: an answer held while another window
 // changes what is shown, a step whose delivery fails, a reset checked while
 // another window started one, a key kept in another window, and a backup
-// read again after a failed delete. `?view=` picks what is mounted:
-// `verification` (the default), `reset`, `finish` or `delete`.
+// read again after a failed delete; and the Devices page with and without
+// the pages of the account's identity provider. `?view=` picks what is
+// mounted: `verification` (the default), `reset`, `finish`, `delete` or
+// `devices`.
 
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -17,9 +19,13 @@ import {
   ResetProgressNotice,
 } from '../src/app/features/recovery/RecoveryDialogs';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
+import { Devices } from '../src/app/features/settings/devices';
+import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { useAccount, useStreamValue } from '../src/backend/hooks';
 import type {
+  AccountManagement,
   BackendError as BackendErrorData,
+  Device,
   Session,
   Verification,
 } from '../src/backend/protocol.gen';
@@ -74,6 +80,41 @@ backend.handle('crypto.keepRecoveryKey', () => hold('crypto.keepRecoveryKey'));
 backend.handle('crypto.backupDeletionPlan', () => hold('crypto.backupDeletionPlan'));
 backend.handle('crypto.deleteBackup', () => hold('crypto.deleteBackup'));
 
+// The Devices page: this device and two others, a backup in use, and the
+// identity provider's pages the suite sets (none at first).
+const device = (deviceId: string, current: boolean): Device => ({
+  deviceId,
+  displayName: current ? 'This laptop' : `Device ${deviceId}`,
+  lastSeenTs: 1_700_000_000_000,
+  current,
+  hasKeys: true,
+  verified: true,
+});
+backend.keyed('devices', {}, [
+  device('MOCKDEVICE', true),
+  device('PHONE', false),
+  device('TABLET', false),
+]);
+backend.value('keyBackup', {}, { state: 'enabled', waiting: 0, uploadFailed: false });
+backend.handle('crypto.backupInfo', () =>
+  Promise.resolve({
+    version: '1',
+    count: 3,
+    keyMatches: true,
+    trusted: true,
+    setupUnfinished: false,
+  })
+);
+let management: AccountManagement = { remove: {} };
+backend.handle('devices.accountManagement', ({ deviceIds }) =>
+  Promise.resolve({
+    devices: management.devices,
+    remove: Object.fromEntries(
+      Object.entries(management.remove).filter(([id]) => deviceIds.includes(id))
+    ),
+  })
+);
+
 const api = {
   /** Shows a verification, as the backend's stream would. */
   show(next: Verification | null) {
@@ -97,6 +138,13 @@ const api = {
     held.set(method, rest);
     if (error) first.reject(backendError(error.code, error.message));
     else first.resolve(value);
+  },
+  /**
+   * The pages of the identity provider the backend gives from now on, as a
+   * homeserver that starts or stops publishing them would.
+   */
+  management(next: AccountManagement) {
+    management = next;
   },
   /** Whether the page asked for a new reset. */
   resetAsked: false,
@@ -152,6 +200,13 @@ function Page() {
   if (view === 'finish') return <Closable>{(close) => <FinishReset onClose={close} />}</Closable>;
   if (view === 'delete') {
     return <Closable>{(close) => <DeleteMessageBackup onClose={close} />}</Closable>;
+  }
+  if (view === 'devices') {
+    return (
+      <ScreenSizeProvider value={ScreenSize.Desktop}>
+        <Devices key={generation} requestClose={() => undefined} />
+      </ScreenSizeProvider>
+    );
   }
   return <DeviceVerification key={generation} />;
 }

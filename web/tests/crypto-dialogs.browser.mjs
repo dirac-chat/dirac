@@ -16,7 +16,10 @@
 //   one, the dialog can be closed while it is, and discarding a key another
 //   window saved says it is the key in use;
 // - a backup whose key cannot be read is not offered for deletion, nor is
-//   one the dialog could not read again after a failed delete.
+//   one the dialog could not read again after a failed delete;
+// - the Devices page offers the identity provider's device dashboard, and
+//   signs a device out at the provider, only when the backend gives the
+//   provider's pages; without them devices are signed out here.
 //
 // Needs no homeserver.
 
@@ -263,7 +266,79 @@ try {
     { version: '4', publicKey: 'backup-public-key' },
   ]);
 
-  for (const page of [verify, relogin, reset, finish, stalled, replaced, unreadable, reread]) {
+  // --- The Devices page without, then with, the identity provider's pages.
+  const devices = await open('devices');
+  const others = devices.getByTestId('other-devices');
+  await others.getByText('Device PHONE', { exact: true }).waitFor(PATIENCE);
+  await devices.waitForFunction(
+    () => window.mockBackend.calls().some((call) => call.method === 'devices.accountManagement'),
+    null,
+    PATIENCE
+  );
+  assert.equal(await devices.getByTestId('device-dashboard').count(), 0);
+  assert.equal(await devices.getByTestId('remove-at-provider').count(), 0);
+  // Signing out happens here: the device is picked.
+  const phone = devices.locator('[data-device-id="PHONE"]');
+  await phone.getByText('Sign Out', { exact: true }).click(PATIENCE);
+  await devices.getByTestId('sign-out-bar').waitFor(PATIENCE);
+  await phone.getByText('Keep', { exact: true }).click(PATIENCE);
+  await devices.getByTestId('sign-out-bar').waitFor({ state: 'detached', ...PATIENCE });
+
+  const provider = 'https://auth.example.org/account/';
+  await devices
+    .context()
+    .route(`${provider}**`, (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<p>The identity provider</p>' })
+    );
+  await devices.evaluate(
+    (account) =>
+      window.cryptoDialogs.management({
+        devices: `${account}?action=org.matrix.devices_list`,
+        remove: {
+          PHONE: `${account}?action=org.matrix.device_delete&device_id=PHONE`,
+          TABLET: `${account}?action=org.matrix.device_delete&device_id=TABLET`,
+        },
+      }),
+    provider
+  );
+  await devices.evaluate(() => window.cryptoDialogs.replaceSession());
+  const dashboard = devices.getByTestId('device-dashboard');
+  await dashboard.getByText('Device Dashboard', { exact: true }).waitFor(PATIENCE);
+  assert.deepEqual(
+    (await callsOf(devices, 'devices.accountManagement')).at(-1),
+    { deviceIds: ['PHONE', 'TABLET'] },
+    'the removal page of each other device is asked for before it is clicked'
+  );
+  const opened = async (click) => {
+    const [page] = await Promise.all([devices.context().waitForEvent('page', PATIENCE), click()]);
+    await page.waitForURL(/auth\.example\.org/, PATIENCE);
+    const url = page.url();
+    await page.close();
+    return url;
+  };
+  assert.equal(
+    await opened(() => dashboard.getByRole('button', { name: 'Open' }).click(PATIENCE)),
+    `${provider}?action=org.matrix.devices_list`
+  );
+  // Signing out a device opens its removal at the provider, and picks nothing.
+  assert.equal(
+    await opened(() => phone.getByTestId('remove-at-provider').click(PATIENCE)),
+    `${provider}?action=org.matrix.device_delete&device_id=PHONE`
+  );
+  assert.equal(await devices.getByTestId('sign-out-bar').count(), 0);
+  assert.equal(await devices.getByText('Keep', { exact: true }).count(), 0);
+
+  for (const page of [
+    verify,
+    relogin,
+    reset,
+    finish,
+    stalled,
+    replaced,
+    unreadable,
+    reread,
+    devices,
+  ]) {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   }
   assert.deepEqual(errors, []);
@@ -278,6 +353,7 @@ try {
       keyKeptElsewhere: true,
       unreadableBackupKept: true,
       staleDeleteHidden: true,
+      providerPagesOpened: true,
     })
   );
 } catch (error) {

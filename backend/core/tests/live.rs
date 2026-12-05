@@ -2706,6 +2706,134 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let _ = std::fs::remove_dir_all(&second_dir);
 }
 
+/// The Devices screen opens the account's devices, or the removal of one,
+/// at the identity provider the homeserver's account management metadata
+/// names: only an `https` page of the issuer. Of the test homeservers only
+/// Continuwuity publishes such metadata; the gate answers for the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_identity_provider_manages_the_devices() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(15)
+        .expect("this test needs a sixteenth account");
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let gate = UploadGate::start(&homeserver).await;
+    let dir = data_dir("account-management");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &gate.url, account).await;
+    let pages = async |ui: &mut Ui| {
+        let pages = ui
+            .request::<p::DevicesAccountManagement>(
+                Some(&me),
+                p::devices::AccountManagementParams {
+                    device_ids: vec!["PHONE".to_owned()],
+                },
+            )
+            .await;
+        (pages.devices, pages.remove.get("PHONE").cloned())
+    };
+
+    // What the homeserver itself publishes.
+    let published = ui
+        .try_request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v1/auth_metadata".to_owned(),
+                query: None,
+                body: None,
+            },
+        )
+        .await
+        .ok()
+        .and_then(|metadata| {
+            metadata["account_management_uri"]
+                .as_str()
+                .map(str::to_owned)
+        });
+    eprintln!("account management published by the homeserver: {published:?}");
+    match &published {
+        Some(published) => {
+            let (devices, remove) = pages(&mut ui).await;
+            let devices = devices.expect("the published page");
+            assert!(devices.starts_with(published.as_str()), "{devices}");
+            assert!(
+                devices.contains("action=org.matrix.devices_list"),
+                "{devices}"
+            );
+            let remove = remove.expect("the published removal page");
+            assert!(remove.starts_with(published.as_str()), "{remove}");
+            assert!(remove.contains("device_id=PHONE"), "{remove}");
+        }
+        None => assert_eq!(pages(&mut ui).await, (None, None)),
+    }
+
+    // None: nothing is offered.
+    gate.answer_auth_metadata(Some((404, json!({ "errcode": "M_UNRECOGNIZED" }))));
+    assert_eq!(pages(&mut ui).await, (None, None));
+
+    // A provider that is not served over https, or an account page that is
+    // not the issuer's, is not opened.
+    let metadata = |issuer: &str, account_page: &str| {
+        json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}authorize"),
+            "token_endpoint": format!("{issuer}token"),
+            "revocation_endpoint": format!("{issuer}revoke"),
+            "registration_endpoint": format!("{issuer}register"),
+            "response_types_supported": ["code"],
+            "response_modes_supported": ["query", "fragment"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "account_management_uri": account_page,
+            "account_management_actions_supported": [
+                "org.matrix.devices_list",
+                "org.matrix.device_delete",
+            ],
+        })
+    };
+    for (issuer, account_page) in [
+        (
+            "http://auth.example.org/",
+            "http://auth.example.org/account/",
+        ),
+        (
+            "https://auth.example.org/",
+            "https://elsewhere.example.net/account/",
+        ),
+    ] {
+        gate.answer_auth_metadata(Some((200, metadata(issuer, account_page))));
+        assert_eq!(pages(&mut ui).await, (None, None), "{account_page}");
+    }
+
+    // A valid one gives the page of the devices, and that of removing one.
+    gate.answer_auth_metadata(Some((
+        200,
+        metadata(
+            "https://auth.example.org/",
+            "https://auth.example.org/account/",
+        ),
+    )));
+    assert_eq!(
+        pages(&mut ui).await,
+        (
+            Some("https://auth.example.org/account/?action=org.matrix.devices_list".to_owned()),
+            Some(
+                "https://auth.example.org/account/?action=org.matrix.device_delete&device_id=PHONE"
+                    .to_owned()
+            ),
+        )
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Makes this device hold the account's identity and recovery, by resetting
 /// the identity if another device made it, and returns the recovery key.
 async fn hold_recovery(ui: &mut Ui, user: &str, password: &str) -> String {
@@ -14662,6 +14790,9 @@ struct UploadGate {
     whole_backup_held: tokio::sync::watch::Sender<bool>,
     /// The backup versions every room key was asked for of, in order.
     whole_backup_asked: tokio::sync::watch::Sender<Vec<String>>,
+    /// What the gate answers for the homeserver's account management
+    /// metadata, as status and body, instead of passing the request.
+    auth_metadata: Arc<std::sync::Mutex<Option<(u16, String)>>>,
 }
 
 impl UploadGate {
@@ -14694,6 +14825,7 @@ impl UploadGate {
             single_keys_refused: Default::default(),
             whole_backup_held: tokio::sync::watch::channel(false).0,
             whole_backup_asked: tokio::sync::watch::channel(Vec::new()).0,
+            auth_metadata: Default::default(),
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -14810,6 +14942,13 @@ impl UploadGate {
         self.passed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Answers the homeserver's account management metadata with this status
+    /// and body, or passes it again.
+    fn answer_auth_metadata(&self, answer: Option<(u16, Value)>) {
+        *self.auth_metadata.lock().unwrap() =
+            answer.map(|(status, body)| (status, body.to_string()));
+    }
+
     /// Answers requests for the room keys of one room or one message from
     /// the backup as if it held none, or passes them again.
     fn refuse_single_keys(&self, refused: bool) {
@@ -14915,6 +15054,16 @@ impl UploadGate {
                     };
                     return answer(&mut client, status, body).await;
                 }
+            }
+        }
+        if line.starts_with(b"GET ") && has(b"/auth_metadata") {
+            let mocked = self.auth_metadata.lock().unwrap().clone();
+            if let Some((status, body)) = mocked {
+                let status = match status {
+                    200 => "200 OK",
+                    _ => "404 Not Found",
+                };
+                return answer(&mut client, status, &body).await;
             }
         }
         if line.starts_with(b"GET ") && has(b"/room_keys/keys") {

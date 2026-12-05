@@ -1,4 +1,11 @@
-import React, { FormEventHandler, MouseEventHandler, useCallback, useMemo, useState } from 'react';
+import React, {
+  FormEventHandler,
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Badge,
@@ -46,7 +53,8 @@ import {
   useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
-import { Device } from '../../../../backend/protocol.gen';
+import { AccountManagement, Device } from '../../../../backend/protocol.gen';
+import { openExternalUrl } from '../../../utils/desktop';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
   ChangeRecoveryKey,
@@ -172,8 +180,13 @@ type DeviceTileProps = {
   onPick?: (deviceId: string) => void;
   /** Whether this device can verify the tile's device: it is verified itself. */
   canVerify?: boolean;
+  /**
+   * The identity provider's page that removes the device: Sign Out opens it
+   * instead of picking the device.
+   */
+  removeUrl?: string;
 };
-function DeviceTile({ device, picked, onPick, canVerify }: DeviceTileProps) {
+function DeviceTile({ device, picked, onPick, canVerify, removeUrl }: DeviceTileProps) {
   const [details, setDetails] = useState(false);
   const [edit, setEdit] = useState(false);
   const closeEdit = useCallback(() => setEdit(false), []);
@@ -242,7 +255,19 @@ function DeviceTile({ device, picked, onPick, canVerify }: DeviceTileProps) {
               <Chip variant="Secondary" radii="Pill" onClick={() => setEdit(true)}>
                 <Text size="B300">Rename</Text>
               </Chip>
-              {onPick && (
+              {removeUrl && (
+                <Chip
+                  variant="Secondary"
+                  radii="Pill"
+                  onClick={() => {
+                    openExternalUrl(removeUrl).catch(() => undefined);
+                  }}
+                  data-testid="remove-at-provider"
+                >
+                  <Text size="B300">Sign Out</Text>
+                </Chip>
+              )}
+              {!removeUrl && onPick && (
                 <Chip
                   variant={picked ? 'Critical' : 'Secondary'}
                   radii="Pill"
@@ -467,6 +492,32 @@ function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps)
   );
 }
 
+/**
+ * The identity provider's pages for the account's devices, when the
+ * homeserver names one: read again whenever the other devices change, so
+ * that each has its removal page before it is clicked.
+ */
+function useAccountManagement(deviceIds: string[]): AccountManagement | undefined {
+  const command = useCommand();
+  const key = JSON.stringify(deviceIds);
+  const [management, setManagement] = useState<AccountManagement>();
+  useEffect(() => {
+    let current = true;
+    command('devices.accountManagement', { deviceIds: JSON.parse(key) as string[] }).then(
+      (pages) => {
+        if (current) setManagement(pages);
+      },
+      () => {
+        if (current) setManagement(undefined);
+      }
+    );
+    return () => {
+      current = false;
+    };
+  }, [command, key]);
+  return management;
+}
+
 type DevicesProps = {
   requestClose: () => void;
 };
@@ -490,8 +541,16 @@ export function Devices({ requestClose }: DevicesProps) {
         .sort((a, b) => (b.lastSeenTs ?? 0) - (a.lastSeenTs ?? 0)),
     [devices]
   );
+  const management = useAccountManagement(
+    useMemo(() => others.map((device) => device.deviceId), [others])
+  );
+  const dashboard = management?.devices;
+  // With the identity provider's pages, devices are removed there.
+  const removeUrls = dashboard ? management?.remove : undefined;
   // A device that was signed out elsewhere drops out of what is picked.
-  const pickedIds = picked.filter((id) => others.some((device) => device.deviceId === id));
+  const pickedIds = picked.filter(
+    (id) => !removeUrls?.[id] && others.some((device) => device.deviceId === id)
+  );
 
   const togglePick = useCallback((deviceId: string) => {
     setPicked((ids) =>
@@ -603,6 +662,34 @@ export function Devices({ requestClose }: DevicesProps) {
               {others.length > 0 && (
                 <Box direction="Column" gap="100" data-testid="other-devices">
                   <Text size="L400">Others</Text>
+                  {dashboard && (
+                    <SequenceCard
+                      className={SequenceCardStyle}
+                      variant="SurfaceVariant"
+                      direction="Column"
+                      gap="400"
+                      data-testid="device-dashboard"
+                    >
+                      <SettingTile
+                        title="Device Dashboard"
+                        description="Manage your devices on OIDC dashboard."
+                        after={
+                          <Button
+                            size="300"
+                            variant="Secondary"
+                            fill="Soft"
+                            radii="300"
+                            outlined
+                            onClick={() => {
+                              openExternalUrl(dashboard).catch(() => undefined);
+                            }}
+                          >
+                            <Text size="B300">Open</Text>
+                          </Button>
+                        }
+                      />
+                    </SequenceCard>
+                  )}
                   {others.map((device) => (
                     <DeviceTile
                       key={device.deviceId}
@@ -610,6 +697,7 @@ export function Devices({ requestClose }: DevicesProps) {
                       picked={pickedIds.includes(device.deviceId)}
                       onPick={togglePick}
                       canVerify={verified}
+                      removeUrl={removeUrls?.[device.deviceId]}
                     />
                   ))}
                   {pickedIds.length > 0 && (
