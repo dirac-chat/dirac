@@ -325,6 +325,13 @@ impl CallState {
 
 /// Of the senders of `events`, the member event of each joined to the room
 /// as stored; `Err` when the store cannot be read.
+///
+/// A sender whose member event the store lacks is looked up once more after
+/// the room's member list was fetched, if it never was: a homeserver that
+/// sends members lazily (Continuwuity) can leave out the member event of
+/// someone whose first act in a new direct chat is a call, and the call
+/// would not count, nor its ring ring. The list is fetched once per room
+/// (the SDK keeps it from then on, and asks once for many asking at once).
 async fn joined(room: &Room, events: &[Value]) -> Result<HashMap<String, Value>, String> {
     let senders: BTreeSet<String> = events
         .iter()
@@ -332,26 +339,51 @@ async fn joined(room: &Room, events: &[Value]) -> Result<HashMap<String, Value>,
         .map(str::to_owned)
         .collect();
     let mut joined = HashMap::new();
+    let mut unknown = Vec::new();
     for sender in senders {
-        let found = room
-            .get_state_event(StateEventType::RoomMember, &sender)
-            .await
-            .map_err(|error| format!("the room's members could not be read: {error}"))?;
-        let Some(RawAnySyncOrStrippedState::Sync(raw)) = found else {
-            continue;
-        };
-        let Ok(member) = serde_json::from_str::<Value>(raw.json().get()) else {
-            continue;
-        };
-        if member
-            .pointer("/content/membership")
-            .and_then(Value::as_str)
-            == Some("join")
+        match stored_member(room, &sender).await? {
+            Some(member) => {
+                if is_join(&member) {
+                    joined.insert(sender, member);
+                }
+            }
+            None => unknown.push(sender),
+        }
+    }
+    if unknown.is_empty() || room.are_members_synced() {
+        return Ok(joined);
+    }
+    if let Err(error) = room.sync_members().await {
+        tracing::debug!(%error, "could not fetch the room's members");
+        return Ok(joined);
+    }
+    for sender in unknown {
+        if let Some(member) = stored_member(room, &sender).await?
+            && is_join(&member)
         {
             joined.insert(sender, member);
         }
     }
     Ok(joined)
+}
+
+/// The member event of `user` the store holds, as the homeserver sent it.
+async fn stored_member(room: &Room, user: &str) -> Result<Option<Value>, String> {
+    let found = room
+        .get_state_event(StateEventType::RoomMember, user)
+        .await
+        .map_err(|error| format!("the room's members could not be read: {error}"))?;
+    let Some(RawAnySyncOrStrippedState::Sync(raw)) = found else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_str::<Value>(raw.json().get()).ok())
+}
+
+fn is_join(member: &Value) -> bool {
+    member
+        .pointer("/content/membership")
+        .and_then(Value::as_str)
+        == Some("join")
 }
 
 /// The room's call memberships as stored; `Err` when the store cannot be
