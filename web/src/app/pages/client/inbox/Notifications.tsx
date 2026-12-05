@@ -1,17 +1,5 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import {
-  Box,
-  Button,
-  Chip,
-  Icon,
-  IconButton,
-  Icons,
-  Scroll,
-  Spinner,
-  Text,
-  config,
-  toRem,
-} from 'folds';
+import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
@@ -22,8 +10,11 @@ import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
+import { roomUnread } from '../../../state/rooms';
 import { useRooms } from '../../../hooks/useRooms';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { ScrollTopContainer } from '../../../components/scroll-top-container';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { SearchResultGroup } from '../../../features/message-search/SearchResultGroup';
 import { ResultItem } from '../../../features/message-search/useMessageSearch';
@@ -89,9 +80,12 @@ export function Notifications() {
   const rooms = useRooms();
   const mDirects = useAtomValue(mDirectAtom);
   const { navigateRoom } = useRoomNavigate();
+  const markAsRead = useMarkAsRead();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
+  const bottomRef = useRef<HTMLDivElement>(null);
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -106,18 +100,40 @@ export function Notifications() {
       return next;
     });
 
-  const { data, status, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
-    useInfiniteQuery({
-      queryKey: ['inbox-notifications', account, onlyHighlights],
-      queryFn: ({ pageParam }) =>
-        command('notifications.list', {
-          from: pageParam || undefined,
-          limit: PAGE_SIZE,
-          onlyHighlights,
-        }),
-      initialPageParam: '',
-      getNextPageParam: (lastPage) => lastPage.nextToken,
-    });
+  const {
+    data,
+    status,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: ['inbox-notifications', account, onlyHighlights],
+    queryFn: ({ pageParam }) =>
+      command('notifications.list', {
+        from: pageParam || undefined,
+        limit: PAGE_SIZE,
+        onlyHighlights,
+      }),
+    initialPageParam: '',
+    getNextPageParam: (lastPage) => lastPage.nextToken,
+  });
+
+  useEffect(() => {
+    const bottom = bottomRef.current;
+    if (!bottom || !hasNextPage || isFetching || isFetchNextPageError) return undefined;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) fetchNextPage({ cancelRefetch: false });
+      },
+      { root: scrollRef.current }
+    );
+    observer.observe(bottom);
+    return () => observer.disconnect();
+  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, data]);
 
   // Fetched again whenever the messages a room counts change, or how they
   // read, under one key: earlier lists are not kept.
@@ -191,6 +207,13 @@ export function Notifications() {
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 
+  const markGroupRead = async (roomId: string) => {
+    const failed = await markAsRead([roomId]);
+    if (failed.length > 0) return;
+    if (!unsupported) refetch();
+    refetchLocal();
+  };
+
   return (
     <Page>
       <PageHeader balance>
@@ -222,11 +245,23 @@ export function Notifications() {
         </Box>
       </PageHeader>
       <Box style={{ position: 'relative' }} grow="Yes">
+        <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
+          <IconButton
+            onClick={() => scrollRef.current?.scrollTo({ top: 0 })}
+            variant="SurfaceVariant"
+            radii="Pill"
+            outlined
+            size="300"
+            aria-label="Scroll to Top"
+          >
+            <Icon src={Icons.ChevronTop} size="300" />
+          </IconButton>
+        </ScrollTopContainer>
         <Scroll ref={scrollRef} hideTrack visibility="Hover">
           <PageContent>
             <PageContentCenter>
               <Box direction="Column" gap="700" data-testid="inbox-notifications">
-                <Box direction="Column" gap="100">
+                <Box ref={scrollTopAnchorRef} direction="Column" gap="100">
                   <Text size="L400">Filter</Text>
                   <Box gap="200">
                     <Chip
@@ -277,7 +312,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {status !== 'pending' && groups.length === 0 && status !== 'error' && (
+                {status === 'success' && !hasNextPage && groups.length === 0 && (
                   <Box
                     className={ContainerColor({ variant: 'SurfaceVariant' })}
                     style={{ padding: config.space.S400, borderRadius: config.radii.R400 }}
@@ -306,6 +341,19 @@ export function Notifications() {
                       direct={mDirects.has(group.roomId)}
                       highlights={[]}
                       items={group.items}
+                      headerAction={
+                        roomUnread(room) && (
+                          <Chip
+                            variant="Primary"
+                            radii="Pill"
+                            onClick={() => markGroupRead(group.roomId)}
+                            before={<Icon size="100" src={Icons.CheckTwice} />}
+                          >
+                            <Text size="T200">Mark as Read</Text>
+                          </Chip>
+                        )
+                      }
+                      showReplyContext
                       onOpen={(roomId, eventId, threadRootId) =>
                         navigateRoom(roomId, eventId, undefined, threadRootId)
                       }
@@ -317,18 +365,8 @@ export function Notifications() {
                 })}
 
                 {hasNextPage && (
-                  <Box justifyContent="Center">
-                    <Button
-                      variant="Secondary"
-                      fill="Soft"
-                      size="300"
-                      radii="300"
-                      disabled={isFetchingNextPage}
-                      before={isFetchingNextPage && <Spinner size="100" variant="Secondary" />}
-                      onClick={() => fetchNextPage()}
-                    >
-                      <Text size="B300">Load More</Text>
-                    </Button>
+                  <Box ref={bottomRef} justifyContent="Center" style={{ minHeight: toRem(24) }}>
+                    {isFetchingNextPage && <Spinner size="300" variant="Secondary" />}
                   </Box>
                 )}
               </Box>
