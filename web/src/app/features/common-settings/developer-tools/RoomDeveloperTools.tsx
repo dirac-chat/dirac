@@ -62,13 +62,7 @@ export function RoomDeveloperTools({ requestClose }: DeveloperToolsProps) {
   const data = accountData.status === AsyncStatus.Success ? accountData.data : undefined;
 
   const handleStateSaved = useCallback(() => {
-    reloadState()
-      .then((latest) => {
-        setOpenStateEvent((event) =>
-          event ? latest?.get(event.type)?.get(event.state_key) ?? event : undefined
-        );
-      })
-      .catch(() => undefined);
+    reloadState().catch(() => undefined);
   }, [reloadState]);
 
   const handleClose = useCallback(() => {
@@ -99,13 +93,7 @@ export function RoomDeveloperTools({ requestClose }: DeveloperToolsProps) {
   }
 
   if (openStateEvent) {
-    return (
-      <StateEventEditor
-        event={openStateEvent}
-        onSaved={handleStateSaved}
-        requestClose={handleClose}
-      />
-    );
+    return <StateEventEditor event={openStateEvent} requestClose={handleClose} />;
   }
 
   return (

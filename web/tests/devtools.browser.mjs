@@ -162,14 +162,27 @@ try {
     await button('"non-default/key"').click();
     await expectSource(from);
     await expectSource('"state_key"');
-    await button('Edit').click();
-    await content.fill('{"value":"updated state"}');
-    await button('Save').click();
-    await expectSource('updated state');
-    assert.equal(
-      (await me.get(`/rooms/${enc(roomId)}/state/${stateType}/${enc('non-default/key')}`)).value,
-      'updated state'
-    );
+    const stateList = (url) => decodeURIComponent(url.pathname).endsWith(`/rooms/${roomId}/state`);
+    const rejectStateReload = (route) => route.abort();
+    await context.route(stateList, rejectStateReload);
+    try {
+      await button('Edit').click();
+      await content.fill('{"value":"updated state"}');
+      await button('Save').click();
+      await expectSource('updated state');
+      assert.equal(
+        (await me.get(`/rooms/${enc(roomId)}/state/${stateType}/${enc('non-default/key')}`)).value,
+        'updated state'
+      );
+      await button('Edit').click();
+      assert.match(await content.inputValue(), /updated state/);
+      await button('Cancel').click();
+
+      await me.setState(roomId, stateType, 'non-default/key', { value: 'state from other device' });
+      await expectSource('state from other device');
+    } finally {
+      await context.unroute(stateList, rejectStateReload);
+    }
     await closeEditor();
 
     const addedType = `${marker}.new-state`;

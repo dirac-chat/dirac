@@ -13,15 +13,20 @@ import {
   Spinner,
   Button,
 } from 'folds';
-import { useAccount } from '../../../../backend/hooks';
-import { useSendRoomState, useSettingsPermissions } from '../settingsRoom';
+import { useAccount, useCommand, useStreamItem, useStreamStatus } from '../../../../backend/hooks';
+import type { EventIdResult } from '../../../../backend/protocol.gen';
+import { useSendRoomState, useSettingsPermissions, useSettingsRoom } from '../settingsRoom';
 import { DeveloperStateEvent, isEventContent } from './developerData';
 import { Page, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { TextViewerContent } from '../../../components/text-viewer';
 import { useAlive } from '../../../hooks/useAlive';
 import { Cursor } from '../../../plugins/text-area';
-import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import {
+  AsyncStatus,
+  useAsyncCallback,
+  useAsyncCallbackValue,
+} from '../../../hooks/useAsyncCallback';
 import { syntaxErrorPosition } from '../../../utils/dom';
 import { SettingTile } from '../../../components/setting-tile';
 import { SequenceCardStyle } from '../styles.css';
@@ -33,7 +38,7 @@ type StateEventEditProps = {
   type: string;
   stateKey: string;
   content: object;
-  onSave: () => void;
+  onSave: (eventId: string) => void;
   requestClose: () => void;
 };
 function StateEventEdit({ type, stateKey, content, onSave, requestClose }: StateEventEditProps) {
@@ -52,7 +57,7 @@ function StateEventEdit({ type, stateKey, content, onSave, requestClose }: State
     EDITOR_INTENT_SPACE_COUNT
   );
 
-  const [submitState, submit] = useAsyncCallback<object, Error, [object]>(
+  const [submitState, submit] = useAsyncCallback<EventIdResult, Error, [object]>(
     useCallback((c) => sendState(type, c, stateKey), [sendState, type, stateKey])
   );
   const submitting = submitState.status === AsyncStatus.Loading;
@@ -84,8 +89,8 @@ function StateEventEdit({ type, stateKey, content, onSave, requestClose }: State
     }
 
     submit(parsedContent)
-      .then(() => {
-        if (alive()) onSave();
+      .then(({ eventId }) => {
+        if (alive()) onSave(eventId);
       })
       .catch(() => undefined);
   };
@@ -226,26 +231,57 @@ function StateEventView({ content, eventJSONStr, onEditContent }: StateEventView
 
 type StateEventEditorProps = {
   event: DeveloperStateEvent;
-  onSaved: () => void;
   requestClose: () => void;
 };
 
-export function StateEventEditor({ event, onSaved, requestClose }: StateEventEditorProps) {
+export function StateEventEditor({ event, requestClose }: StateEventEditorProps) {
   const account = useAccount();
+  const command = useCommand();
+  const { roomId } = useSettingsRoom();
+  const { type, state_key: stateKey } = event;
+  const params = { roomId, type };
+  const current = useStreamItem('roomState', params, account, stateKey);
+  const status = useStreamStatus('roomState', params, account);
   const permissions = useSettingsPermissions();
-  const canEdit = permissions.stateEvent(event.type, account);
+  const canEdit = permissions.stateEvent(type, account);
   const [editContent, setEditContent] = useState<object>();
+  const [savedId, setSavedId] = useState<string>();
+  const currentId = current?.eventId;
 
-  const eventJSONStr = useMemo(
-    () => JSON.stringify(event, null, EDITOR_INTENT_SPACE_COUNT),
-    [event]
+  useEffect(() => {
+    if (savedId && currentId === savedId) setSavedId(undefined);
+  }, [currentId, savedId]);
+
+  const [source] = useAsyncCallbackValue(
+    useCallback(async () => {
+      if (!currentId || currentId === event.event_id) return undefined;
+      const raw = await command('event.raw', { roomId, eventId: currentId });
+      return isEventContent(raw) ? { eventId: currentId, raw } : undefined;
+    }, [command, currentId, event.event_id, roomId])
   );
+  const raw = source.status === AsyncStatus.Success ? source.data : undefined;
+  const eventJSONStr = current
+    ? JSON.stringify(
+        {
+          ...(currentId === event.event_id ? event : undefined),
+          ...(raw?.eventId === currentId ? raw?.raw : undefined),
+          type,
+          state_key: stateKey,
+          event_id: current.eventId,
+          sender: current.sender,
+          origin_server_ts: current.ts,
+          content: current.content,
+        },
+        null,
+        EDITOR_INTENT_SPACE_COUNT
+      )
+    : '';
 
   const handleCloseEdit = useCallback(() => setEditContent(undefined), []);
-  const handleSave = useCallback(() => {
-    onSaved();
-    handleCloseEdit();
-  }, [handleCloseEdit, onSaved]);
+  const handleSave = useCallback((eventId: string) => {
+    setSavedId(eventId);
+    setEditContent(undefined);
+  }, []);
 
   return (
     <Page>
@@ -271,18 +307,29 @@ export function StateEventEditor({ event, onSaved, requestClose }: StateEventEdi
       <Box grow="Yes" direction="Column">
         {editContent ? (
           <StateEventEdit
-            type={event.type}
-            stateKey={event.state_key}
+            type={type}
+            stateKey={stateKey}
             content={editContent}
             onSave={handleSave}
             requestClose={handleCloseEdit}
           />
-        ) : (
+        ) : null}
+        {!editContent && current && !savedId && status === 'ready' && (
           <StateEventView
-            content={event.content}
-            onEditContent={canEdit ? setEditContent : undefined}
+            content={isEventContent(current.content) ? current.content : {}}
+            onEditContent={canEdit && isEventContent(current.content) ? setEditContent : undefined}
             eventJSONStr={eventJSONStr}
           />
+        )}
+        {!editContent && (!current || savedId || status !== 'ready') && (
+          <Box gap="200" alignItems="Center" style={{ padding: config.space.S400 }}>
+            {status !== 'ended' && <Spinner variant="Primary" fill="Solid" size="300" />}
+            <Text size="T300" role="status">
+              {status === 'ended'
+                ? 'State is unavailable. Reopen this event to try again.'
+                : 'Refreshing state…'}
+            </Text>
+          </Box>
         )}
       </Box>
     </Page>
