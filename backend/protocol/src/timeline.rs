@@ -136,9 +136,9 @@ pub enum SendState {
         /// The homeserver refused a file as larger than it takes.
         #[serde(default, rename = "tooLarge")]
         too_large: bool,
-        /// Held because the room is not known as encrypted while this
-        /// device was turning encryption on in it, or creating it encrypted:
-        /// nothing was sent.
+        /// Not sent yet because the room's encryption is not settled:
+        /// nothing was sent, and it is tried again by itself. Says what it
+        /// waits for.
         #[serde(
             default,
             rename = "encryptionHold",
@@ -150,23 +150,26 @@ pub enum SendState {
     Sent,
 }
 
-/// Why a message is held back from a room that is not known as encrypted
-/// (see `SendState::Failed`).
+/// Why a message is not sent yet because of the room's encryption (see
+/// `SendState::Failed`). Every one is tried again by itself; none asks the
+/// user anything, and none ever sends in plaintext to a room that must be
+/// encrypted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum EncryptionHold {
-    /// This device's storage cannot be read now; tried again by itself.
+    /// This device's storage cannot be read now.
     Storage,
-    /// Turning encryption on was cut off, and is being finished; tried
-    /// again by itself.
-    Finishing,
-    /// Turning encryption on was cut off, or the room was being created
-    /// encrypted, and encryption is not on: `room.finishEncryption` turns
-    /// it on, on the user's word.
-    NotOn,
-    /// Turning encryption on was cut off, and the homeserver refused to
-    /// turn it on now: a room administrator must.
+    /// The homeserver could not say whether the room is encrypted.
+    Checking,
+    /// The room must be encrypted, and its encryption is not known here yet.
+    Waiting,
+    /// The room must be encrypted, and the homeserver refused to turn its
+    /// encryption on: it goes once the room is encrypted.
     Refused,
+    /// The room must be encrypted, and the message's file went up
+    /// unencrypted before that was known here: it never goes; the file is
+    /// attached again. The only one not tried again by itself.
+    Reattach,
 }
 
 /// What a room's queue waits for after a failure it tries again by itself

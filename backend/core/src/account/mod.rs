@@ -69,15 +69,15 @@ use dirac_protocol::{
     EmojiImportUsage, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
     MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
     NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt,
-    RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick,
-    RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded,
-    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
-    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
-    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
+    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
@@ -282,6 +282,9 @@ pub(crate) struct Active {
     pub unreachable: SharedObservable<Option<dirac_protocol::BackendError>>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
+    /// Wakes `send_queue::finish_encryption_writes` when a write of a room's
+    /// encryption may not have arrived.
+    pub encryption_writes: tokio::sync::Notify,
     /// How far a `crypto.restoreBackup` has come, while one runs.
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
@@ -1547,9 +1550,6 @@ impl Inner {
             Request::RoomLeave(p) => {
                 op!(reply::<RoomLeave>(self.bound(bound).await?.leave(p).await?))
             }
-            Request::RoomFinishEncryption(p) => op!(reply::<RoomFinishEncryption>(
-                self.bound(bound).await?.finish_encryption(p).await?
-            )),
             Request::RoomForget(p) => {
                 op!(reply::<RoomForget>(
                     self.bound(bound).await?.forget(p).await?

@@ -69,6 +69,13 @@ const REMEMBERED: usize = 64;
 /// How long an edit waits for the homeserver, and for the message it edits
 /// to be sent.
 const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The pauses between tries of an edit held for its room's encryption.
+const EDIT_PAUSES: [std::time::Duration; 4] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(10),
+    std::time::Duration::from_secs(20),
+];
 
 type SdkTimeline = matrix_sdk_ui::Timeline;
 type SdkItem = matrix_sdk_ui::timeline::TimelineItem;
@@ -1910,9 +1917,8 @@ impl Active {
         })
     }
 
-    /// `timeline.sendAttachment` with `direct`: the file is uploaded now (once
-    /// the run's first sync is in, and a response since sync last lost the
-    /// homeserver), encrypted in an encrypted room, and only
+    /// `timeline.sendAttachment` with `direct`: the file is uploaded now,
+    /// encrypted in an encrypted room (decided for each upload), and only
     /// the event goes through the send queue, under the transaction ID the
     /// caller chose. Once the file is uploaded, `claim` takes the upload away
     /// from `media.cancelUpload`: when a cancel came first it answers false
@@ -1926,17 +1932,10 @@ impl Active {
         progress: SharedObservable<TransmissionProgress>,
         claim: impl FnOnce() -> bool,
     ) -> Result<Sent> {
-        // Nothing goes up before the run's first sync, which tells whether
-        // the room is encrypted now (see `Gate::released`). Fails at once
-        // when the session is ending; not held during the upload, which the
-        // purge must not wait for.
-        self.queue_gate.released().await?;
-        // Nor while sync has not heard from the homeserver since it lost it,
-        // for one long poll at most: the room may have turned encryption on
-        // meanwhile.
-        self.queue_gate
-            .caught_up_within(super::send_queue::SYNC_WAIT)
-            .await?;
+        // Whether the room is encrypted is decided for each upload, asking
+        // the homeserver (`Room::encryption_state_for_sending`): no wait for
+        // sync is added. Fails at once when the session is ending.
+        drop(self.queue_gate.queueing().await?);
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type
@@ -1967,6 +1966,23 @@ impl Active {
             .upload_attachment(&params.filename, &mime_type, data, config, progress)
             .await
             .context("uploading the attachment")?;
+        // What the file went up as goes with the event until it is sent.
+        let uploaded_clear = raw.get_field::<Value>("file").ok().flatten().is_none();
+        // Uploaded unencrypted, but the room must be encrypted by now (this
+        // device turned it on, or saw it on, meanwhile): the file is never
+        // published so. Nothing is queued; the caller still has it, and
+        // trying again uploads it encrypted.
+        if raw.get_field::<Value>("file").ok().flatten().is_none()
+            && (timeline.room().encryption_ever_seen()
+                || self
+                    .client
+                    .requires_room_encryption(timeline.room().room_id()))
+        {
+            return Err(BackendError::new(
+                ErrorCode::EncryptionPending,
+                "the room turned encrypted while the file went up; it goes up again encrypted",
+            ));
+        }
         if !claim() {
             return Err(BackendError::new(
                 ErrorCode::Cancelled,
@@ -1980,7 +1996,13 @@ impl Active {
             .subscribe()
             .await
             .map_err(|e| BackendError::internal(format!("opening the send queue: {e}")))?;
-        let mut send = queue.send_raw(raw, "m.room.message".to_owned());
+        let mut send = queue
+            .send_raw(raw, "m.room.message".to_owned())
+            .with_local_media(if uploaded_clear {
+                matrix_sdk::store::LocalMediaStatus::Clear
+            } else {
+                matrix_sdk::store::LocalMediaStatus::Encrypted
+            });
         if let Some((txn_id, _)) = &chosen {
             send = send.with_transaction_id(txn_id.clone());
         }
@@ -2127,19 +2149,48 @@ impl Active {
         // The last moment the edit can be cancelled: past it, it is on its
         // way.
         cancel.check()?;
-        let sent = timeline
-            .room()
-            .send_raw(&event_type, to_raw(&replacement)?)
-            .with_request_config(
-                matrix_sdk::config::RequestConfig::default()
-                    .retry_limit(3)
-                    .timeout(EDIT_WAIT),
-            )
-            .await
-            .context("sending the edit")?;
-        Ok(Edited {
-            event_id: Some(sent.response.event_id.to_string()),
-        })
+        // Held for the room's encryption, or not sent again after a token
+        // refresh: decided and sent anew after a pause, as the queue would,
+        // until it goes or is cancelled.
+        let mut pauses = EDIT_PAUSES.iter();
+        loop {
+            let sent = timeline
+                .room()
+                .send_raw(&event_type, to_raw(&replacement)?)
+                .with_request_config(
+                    matrix_sdk::config::RequestConfig::default()
+                        .retry_limit(3)
+                        .timeout(EDIT_WAIT),
+                )
+                .await;
+            let error = match sent {
+                Ok(sent) => {
+                    return Ok(Edited {
+                        event_id: Some(sent.response.event_id.to_string()),
+                    });
+                }
+                Err(error) => error,
+            };
+            let again = match &error {
+                matrix_sdk::Error::EncryptionHeld(hold) => hold.is_recoverable(),
+                matrix_sdk::Error::Http(http) => {
+                    matches!(**http, matrix_sdk::HttpError::RefreshedNotReplayed)
+                }
+                _ => false,
+            };
+            match pauses.next() {
+                Some(pause) if again => {
+                    cancel
+                        .unless(async {
+                            matrix_sdk::sleep::sleep(*pause).await;
+                            Ok(())
+                        })
+                        .await?;
+                    cancel.check()?;
+                }
+                _ => return Err(error).context("sending the edit"),
+            }
+        }
     }
 
     /// The event ID of a message of the account's that is being sent, once
@@ -2254,7 +2305,32 @@ impl Active {
                         .map_err(|e| BackendError::internal(format!("canceling: {e}")))?;
                     return Ok(Cancelled { cancelled });
                 }
-                None => return Err(error),
+                // Any message still in the room's queue, by its transaction
+                // ID, also one an earlier run queued.
+                None => {
+                    let queued = timeline
+                        .room()
+                        .send_queue()
+                        .subscribe()
+                        .await
+                        .map_err(|e| BackendError::internal(format!("reading the queue: {e}")))?
+                        .0
+                        .into_iter()
+                        .find(|echo| echo.transaction_id.as_str() == params.item_id);
+                    let Some(queued) = queued else {
+                        return Err(error);
+                    };
+                    let cancelled = match queued.content {
+                        matrix_sdk::send_queue::LocalEchoContent::Event { send_handle, .. } => {
+                            send_handle
+                                .abort_unless_being_sent()
+                                .await
+                                .map_err(|e| BackendError::internal(format!("canceling: {e}")))?
+                        }
+                        _ => false,
+                    };
+                    return Ok(Cancelled { cancelled });
+                }
             },
         };
         let cancelled = timeline
@@ -2661,9 +2737,10 @@ fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
     };
     Some(match hold {
         Held::Storage => EncryptionHold::Storage,
-        Held::Finishing => EncryptionHold::Finishing,
-        Held::NotOn => EncryptionHold::NotOn,
+        Held::Checking => EncryptionHold::Checking,
+        Held::Waiting => EncryptionHold::Waiting,
         Held::Refused => EncryptionHold::Refused,
+        Held::Reattach => EncryptionHold::Reattach,
     })
 }
 
@@ -2798,12 +2875,12 @@ mod tests {
         use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
         let live = matrix_sdk::Error::EncryptionHeld(Held::Refused);
         assert_eq!(encryption_hold(&live), Some(EncryptionHold::Refused));
-        // Shown again after a restart: the queue's own record of the failure.
+        // A record an older version kept in the queue.
         let kept =
             matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::EncryptionHeld {
-                hold: Held::NotOn,
+                hold: Held::Waiting,
             }));
-        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::NotOn));
+        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::Waiting));
         let other =
             matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
                 msg: "no".to_owned(),

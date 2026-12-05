@@ -244,6 +244,97 @@ fn pause(failures: u32) -> Duration {
     PAUSES[(failures as usize).min(PAUSES.len() - 1)]
 }
 
+/// How long a room whose queue is held for its encryption waits before it
+/// decides again: soon at first, since a room that must be encrypted is
+/// usually known encrypted within moments, then at most every 30 seconds.
+const ENCRYPTION_PAUSES: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+
+fn encryption_pause(failures: u32) -> Duration {
+    ENCRYPTION_PAUSES[(failures as usize).min(ENCRYPTION_PAUSES.len() - 1)]
+}
+
+/// Finishes, by itself, every write of a room's encryption that this device
+/// began and that may not have reached the homeserver
+/// (`Room::finish_encryption_write`): at the start, whenever such a write
+/// fails, and after a pause that grows while it keeps failing, honoring the
+/// delay a homeserver asks for. Runs for as long as the account is logged
+/// in. A refusal ends a write; the room stays required to be encrypted.
+pub(super) async fn finish_encryption_writes(active: Arc<Active>) {
+    let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
+    loop {
+        let woken = active.encryption_writes.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+        let mut next: Option<Duration> = None;
+        let rooms = match active.client.rooms_with_encryption_writes().await {
+            Ok(rooms) => rooms,
+            Err(error) => {
+                // Read again soon: a write on its way must not wait for
+                // another to fail before it is finished.
+                tracing::warn!(%error, "could not read the encryption writes on their way");
+                next = Some(pause(0));
+                Vec::new()
+            }
+        };
+        if next.is_none() {
+            failures.retain(|room_id, _| rooms.contains(room_id));
+        }
+        for room_id in rooms {
+            let again = match active.client.get_room(&room_id) {
+                // Bounded, so that one room never holds up the others.
+                Some(room) => match matrix_sdk::timeout::timeout(
+                    room.finish_encryption_write(),
+                    Duration::from_secs(60),
+                )
+                .await
+                {
+                    Ok(Ok(matrix_sdk::room::EncryptionWriteFinished::Again(after))) => after,
+                    Ok(Ok(_)) => {
+                        failures.remove(&room_id);
+                        continue;
+                    }
+                    Ok(Err(error)) => {
+                        tracing::warn!(%room_id, %error, "could not finish turning encryption on");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::warn!(%room_id, "finishing turning encryption on took too long");
+                        None
+                    }
+                },
+                // Not known here (yet): looked at again later.
+                None => None,
+            };
+            let count = failures.entry(room_id).or_default();
+            let delay = pause(*count).max(again.unwrap_or_default());
+            *count = count.saturating_add(1);
+            next = Some(next.map_or(delay, |next| next.min(delay)));
+        }
+        let was_woken = match next {
+            Some(delay) => {
+                tokio::select! {
+                    () = &mut woken => true,
+                    () = sleep(delay) => false,
+                }
+            }
+            None => {
+                woken.await;
+                true
+            }
+        };
+        // A write that just failed is not written again at once: a
+        // homeserver that limits it asks for a moment.
+        if was_woken {
+            sleep(ENCRYPTION_PAUSES[0]).await;
+        }
+    }
+}
+
 fn stale(created_at: MilliSecondsSinceUnixEpoch, now: MilliSecondsSinceUnixEpoch) -> bool {
     let age = u64::from(now.0).saturating_sub(u64::from(created_at.0));
     age > STALE_AFTER.as_millis() as u64
@@ -316,16 +407,56 @@ pub(super) async fn prepare(client: &Client) -> Queued {
 /// encryption on meanwhile. Offline, the queue stays held, as it would be
 /// anyway.
 pub(super) async fn release(active: Arc<Active>) {
-    active.first_sync().await;
-    // The session may have ended meanwhile.
-    let _queueing = active.queue_gate.queueing.read().await;
-    if active.queue_gate.closed.load(Ordering::SeqCst) {
-        return;
+    // No wait for the run's first sync: every message that would go in
+    // plaintext asks the homeserver about its room first, and one to a room
+    // the account left is refused by the homeserver. What older versions
+    // kept of the rooms that must be encrypted is taken over first, and the
+    // sends they held back for it are released to be decided again
+    // (`Client::prepare_encryption_protection`).
+    let prepared = active.client.prepare_encryption_protection().await;
+    {
+        // The session may have ended meanwhile.
+        let _queueing = active.queue_gate.queueing.read().await;
+        if active.queue_gate.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        active.queue_gate.released.store(true, Ordering::SeqCst);
+        active.queue_gate.changed.notify_waiters();
+        active.client.send_queue().set_enabled(true).await;
     }
-    active.queue_gate.released.store(true, Ordering::SeqCst);
-    active.queue_gate.changed.notify_waiters();
-    active.client.send_queue().set_enabled(true).await;
+    // A takeover that could not be done in whole is tried again by itself,
+    // and the rooms whose sends it released then start again.
+    let mut wait = Duration::from_secs(5);
+    let mut result = prepared;
+    while let Err(error) = result {
+        tracing::warn!(%error, ?wait, "could not take over the older records of encrypted rooms");
+        sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(300));
+        result = active.client.prepare_encryption_protection().await;
+        if result.is_ok() {
+            active.client.send_queue().set_enabled(true).await;
+        }
+    }
+    // Sends an older version held back for encryption are released after a
+    // moment, so that the page can first finish a move of one of them to
+    // another room (it cancels the original): a text the user moved away
+    // never goes in the room they moved it from.
+    sleep(HELD_ROWS_WAIT).await;
+    let mut wait = Duration::from_secs(5);
+    while let Err(error) = active.client.release_rows_held_by_older_versions().await {
+        tracing::warn!(%error, ?wait, "could not release the sends an older version held back");
+        sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(300));
+    }
 }
+
+/// How long the sends an older version held back for encryption wait at the
+/// start before they are decided again (see `release`).
+const HELD_ROWS_WAIT: Duration = Duration::from_secs(60);
+
+/// How often the rooms whose queue stopped are looked at, in case the
+/// notice of a stop was missed.
+const SWEEP: Duration = Duration::from_secs(30);
 
 /// Marks the gate behind whenever sync loses the homeserver, and caught up
 /// again at the next sync response. Runs for as long as the account is
@@ -352,6 +483,21 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
     }
 }
 
+/// Makes every room that replaces a room that must be encrypted required
+/// itself, durably, at the start and after each sync response, as soon as
+/// the link is known (`Client::propagate_encryption_requirements`): the
+/// requirement then no longer depends on the chain of rooms staying known.
+/// Runs for as long as the account is logged in.
+pub(super) async fn propagate_requirements(active: Arc<Active>) {
+    loop {
+        let response = active.client.next_sync_response();
+        if let Err(error) = active.client.propagate_encryption_requirements().await {
+            tracing::warn!(%error, "could not carry encryption requirements over to replacement rooms");
+        }
+        response.await;
+    }
+}
+
 /// Waits out a stopped queue's pause, then until sync has had a response if
 /// it lost the homeserver meanwhile, for `limit` at most: whether a room
 /// turned encryption on while this device was offline comes with that
@@ -362,7 +508,10 @@ async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Dura
     let ticket = gate.waits.start(room_id);
     gate.waits.show(room_id, ticket, false, pause);
     sleep(pause).await;
-    if gate.behind.load(Ordering::SeqCst) && gate.waits.show(room_id, ticket, true, limit) {
+    if !limit.is_zero()
+        && gate.behind.load(Ordering::SeqCst)
+        && gate.waits.show(room_id, ticket, true, limit)
+    {
         let _ = gate.caught_up_within(limit).await;
     }
     gate.waits.end(room_id, Some(ticket)) && gate.open()
@@ -440,26 +589,57 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     let mut updates = queue.subscribe();
     // Recoverable failures in a row, by room.
     let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
-    let mut waiting = FuturesUnordered::new();
+    let mut waiting: FuturesUnordered<matrix_sdk::BoxFuture<'static, (OwnedRoomId, bool)>> =
+        FuturesUnordered::new();
     // The redactions queued, by transaction: what each removes. Those an
     // earlier run queued are read from the queue's store, after subscribing,
     // so that none is missed between the two.
     let mut redactions: HashMap<OwnedTransactionId, Option<OwnedEventId>> = HashMap::new();
     know_queued(&active, &queue, &mut redactions).await;
+    // Rooms with a restart on its way.
+    let mut scheduled: std::collections::HashSet<OwnedRoomId> = Default::default();
+    let mut next_sweep = Box::pin(sleep(Duration::ZERO));
     loop {
         tokio::select! {
+            // A room whose queue stopped with no restart on its way (its
+            // notice was missed, or came while this was busy) gets one.
+            () = &mut next_sweep => {
+                next_sweep = Box::pin(sleep(SWEEP));
+                if !active.queue_gate.open() {
+                    continue;
+                }
+                for room in active.client.joined_rooms() {
+                    let room_id = room.room_id().to_owned();
+                    if room.send_queue().is_enabled() || scheduled.contains(&room_id) {
+                        continue;
+                    }
+                    let delay = pause(failures.get(&room_id).copied().unwrap_or_default());
+                    scheduled.insert(room_id.clone());
+                    let active = active.clone();
+                    waiting.push(Box::pin(async move {
+                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT).await;
+                        (room_id, restart)
+                    }));
+                }
+            }
             error = errors.recv() => match error {
                 Ok(error) if error.is_recoverable => {
                     let count = failures.entry(error.room_id.clone()).or_default();
-                    let delay = pause(*count);
+                    // Held for the room's encryption: decided again soon,
+                    // with no wait for sync on top, since each decision asks
+                    // the homeserver itself.
+                    let encryption = matches!(*error.error, matrix_sdk::Error::EncryptionHeld(_));
+                    let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
+                    let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
                     *count = count.saturating_add(1);
                     tracing::info!(room_id = %error.room_id, ?delay, "the room's queue stopped; trying again later");
                     let active = active.clone();
                     let room_id = error.room_id;
-                    waiting.push(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT).await;
+                    scheduled.insert(room_id.clone());
+                    waiting.push(Box::pin(async move {
+                        let restart = may_restart(&active.queue_gate, &room_id, delay, limit).await;
                         (room_id, restart)
-                    });
+                    }));
                 }
                 // A send refused because the account is no longer in the
                 // room, on a homeserver that did not tell the sync.
@@ -468,7 +648,9 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                         active.check_in_background(&error.room_id);
                     }
                 }
-                Err(RecvError::Lagged(_)) => {}
+                // Notices of stops were missed: the stopped rooms are looked
+                // at now.
+                Err(RecvError::Lagged(_)) => next_sweep = Box::pin(sleep(Duration::ZERO)),
                 Err(RecvError::Closed) => return,
             },
             update = updates.recv() => match update {
@@ -529,6 +711,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 Err(RecvError::Closed) => return,
             },
             Some((room_id, restart)) = waiting.next() => {
+                scheduled.remove(&room_id);
                 if restart
                     && let Some(room) = active.client.get_room(&room_id)
                 {

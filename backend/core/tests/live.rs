@@ -12757,8 +12757,74 @@ async fn typing_shows_for_every_room() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A path as the proxy sees it, with the characters of room IDs decoded.
+fn decoded_path(path: &str) -> String {
+    path.replace("%21", "!")
+        .replace("%3A", ":")
+        .replace("%3a", ":")
+        .replace("%24", "$")
+}
+
+/// The room ID in a client-server API path, if any.
+fn room_in_path(path: &str) -> Option<String> {
+    let rest = path.split("/rooms/").nth(1)?;
+    Some(rest.split('/').next()?.to_owned())
+}
+
+/// How the proxy of `a_room_meant_to_be_encrypted_gets_no_message_in_clear`
+/// fails a question about a room's encryption.
+#[derive(Clone, Copy)]
+enum ReadFailure {
+    ServerError,
+    Limited,
+    Hang,
+}
+
+/// What the proxy of `a_room_meant_to_be_encrypted_gets_no_message_in_clear`
+/// does, and what it saw.
+#[derive(Default)]
+struct SealPlan {
+    /// The next encrypted creation's answer is lost.
+    lose_next_create: bool,
+    /// Rooms made by a creation whose answer was lost.
+    lost_creates: Vec<String>,
+    /// Rooms the homeserver is made to call unencrypted until then, as one
+    /// whose initial state is not in yet.
+    deny_until: std::collections::HashMap<String, std::time::Instant>,
+    /// Rooms whose encryption questions fail, in this order.
+    failing: std::collections::HashMap<String, std::collections::VecDeque<ReadFailure>>,
+    /// Rooms whose next encryption write is taken but its answer lost.
+    lose_next_write: std::collections::HashSet<String>,
+    /// Rooms whose next encryption write is limited, never taken.
+    limit_next_write: std::collections::HashSet<String>,
+    /// Every event sent: room, type, body.
+    sends: Vec<(String, String, Value)>,
+}
+
+impl SealPlan {
+    /// Whether any event of `event_type` went to the room.
+    fn sent(&self, room_id: &str, event_type: &str) -> usize {
+        self.sends
+            .iter()
+            .filter(|(room, kind, _)| room == room_id && kind == event_type)
+            .count()
+    }
+}
+
+/// No message of a room that must be encrypted goes out in clear, and none of
+/// a plain room is held for good. Every sync leaves the rooms' encryption
+/// events out, so the backend knows a room is encrypted only by asking. Rooms
+/// are made encrypted here and by another client of the account, and written
+/// in at once; others are made unencrypted, written in, then turned
+/// encrypted. An encrypted creation whose answer is lost, in a room the
+/// homeserver still calls unencrypted for a while, gets its message encrypted,
+/// also across a restart. Questions that fail (an error, a limit, no answer)
+/// hold a plain room's message until one succeeds, then it goes by itself.
+/// An encryption write whose answer is lost, and one the homeserver limits,
+/// are finished by themselves, and what is written meanwhile goes encrypted.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_encrypted_room_gets_no_message_in_clear() {
+async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
+    use std::sync::Mutex;
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
@@ -12766,25 +12832,144 @@ async fn a_new_encrypted_room_gets_no_message_in_clear() {
     // The account of `typing_shows_for_every_room`, whose rooms nothing else
     // looks at.
     assert!(accounts.len() >= 3, "this test needs a third account");
+    let account = &accounts[2];
+    let plan: Arc<Mutex<SealPlan>> = Arc::default();
+    let proxy = {
+        let plan = plan.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let path = decoded_path(seen.path);
+            let room = room_in_path(&path).unwrap_or_default();
+            let mut kept = plan.lock().unwrap();
+            if seen.method == "PUT" && path.contains("/send/") {
+                let event_type = path.split("/send/").nth(1).unwrap_or("").split('/').next();
+                let event_type = event_type.unwrap_or("").to_owned();
+                kept.sends.push((room, event_type, seen.body.clone()));
+                return Verdict::Forward;
+            }
+            if seen.method == "POST"
+                && path.ends_with("/createRoom")
+                && seen.body["initial_state"]
+                    .to_string()
+                    .contains("m.room.encryption")
+                && std::mem::take(&mut kept.lose_next_create)
+            {
+                let plan = plan.clone();
+                return Verdict::Edit(Box::new(move |_, body| {
+                    if let Some(room_id) = body["room_id"].as_str() {
+                        let mut kept = plan.lock().unwrap();
+                        kept.lost_creates.push(room_id.to_owned());
+                        kept.deny_until.insert(
+                            room_id.to_owned(),
+                            std::time::Instant::now() + std::time::Duration::from_secs(6),
+                        );
+                    }
+                    (504, json!({}))
+                }));
+            }
+            if path.contains("/state/m.room.encryption") {
+                if seen.method == "PUT" {
+                    if kept.limit_next_write.remove(&room) {
+                        return Verdict::Answer(
+                            429,
+                            json!({
+                                "errcode": "M_LIMIT_EXCEEDED",
+                                "error": "Too many requests",
+                                "retry_after_ms": 1500,
+                            }),
+                        );
+                    }
+                    if kept.lose_next_write.remove(&room) {
+                        return Verdict::Edit(Box::new(|_, _| (504, json!({}))));
+                    }
+                    return Verdict::Forward;
+                }
+                if let Some(failure) = kept.failing.get_mut(&room).and_then(|f| f.pop_front()) {
+                    return match failure {
+                        ReadFailure::ServerError => {
+                            Verdict::Answer(500, json!({ "errcode": "M_UNKNOWN", "error": "down" }))
+                        }
+                        ReadFailure::Limited => Verdict::Answer(
+                            429,
+                            json!({
+                                "errcode": "M_LIMIT_EXCEEDED",
+                                "error": "Too many requests",
+                                "retry_after_ms": 500,
+                            }),
+                        ),
+                        ReadFailure::Hang => Verdict::Hang,
+                    };
+                }
+                if kept
+                    .deny_until
+                    .get(&room)
+                    .is_some_and(|until| std::time::Instant::now() < *until)
+                {
+                    return Verdict::Answer(
+                        404,
+                        json!({ "errcode": "M_NOT_FOUND", "error": "Event not found." }),
+                    );
+                }
+            }
+            if path.ends_with("/sync") {
+                // Every sync leaves the rooms' encryption events out.
+                return Verdict::Edit(Box::new(|status, mut body| {
+                    // `get_mut`: indexing would add the fields it misses.
+                    if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+                        for room in rooms.values_mut() {
+                            for field in ["required_state", "timeline"] {
+                                if let Some(events) =
+                                    room.get_mut(field).and_then(Value::as_array_mut)
+                                {
+                                    events.retain(|event| event["type"] != "m.room.encryption");
+                                }
+                            }
+                        }
+                    }
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+
+    // Another client of the account, which makes rooms this backend learns
+    // of only from the sync.
+    let other = OtherClient::login(&homeserver, account).await;
     let dir = data_dir("sealed-rooms");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let lena = login(&mut ui, &homeserver, &accounts[2]).await;
+    let lena = login(&mut ui, &proxy.url, account).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&lena), Empty {}).await;
+    let encryption = json!({
+        "type": "m.room.encryption",
+        "state_key": "",
+        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+    });
+    let create = |request: Value| CreateRoomParams { request };
+    let mut left = Vec::new();
+
+    // A plain room, made first so that its settle time is over by the time
+    // its questions are made to fail.
+    let plain = ui
+        .request::<p::RoomCreate>(
+            Some(&lena),
+            create(json!({ "name": "Open", "preset": "private_chat" })),
+        )
+        .await
+        .room_id;
+    left.push(plain.clone());
 
     // As someone does who makes an encrypted room and types at once: the
-    // message is sent as soon as the room is listed, which can be before
-    // the sync has brought the room's encryption. A third of the rooms are
-    // made unencrypted, written in, and then turned encrypted through
+    // message is sent as soon as the room is listed. A third of the rooms are
+    // made unencrypted, written in (which waits out the settle time of a room
+    // this account just made), and then turned encrypted through
     // `room.setState`, which is written in at once.
-    const ROUNDS: usize = 12;
-    let mut made = Vec::new();
+    const ROUNDS: usize = 6;
+    let mut sealed = Vec::new();
+    // Rooms that got one message in clear before they were turned encrypted.
+    let mut turned = std::collections::HashSet::new();
     for round in 0..ROUNDS {
-        let encryption = json!({
-            "type": "m.room.encryption",
-            "state_key": "",
-            "content": { "algorithm": "m.megolm.v1.aes-sha2" },
-        });
         let mut request = json!({
             "name": format!("Sealed {round}"),
             "preset": "private_chat",
@@ -12798,30 +12983,29 @@ async fn a_new_encrypted_room_gets_no_message_in_clear() {
         // account makes them, which this backend learns of only from the
         // sync.
         let room_id = if round % 3 != 1 {
-            ui.request::<p::RoomCreate>(Some(&lena), CreateRoomParams { request })
+            ui.request::<p::RoomCreate>(Some(&lena), create(request))
                 .await
                 .room_id
         } else {
-            r_str(
-                &ui.request::<p::RawRequest>(
-                    Some(&lena),
-                    RawRequestParams {
-                        method: "POST".to_owned(),
-                        path: "/_matrix/client/v3/createRoom".to_owned(),
-                        query: None,
-                        body: Some(request),
-                    },
-                )
-                .await,
-                "room_id",
+            let answer = json_of(
+                other
+                    .http
+                    .post(format!("{}/_matrix/client/v3/createRoom", other.homeserver))
+                    .bearer_auth(&other.token)
+                    .header("Content-Type", "application/json")
+                    .body(request.to_string())
+                    .send()
+                    .await
+                    .expect("an answer"),
             )
-            .to_owned()
+            .await;
+            answer["room_id"].as_str().expect("a room").to_owned()
         };
+        left.push(room_id.clone());
         ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
             .await;
         if turned_on {
-            // The homeserver has said it is not encrypted, and a message
-            // went out so.
+            turned.insert(room_id.clone());
             let txn = format!("sealed-plain-{round}");
             send_text_with_txn(&mut ui, &lena, &room_id, "before", &txn).await;
             let before = sent_event(&mut ui, &lena, &room_id, &txn).await;
@@ -12837,32 +13021,202 @@ async fn a_new_encrypted_room_gets_no_message_in_clear() {
             )
             .await;
         }
-        send_text_with_txn(
-            &mut ui,
-            &lena,
-            &room_id,
-            "the first words",
-            &format!("sealed-{round}"),
-        )
-        .await;
-        made.push((room_id, format!("sealed-{round}")));
+        let txn = format!("sealed-{round}");
+        send_text_with_txn(&mut ui, &lena, &room_id, "the first words", &txn).await;
+        sealed.push((room_id, txn));
     }
 
-    // What the homeserver holds of each message: encrypted.
+    // The raw command (as Developer Tools use it) creates a room encrypted,
+    // and turns encryption on, recorded as the ordinary commands record it:
+    // what is written at once goes encrypted. A body that cannot be read is
+    // refused.
+    let raw = |method: &str, path: String, body: Value| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(body),
+    };
+    let raw_created = r_str(
+        &ui.request::<p::RawRequest>(
+            Some(&lena),
+            raw(
+                "POST",
+                "/_matrix/client/v3/createRoom".to_owned(),
+                json!({ "name": "Raw sealed", "initial_state": [encryption] }),
+            ),
+        )
+        .await,
+        "room_id",
+    )
+    .to_owned();
+    left.push(raw_created.clone());
+    let raw_enabled = ui
+        .request::<p::RoomCreate>(
+            Some(&lena),
+            create(json!({ "name": "Raw turned", "preset": "private_chat" })),
+        )
+        .await
+        .room_id;
+    left.push(raw_enabled.clone());
+    ui.request::<p::RawRequest>(
+        Some(&lena),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{raw_enabled}/state/m.room.encryption/"),
+            encryption["content"].clone(),
+        ),
+    )
+    .await;
+    for room_id in [&raw_created, &raw_enabled] {
+        ui.wait(rooms, "the room", |r| r.keyed.get(room_id).map(|_| ()))
+            .await;
+        let txn = format!("raw-{room_id}");
+        send_text_with_txn(&mut ui, &lena, room_id, "written at once", &txn).await;
+        sealed.push((room_id.clone(), txn));
+    }
+    let unreadable = ui
+        .try_request::<p::RawRequest>(
+            Some(&lena),
+            raw(
+                "PUT",
+                format!("/_matrix/client/v3/rooms/{raw_enabled}/state/m.room.encryption/"),
+                json!("megolm"),
+            ),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(unreadable.code, ErrorCode::BadRequest, "{unreadable:?}");
+
+    // An encrypted creation whose answer is lost: the room is listed with
+    // this account's create event, and the homeserver calls it unencrypted
+    // for its first seconds. Written in at once, and the backend is started
+    // again while the message waits.
+    plan.lock().unwrap().lose_next_create = true;
+    ui.try_request::<p::RoomCreate>(
+        Some(&lena),
+        create(json!({ "name": "Lost", "preset": "private_chat", "initial_state": [encryption] })),
+    )
+    .await
+    .expect_err("the creation's answer is lost");
+    let lost = plan
+        .lock()
+        .unwrap()
+        .lost_creates
+        .first()
+        .cloned()
+        .expect("a lost creation");
+    left.push(lost.clone());
+    ui.wait(rooms, "the lost creation's room", |r| {
+        r.keyed.get(&lost).map(|_| ())
+    })
+    .await;
+    send_text_with_txn(&mut ui, &lena, &lost, "the lost words", "sealed-lost").await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    sealed.push((lost.clone(), "sealed-lost".to_owned()));
+    let rooms = ui.subscribe::<p::Rooms>(Some(&lena), Empty {}).await;
+
+    // Questions about a plain room fail: an error, a limit, then no answer.
+    // The message waits, never in clear before the homeserver says, and
+    // goes by itself once a question succeeds.
+    plan.lock().unwrap().failing.insert(
+        plain.clone(),
+        [
+            ReadFailure::ServerError,
+            ReadFailure::Limited,
+            ReadFailure::Hang,
+        ]
+        .into_iter()
+        .collect(),
+    );
+    send_text_with_txn(&mut ui, &lena, &plain, "open words", "open-words").await;
+    let open = sent_event(&mut ui, &lena, &plain, "open-words").await;
+    assert_eq!(r_str(&open, "type"), "m.room.message");
+    assert!(
+        plan.lock().unwrap().failing[&plain].is_empty(),
+        "the message went before the questions that fail were asked"
+    );
+
+    // Encryption turned on with a write whose answer is lost, and with one
+    // the homeserver limits: each is finished by itself, and what is written
+    // at once goes encrypted.
+    for (name, lose) in [("Lost write", true), ("Limited write", false)] {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&lena),
+                create(json!({ "name": name, "preset": "private_chat" })),
+            )
+            .await
+            .room_id;
+        left.push(room_id.clone());
+        ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+            .await;
+        {
+            let mut kept = plan.lock().unwrap();
+            if lose {
+                kept.lose_next_write.insert(room_id.clone());
+            } else {
+                kept.limit_next_write.insert(room_id.clone());
+            }
+        }
+        ui.try_request::<p::RoomSetState>(
+            Some(&lena),
+            SetStateParams {
+                room_id: room_id.clone(),
+                event_type: "m.room.encryption".to_owned(),
+                state_key: String::new(),
+                content: encryption["content"].clone(),
+            },
+        )
+        .await
+        .expect_err("the write's answer is lost or limited");
+        let txn = format!("written-{name}");
+        send_text_with_txn(&mut ui, &lena, &room_id, "written at once", &txn).await;
+        sealed.push((room_id, txn));
+    }
+
+    // What went over the wire, and what the homeserver holds of each
+    // message: encrypted.
     let mut in_clear = Vec::new();
-    for (room_id, txn) in &made {
+    for (room_id, txn) in &sealed {
         let sent = sent_event(&mut ui, &lena, room_id, txn).await;
         if r_str(&sent, "type") != "m.room.encrypted" {
             in_clear.push(room_id.clone());
         }
     }
+    {
+        let kept = plan.lock().unwrap();
+        for (room_id, _) in &sealed {
+            if kept.sent(room_id, "m.room.message") > usize::from(turned.contains(room_id)) {
+                in_clear.push(room_id.clone());
+            }
+        }
+        assert_eq!(
+            kept.sent(&lost, "m.room.message"),
+            0,
+            "the lost creation's room got plaintext"
+        );
+    }
     assert!(
         in_clear.is_empty(),
-        "{} of {ROUNDS} messages went out in clear: {in_clear:?}",
-        in_clear.len()
+        "{} of {} messages went out in clear: {in_clear:?}",
+        in_clear.len(),
+        sealed.len()
     );
 
-    for (room_id, _) in made {
+    for room_id in left {
         ui.request::<p::RoomLeave>(Some(&lena), RoomParams { room_id })
             .await;
     }

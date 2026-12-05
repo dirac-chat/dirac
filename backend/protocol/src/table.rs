@@ -316,11 +316,6 @@ commands! {
     "room.ban" => RoomBan(MemberActionParams) -> (), Account;
     "room.unban" => RoomUnban(MemberActionParams) -> (), Account;
     "room.setState" => RoomSetState(SetStateParams) -> EventIdResult, Account;
-    /// Turns encryption on in a room where turning it on was cut off, so
-    /// that the messages held for it (`SendState::Failed` with an
-    /// `encryptionHold`) can go encrypted. Fails `matrix` if the homeserver
-    /// refuses.
-    "room.finishEncryption" => RoomFinishEncryption(RoomParams) -> (), Account;
     /// State events as the backend has them stored, raw.
     "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
     "room.getStates" => RoomGetStates(GetStatesParams) -> Vec<RoomStates>, Account;

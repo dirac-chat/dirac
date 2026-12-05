@@ -1,24 +1,31 @@
 // Writes in encrypted rooms at once in the real app: no message may reach the
-// homeserver unencrypted. A sync can list a new room before its encryption
-// event, which reads as "not encrypted" until a later sync brings it; here
-// every sync leaves that event out, so the app knows a room is encrypted only
-// by asking the homeserver. Rooms are made encrypted in the app and by another
-// client of the account; one is made in the app while the homeserver's answer
-// to the creation is held back and the homeserver still calls the room
-// unencrypted, and its message must show while it waits; one is turned
-// encrypted in its settings after a message went out unencrypted; in one the
-// homeserver fails to answer whether it is encrypted, and the message must
-// stay with Retry until it can; in one turning encryption on is cut off, and
-// the message must wait until it is on; in one more, the held message still
-// offers its ways out after a reload, and moves to an encrypted room's
-// composer, where a reload keeps it. Needs a homeserver and an account; see the
-// README. ROUNDS sets how many rooms of the first two kinds (2 by default).
+// homeserver unencrypted, and no message of a plain room is held for good. A
+// sync can list a new room before its encryption event, which reads as "not
+// encrypted" until a later sync brings it; here every sync leaves that event
+// out, so the app knows a room is encrypted only by asking the homeserver.
+// Rooms are made encrypted in the app and by another client of the account;
+// one is made in the app while the homeserver's answer to the creation is
+// held back and the homeserver still calls the room unencrypted, and its
+// message must show while it waits; one is turned encrypted in its settings
+// after a message went out unencrypted; in one the homeserver fails to answer
+// whether it is encrypted (a refusal, an error, a limit, no answer), and the
+// message must wait and then go by itself; in one turning encryption on is
+// cut off, and the message must wait until the app has turned it on by
+// itself; in one the homeserver refuses to turn it on, and the message must
+// say so, also after a reload, and go once it is turned on in the settings. A
+// picture sent to an encrypted room goes up encrypted, thumbnail and all, and
+// a message in a plain room made a while before goes at once in the clear.
+// Needs a homeserver and an account; see the README. ROUNDS sets how many
+// rooms of the first two kinds (2 by default).
 
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one room after another, as a user makes them */
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, say } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -31,9 +38,16 @@ const rounds = Number(process.env.ROUNDS ?? 2);
 
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+// The suite routes the page's and its workers' requests: the app's media
+// service worker is kept out, since WebKit skips routes for the pages it
+// controls. WebKit runs in a disposable persistent profile, whose
+// IndexedDB stores files (an ephemeral WebKit context refuses them).
+const profile = browserName === 'webkit' ? await mkdtemp(join(tmpdir(), 'dirac-efm-')) : '';
+const launch = () =>
+  engines[browserName]
+    ? engines[browserName].launch({ headless: true })
+    : chromium.launch({ channel: browserName, headless: true });
+const browser = browserName === 'webkit' ? undefined : await launch();
 
 const PATIENCE = { timeout: 60_000 };
 const errors = [];
@@ -58,6 +72,7 @@ const withoutEncryption = (body, stripped) => {
 
 const run = async (context, page) => {
   const me = await device(homeserver, accounts[0]);
+  await keepLinkPreviewsOff(page);
   // The backend in a dedicated worker, whose requests the browser lets the
   // suite see; a shared worker's it does not.
   await context.addInitScript(() => {
@@ -117,9 +132,9 @@ const run = async (context, page) => {
     }
   );
   // Rooms the homeserver is made to call unencrypted for a while, and rooms
-  // it fails to answer for.
+  // it fails to answer for, with how, in turn.
   const calledPlain = new Set();
-  const failing = new Set();
+  const failing = new Map();
   // Rooms whose writes of their encryption are lost on the way ('lose') or
   // refused ('refuse').
   const writes = new Map();
@@ -140,12 +155,28 @@ const run = async (context, page) => {
         } else await route.fallback();
         return;
       }
-      if (failing.has(roomId)) {
-        // A refusal, which the queue used to take as final.
+      const failure = failing.get(roomId)?.shift();
+      if (failure === 'refuse') {
+        // A refusal, which the queue once took as final.
         await route.fulfill({
           status: 403,
           json: { errcode: 'M_FORBIDDEN', error: 'You may not.' },
         });
+        return;
+      }
+      if (failure === 'error') {
+        await route.fulfill({ status: 500, json: { errcode: 'M_UNKNOWN', error: 'Down.' } });
+        return;
+      }
+      if (failure === 'limit') {
+        await route.fulfill({
+          status: 429,
+          json: { errcode: 'M_LIMIT_EXCEEDED', error: 'Slow down.', retry_after_ms: 500 },
+        });
+        return;
+      }
+      if (failure === 'lost') {
+        await route.abort('timedout');
         return;
       }
       if (!calledPlain.has(roomId)) {
@@ -158,6 +189,24 @@ const run = async (context, page) => {
       });
     }
   );
+
+  // Every file the app uploads: its type and whether its bytes are a PNG.
+  const uploads = [];
+  await context.route(
+    (url) => /\/_matrix\/(client\/v1\/)?media\/v3\/upload$/.test(url.pathname),
+    async (route) => {
+      const body = route.request().postDataBuffer() ?? Buffer.alloc(0);
+      uploads.push({
+        type: (await route.request().headerValue('content-type')) ?? '',
+        png: body.subarray(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47])),
+      });
+      await route.fallback();
+    }
+  );
+  // A plain room made by another client now, written in once its settle time
+  // is long over.
+  const openName = `Open ${Date.now().toString(36)}`;
+  const openRoom = await me.createRoom({ name: openName, preset: 'private_chat' });
 
   await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
@@ -254,7 +303,16 @@ const run = async (context, page) => {
     );
     await createForm(name, true);
     await button('Create').click();
-    const roomId = await created;
+    // Bounded: a creation the route never saw fails here, by name.
+    const roomId = await Promise.race([
+      created,
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('the held creation never reached its route')), 60_000);
+      }),
+    ]).catch((error) => {
+      release();
+      throw error;
+    });
     await page
       .locator(`[data-room-id="${roomId}"]`)
       .getByText(name, { exact: true })
@@ -286,7 +344,7 @@ const run = async (context, page) => {
       preset: 'private_chat',
       initial_state: [{ type: ENCRYPTION, state_key: '', content: { algorithm: ALGORITHM } }],
     });
-    failing.add(roomId);
+    failing.set(roomId, ['refuse', 'error', 'limit', 'lost']);
     await page.getByTestId('home-tab').click(PATIENCE);
     await page
       .locator(`[data-room-id="${roomId}"]`)
@@ -300,13 +358,20 @@ const run = async (context, page) => {
     const retry = page.getByRole('button', { name: 'Retry', exact: true });
     await retry.waitFor(PATIENCE);
     await page.getByText('unanswered words', { exact: true }).waitFor(PATIENCE);
+    // Checking, or, once the room's history showed its encryption event,
+    // waiting for its encryption: either way, nothing goes.
+    await page
+      .getByText(
+        /^Not sent yet: (checking whether this room is encrypted, trying again|waiting for this room's encryption)$/
+      )
+      .first()
+      .waitFor(PATIENCE);
     assert.ok(
       !sends.some((sent) => sent.roomId === roomId),
       'a message went out before the homeserver answered for its room'
     );
-    failing.delete(roomId);
-    // Retry is never clicked: the queue tries again by itself, 5, 10, then
-    // 30 seconds after each failure.
+    // Retry is never clicked: the queue tries again by itself, sooner than
+    // for other failures, through each failure in turn.
     await eventually(
       () =>
         sends.some(
@@ -314,6 +379,7 @@ const run = async (context, page) => {
         ),
       { timeout: 120_000 }
     );
+    assert.deepEqual(failing.get(roomId), [], 'it went before every failure was answered');
     await retry.waitFor({ state: 'hidden', ...PATIENCE });
   }
 
@@ -350,11 +416,9 @@ const run = async (context, page) => {
   }
 
   // Turned encrypted in its settings, but the write never reaches the
-  // homeserver: the message written next is held, never sent in the clear.
-  // The app writes the encryption again by itself; the homeserver refuses
-  // that, and the message says that a room administrator must turn it on.
-  // Once the homeserver takes writes again, Finish enabling encryption turns
-  // it on, and the message goes encrypted.
+  // homeserver: the message written next waits, never sent in the clear, and
+  // the app writes the encryption again by itself; once the homeserver takes
+  // it, the message goes encrypted, with nothing clicked.
   {
     const name = `Sealed cut off ${Date.now().toString(36)}`;
     await createForm(name, false);
@@ -373,36 +437,29 @@ const run = async (context, page) => {
       .waitFor(PATIENCE);
     await page.keyboard.press('Escape');
     await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
-    writes.set(roomId, 'refuse');
     await write(roomId, 'cut off words');
     await page
-      .getByText('Not sent: only a room administrator can turn on encryption in this room', {
-        exact: true,
-      })
+      .getByText("Not sent yet: waiting for this room's encryption", { exact: true })
       .waitFor(PATIENCE);
     assert.ok(
       !sends.some((sent) => sent.roomId === roomId && sent.body.includes('cut off words')),
       'a message went out in the clear while encryption was being turned on'
     );
     writes.delete(roomId);
-    await button('Finish enabling encryption').click();
     await eventually(
       () =>
         sends.some(
           (sent) => sent.roomId === roomId && sent.type === 'm.room.encrypted' && sent.eventId
         ),
-      PATIENCE
+      { timeout: 120_000 }
     );
-    await button('Finish enabling encryption').waitFor({ state: 'hidden', ...PATIENCE });
   }
 
-  // Held the same way, and the page is reloaded: the message still offers
-  // Finish enabling encryption and Move to an encrypted room. It moves to the
-  // composer of an encrypted room, and the page is reloaded again before it
-  // is sent: the text is still there, never in the room it was held in, and
-  // goes encrypted from the composer.
+  // The homeserver refuses to turn encryption on after a write that was cut
+  // off: the message says so, also after a reload, and is never sent in the
+  // clear; once encryption is turned on in the settings, it goes encrypted.
   {
-    const name = `Sealed moved ${Date.now().toString(36)}`;
+    const name = `Sealed refused ${Date.now().toString(36)}`;
     await createForm(name, false);
     await button('Create').click();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
@@ -416,67 +473,118 @@ const run = async (context, page) => {
     await tile('Room Encryption')
       .getByText(/sending the state event/)
       .waitFor(PATIENCE);
+    writes.set(roomId, 'refuse');
     await page.keyboard.press('Escape');
     await tile('Room Encryption').waitFor({ state: 'hidden', ...PATIENCE });
-    writes.set(roomId, 'refuse');
-    await say(page, 'moved words');
+    await write(roomId, 'refused words');
     const refusedText = page.getByText(
-      'Not sent: only a room administrator can turn on encryption in this room',
+      'Not sent yet: this room must be encrypted, and only a room administrator can turn encryption on',
       { exact: true }
     );
     await refusedText.waitFor(PATIENCE);
-
     await page.reload();
     await title.getByText(name, { exact: true }).waitFor(PATIENCE);
     await refusedText.waitFor(PATIENCE);
-    await button('Finish enabling encryption').waitFor(PATIENCE);
-    await button('Move to an encrypted room').click();
-    await page.getByPlaceholder('Move to an encrypted room…').fill(sealed.name);
-    await page.locator(`button[data-focus-index][data-room-id="${sealed.roomId}"]`).click(PATIENCE);
-    await title.getByText(sealed.name, { exact: true }).waitFor(PATIENCE);
-    await composer.getByText('moved words', { exact: true }).waitFor(PATIENCE);
+    assert.ok(
+      !sends.some((sent) => sent.roomId === roomId && sent.body.includes('refused words')),
+      'a message went out in the clear in a room that must be encrypted'
+    );
+    writes.delete(roomId);
+    // A second tab of the app is open while the message waits: one backend
+    // sends for the account, and the message goes once.
+    const second = await context.newPage();
+    await second.goto(`${base}/`);
+    await button('More options').click();
+    await button('Room Settings').click();
+    await tile('Room Encryption').getByRole('button', { name: 'Enable' }).click();
+    await button('Enable E2E Encryption').click();
+    await eventually(
+      async () =>
+        (
+          await me
+            .get(`/rooms/${encodeURIComponent(roomId)}/state/${ENCRYPTION}/`)
+            .catch(() => ({}))
+        ).algorithm === ALGORITHM,
+      PATIENCE
+    );
+    await page.keyboard.press('Escape');
+    await eventually(
+      () =>
+        sends.some(
+          (sent) => sent.roomId === roomId && sent.type === 'm.room.encrypted' && sent.eventId
+        ),
+      { timeout: 120_000 }
+    );
+    await refusedText.waitFor({ state: 'hidden', ...PATIENCE });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 3000);
+    });
+    assert.equal(
+      sends.filter((sent) => sent.roomId === roomId && sent.type === 'm.room.encrypted').length,
+      1,
+      'the waiting message went more than once'
+    );
+    await second.close();
+  }
 
-    await page.reload();
+  // A picture in the first encrypted room: everything uploaded for it goes
+  // up encrypted, never the PNG's own bytes.
+  {
+    await page
+      .locator(`[data-room-id="${sealed.roomId}"]`)
+      .getByText(sealed.name, { exact: true })
+      .click(PATIENCE);
     await title.getByText(sealed.name, { exact: true }).waitFor(PATIENCE);
-    await composer.getByText('moved words', { exact: true }).waitFor(PATIENCE);
-    const before = sends.length;
-    written.push({ roomId: sealed.roomId, words: 'moved words', after: before });
+    const before = uploads.length;
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await chooser
+    ).setFiles({ name: 'sealed.png', mimeType: 'image/png', buffer: png(320, [30, 90, 160]) });
+    await page.getByText('sealed.png').first().waitFor(PATIENCE);
+    written.push({ roomId: sealed.roomId, words: 'sealed picture', after: sends.length });
     await composer.click();
-    await page.keyboard.press('End');
+    await page.keyboard.type('sealed picture');
     await page.keyboard.press('Enter');
+    await eventually(() => uploads.length > before, PATIENCE);
+    await eventually(
+      () =>
+        sends.some(
+          (sent) =>
+            sent.roomId === sealed.roomId && sent.type === 'm.room.encrypted' && sent.eventId
+        ),
+      PATIENCE
+    );
+    const sent = uploads.slice(before);
+    assert.ok(
+      sent.every((upload) => !upload.png && !upload.type.startsWith('image/')),
+      `a file went up unencrypted: ${JSON.stringify(sent)}`
+    );
+  }
+
+  // A plain room made long enough ago: its message goes at once, in the
+  // clear, never held.
+  {
+    await page.getByTestId('home-tab').click(PATIENCE);
+    await page
+      .locator(`[data-room-id="${openRoom}"]`)
+      .getByText(openName, { exact: true })
+      .click(PATIENCE);
+    await title.getByText(openName, { exact: true }).waitFor(PATIENCE);
+    await composer.waitFor(PATIENCE);
+    const before = sends.length;
+    await say(page, 'open words');
     await eventually(
       () =>
         sends
           .slice(before)
           .some(
-            (sent) =>
-              sent.roomId === sealed.roomId && sent.type === 'm.room.encrypted' && sent.eventId
+            (sent) => sent.roomId === openRoom && sent.type === 'm.room.message' && sent.eventId
           ),
-      PATIENCE
+      { timeout: 10_000 }
     );
-    // Gone from the composer, and not put back by a reload.
-    await page.reload();
-    await title.getByText(sealed.name, { exact: true }).waitFor(PATIENCE);
-    await composer.waitFor(PATIENCE);
-    await new Promise((resolve) => {
-      setTimeout(resolve, 2000);
-    });
-    assert.ok(
-      !(await composer.innerText()).includes('moved words'),
-      'the moved text came back after it was sent'
-    );
-    writes.delete(roomId);
-    assert.ok(
-      !sends.some((sent) => sent.roomId === roomId && sent.body.includes('moved words')),
-      'a moved message went out in the room it was held in'
-    );
-    await page
-      .locator(`[data-room-id="${roomId}"]`)
-      .getByText(name, { exact: true })
-      .click(PATIENCE);
-    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
-    await refusedText.waitFor({ state: 'hidden', ...PATIENCE });
-    await me.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {});
+    assert.ok(!(await page.getByText(/^Not sent yet/).isVisible()), 'a plain message was held');
+    await me.post(`/rooms/${encodeURIComponent(openRoom)}/leave`, {});
   }
 
   // What went over the wire and what the homeserver holds of each message.
@@ -498,7 +606,15 @@ const run = async (context, page) => {
     const held = await me.get(
       `/rooms/${encodeURIComponent(roomId)}/event/${encodeURIComponent(sent.eventId)}`
     );
-    if (sent.type !== 'm.room.encrypted' || held.type !== 'm.room.encrypted') inClear.push(words);
+    // Every attempt counts, also one the homeserver did not take.
+    const attemptedInClear = sends
+      .slice(after)
+      .some(
+        (each) =>
+          each.roomId === roomId && each.type !== 'm.room.encrypted' && each.body.includes(words)
+      );
+    if (attemptedInClear || sent.type !== 'm.room.encrypted' || held.type !== 'm.room.encrypted')
+      inClear.push(words);
     else assert.ok(!sent.body.includes(words), `"${words}" in clear in an encrypted event`);
     // The sync did leave the room's encryption out.
     await eventually(() => (stripped.get(roomId) ?? 0) > 0, PATIENCE).catch(() => {
@@ -524,7 +640,10 @@ const run = async (context, page) => {
   }
 };
 
-const context = await browser.newContext();
+const context =
+  browserName === 'webkit'
+    ? await webkit.launchPersistentContext(profile, { headless: true, serviceWorkers: 'block' })
+    : await browser.newContext({ serviceWorkers: 'block' });
 const page = await context.newPage();
 page.on('pageerror', (error) => errors.push(error.message));
 page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
@@ -536,5 +655,7 @@ try {
   throw error;
 } finally {
   await context.unrouteAll({ behavior: 'ignoreErrors' });
-  await browser.close();
+  await context.close();
+  await browser?.close();
+  if (profile) await rm(profile, { recursive: true, force: true });
 }

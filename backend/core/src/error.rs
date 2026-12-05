@@ -67,6 +67,9 @@ fn from_http(error: &HttpError) -> BackendError {
     }
     match error {
         HttpError::Reqwest(_) | HttpError::Transport(_) => connection_error(error, message),
+        // The access token was refreshed and the request not sent again:
+        // sending it anew can succeed, as after a lost connection.
+        HttpError::RefreshedNotReplayed => BackendError::new(ErrorCode::Network, message),
         _ => BackendError::internal(message),
     }
 }
@@ -166,6 +169,10 @@ impl IntoBackendError for matrix_sdk::Error {
                     retry_after_ms: None,
                 }),
             },
+            // Nothing was sent; trying again settles it.
+            matrix_sdk::Error::EncryptionHeld(_) => {
+                BackendError::new(ErrorCode::EncryptionPending, self.to_string())
+            }
             other => BackendError::internal(other.to_string()),
         }
     }

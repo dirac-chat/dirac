@@ -683,16 +683,7 @@ export function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
   const { resend, discard } = useEchoActions(roomId, focus, item);
   const failed = item.sendState?.t === 'failed' ? item.sendState : undefined;
   if (failed?.encryptionHold) {
-    return (
-      <EncryptionHeld
-        roomId={roomId}
-        focus={focus}
-        item={item}
-        hold={failed.encryptionHold}
-        resend={resend}
-        discard={discard}
-      />
-    );
+    return <EncryptionHeld hold={failed.encryptionHold} resend={resend} discard={discard} />;
   }
   let label: React.ReactNode = 'Failed to send';
   if (failed?.tooLarge) label = 'Too large for your homeserver';

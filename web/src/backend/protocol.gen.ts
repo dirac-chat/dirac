@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 28;
+export const PROTOCOL_VERSION = 29;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -463,10 +463,12 @@ export type EnableRecoveryParams = {
 passphrase?: string, };
 
 /**
- * Why a message is held back from a room that is not known as encrypted
- * (see `SendState::Failed`).
+ * Why a message is not sent yet because of the room's encryption (see
+ * `SendState::Failed`). Every one is tried again by itself; none asks the
+ * user anything, and none ever sends in plaintext to a room that must be
+ * encrypted.
  */
-export type EncryptionHold = "storage" | "finishing" | "notOn" | "refused";
+export type EncryptionHold = "storage" | "checking" | "waiting" | "refused" | "reattach";
 
 /**
  * What another device of the account did with a request this device
@@ -474,7 +476,7 @@ export type EncryptionHold = "storage" | "finishing" | "notOn" | "refused";
  */
 export type EndedElsewhere = "answered" | "canceled" | "verified";
 
-export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "timeout" | "internal";
+export type ErrorCode = "matrix" | "network" | "certificate" | "insecure" | "redirected" | "not_found" | "cancelled" | "unsupported" | "bad_request" | "conflict" | "storage" | "timeout" | "internal" | "encryption_pending";
 
 export type EventAtParams = { roomId: string,
 /**
@@ -2240,9 +2242,9 @@ export type SendState = { "t": "pending", progress?: Progress, } | { "t": "faile
  */
 tooLarge: boolean,
 /**
- * Held because the room is not known as encrypted while this
- * device was turning encryption on in it, or creating it encrypted:
- * nothing was sent.
+ * Not sent yet because the room's encryption is not settled:
+ * nothing was sent, and it is tried again by itself. Says what it
+ * waits for.
  */
 encryptionHold?: EncryptionHold, } | { "t": "sent" };
 
@@ -2891,7 +2893,6 @@ export interface Commands {
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
   'room.setState': { params: SetStateParams; result: EventIdResult };
-  'room.finishEncryption': { params: RoomParams; result: null };
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
@@ -3044,7 +3045,6 @@ export const COMMANDS = {
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },
   'room.setState': { scope: 'account' },
-  'room.finishEncryption': { scope: 'account' },
   'room.getState': { scope: 'account' },
   'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },

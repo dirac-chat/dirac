@@ -14,10 +14,16 @@ const MAX_DELAY_MS = 30_000;
  * How long to wait before trying a direct upload again, after it failed with
  * `error` and was already tried again `retries` times; undefined when it is
  * not tried again: the homeserver refused the file, the user cancelled it,
- * or the tries are used up.
+ * or the tries are used up. Nothing was uploaded when the room's encryption
+ * was not settled yet (`encryption_pending`): that is tried again for as long
+ * as it takes, the file kept, with no limit on the tries.
  */
 export const directRetryDelay = (error: unknown, retries: number): number | undefined => {
-  if (!(error instanceof BackendError) || retries >= DIRECT_RETRIES) return undefined;
+  if (!(error instanceof BackendError)) return undefined;
+  if (error.code === 'encryption_pending') {
+    return Math.min(FIRST_DELAY_MS * 2 ** Math.min(retries, 4), MAX_DELAY_MS);
+  }
+  if (retries >= DIRECT_RETRIES) return undefined;
   const status = error.matrix?.status;
   const passing =
     error.code === 'network' || (status !== undefined && (status === 429 || status >= 500));

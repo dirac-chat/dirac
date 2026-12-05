@@ -1,13 +1,14 @@
 /**
- * Text messages moved out of a room where they were held, because the room
- * is not known as encrypted, into the composer of an encrypted room (see
- * `EncryptionHeld`). A composer's draft lives in memory only, so each move is
- * written down here before the held message is cancelled, and stays until
- * the text has left that composer: until then a reload puts it back.
+ * Text messages that an earlier version moved out of a room where they were
+ * held, because the room was not known as encrypted, into the composer of an
+ * encrypted room. Messages are no longer moved, but such records may remain
+ * from that version: each stays until its text has left that composer, and
+ * until then a page start puts the text back (see `RestoreMovedTexts`).
  *
  * A record also names the held message by its transaction ID: a move cut
- * off between writing it down and cancelling the message is finished by the
- * held row when it shows again, so that the text is not in both places.
+ * off between writing it down and cancelling the message is finished at the
+ * next page start, by cancelling the message first (see `reconcileMoves`),
+ * so that the text is never in both places.
  *
  * Kept in `localStorage`, which the app clears when an account is removed.
  * It holds the plaintext of a message bound for an encrypted room, as the
@@ -110,21 +111,52 @@ export const movesToRestore = (account: string): MovedText[] => {
 };
 
 /**
- * What was in the room's composer has left it: the moves into it are done.
- * No room (a thread's composer) ends none.
+ * The room's composer sent `sent`: the moves into it whose text that holds
+ * are done. A move whose text was not in it (another message, a command)
+ * stays. No room (a thread's composer) ends none.
  */
-export const composerSent = (account: string, roomId: string | undefined): void => {
+export const composerSent = (account: string, roomId: string | undefined, sent: string): void => {
   if (!roomId) return;
   const records = read();
-  if (!records.some((record) => record.account === account && record.to === roomId && !record.sent))
-    return;
+  const done = (record: MovedText) =>
+    record.account === account &&
+    record.to === roomId &&
+    !record.sent &&
+    record.text.trim() !== '' &&
+    sent.includes(record.text.trim());
+  if (!records.some(done)) return;
   try {
-    write(
-      records.map((record) =>
-        record.account === account && record.to === roomId ? { ...record, sent: true } : record
-      )
-    );
+    write(records.map((record) => (done(record) ? { ...record, sent: true } : record)));
   } catch {
     // Kept as it was: at worst the text comes back once more after a reload.
+  }
+};
+
+/** What became of the held message of a move cut off before it was cancelled. */
+export type HeldMessageCancel = 'cancelled' | 'sending' | 'gone' | 'unknown';
+
+/**
+ * Puts the text of each move back in its composer, after finishing the moves
+ * cut off before their held message was cancelled: the message is cancelled
+ * first. One no longer queued (sent, cancelled by another tab, or before the
+ * record said so) cannot be told apart, so its text is put back; one being
+ * sent right now, or whose fate is not known, keeps its record and is looked
+ * at again at the next start: the record is never dropped here, so the text
+ * survives until it has left a composer.
+ */
+export const reconcileMoves = async (
+  account: string,
+  cancel: (move: MovedText) => Promise<HeldMessageCancel>,
+  stage: (move: MovedText) => void
+): Promise<void> => {
+  // eslint-disable-next-line no-restricted-syntax
+  for (const move of movesToRestore(account)) {
+    let fate: HeldMessageCancel = 'cancelled';
+    if (!move.cancelled && move.txnId) {
+      // eslint-disable-next-line no-await-in-loop
+      fate = await cancel(move).catch((): HeldMessageCancel => 'unknown');
+      if (fate === 'cancelled' || fate === 'gone') moveCancelled(move.id);
+    }
+    if (fate === 'cancelled' || fate === 'gone') stage(move);
   }
 };

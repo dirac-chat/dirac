@@ -36,14 +36,17 @@ test('a moved text comes back after a reload until it has left the composer', as
   );
   assert.deepEqual(movesToRestore('@other:example.org'), []);
   // Sent from another room's composer: still there.
-  composerSent(ME, '!elsewhere:example.org');
+  composerSent(ME, '!elsewhere:example.org', 'meet at the north gate');
   assert.equal(movesToRestore(ME).length, 1);
-  composerSent(ME, '!sealed:example.org');
+  // Another message from that composer: still there.
+  composerSent(ME, '!sealed:example.org', 'something else');
+  assert.equal(movesToRestore(ME).length, 1);
+  composerSent(ME, '!sealed:example.org', 'meet at the north gate');
   assert.deepEqual(movesToRestore(ME), []);
   assert.equal(stored.size, 0);
 });
 
-test('a move cut off before the held message was cancelled is finished by its row', async () => {
+test('a move cut off before the held message was cancelled is found by its transaction ID', async () => {
   const { composerSent, moveCancelled, movesToRestore, rememberMove, unfinishedMoveOf } =
     await load();
   stored.clear();
@@ -53,7 +56,7 @@ test('a move cut off before the held message was cancelled is finished by its ro
   assert.equal(movesToRestore(ME).length, 1);
   assert.equal(unfinishedMoveOf(ME, 'txn1')?.id, move.id);
   // Sent from the composer before the row showed: the row still cancels it.
-  composerSent(ME, '!sealed:example.org');
+  composerSent(ME, '!sealed:example.org', 'meet at the north gate');
   assert.equal(unfinishedMoveOf(ME, 'txn1')?.id, move.id);
   moveCancelled(move.id);
   assert.equal(unfinishedMoveOf(ME, 'txn1'), undefined);
@@ -83,4 +86,44 @@ test('a move that cannot be written down does not happen', async () => {
     storage.setItem = setItem;
   }
   assert.deepEqual(movesToRestore(ME), []);
+});
+
+test('a move cut off before its message was cancelled cancels it before the text comes back', async () => {
+  const { reconcileMoves, rememberMove, movesToRestore } = await load();
+  stored.clear();
+  const order: string[] = [];
+  const cut = rememberMove({ ...held, text: 'cut off' });
+  const sending = rememberMove({ ...held, txnId: 'txn2', text: 'on its way' });
+  const unknown = rememberMove({ ...held, txnId: 'txn3', text: 'not known' });
+  const gone = rememberMove({ ...held, txnId: 'txn4', text: 'gone' });
+  const fates: Record<string, 'cancelled' | 'sending' | 'gone' | 'unknown'> = {
+    txn1: 'cancelled',
+    txn2: 'sending',
+    txn3: 'unknown',
+    txn4: 'gone',
+  };
+  await reconcileMoves(
+    ME,
+    async (move) => {
+      order.push(`cancel ${move.txnId}`);
+      return fates[move.txnId ?? ''];
+    },
+    (move) => order.push(`stage ${move.text}`)
+  );
+  assert.deepEqual(order, [
+    'cancel txn1',
+    'stage cut off',
+    'cancel txn2',
+    'cancel txn3',
+    'cancel txn4',
+    'stage gone',
+  ]);
+  const left = movesToRestore(ME);
+  // The message on its way, and the one whose fate is not known, keep their
+  // record for the next start, uncancelled and not staged: nothing is lost
+  // if this tab closes.
+  assert.equal(left.find((move) => move.id === sending.id)?.cancelled, false);
+  assert.equal(left.find((move) => move.id === unknown.id)?.cancelled, false);
+  assert.equal(left.find((move) => move.id === cut.id)?.cancelled, true);
+  assert.equal(left.find((move) => move.id === gone.id)?.cancelled, true);
 });

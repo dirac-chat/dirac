@@ -2191,6 +2191,7 @@ impl Inner {
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
+            encryption_writes: Default::default(),
             restore: eyeball::SharedObservable::new(None),
             restoring: Default::default(),
             presence: Default::default(),
@@ -2350,6 +2351,12 @@ impl Inner {
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));
+        active.keep(spawn(super::send_queue::finish_encryption_writes(
+            active.clone(),
+        )));
+        active.keep(spawn(super::send_queue::propagate_requirements(
+            active.clone(),
+        )));
         active.keep(spawn(super::presence::check_task(active.clone())));
         active.keep(spawn(super::presence::own_task(active.clone())));
         // A change of recovery key that the last run left half done.
