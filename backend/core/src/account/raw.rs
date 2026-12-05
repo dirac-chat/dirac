@@ -162,6 +162,12 @@ impl Active {
         // A message goes through the commands that decide whether it may go
         // in plaintext, never around them.
         if method == Method::PUT && sends_message(&params.path) {
+            // The crate's live tests send events as they are to set up what
+            // they check; a build without the test feature has no way past.
+            #[cfg(feature = "test-hooks")]
+            if crate::test_hooks::raw_send_allowed(&params.path) {
+                return self.raw_request(params).await;
+            }
             return Err(BackendError::bad_request(
                 "messages are sent with the timeline commands",
             ));

@@ -1337,7 +1337,9 @@ async fn forged_answers_end_nothing(
             Some(bob),
             RawRequestParams {
                 method: "PUT".to_owned(),
-                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/forged{index}"),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/{kind}/test-raw-forged{index}"
+                ),
                 query: None,
                 body: Some(content),
             },
@@ -5346,7 +5348,7 @@ async fn an_upgraded_room_points_at_where_the_old_one_ended() {
             RawRequestParams {
                 method: "PUT".to_owned(),
                 path: format!(
-                    "/_matrix/client/v3/rooms/{old}/send/m.room.message/upgrade-{}",
+                    "/_matrix/client/v3/rooms/{old}/send/m.room.message/test-raw-upgrade-{}",
                     dirac_core::util::random_id()
                 ),
                 query: None,
@@ -9018,7 +9020,7 @@ async fn a_thread_keeps_its_replies_together() {
             Some(&heidi),
             RawRequestParams {
                 method: "PUT".to_owned(),
-                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/{txn}"),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/test-raw-{txn}"),
                 query: None,
                 body: Some(content),
             },
@@ -9081,7 +9083,9 @@ async fn a_thread_keeps_its_replies_together() {
         Some(&heidi),
         raw(
             "PUT",
-            format!("/_matrix/client/v3/rooms/{room_id}/send/com.example.plank/hidden-plank"),
+            format!(
+                "/_matrix/client/v3/rooms/{room_id}/send/com.example.plank/test-raw-hidden-plank"
+            ),
             Some(json!({ "m.relates_to": {
                 "rel_type": "m.thread",
                 "event_id": root_id,
@@ -9147,7 +9151,9 @@ async fn a_thread_keeps_its_replies_together() {
             Some(&heidi),
             raw(
                 "PUT",
-                format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.encrypted/cipher-reply"),
+                format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.encrypted/test-raw-cipher-reply"
+                ),
                 Some(json!({
                     "algorithm": "m.megolm.v1.aes-sha2",
                     "sender_key": "bm90LWEtcmVhbC1rZXktanVzdC1hLXRlc3Q",
@@ -9701,7 +9707,9 @@ async fn an_edited_message_keeps_what_it_said_before() {
         Some(&kim),
         raw(
             "PUT",
-            format!("/_matrix/client/v3/rooms/{room_id}/send/org.example.note/not-an-edit"),
+            format!(
+                "/_matrix/client/v3/rooms/{room_id}/send/org.example.note/test-raw-not-an-edit"
+            ),
             Some(json!({
                 "body": "* not an edit",
                 "m.new_content": { "msgtype": "m.text", "body": "not an edit" },
@@ -10069,7 +10077,7 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
             RawRequestParams {
                 method: "PUT".to_owned(),
                 path: format!(
-                    "/_matrix/client/v3/rooms/{room_id}/send/{POLL}.response/undisclosed-vote"
+                    "/_matrix/client/v3/rooms/{room_id}/send/{POLL}.response/test-raw-undisclosed-vote"
                 ),
                 query: None,
                 body: Some(json!({
@@ -11150,7 +11158,7 @@ async fn recent_mentions_are_found_in_the_history() {
             RawRequestParams {
                 method: "PUT".to_owned(),
                 path: format!(
-                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/mentions-second-edit"
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-mentions-second-edit"
                 ),
                 query: None,
                 body: Some(edit(&greeting, pill("hello and welcome back"))),
@@ -11238,7 +11246,7 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     // messages, and one at the very end.
     let react = |target: &str, txn: &str| RawRequestParams {
         method: "PUT".to_owned(),
-        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.reaction/{txn}"),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.reaction/test-raw-{txn}"),
         query: None,
         body: Some(json!({
             "m.relates_to": { "rel_type": "m.annotation", "event_id": target, "key": "👍" },
@@ -11699,7 +11707,7 @@ async fn a_thread_root_removed_later_reads_as_removed() {
         RawRequestParams {
             method: "PUT".to_owned(),
             path: format!(
-                "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/thread-early-edit"
+                "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-thread-early-edit"
             ),
             query: None,
             body: Some(json!({
@@ -11826,7 +11834,7 @@ async fn a_thread_root_removed_later_reads_as_removed() {
     let edit = raw(
         &mut ui,
         "PUT",
-        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/thread-edit-1"),
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-thread-edit-1"),
         json!({
             "msgtype": "m.text",
             "body": "* a reply, edited",
@@ -11935,7 +11943,7 @@ async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
     .await;
     let edit = |take: &str, txn: &str| RawRequestParams {
         method: "PUT".to_owned(),
-        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+        path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-{txn}"),
         query: None,
         body: Some(json!({
             "msgtype": "m.text",
@@ -14775,7 +14783,7 @@ async fn unread_counts_outlast_a_restart_offline() {
                 RawRequestParams {
                     method: "PUT".to_owned(),
                     path: format!(
-                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/kept-{index}"
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-kept-{index}"
                     ),
                     query: None,
                     body: Some(content),
@@ -14945,7 +14953,9 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
             &mut there,
             &friend,
             "PUT",
-            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/stale-{index}"),
+            format!(
+                "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-stale-{index}"
+            ),
             json!({ "msgtype": "m.text", "body": body, "m.mentions": { "user_ids": [me] } }),
         )
         .await;
@@ -15188,7 +15198,7 @@ async fn a_redaction_no_sync_brought_hides_the_devices_copy() {
         &mut there,
         &friend,
         "PUT",
-        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unsynced-0"),
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-unsynced-0"),
         json!({ "msgtype": "m.text", "body": "the secret one", "m.mentions": { "user_ids": [me] } }),
     )
     .await;
@@ -15218,7 +15228,7 @@ async fn a_redaction_no_sync_brought_hides_the_devices_copy() {
         &mut there,
         &friend,
         "PUT",
-        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unsynced-1"),
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-unsynced-1"),
         json!({ "msgtype": "m.text", "body": "and then" }),
     )
     .await;
@@ -15435,7 +15445,7 @@ async fn unread_counts_follow_the_rules() {
                 RawRequestParams {
                     method: "PUT".to_owned(),
                     path: format!(
-                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unread-{sent}"
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-unread-{sent}"
                     ),
                     query: None,
                     body: Some(content),
@@ -15711,7 +15721,7 @@ async fn unread_counts_follow_the_rules() {
                         RawRequestParams {
                             method: "PUT".to_owned(),
                             path: format!(
-                                "/_matrix/client/v3/rooms/{plain}/send/m.room.message/burst-{sender}-{index}"
+                                "/_matrix/client/v3/rooms/{plain}/send/m.room.message/test-raw-burst-{sender}-{index}"
                             ),
                             query: None,
                             body: Some(json!({ "msgtype": "m.text", "body": "in a hurry" })),
@@ -15983,7 +15993,9 @@ async fn messages_that_name_the_user_follow_the_device_settings() {
                 Some(&writer),
                 RawRequestParams {
                     method: "PUT".to_owned(),
-                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-{txn}"
+                    ),
                     query: None,
                     body: Some(content),
                 },
@@ -16127,7 +16139,9 @@ async fn put_event(
             Some(account),
             RawRequestParams {
                 method: "PUT".to_owned(),
-                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn}"),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/{event_type}/test-raw-{txn}"
+                ),
                 query: None,
                 body: Some(content),
             },
@@ -16687,7 +16701,9 @@ async fn a_restart_announces_only_what_comes_after_it() {
                 Some(&writer),
                 RawRequestParams {
                     method: "PUT".to_owned(),
-                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-{txn}"
+                    ),
                     query: None,
                     body: Some(json!({ "msgtype": "m.text", "body": body })),
                 },
@@ -16834,7 +16850,9 @@ async fn a_reconnect_announces_nothing_of_what_came_while_down() {
                 Some(&writer),
                 RawRequestParams {
                     method: "PUT".to_owned(),
-                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-{txn}"
+                    ),
                     query: None,
                     body: Some(json!({ "msgtype": "m.text", "body": body })),
                 },
@@ -22718,15 +22736,15 @@ async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
             .as_str()
             .unwrap()
             .to_owned();
-        // Through the timeline commands, which decide whether the room's
-        // events may go in clear: a raw send is refused.
         let notification = ui
-            .request::<p::TimelineSendConfirmed>(
+            .request::<p::RawRequest>(
                 Some(&caller),
-                p::timeline::SendConfirmedParams {
-                    room_id: room_id.clone(),
-                    event_type: RING.to_owned(),
-                    content: json!({
+                raw(
+                    "PUT",
+                    format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/{RING}/test-raw-attempt-{started}-{attempt}"
+                    ),
+                    json!({
                         "m.mentions": { "user_ids": [], "room": true },
                         "notification_type": "ring",
                         "m.relates_to": { "rel_type": "m.reference", "event_id": membership },
@@ -22734,10 +22752,12 @@ async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
                         "lifetime": 30_000,
                         "m.call.intent": "audio",
                     }),
-                },
+                ),
             )
-            .await
-            .event_id;
+            .await["event_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         if attempt == 3 {
             // Over the limit: the callee reads it, and nothing rings.
             ui.wait(rooms, "the fourth attempt read", |r| {
@@ -22796,7 +22816,7 @@ async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
             raw(
                 "PUT",
                 format!(
-                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/marker-{started}-{sent}"
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-marker-{started}-{sent}"
                 ),
                 json!({ "msgtype": "m.text", "body": text }),
             )
