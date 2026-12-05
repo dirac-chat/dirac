@@ -17644,6 +17644,11 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
             .any(|share| share.contains(&(user.to_owned(), device.to_owned())))
     };
 
+    // A window shows Alice's account, as the app's does: a room is kept
+    // ready for a message only then.
+    let _shown = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&alice), Empty {})
+        .await;
     // Alice has the room open, as the app has before anyone writes: her
     // timeline subscribes to the room, and its first answer, which leaves
     // the member list to be loaded again, comes before the preparation. A
