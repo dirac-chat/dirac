@@ -167,11 +167,13 @@ const run = async () => {
       ...extra,
     });
   const harbor = await postPicture('harbor.png', [30, 90, 160]);
+  // A line between the pictures keeps each in a message of its own: one
+  // right after the other, they would show side by side in one.
+  const words = await friend.send(gallery, 'look at these');
   const twist = await postPicture('plot-twist.png', [160, 30, 90], {
     [SPOILER]: true,
     [`${SPOILER}.reason`]: 'the ending',
   });
-  const words = await friend.send(gallery, 'look at these');
   const secret = await friend.sendEvent(gallery, 'm.room.message', {
     msgtype: 'm.text',
     body: 'who did it? [Spoiler](the ending): the gardener',

@@ -30,9 +30,10 @@ use matrix_sdk::{
     event_cache::RoomEventCacheUpdate,
     room::Receipts,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
+        EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
         api::client::receipt::create_receipt::v3::ReceiptType,
         events::{
+            poll::start::PollKind,
             relation::RelationType,
             room::message::{MessageType, RoomMessageEventContent},
         },
@@ -42,10 +43,10 @@ use matrix_sdk::{
 };
 
 use matrix_sdk_ui::timeline::{
-    EventSendState, EventTimelineItem, MsgLikeContent, MsgLikeKind, Profile, SendTarget,
-    TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode, TimelineEventItemId,
-    TimelineEventShieldState, TimelineEventShieldStateCode, TimelineFocus, TimelineItemContent,
-    TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
+    EventSendState, EventTimelineItem, MsgLikeContent, MsgLikeKind, PollEnding, PollReferences,
+    Profile, SendTarget, TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode,
+    TimelineEventItemId, TimelineEventShieldState, TimelineEventShieldStateCode, TimelineFocus,
+    TimelineItemContent, TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -94,6 +95,9 @@ pub(crate) struct Timelines {
     /// whether the room's queue has its message and queues it: one call at a
     /// time for each.
     admitting: Admitting,
+    /// Whether each poll end by someone other than the poll's creator
+    /// counts, by its event ID: see [`Timelines::end_counts`].
+    poll_ends: Mutex<HashMap<OwnedEventId, bool>>,
 }
 
 type Admitting =
@@ -147,6 +151,34 @@ fn attachment_msgtype(mime_type: &mime::Mime) -> &'static str {
 }
 
 impl Timelines {
+    /// Whether a poll's end counts. Its creator's always do; anyone else's
+    /// if they may remove others' messages (MSC3381), decided once, by the
+    /// power levels when this account first shows the end, and kept while
+    /// it runs, as v1.9.3 kept the end it accepted: a later promotion or
+    /// demotion doesn't close or reopen a poll. Ends shown before the room's
+    /// power levels are known count once they are. An end this device sent
+    /// that the homeserver hasn't acknowledged is judged anew each time.
+    fn end_counts(&self, ending: &PollEnding, creator: &UserId, marks: &Marks) -> bool {
+        if ending.sender == creator {
+            return true;
+        }
+        let Some(event_id) = &ending.event_id else {
+            return marks.may_end_polls_of_others(&ending.sender);
+        };
+        // One lock for the lookup and the first verdict: two timelines that
+        // show the end at once keep the same one.
+        let mut verdicts = self.poll_ends.lock().unwrap();
+        if let Some(counts) = verdicts.get(event_id) {
+            return *counts;
+        }
+        if marks.power.is_none() {
+            return false;
+        }
+        *verdicts
+            .entry(event_id.clone())
+            .or_insert_with(|| marks.may_end_polls_of_others(&ending.sender))
+    }
+
     /// The built live timelines of a room: one for each way of showing
     /// hidden events that was asked for.
     pub(super) async fn live_of(&self, room_id: &matrix_sdk::ruma::RoomId) -> Vec<bool> {
@@ -339,10 +371,40 @@ impl PartialEq for Marks {
             // By what they say about notifying the room: power levels looked
             // up again after a sync that carried them are mostly the same.
             && super::matching::same_room_notifiers(self.power.as_deref(), other.power.as_deref())
+            && same_poll_enders(self.power.as_deref(), other.power.as_deref())
+    }
+}
+
+/// Whether two sets of power levels let the same users end polls of others.
+fn same_poll_enders(
+    a: Option<&matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>,
+    b: Option<&matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>,
+) -> bool {
+    use matrix_sdk::ruma::events::TimelineEventType;
+    match (a, b) {
+        (Some(a), Some(b)) => {
+            a.users == b.users
+                && a.users_default == b.users_default
+                && a.redact == b.redact
+                && a.events_default == b.events_default
+                && a.events.get(&TimelineEventType::RoomRedaction)
+                    == b.events.get(&TimelineEventType::RoomRedaction)
+                && a.rules.privileged_creators == b.rules.privileged_creators
+        }
+        (None, None) => true,
+        _ => false,
     }
 }
 
 impl Marks {
+    /// Whether a user may end a poll someone else made: MSC3381 lets
+    /// whoever may remove the poll end it.
+    fn may_end_polls_of_others(&self, user_id: &UserId) -> bool {
+        self.power
+            .as_ref()
+            .is_some_and(|power| power.user_can_redact_event_of_other(user_id))
+    }
+
     /// What names the user in an event that shows `content`, the content of
     /// its latest edit if it has one: read as a message of its own, it names
     /// the user in what it says now.
@@ -513,12 +575,103 @@ async fn look_up_earlier(
     looked_up
 }
 
-fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
-    let results = state.results();
+/// Whose poll it is, and whose ends close it.
+struct PollViewer<'a> {
+    /// The account the poll is shown to.
+    me: &'a UserId,
+    /// The account made the poll.
+    own: bool,
+    /// Whether an end counts.
+    may_end: &'a dyn Fn(&PollEnding) -> bool,
+}
+
+/// A poll as it shows to `viewer`: ended by the earliest end that counts.
+///
+/// A poll whose votes are undisclosed shows none of them while it is open,
+/// but for the account's own, and once it ended only how many chose each
+/// answer: the page is never sent what it must not show.
+fn poll(state: &matrix_sdk_ui::timeline::PollState, viewer: &PollViewer<'_>) -> PollState {
+    let mut ending = state.ending_by(viewer.may_end);
+    let mut results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
+    // Unknown kinds keep their votes to themselves, as MSC3381 says.
+    let mut undisclosed = !matches!(results.kind, PollKind::Disclosed);
+    // An end of ours the homeserver doesn't have yet may fail and be
+    // cancelled, and the poll is open for everyone else meanwhile: one whose
+    // votes are undisclosed is closed, and shows them, only by an end the
+    // homeserver has. It can't be changed once any end that counts is there.
+    let any_ending = ending.is_some();
+    if undisclosed
+        && ending
+            .as_ref()
+            .is_some_and(|ending| ending.event_id.is_none())
+    {
+        ending = state.ending_by(|ending| ending.event_id.is_some() && (viewer.may_end)(ending));
+        results = state.results_until(ending.as_ref().map(|ending| ending.timestamp));
+        undisclosed = !matches!(results.kind, PollKind::Disclosed);
+    }
+    let ended = ending.is_some();
+    let no_votes = Vec::new();
+    let voters_of = |answer_id: &str| results.votes.get(answer_id).unwrap_or(&no_votes);
+    let own_answers: Vec<String> = results
+        .answers
+        .iter()
+        .filter(|answer| voters_of(&answer.id).iter().any(|voter| voter == viewer.me))
+        .map(|answer| answer.id.clone())
+        .collect();
+    let voter_count = results
+        .votes
+        .values()
+        .flatten()
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let unreadable = state.unreadable_count();
+    let complete = state.references() == PollReferences::Complete;
+    // Whoever made a poll may change it until the first vote (MSC3381): every
+    // vote known, none of them unreadable.
+    let editable = viewer.own && !any_ending && voter_count == 0 && unreadable == 0 && complete;
+    let hidden = undisclosed && !ended;
     PollState {
         question: results.question,
-        kind: results.kind.as_str().to_owned(),
+        kind: if undisclosed {
+            "undisclosed"
+        } else {
+            "disclosed"
+        }
+        .to_owned(),
         max_selections: clamp_u32(results.max_selections),
+        votes: if hidden {
+            Vec::new()
+        } else {
+            results
+                .answers
+                .iter()
+                .map(|answer| {
+                    let voters = voters_of(&answer.id);
+                    PollVotes {
+                        answer_id: answer.id.clone(),
+                        count: clamp_u32(voters.len() as u64),
+                        voters: if undisclosed {
+                            Vec::new()
+                        } else {
+                            voters.iter().map(|u| u.to_string()).collect()
+                        },
+                    }
+                })
+                .collect()
+        },
+        voter_count: if hidden {
+            0
+        } else {
+            clamp_u32(voter_count as u64)
+        },
+        unreadable: if hidden {
+            0
+        } else {
+            clamp_u32(unreadable as u64)
+        },
+        incomplete: state.references() == PollReferences::Incomplete,
+        editable,
+        own_answers,
         answers: results
             .answers
             .into_iter()
@@ -527,15 +680,9 @@ fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
                 text: a.text,
             })
             .collect(),
-        votes: results
-            .votes
-            .into_iter()
-            .map(|(answer_id, voters)| PollVotes {
-                answer_id,
-                voters: voters.iter().map(|u| u.to_string()).collect(),
-            })
-            .collect(),
         end_ts: results.end_time.map(|ts| ts.0.into()),
+        ended_by: ending.as_ref().map(|ending| ending.sender.to_string()),
+        end_event_id: ending.and_then(|ending| ending.event_id.map(|id| id.to_string())),
         has_been_edited: results.has_been_edited,
     }
 }
@@ -621,9 +768,35 @@ fn unsigned(item: &EventTimelineItem) -> Unsigned {
     }
 }
 
+/// Whether an event is a vote in a poll, sent by someone other than `me`.
+fn others_vote(event: &Value, me: &UserId) -> bool {
+    matches!(
+        event.get("type").and_then(Value::as_str),
+        Some("org.matrix.msc3381.poll.response" | "m.poll.response")
+    ) && event.get("sender").and_then(Value::as_str) != Some(me.as_str())
+}
+
+/// The event a poll's end ends, from its content.
+fn poll_end_target(event_type: &str, content: Option<&Value>) -> Option<String> {
+    if !matches!(event_type, "org.matrix.msc3381.poll.end" | "m.poll.end") {
+        return None;
+    }
+    let relation = content?.get("m.relates_to")?;
+    if relation.get("rel_type")?.as_str()? != "m.reference" {
+        return None;
+    }
+    Some(relation.get("event_id")?.as_str()?.to_owned())
+}
+
 /// What an event shows. `raw` is its content as JSON when the SDK kept it;
 /// without it the typed content is serialized, which loses unknown fields.
-fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -> EventBody {
+/// `viewer` tells whose poll it is and whose ends close it, if it is one.
+fn body(
+    content: &TimelineItemContent,
+    raw: Option<Value>,
+    unsigned: Unsigned,
+    viewer: &PollViewer<'_>,
+) -> EventBody {
     let event_type = content.event_type_str().unwrap_or_default();
     let raw_or = |typed: Option<Value>| raw.clone().or(typed).unwrap_or(Value::Null);
     match content {
@@ -642,7 +815,7 @@ fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -
             MsgLikeKind::Poll(state) => EventBody::Poll {
                 event_type,
                 content: raw_or(None),
-                poll: poll(state),
+                poll: poll(state, viewer),
             },
             MsgLikeKind::Redacted => EventBody::Redacted {
                 reason: unsigned.redaction_reason,
@@ -654,10 +827,20 @@ fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -
                     .map(|cause| lower_first(&format!("{cause:?}")))
                     .unwrap_or_else(|| "unknown".to_owned()),
             },
-            MsgLikeKind::Other(other) => EventBody::Other {
-                event_type: other.event_type().to_string(),
-                content: raw_or(None),
-            },
+            MsgLikeKind::Other(other) => {
+                let event_type = other.event_type().to_string();
+                match poll_end_target(&event_type, raw.as_ref()) {
+                    Some(poll_event_id) => EventBody::PollEnd {
+                        event_type,
+                        content: raw_or(None),
+                        poll_event_id,
+                    },
+                    None => EventBody::Other {
+                        event_type,
+                        content: raw_or(None),
+                    },
+                }
+            }
             MsgLikeKind::LiveLocation(_) => EventBody::Other {
                 event_type,
                 content: raw_or(None),
@@ -701,7 +884,10 @@ fn body(content: &TimelineItemContent, raw: Option<Value>, unsigned: Unsigned) -
     }
 }
 
-fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent>>) -> Embedded {
+fn embedded(
+    details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent>>,
+    me: &UserId,
+) -> Embedded {
     match details {
         TimelineDetails::Ready(event) => Embedded::Ready {
             event: Box::new(EventSummary {
@@ -712,7 +898,35 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
                 sender: event.sender.to_string(),
                 sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
                 ts: event.timestamp.0.into(),
-                body: body(&event.content, None, Unsigned::default()),
+                // The raw content only for what the SDK shows no content of,
+                // such as a poll's end: the typed content of a message holds
+                // its latest edit. Whether someone else may end the poll is
+                // not known here.
+                body: body(
+                    &event.content,
+                    matches!(
+                        &event.content,
+                        TimelineItemContent::MsgLike(MsgLikeContent {
+                            kind: MsgLikeKind::Other(_),
+                            ..
+                        })
+                    )
+                    .then(|| {
+                        event
+                            .original_json
+                            .as_ref()
+                            .and_then(raw_value)?
+                            .get("content")
+                            .cloned()
+                    })
+                    .flatten(),
+                    Unsigned::default(),
+                    &PollViewer {
+                        me,
+                        own: event.sender == me,
+                        may_end: &|ending| ending.sender == event.sender,
+                    },
+                ),
                 local: matches!(event.identifier, TimelineEventItemId::TransactionId(_)),
                 failed: false,
             }),
@@ -720,6 +934,81 @@ fn embedded(details: &TimelineDetails<Box<matrix_sdk_ui::timeline::EmbeddedEvent
         TimelineDetails::Pending => Embedded::Loading,
         TimelineDetails::Unavailable | TimelineDetails::Error(_) => Embedded::Unavailable,
     }
+}
+
+/// The poll an event changes, if it is a poll's edit.
+fn poll_edit_target(event_type: &str, content: &Value) -> Option<OwnedEventId> {
+    if !matches!(event_type, "org.matrix.msc3381.poll.start" | "m.poll.start") {
+        return None;
+    }
+    let relation = content.get("m.relates_to")?;
+    if relation.get("rel_type")?.as_str()? != "m.replace" {
+        return None;
+    }
+    EventId::parse(relation.get("event_id")?.as_str()?).ok()
+}
+
+/// Why a poll may no longer be changed, if it may not.
+fn poll_edit_refusal(poll: &PollState) -> Option<&'static str> {
+    if poll.editable {
+        None
+    } else if poll.end_ts.is_some() {
+        Some("This poll has ended, so it can no longer be changed.")
+    } else if poll.incomplete {
+        Some("The votes of this poll could not all be read, so it can't be changed now.")
+    } else {
+        Some("Someone may have voted in this poll, so it can no longer be changed.")
+    }
+}
+
+/// When a poll's references may be loaded from the homeserver.
+#[derive(Clone, Copy)]
+enum LoadOn {
+    /// The timeline shows the poll.
+    Shown,
+    /// Room keys arrived.
+    Keys,
+    /// The timeline is subscribed to: a timeline kept built while nobody
+    /// followed it missed the keys that arrived meanwhile.
+    Subscribed,
+}
+
+/// Whether to load a poll's references, `Some(again)`, and whether again:
+/// those of a poll that hasn't had them read, and again those of a poll
+/// with some that couldn't be decrypted, when keys arrive and when the
+/// timeline is subscribed to.
+fn references_to_load(references: PollReferences, unreadable: usize, on: LoadOn) -> Option<bool> {
+    let not_loaded = references == PollReferences::NotLoaded;
+    match on {
+        LoadOn::Shown => not_loaded.then_some(false),
+        LoadOn::Keys => (unreadable > 0).then_some(true),
+        LoadOn::Subscribed if not_loaded => Some(false),
+        LoadOn::Subscribed => (unreadable > 0).then_some(true),
+    }
+}
+
+/// The items a change of the timeline adds or replaces.
+fn diff_values<T>(diff: &VectorDiff<T>) -> Box<dyn Iterator<Item = &T> + '_> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => Box::new(values.iter()),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => Box::new(std::iter::once(value)),
+        VectorDiff::Clear
+        | VectorDiff::PopFront
+        | VectorDiff::PopBack
+        | VectorDiff::Remove { .. }
+        | VectorDiff::Truncate { .. } => Box::new(std::iter::empty()),
+    }
+}
+
+/// The end that counts of a poll, by these marks; `None` for an item that is
+/// no poll.
+fn poll_ending(timelines: &Timelines, item: &SdkItem, marks: &Marks) -> Option<Option<PollEnding>> {
+    let event = item.as_event()?;
+    let state = event.content().as_poll()?;
+    Some(state.ending_by(|ending| timelines.end_counts(ending, event.sender(), marks)))
 }
 
 fn shield(item: &EventTimelineItem) -> Option<Shield> {
@@ -808,7 +1097,16 @@ impl Active {
                     .and_then(|content| marks.matched(item, content))
             },
             send_state,
-            body: body(content, raw, unsigned(item)),
+            body: body(
+                content,
+                raw,
+                unsigned(item),
+                &PollViewer {
+                    me: &self.user_id,
+                    own: item.is_own(),
+                    may_end: &|ending| self.timelines.end_counts(ending, item.sender(), marks),
+                },
+            ),
             reactions: shown_order(
                 item.reactions()
                     .iter()
@@ -838,7 +1136,7 @@ impl Active {
                 .and_then(|m| m.in_reply_to.as_ref())
                 .map(|reply| InReplyTo {
                     event_id: reply.event_id.to_string(),
-                    event: embedded(&reply.event),
+                    event: embedded(&reply.event, &self.user_id),
                 }),
             thread_root: msg_like
                 .and_then(|m| m.thread_root.as_ref())
@@ -850,7 +1148,7 @@ impl Active {
                 .filter(|summary| summary.num_replies > 0)
                 .map(|summary| ThreadSummary {
                     count: summary.num_replies,
-                    latest: embedded(&summary.latest_event),
+                    latest: embedded(&summary.latest_event, &self.user_id),
                 }),
             shield: shield(item),
         }
@@ -1070,6 +1368,32 @@ impl Active {
             None => (Vec::new(), None),
         };
         let (mut items, mut diffs) = timeline.subscribe().await;
+        // A poll's votes and ends that the timeline has not loaded are read
+        // from the homeserver, as v1.9.3 read a poll's responses: see
+        // `references_to_load`.
+        let load_references = |items: &mut dyn Iterator<Item = &Arc<SdkItem>>, on: LoadOn| {
+            for item in items {
+                let Some(event) = item.as_event() else {
+                    continue;
+                };
+                let (Some(poll_id), Some(state)) = (event.event_id(), event.content().as_poll())
+                else {
+                    continue;
+                };
+                if let Some(again) =
+                    references_to_load(state.references(), state.unreadable_count(), on)
+                {
+                    let timeline = timeline.clone();
+                    let poll_id = poll_id.to_owned();
+                    matrix_sdk::executor::spawn(async move {
+                        timeline.load_poll_references(&poll_id, again).await;
+                    });
+                }
+            }
+        };
+        let keys = self.client.encryption().room_keys_received_stream().await;
+        let mut keys = std::pin::pin!(futures_util::stream::iter(keys).flatten());
+        load_references(&mut items.iter(), LoadOn::Subscribed);
         // What edited messages said before is looked up in the event cache
         // after the items are out, so that opening a room never waits for it;
         // the messages it finds are sent again.
@@ -1161,6 +1485,7 @@ impl Active {
                     // rules or the name change.
                     for diff in &batch {
                         diff.clone().apply(&mut items);
+                        load_references(&mut diff_values(diff), LoadOn::Shown);
                     }
                     emitter.diff(
                         &batch
@@ -1170,6 +1495,17 @@ impl Active {
                     );
                     let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
                     self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+                    false
+                }
+                Some(received) = keys.next() => {
+                    let ours = match &received {
+                        Ok(keys) => keys.iter().any(|key| key.room_id == room.room_id()),
+                        // Some were missed: they may be ours.
+                        Err(_) => true,
+                    };
+                    if ours {
+                        load_references(&mut items.iter(), LoadOn::Keys);
+                    }
                     false
                 }
                 Ok(()) = rules.changed() => true,
@@ -1185,7 +1521,11 @@ impl Active {
                 let changed: Vec<ListOp<TimelineItem>> = items
                     .iter()
                     .enumerate()
-                    .filter(|(_, item)| self.mark(item, &marks) != self.mark(item, &now))
+                    .filter(|(_, item)| {
+                        self.mark(item, &marks) != self.mark(item, &now)
+                            || poll_ending(&self.timelines, item, &marks)
+                                != poll_ending(&self.timelines, item, &now)
+                    })
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,
                         value: self.item(item, &now, &earlier),
@@ -1345,6 +1685,11 @@ impl Active {
         let event_type = params
             .event_type
             .unwrap_or_else(|| "m.room.message".to_owned());
+        // A change to a poll goes out only while nobody voted: the
+        // homeserver is asked for its votes again first (MSC3381).
+        if let Some(poll_id) = poll_edit_target(&event_type, &params.content) {
+            self.check_poll_edit(&timeline, &poll_id).await?;
+        }
         // The turn with the ID first, then the queue: always in this order.
         let chosen = match self
             .admit(
@@ -1382,6 +1727,40 @@ impl Active {
             txn_id,
             already: false,
         })
+    }
+
+    /// Refuses a change to a poll that ended or that someone may have voted
+    /// in, every vote the homeserver has read again.
+    async fn check_poll_edit(&self, timeline: &SdkTimeline, poll_id: &EventId) -> Result<()> {
+        timeline.load_poll_references(poll_id, true).await;
+        let item = timeline
+            .item_by_event_id(poll_id)
+            .await
+            .ok_or_else(|| BackendError::not_found("no such poll in the timeline"))?;
+        let state = item
+            .content()
+            .as_poll()
+            .ok_or_else(|| BackendError::bad_request("the event is no poll"))?;
+        let room = timeline.room();
+        let marks = Marks {
+            rules: self.rules(),
+            room_id: room.room_id().to_owned(),
+            user_id: self.user_id.clone(),
+            name: self.book.matcher.name(room).await,
+            power: self.book.matcher.power(room).await,
+        };
+        let shown = poll(
+            state,
+            &PollViewer {
+                me: &self.user_id,
+                own: item.is_own(),
+                may_end: &|ending| self.timelines.end_counts(ending, item.sender(), &marks),
+            },
+        );
+        match poll_edit_refusal(&shown) {
+            Some(why) => Err(BackendError::new(ErrorCode::Conflict, why)),
+            None => Ok(()),
+        }
     }
 
     pub(super) async fn send_attachment(
@@ -1880,6 +2259,12 @@ impl Active {
             .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
         // A copy fetched now may be the first to say it was redacted.
         self.search_saw(room.room_id().as_str(), &raw).await;
+        // Someone else's vote is shown only in what its poll shows: on its
+        // own, as a pin, it would tell who chose what in a poll that keeps
+        // that to itself.
+        if others_vote(&raw, &self.user_id) {
+            return Err(BackendError::not_found("no such event"));
+        }
         Ok(raw)
     }
 
@@ -2079,7 +2464,18 @@ impl Active {
             highlighted: false,
             matched: None,
             send_state: None,
-            body: body(&content, content_json, unsigned),
+            // Outside a timeline nobody's power is known: only the poll's
+            // maker ends it, as a reply shows it.
+            body: body(
+                &content,
+                content_json,
+                unsigned,
+                &PollViewer {
+                    me: &self.user_id,
+                    own: sender == self.user_id,
+                    may_end: &|ending| ending.sender == sender,
+                },
+            ),
             reactions: Vec::new(),
             receipts: Vec::new(),
             in_reply_to,
@@ -2114,7 +2510,16 @@ impl Active {
                 sender: sender.to_string(),
                 sender_profile,
                 ts,
-                body: body(&content, raw, Unsigned::default()),
+                body: body(
+                    &content,
+                    raw,
+                    Unsigned::default(),
+                    &PollViewer {
+                        me: &self.user_id,
+                        own: sender == self.user_id,
+                        may_end: &|ending| ending.sender == sender,
+                    },
+                ),
                 local: false,
                 failed: false,
             }),
@@ -2373,6 +2778,108 @@ mod tests {
             "event_id": "$thread-root",
         } } });
         assert_eq!(cleartext_thread(&edit), None);
+    }
+
+    #[test]
+    fn a_poll_end_counts_by_the_power_levels_it_was_first_shown_under() {
+        use matrix_sdk::ruma::{
+            MilliSecondsSinceUnixEpoch, events::room::power_levels::RoomPowerLevelsEventContent,
+            owned_event_id, owned_room_id, owned_user_id, room_version_rules::AuthorizationRules,
+            uint, user_id,
+        };
+        // Marks with `moderator` at 50, where removing others' messages takes
+        // 50; `None` while the room's power levels are not known.
+        let marks = |moderator: Option<&str>| Marks {
+            rules: Arc::default(),
+            room_id: owned_room_id!("!polls:example.org"),
+            user_id: owned_user_id!("@me:example.org"),
+            name: None,
+            power: moderator.map(|moderator| {
+                let content: RoomPowerLevelsEventContent =
+                    serde_json::from_value(json!({ "users": { moderator: 50 } })).unwrap();
+                Arc::new(
+                    matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels::new(
+                        content.into(),
+                        &AuthorizationRules::V1,
+                        std::iter::empty(),
+                    ),
+                )
+            }),
+        };
+        let unknown = marks(None);
+        let grace_moderates = marks(Some("@grace:example.org"));
+        let nobody_moderates = marks(Some("@nobody:example.org"));
+        let ending = |sender: &str, event_id: Option<OwnedEventId>| PollEnding {
+            sender: sender.try_into().unwrap(),
+            timestamp: MilliSecondsSinceUnixEpoch(uint!(1)),
+            event_id,
+            local: false,
+        };
+        let creator = user_id!("@alice:example.org");
+        let timelines = Timelines::default();
+
+        // An end shown while Grace may not end the poll keeps not counting
+        // once she may: a promotion doesn't close the poll. It is decided only
+        // once the power levels are known.
+        let before = ending("@grace:example.org", Some(owned_event_id!("$before")));
+        assert!(!timelines.end_counts(&before, creator, &unknown));
+        assert!(!timelines.end_counts(&before, creator, &nobody_moderates));
+        assert!(!timelines.end_counts(&before, creator, &grace_moderates));
+
+        // One shown while she may keeps counting: a demotion doesn't open the
+        // poll again.
+        let after = ending("@grace:example.org", Some(owned_event_id!("$after")));
+        assert!(timelines.end_counts(&after, creator, &grace_moderates));
+        assert!(timelines.end_counts(&after, creator, &nobody_moderates));
+
+        // The creator's ends always count; an end of ours the homeserver
+        // hasn't acknowledged is judged by the power levels of the moment.
+        let own = ending("@alice:example.org", Some(owned_event_id!("$own")));
+        assert!(timelines.end_counts(&own, creator, &unknown));
+        let unsent = ending("@grace:example.org", None);
+        assert!(timelines.end_counts(&unsent, creator, &grace_moderates));
+        assert!(!timelines.end_counts(&unsent, creator, &nobody_moderates));
+    }
+
+    #[test]
+    fn a_poll_s_references_are_loaded_again_for_votes_unreadable_when_followed_again() {
+        use PollReferences::{Complete, Incomplete, Loading, NotLoaded};
+        // Shown for the first time: loaded once.
+        assert_eq!(references_to_load(NotLoaded, 0, LoadOn::Shown), Some(false));
+        assert_eq!(references_to_load(Complete, 2, LoadOn::Shown), None);
+        // Keys arrived: again where some couldn't be decrypted, also while
+        // they are being loaded.
+        assert_eq!(references_to_load(Complete, 2, LoadOn::Keys), Some(true));
+        assert_eq!(references_to_load(Loading, 1, LoadOn::Keys), Some(true));
+        assert_eq!(references_to_load(Complete, 0, LoadOn::Keys), None);
+        // A timeline followed again, kept while keys may have arrived.
+        assert_eq!(
+            references_to_load(NotLoaded, 0, LoadOn::Subscribed),
+            Some(false)
+        );
+        assert_eq!(
+            references_to_load(Complete, 1, LoadOn::Subscribed),
+            Some(true)
+        );
+        assert_eq!(
+            references_to_load(Incomplete, 1, LoadOn::Subscribed),
+            Some(true)
+        );
+        assert_eq!(references_to_load(Complete, 0, LoadOn::Subscribed), None);
+    }
+
+    #[test]
+    fn a_vote_is_given_out_on_its_own_only_to_whoever_cast_it() {
+        use matrix_sdk::ruma::user_id;
+        let vote = |event_type: &str| json!({ "type": event_type, "sender": "@grace:example.org", "content": {} });
+        let grace = user_id!("@grace:example.org");
+        let frank = user_id!("@frank:example.org");
+        for event_type in ["org.matrix.msc3381.poll.response", "m.poll.response"] {
+            assert!(others_vote(&vote(event_type), frank));
+            assert!(!others_vote(&vote(event_type), grace));
+        }
+        assert!(!others_vote(&vote("m.room.message"), frank));
+        assert!(!others_vote(&vote("org.matrix.msc3381.poll.start"), frank));
     }
 
     #[test]

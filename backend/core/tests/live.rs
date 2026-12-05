@@ -8177,6 +8177,684 @@ async fn an_edited_message_keeps_what_it_said_before() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The poll of a timeline replica that asks `question`, with its item.
+fn poll_item<'a>(list: &'a [Value], question: &str) -> Option<&'a Value> {
+    list.iter().find(|item| {
+        item["kind"] == "event"
+            && item["body"]["t"] == "poll"
+            && item["body"]["poll"]["question"] == question
+    })
+}
+
+/// The ends of a poll that a timeline replica shows, as (sender, item).
+fn poll_ends<'a>(list: &'a [Value], poll_event_id: &str) -> Vec<(&'a str, &'a Value)> {
+    list.iter()
+        .filter(|item| {
+            item["body"]["t"] == "pollEnd" && item["body"]["pollEventId"] == poll_event_id
+        })
+        .map(|item| (item["sender"].as_str().unwrap_or_default(), item))
+        .collect()
+}
+
+/// A poll whose votes are undisclosed tells nobody how anyone voted while it
+/// is open, and once it ended only how many chose each answer. Its maker may
+/// change it until the first vote, which the backend checks itself.
+///
+/// The accounts of `state_the_sync_leaves_out_is_fetched`, in a room of
+/// their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const POLL: &str = "org.matrix.msc3381.poll";
+    const QUESTION: &str = "Where shall we meet?";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    // Frank's ends go through a link that can refuse them.
+    let ends_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let ends_fail = ends_fail.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let end = seen.method == "PUT" && seen.path.contains(&format!("/send/{POLL}.end/"));
+            if end && ends_fail.load(Ordering::SeqCst) {
+                let down = json!({ "errcode": "M_UNKNOWN", "error": "down for the test" });
+                Verdict::Answer(503, down)
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("undisclosed-poll");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &proxy.url, &accounts[5]).await;
+    let grace = login(&mut ui, &homeserver, &accounts[6]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({ "name": "Secret ballot", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    for account in [&frank, &grace] {
+        let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+        ui.wait(rooms, "the room to be joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    }
+    let franks = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&room_id))
+        .await;
+    let graces = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    let send = |event_type: &str, content: Value| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content,
+        event_type: Some(event_type.to_owned()),
+        reply_to: None,
+        txn_id: None,
+    };
+    let reference = |event_id: &str| json!({ "rel_type": "m.reference", "event_id": event_id });
+    let start_block = |question: &str| {
+        json!({
+            "question": { "org.matrix.msc1767.text": question },
+            "kind": format!("{POLL}.undisclosed"),
+            "max_selections": 1,
+            "answers": [
+                { "id": "park", "org.matrix.msc1767.text": "The park" },
+                { "id": "pier", "org.matrix.msc1767.text": "The pier" },
+            ],
+        })
+    };
+
+    ui.request::<p::TimelineSend>(
+        Some(&frank),
+        send(
+            &format!("{POLL}.start"),
+            json!({
+                format!("{POLL}.start"): start_block("Where to meet?"),
+                "org.matrix.msc1767.text": "Where to meet?",
+            }),
+        ),
+    )
+    .await;
+    // Every vote known and none cast: Frank may change his poll.
+    let poll_id = ui
+        .wait(franks, "the poll, open to change", |r| {
+            let item = poll_item(&r.list, "Where to meet?")?;
+            let poll = &item["body"]["poll"];
+            (poll["kind"] == "undisclosed" && poll["editable"] == true)
+                .then(|| item["eventId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let edit = || {
+        send(
+            &format!("{POLL}.start"),
+            json!({
+                "m.new_content": {
+                    format!("{POLL}.start"): start_block(QUESTION),
+                    "org.matrix.msc1767.text": QUESTION,
+                },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": poll_id },
+                format!("{POLL}.start"): start_block(QUESTION),
+                "org.matrix.msc1767.text": format!("* {QUESTION}"),
+            }),
+        )
+    };
+    ui.request::<p::TimelineSend>(Some(&frank), edit()).await;
+    ui.wait(graces, "the poll as changed", |r| {
+        poll_item(&r.list, QUESTION).map(|_| ())
+    })
+    .await;
+
+    // Grace's vote, sent as any app sends it, by its ID.
+    let vote = ui
+        .try_request::<p::RawRequest>(
+            Some(&grace),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/{POLL}.response/undisclosed-vote"
+                ),
+                query: None,
+                body: Some(json!({
+                    "m.relates_to": reference(&poll_id),
+                    format!("{POLL}.response"): { "answers": ["pier"] },
+                })),
+            },
+        )
+        .await
+        .expect("the vote is sent")["event_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Grace sees her own choice, and Frank that his poll can't change any
+    // more; neither sees a vote.
+    ui.wait(graces, "Grace's own choice", |r| {
+        (poll_item(&r.list, QUESTION)?["body"]["poll"]["ownAnswers"] == json!(["pier"]))
+            .then_some(())
+    })
+    .await;
+    ui.wait(franks, "the poll closed to change", |r| {
+        (poll_item(&r.list, QUESTION)?["body"]["poll"]["editable"] == false).then_some(())
+    })
+    .await;
+    for timeline in [franks, graces] {
+        let poll = &poll_item(&ui.replica(timeline).list, QUESTION).unwrap()["body"]["poll"];
+        assert_eq!(
+            poll["votes"],
+            json!([]),
+            "no vote shows while it is open: {poll}"
+        );
+        assert_eq!(poll["voterCount"], 0, "{poll}");
+        assert!(
+            !poll.to_string().contains(grace.as_str()),
+            "nobody's choice shows: {poll}"
+        );
+    }
+
+    // Nor does the vote on its own, as a pinned vote would show it: only to
+    // Grace.
+    let vote_alone = || p::timeline::EventParams {
+        room_id: room_id.clone(),
+        event_id: vote.clone(),
+    };
+    let refused = ui
+        .try_request::<p::EventRaw>(Some(&frank), vote_alone())
+        .await;
+    let error = refused.expect_err("someone else's vote is not given out");
+    assert_eq!(error.code, ErrorCode::NotFound, "{error:?}");
+    let own = ui.request::<p::EventRaw>(Some(&grace), vote_alone()).await;
+    assert_eq!(own["sender"], grace.as_str(), "{own}");
+
+    // A change now is refused by the backend itself.
+    let refused = ui
+        .try_request::<p::TimelineSend>(Some(&frank), edit())
+        .await;
+    let error = refused.expect_err("a change after a vote is refused");
+    assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
+
+    // An end the homeserver doesn't have closes nothing: it may yet be
+    // cancelled, and the poll is open for everyone else.
+    ends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(
+        Some(&frank),
+        send(
+            &format!("{POLL}.end"),
+            json!({
+                "m.relates_to": reference(&poll_id),
+                format!("{POLL}.end"): {},
+                "org.matrix.msc1767.text": "ended",
+                "body": "ended",
+            }),
+        ),
+    )
+    .await;
+    let end_item = ui
+        .wait(franks, "Frank's end to fail for now", |r| {
+            let end = poll_ends(&r.list, &poll_id)
+                .into_iter()
+                .find(|(sender, _)| *sender == frank.as_str())?;
+            (end.1["sendState"]["t"] == "failed")
+                .then(|| end.1["id"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let poll = &poll_item(&ui.replica(franks).list, QUESTION).unwrap()["body"]["poll"];
+    assert!(poll["endTs"].is_null(), "still open: {poll}");
+    assert_eq!(poll["votes"], json!([]), "no vote shows: {poll}");
+    assert_eq!(poll["voterCount"], 0, "{poll}");
+    assert!(!poll.to_string().contains(grace.as_str()), "{poll}");
+
+    // Once it ended, how many chose each answer shows, and still not who.
+    // The queue may have tried again by itself already.
+    ends_fail.store(false, Ordering::SeqCst);
+    let _ = ui
+        .try_request::<p::TimelineRetry>(
+            Some(&frank),
+            ItemParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                item_id: end_item,
+            },
+        )
+        .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        let poll = ui
+            .wait(timeline, &format!("the result in {whose} timeline"), |r| {
+                let poll = &poll_item(&r.list, QUESTION)?["body"]["poll"];
+                poll["endTs"].is_u64().then(|| poll.clone())
+            })
+            .await;
+        assert_eq!(poll["voterCount"], 1, "{poll}");
+        assert_eq!(
+            poll["votes"],
+            json!([
+                { "answerId": "park", "count": 0, "voters": [] },
+                { "answerId": "pier", "count": 1, "voters": [] },
+            ]),
+            "{poll}"
+        );
+        assert!(
+            !poll.to_string().contains(grace.as_str()),
+            "nobody's choice shows: {poll}"
+        );
+    }
+}
+
+/// A poll ends where its end was sent, and only by whoever made it or may
+/// remove it: an end from anyone else leaves it open.
+///
+/// The accounts of `state_the_sync_leaves_out_is_fetched`, in a room of
+/// their own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_poll_ends_only_by_who_may_end_it() {
+    const POLL: &str = "org.matrix.msc3381.poll";
+    const QUESTION: &str = "Which way to the harbor?";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let dir = data_dir("polls");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &homeserver, &accounts[6]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&frank),
+            CreateRoomParams {
+                request: json!({ "name": "Harbor vote", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&grace),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    // Both have the room from the sync before its timeline opens.
+    for account in [&frank, &grace] {
+        let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+        ui.wait(rooms, "the room to be joined", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+    }
+    let franks = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&room_id))
+        .await;
+    let graces = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    let send = |event_type: &str, content: Value| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content,
+        event_type: Some(event_type.to_owned()),
+        reply_to: None,
+        txn_id: None,
+    };
+    let reference = |event_id: &str| json!({ "rel_type": "m.reference", "event_id": event_id });
+
+    ui.request::<p::TimelineSend>(
+        Some(&frank),
+        send(
+            &format!("{POLL}.start"),
+            json!({
+                format!("{POLL}.start"): {
+                    "question": { "org.matrix.msc1767.text": QUESTION },
+                    "kind": format!("{POLL}.disclosed"),
+                    "max_selections": 1,
+                    "answers": [
+                        { "id": "north", "org.matrix.msc1767.text": "North" },
+                        { "id": "south", "org.matrix.msc1767.text": "South" },
+                    ],
+                },
+                "org.matrix.msc1767.text": QUESTION,
+            }),
+        ),
+    )
+    .await;
+    let poll_id = ui
+        .wait(graces, "the poll", |r| {
+            poll_item(&r.list, QUESTION)?["eventId"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .await;
+
+    // Grace may not end Frank's poll: her end shows nothing and closes
+    // nothing, and her vote after it counts.
+    let end = |event_id: &str| {
+        json!({
+            "m.relates_to": reference(event_id),
+            format!("{POLL}.end"): {},
+            "org.matrix.msc1767.text": "ended",
+            "body": "ended",
+        })
+    };
+    ui.request::<p::TimelineSend>(Some(&grace), send(&format!("{POLL}.end"), end(&poll_id)))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&grace),
+        send(
+            &format!("{POLL}.response"),
+            json!({
+                "m.relates_to": reference(&poll_id),
+                format!("{POLL}.response"): { "answers": ["south"] },
+            }),
+        ),
+    )
+    .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        ui.wait(
+            timeline,
+            &format!("Grace's end and vote in {whose} timeline"),
+            |r| {
+                let poll = &poll_item(&r.list, QUESTION)?["body"]["poll"];
+                let voted = poll["votes"]
+                    .as_array()?
+                    .iter()
+                    .any(|votes| votes["answerId"] == "south" && votes["voters"] == json!([grace]));
+                let ends = poll_ends(&r.list, &poll_id);
+                (voted && ends.len() == 1 && ends[0].0 == grace).then_some(())
+            },
+        )
+        .await;
+        let poll = &poll_item(&ui.replica(timeline).list, QUESTION).unwrap()["body"]["poll"];
+        assert!(
+            poll.get("endTs").is_none(),
+            "Grace's end does not close the poll: {poll}"
+        );
+        assert!(poll.get("endedBy").is_none(), "{poll}");
+    }
+
+    // Frank ends it: it is closed from his end on, which is where it shows.
+    ui.request::<p::TimelineSend>(Some(&frank), send(&format!("{POLL}.end"), end(&poll_id)))
+        .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        ui.wait(timeline, &format!("Frank's end in {whose} timeline"), |r| {
+            let poll = &poll_item(&r.list, QUESTION)?["body"]["poll"];
+            let ends = poll_ends(&r.list, &poll_id);
+            (poll["endedBy"] == frank.as_str()
+                && poll["endTs"].is_u64()
+                && ends
+                    .iter()
+                    .any(|(sender, item)| *sender == frank && item["eventId"].is_string()))
+            .then_some(())
+        })
+        .await;
+    }
+    let franks_end = poll_ends(&ui.replica(franks).list, &poll_id)
+        .into_iter()
+        .find(|(sender, _)| *sender == frank)
+        .unwrap()
+        .1
+        .clone();
+
+    // A vote after the end does not count.
+    ui.request::<p::TimelineSend>(
+        Some(&grace),
+        send(
+            &format!("{POLL}.response"),
+            json!({
+                "m.relates_to": reference(&poll_id),
+                format!("{POLL}.response"): { "answers": ["north"] },
+            }),
+        ),
+    )
+    .await;
+    ui.request::<p::TimelineSend>(
+        Some(&grace),
+        SendParams {
+            content: json!({ "msgtype": "m.text", "body": "too late?" }),
+            event_type: None,
+            ..send("m.room.message", json!({}))
+        },
+    )
+    .await;
+    ui.wait(franks, "Grace's message after her late vote", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| *body == "too late?" && item["eventId"].is_string())
+            .then_some(())
+    })
+    .await;
+    let poll = &poll_item(&ui.replica(franks).list, QUESTION).unwrap()["body"]["poll"];
+    let voters = |answer: &str| {
+        poll["votes"]
+            .as_array()
+            .and_then(|votes| votes.iter().find(|votes| votes["answerId"] == answer))
+            .map_or(json!([]), |votes| votes["voters"].clone())
+    };
+    assert_eq!(
+        voters("south"),
+        json!([grace]),
+        "the late vote is left out: {poll}"
+    );
+    assert_eq!(
+        voters("north"),
+        json!([]),
+        "the late vote is left out: {poll}"
+    );
+
+    // Removing the end removes where it shows and opens the poll again, so
+    // Grace's vote after it counts: what a timeline built after the removal
+    // shows too, where the end no longer relates to the poll.
+    ui.request::<p::TimelineRedact>(
+        Some(&frank),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: franks_end["id"].as_str().unwrap().to_owned(),
+            reason: None,
+        },
+    )
+    .await;
+    let end_id = franks_end["eventId"].as_str().unwrap().to_owned();
+    let poll_of =
+        |list: &[Value]| poll_item(list, QUESTION).map(|item| item["body"]["poll"].clone());
+    let open = |poll: &Value| poll.get("endTs").is_none() && poll.get("endedBy").is_none();
+    let north_counted = |poll: &Value| {
+        poll["votes"].as_array().is_some_and(|votes| {
+            votes
+                .iter()
+                .any(|votes| votes["answerId"] == "north" && votes["voters"] == json!([grace]))
+        })
+    };
+    let reopened = |list: &[Value]| {
+        let poll = poll_of(list)?;
+        (open(&poll) && north_counted(&poll)).then_some(())
+    };
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        ui.wait(
+            timeline,
+            &format!("the end removed in {whose} timeline"),
+            |r| {
+                let item = r.list.iter().find(|item| item["eventId"] == end_id)?;
+                (item["body"]["t"] == "redacted").then_some(())
+            },
+        )
+        .await;
+        ui.wait(
+            timeline,
+            &format!("the poll open again in {whose} timeline"),
+            |r| open(&poll_of(&r.list)?).then_some(()),
+        )
+        .await;
+        ui.wait(
+            timeline,
+            &format!("Grace's late vote counted in {whose} timeline"),
+            |r| north_counted(&poll_of(&r.list)?).then_some(()),
+        )
+        .await;
+    }
+
+    // Whether an end counts is decided once, by the power levels of the
+    // moment: Grace's end from before she was a moderator keeps not counting
+    // once she is one, and the end she sends as one keeps counting once she
+    // is no longer one, as in v1.9.3.
+    async fn set_power(ui: &mut Ui, room_id: &str, by: &str, user: &str, power: Option<u64>) {
+        let events = ui
+            .request::<p::RoomGetState>(
+                Some(by),
+                GetStateParams {
+                    room_id: room_id.to_owned(),
+                    event_type: "m.room.power_levels".to_owned(),
+                    state_key: Some(String::new()),
+                    complete: None,
+                },
+            )
+            .await;
+        let mut content = events[0]["content"].clone();
+        match power {
+            Some(power) => content["users"][user] = json!(power),
+            None => {
+                if let Some(users) = content["users"].as_object_mut() {
+                    users.remove(user);
+                }
+            }
+        }
+        ui.request::<p::RoomSetState>(
+            Some(by),
+            SetStateParams {
+                room_id: room_id.to_owned(),
+                event_type: "m.room.power_levels".to_owned(),
+                state_key: String::new(),
+                content,
+            },
+        )
+        .await;
+    }
+    // A message after each change shows that both accounts have it.
+    async fn say(ui: &mut Ui, timelines: [u32; 2], room_id: &str, by: &str, text: &str) {
+        ui.request::<p::TimelineSend>(
+            Some(by),
+            SendParams {
+                room_id: room_id.to_owned(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": text }),
+                event_type: Some("m.room.message".to_owned()),
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+        for timeline in timelines {
+            ui.wait(timeline, text, |r| {
+                r.list
+                    .iter()
+                    .any(|item| item["body"]["content"]["body"] == text)
+                    .then_some(())
+            })
+            .await;
+        }
+    }
+    set_power(&mut ui, &room_id, &frank, &grace, Some(50)).await;
+    say(
+        &mut ui,
+        [franks, graces],
+        &room_id,
+        &frank,
+        "Grace moderates now",
+    )
+    .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        let poll = poll_of(&ui.replica(timeline).list).unwrap();
+        assert!(
+            open(&poll),
+            "a promotion closes nothing, in {whose} timeline: {poll}"
+        );
+    }
+    ui.request::<p::TimelineSend>(Some(&grace), send(&format!("{POLL}.end"), end(&poll_id)))
+        .await;
+    let mut graces_end = String::new();
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        graces_end = ui
+            .wait(
+                timeline,
+                &format!("the poll ended by Grace's new end in {whose} timeline"),
+                |r| {
+                    let poll = poll_of(&r.list)?;
+                    let ends = poll_ends(&r.list, &poll_id);
+                    let (_, newest) = ends.iter().filter(|(sender, _)| *sender == grace).nth(1)?;
+                    let newest = newest["eventId"].as_str()?;
+                    (poll["endedBy"] == grace.as_str()
+                        && poll["endEventId"] == newest
+                        && north_counted(&poll))
+                    .then(|| newest.to_owned())
+                },
+            )
+            .await;
+    }
+    set_power(&mut ui, &room_id, &frank, &grace, None).await;
+    say(
+        &mut ui,
+        [franks, graces],
+        &room_id,
+        &frank,
+        "Grace no longer moderates",
+    )
+    .await;
+    for (timeline, whose) in [(franks, "Frank's"), (graces, "Grace's")] {
+        let poll = poll_of(&ui.replica(timeline).list).unwrap();
+        assert_eq!(
+            poll["endEventId"],
+            graces_end.as_str(),
+            "a demotion opens nothing, in {whose} timeline: {poll}"
+        );
+    }
+
+    // After a restart, a timeline built from the store agrees.
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "both accounts restored", |r| {
+        (r.keyed.len() == 2 && r.keyed.values().all(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    let graces = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    ui.wait(graces, "the poll open after a restart", |r| {
+        reopened(&r.list)
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Sends a text message and waits until the sender's timeline has its event
 /// ID.
 async fn send_text(

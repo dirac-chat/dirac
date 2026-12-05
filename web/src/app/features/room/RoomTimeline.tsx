@@ -48,6 +48,7 @@ import {
   EventPreviewList,
   ShownEventsContext,
   UtdContent,
+  ImageThumbnailPreference,
 } from '../../components/message';
 import { getEventDisplayBody } from '../../utils/room';
 import { useSetting } from '../../state/hooks/settings';
@@ -96,11 +97,22 @@ import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { memberName, useMemberLookup } from '../../hooks/useMembers';
 import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
-import { TimelineRow, buildRows, reachedStart, rowForEvent, sentContent } from './timelineRows';
+import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
+import {
+  ImageRole,
+  TimelineRow,
+  buildRows,
+  groupImages,
+  reachedStart,
+  rowForEvent,
+  sentContent,
+} from './timelineRows';
 import { PollView } from './message/PollView';
 import { RoomIntro } from '../../components/room-intro';
 import { usePushNotice } from '../../hooks/useNotice';
 import { cacheMessage, getCachedMessage } from '../../plugins/message-cache';
+import { useTimelineImageViewer } from './timelineImageViewer';
+import { CompactedImageGroup } from './message/CompactedImageGroup';
 
 const TimelineFloat = as<'div', css.TimelineFloatVariants>(
   ({ position, className, ...props }, ref) => (
@@ -216,10 +228,22 @@ type TimelineRowContext = {
   onOpenReply: MouseEventHandler;
   /** Shows or hides what a message no longer says: the text it had before it was deleted. */
   onToggleHiddenContent: (eventId: string) => void;
+  /** Opens the timeline's image viewer on a picture. */
+  onImageViewerRequest: (eventId: string, alt: string) => void;
+  /** The size of pictures in the timeline, when they show as thumbnails. */
+  thumbnailPreference?: ImageThumbnailPreference;
+  /** Groups of pictures lay out in rows instead of one strip. */
+  wrapImageGroups: boolean;
 };
 
 type TimelineRowProps = {
   item: EventItem;
+  /** For the end of a poll: the poll it ended. */
+  poll?: EventItem;
+  /** For a group of pictures: its pictures, this one first. */
+  images?: EventItem[];
+  /** For a group of pictures: the one to mark. */
+  highlightId?: string;
   collapse: boolean;
   highlight: boolean;
   edit: boolean;
@@ -284,7 +308,8 @@ const renderMessageBody = (
   item: EventItem,
   senderName: string,
   ctx: TimelineRowContext,
-  hiddenContentVisible: boolean
+  hiddenContentVisible: boolean,
+  poll?: EventItem
 ) => {
   const { body } = item;
   if (body.t === 'redacted') {
@@ -309,6 +334,12 @@ const renderMessageBody = (
             {...props}
             autoPlay={ctx.mediaAutoLoad}
             senderId={item.sender}
+            onImageViewerRequest={
+              item.eventId
+                ? (alt) => ctx.onImageViewerRequest(item.eventId as string, alt)
+                : undefined
+            }
+            thumbnailPreference={ctx.thumbnailPreference}
             showDeveloperTools={ctx.showDeveloperTools}
             renderImage={(p) => <Image {...p} />}
             renderViewer={(p) => <ImageViewer {...p} />}
@@ -340,6 +371,12 @@ const renderMessageBody = (
           urlPreview={ctx.showUrlPreview}
           htmlReactParserOptions={ctx.htmlReactParserOptions}
           linkifyOpts={ctx.linkifyOpts}
+          onImageViewerRequest={
+            item.eventId
+              ? (alt) => ctx.onImageViewerRequest(item.eventId as string, alt)
+              : undefined
+          }
+          imageThumbnailPreference={ctx.thumbnailPreference}
           showDeveloperTools={ctx.showDeveloperTools}
           outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
         />
@@ -353,10 +390,35 @@ const renderMessageBody = (
         focus={ctx.focus}
         eventId={item.eventId}
         poll={body.poll}
+        content={asObject(body.content)}
+        isOwn={item.isOwn}
         // Whoever made the poll closes it, and so may whoever could remove it.
         canEnd={item.isOwn || ctx.canRedact}
         nameOf={ctx.nameOf}
       />
+    );
+  }
+  if (body.t === 'pollEnd' && poll?.body.t === 'poll') {
+    // Where the poll was ended, its final results.
+    return (
+      <PollView
+        roomId={ctx.roomId}
+        focus={ctx.focus}
+        eventId={poll.eventId}
+        poll={poll.body.poll}
+        canEnd={false}
+        nameOf={ctx.nameOf}
+        closedCard
+      />
+    );
+  }
+  if (body.t === 'pollEnd') {
+    // An end of ours that failed to send, and is not the end that counts, or
+    // one still being sent of a poll that shows open.
+    return (
+      <Text size="T400" priority="300">
+        {getEventDisplayBody(body.eventType, asObject(body.content) ?? {}) ?? 'Poll ended'}
+      </Text>
     );
   }
   return (
@@ -443,7 +505,7 @@ const describeEvent = (
   };
 };
 
-const MESSAGE_KINDS = new Set(['message', 'sticker', 'poll', 'utd', 'redacted']);
+const MESSAGE_KINDS = new Set(['message', 'sticker', 'poll', 'pollEnd', 'utd', 'redacted']);
 
 /**
  * One row of the timeline. Memoized: an item keeps its identity until the
@@ -452,6 +514,9 @@ const MESSAGE_KINDS = new Set(['message', 'sticker', 'poll', 'utd', 'redacted'])
  */
 function TimelineRowInner({
   item,
+  poll,
+  images,
+  highlightId,
   collapse,
   highlight,
   edit,
@@ -460,6 +525,65 @@ function TimelineRowInner({
 }: TimelineRowProps) {
   const senderName = item.senderProfile?.displayName || ctx.nameOf(item.sender);
   const canDelete = ctx.canRedact || (ctx.canDeleteOwn && item.isOwn);
+
+  if (images) {
+    // Consecutive pictures of one sender: one message, each picture with
+    // its own reactions and menu.
+    return (
+      <Message
+        data-item-id={item.id}
+        data-message-id={item.eventId}
+        roomId={ctx.roomId}
+        focus={ctx.focus}
+        item={item}
+        messageSpacing={ctx.messageSpacing}
+        messageLayout={ctx.messageLayout}
+        collapse={collapse}
+        highlight={false}
+        edit={false}
+        canDelete={canDelete}
+        canSendReaction={ctx.canSendReaction}
+        canPinEvent={ctx.canPinEvent}
+        pinned={!!item.eventId && ctx.pinned.has(item.eventId)}
+        onUserClick={ctx.onUserClick}
+        onUsernameClick={ctx.onUsernameClick}
+        onReply={ctx.onReply}
+        onReactionToggle={ctx.onReactionToggle}
+        onEditId={ctx.onEditId}
+        onPinToggle={ctx.onPinToggle}
+        onOpenThread={ctx.onOpenThread}
+        hideReadReceipts={ctx.hideActivity}
+        showDeveloperTools={ctx.showDeveloperTools}
+        senderLook={ctx.senderLook(item.sender)}
+        hour24Clock={ctx.hour24Clock}
+        dateFormatString={ctx.dateFormatString}
+        hideSendState
+      >
+        <CompactedImageGroup
+          items={images}
+          wrap={ctx.wrapImageGroups}
+          highlightedId={highlightId}
+          roomId={ctx.roomId}
+          focus={ctx.focus}
+          canSendReaction={ctx.canSendReaction}
+          canPinEvent={ctx.canPinEvent}
+          hideReadReceipts={ctx.hideActivity}
+          showDeveloperTools={ctx.showDeveloperTools}
+          isPinned={(eventId) => ctx.pinned.has(eventId)}
+          canDelete={(image) => ctx.canRedact || (ctx.canDeleteOwn && image.isOwn)}
+          onReply={ctx.onReply}
+          onReactionToggle={ctx.onReactionToggle}
+          onEditId={ctx.onEditId}
+          onPinToggle={ctx.onPinToggle}
+          onOpenThread={ctx.onOpenThread}
+          outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
+          onImageViewerRequest={ctx.onImageViewerRequest}
+          thumbnailPreference={ctx.thumbnailPreference}
+          mediaAutoLoad={ctx.mediaAutoLoad}
+        />
+      </Message>
+    );
+  }
 
   if (MESSAGE_KINDS.has(item.body.t)) {
     const showReply = !!item.inReplyTo;
@@ -532,7 +656,7 @@ function TimelineRowInner({
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >
-        {renderMessageBody(item, senderName, ctx, hiddenContentVisible)}
+        {renderMessageBody(item, senderName, ctx, hiddenContentVisible, poll)}
       </Message>
     );
   }
@@ -590,7 +714,21 @@ function TimelineRowInner({
     </Event>
   );
 }
-const TimelineRowView = memo(TimelineRowInner);
+const sameImages = (a?: EventItem[], b?: EventItem[]): boolean =>
+  a === b || (!!a && !!b && a.length === b.length && a.every((image, index) => image === b[index]));
+
+const TimelineRowView = memo(
+  TimelineRowInner,
+  (prev, next) =>
+    prev.item === next.item &&
+    prev.poll === next.poll &&
+    sameImages(prev.images, next.images) &&
+    prev.highlightId === next.highlightId &&
+    prev.collapse === next.collapse &&
+    prev.highlight === next.highlight &&
+    prev.edit === next.edit &&
+    prev.ctx === next.ctx
+);
 
 const DEFAULT_POWER_TAGS: PowerLevelTags = {
   100: { name: 'Admin' },
@@ -702,16 +840,42 @@ export function RoomTimeline({
   const atRoomStart = reachedStart(items);
   const atStart = atRoomStart || startReachedFor === params;
 
-  const allRows = useMemo(
-    () =>
-      buildRows(items, {
-        showHidden: showHiddenEvents,
-        hideMembershipEvents,
-        hideNickAvatarEvents,
-        keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
-      }),
-    [items, showHiddenEvents, hideMembershipEvents, hideNickAvatarEvents, account]
-  );
+  const [compactImages] = useSetting(settingsAtom, 'compactImageAttachmentMessages');
+  const ignoredUserList = useIgnoredUsers();
+  const ignoredUsers = useMemo(() => new Set(ignoredUserList), [ignoredUserList]);
+  const [wrapImageGroups] = useSetting(settingsAtom, 'wrapCompactImageAttachmentMessages');
+  // How each picture was shown when the rows were last built: one shown on
+  // its own does not join a group that loads above it.
+  const imageRolesRef = useRef<ReadonlyMap<string, ImageRole>>(new Map());
+  const grouped = useMemo(() => {
+    const built = buildRows(items, {
+      showHidden: showHiddenEvents,
+      hideMembershipEvents,
+      hideNickAvatarEvents,
+      keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
+    });
+    if (!compactImages) return { rows: built, roles: new Map<string, ImageRole>() };
+    return groupImages(built, {
+      editId,
+      inThread,
+      previousRoles: imageRolesRef.current,
+      ignoredUsers,
+    });
+  }, [
+    items,
+    showHiddenEvents,
+    hideMembershipEvents,
+    hideNickAvatarEvents,
+    compactImages,
+    editId,
+    inThread,
+    ignoredUsers,
+    account,
+  ]);
+  useEffect(() => {
+    imageRolesRef.current = grouped.roles;
+  }, [grouped]);
+  const allRows = grouped.rows;
 
   // What messages no longer say is hidden, or with "Show Redacted Content"
   // shown, except on the messages the user turned it around for.
@@ -743,6 +907,19 @@ export function RoomTimeline({
   );
   const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
   itemsRef.current = items;
+
+  // One image viewer for the timeline, stepping through all its pictures.
+  const imageViewer = useTimelineImageViewer(items);
+  const [timelineImageThumbnails] = useSetting(settingsAtom, 'timelineImageThumbnails');
+  const thumbnailPreference = useMemo<ImageThumbnailPreference | undefined>(() => {
+    if (!timelineImageThumbnails) return undefined;
+    const dpr = typeof window === 'undefined' ? 1 : Math.min(window.devicePixelRatio || 1, 2);
+    return {
+      width: Math.round(300 * dpr),
+      height: Math.round(400 * dpr),
+      resizeMethod: 'scale',
+    };
+  }, [timelineImageThumbnails]);
   // The events loaded here, for the previews of the messages a pin names.
   const shownEvents = useMemo(() => {
     const events = new Map<string, EventItem>();
@@ -930,7 +1107,8 @@ export function RoomTimeline({
     if (!linkedRow) return false;
 
     const { row, exact } = linkedRow;
-    const { id } = row.item;
+    // A picture in a group is found in it.
+    const { id } = row.images?.find((image) => image.eventId === linkedId) ?? row.item;
     const element = contentRef.current?.querySelector<HTMLElement>(
       `[data-item-id="${CSS.escape(id)}"]`
     );
@@ -1451,6 +1629,9 @@ export function RoomTimeline({
       onOpenThread: inThread ? undefined : onOpenThread,
       onOpenReply: handleOpenReply,
       onToggleHiddenContent: handleHiddenContentToggle,
+      onImageViewerRequest: imageViewer.open,
+      thumbnailPreference,
+      wrapImageGroups,
     }),
     [
       roomId,
@@ -1485,6 +1666,9 @@ export function RoomTimeline({
       handleOpenReply,
       handleHiddenContentToggle,
       account,
+      imageViewer.open,
+      thumbnailPreference,
+      wrapImageGroups,
     ]
   );
 
@@ -1526,6 +1710,13 @@ export function RoomTimeline({
         <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>
           <TimelineRowView
             item={item}
+            poll={row.poll}
+            images={row.images}
+            highlightId={
+              highlightId && row.images?.some((image) => image.id === highlightId)
+                ? highlightId
+                : undefined
+            }
             collapse={row.collapse}
             highlight={highlightId === item.id}
             edit={editId === item.id}
@@ -1653,6 +1844,7 @@ export function RoomTimeline({
             </Chip>
           </TimelineFloat>
         )}
+        {imageViewer.viewer}
         <MessageViewerRenderer />
         <EncUrlPreviewPrompt encrypted={room.encrypted} />
       </Box>

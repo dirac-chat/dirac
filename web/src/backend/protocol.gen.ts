@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 21;
+export const PROTOCOL_VERSION = 22;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -460,7 +460,11 @@ rows?: RowRule, };
  * their latest edit, because the SDK's typed content drops fields it does
  * not know.
  */
-export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "redacted",
+export type EventBody = { "t": "message", eventType: string, content: JsonValue, } | { "t": "sticker", eventType: string, content: JsonValue, } | { "t": "poll", eventType: string, content: JsonValue, poll: PollState, } | { "t": "pollEnd", eventType: string, content: JsonValue,
+/**
+ * The event the poll started with.
+ */
+pollEventId: string, } | { "t": "redacted",
 /**
  * The reason given by whoever removed the event.
  */
@@ -1246,15 +1250,60 @@ export type PollAnswer = { id: string, text: string, };
 
 export type PollState = { question: string,
 /**
- * `disclosed` or `undisclosed`.
+ * `disclosed` or `undisclosed`: an undisclosed poll shows its votes only
+ * once it ended, and never who cast them. A kind not known is
+ * undisclosed.
  */
 kind: string, maxSelections: number, answers: Array<PollAnswer>,
 /**
- * Answer ID to the users who chose it.
+ * How many chose each answer, and who, in the order of the answers.
+ * Empty while an undisclosed poll is open; who chose is never told of an
+ * undisclosed poll.
  */
-votes: Array<PollVotes>, endTs?: number, hasBeenEdited: boolean, };
+votes: Array<PollVotes>,
+/**
+ * How many people voted; 0 while an undisclosed poll is open.
+ */
+voterCount: number,
+/**
+ * The answers the account itself chose.
+ */
+ownAnswers: Array<string>,
+/**
+ * How many events referring to the poll, votes perhaps, couldn't be
+ * decrypted; 0 while an undisclosed poll is open.
+ */
+unreadable: number,
+/**
+ * Reading the votes the homeserver has for the poll failed: those read
+ * so far count.
+ */
+incomplete: boolean,
+/**
+ * Whether the account may still change the poll: it made the poll, which
+ * is open, and nobody voted, every vote known.
+ */
+editable: boolean,
+/**
+ * When the poll ended: the earliest end sent by its creator or by
+ * someone who may remove it. Ends by anyone else are left out.
+ */
+endTs?: number,
+/**
+ * Who sent the end that counts.
+ */
+endedBy?: string,
+/**
+ * The event of the end that counts; absent while it is this device's
+ * own end the homeserver has not acknowledged.
+ */
+endEventId?: string, hasBeenEdited: boolean, };
 
-export type PollVotes = { answerId: string, voters: Array<string>, };
+export type PollVotes = { answerId: string, count: number,
+/**
+ * Who chose it; empty for an undisclosed poll.
+ */
+voters: Array<string>, };
 
 /**
  * What to keep up to date. A subscription with a room stands for its

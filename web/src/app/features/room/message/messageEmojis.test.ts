@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { EventItem } from '../../../../backend/protocol.gen';
-import { getMessageEmojis } from './messageEmojis';
+import { getMessageEmojis, quotedEvent } from './messageEmojis';
+import { getEventDisplayBody } from '../../../utils/room';
+import { previewOfItem } from '../../../components/message/eventPreviewText';
 
 const message = (formattedBody: string): EventItem => ({
   id: 'item-1',
@@ -54,4 +56,61 @@ test('a message without formatted text yields none', () => {
     content: { msgtype: 'm.text', body: ':cat:' },
   };
   assert.deepEqual(getMessageEmojis(plain), []);
+});
+
+test('a reply quotes a poll and the end of a poll, in either form', () => {
+  const poll: EventItem = {
+    ...message(''),
+    body: {
+      t: 'poll',
+      eventType: 'm.poll.start',
+      content: {
+        'm.poll': {
+          question: { 'm.text': [{ body: 'Lunch where?' }] },
+          answers: [{ 'm.id': 'a', 'm.text': [{ body: 'Tacos' }] }],
+        },
+        'm.text': [{ body: 'Lunch where?' }],
+      },
+      poll: {
+        question: 'Lunch where?',
+        kind: 'disclosed',
+        maxSelections: 1,
+        answers: [{ id: 'a', text: 'Tacos' }],
+        votes: [],
+        voterCount: 0,
+        ownAnswers: [],
+        unreadable: 0,
+        incomplete: false,
+        editable: false,
+        hasBeenEdited: false,
+      },
+    },
+  };
+  const quotedPoll = quotedEvent(poll);
+  assert.ok(quotedPoll);
+  assert.equal(getEventDisplayBody(quotedPoll.eventType, quotedPoll.content), 'Poll: Lunch where?');
+
+  // An end with only the text the stable form requires.
+  const end: EventItem = {
+    ...message(''),
+    body: {
+      t: 'pollEnd',
+      eventType: 'm.poll.end',
+      content: {
+        'm.relates_to': { rel_type: 'm.reference', event_id: '$poll' },
+        'm.text': [{ body: 'The poll has ended. Tacos won.' }],
+      },
+      pollEventId: '$poll',
+    },
+  };
+  const quotedEnd = quotedEvent(end);
+  assert.ok(quotedEnd);
+  assert.equal(
+    getEventDisplayBody(quotedEnd.eventType, quotedEnd.content),
+    'The poll has ended. Tacos won.'
+  );
+  assert.equal(previewOfItem(end).body, 'The poll has ended. Tacos won.');
+
+  // Anything else is not quoted.
+  assert.equal(quotedEvent({ ...message(''), body: { t: 'callInvite' } }), undefined);
 });

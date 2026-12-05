@@ -156,6 +156,63 @@ export class MediaTooLargeError extends Error {
   }
 }
 
+/**
+ * The query parameter with which the page asks the apps' backend to read no
+ * more than so many bytes of a file and to refuse a larger one as
+ * {@link MEDIA_TOO_LARGE} (`within` in `backend/host-tauri/src/media.rs`).
+ */
+const WITHIN = 'within';
+
+/** `src` with the apps' backend asked to read no more than `maxBytes` of it. */
+export const nativeWithin = (src: string, maxBytes: number): string => {
+  if (!isNativeMediaSrc(src)) return src;
+  try {
+    const url = new URL(src);
+    url.searchParams.set(WITHIN, String(maxBytes));
+    return url.href;
+  } catch {
+    return src;
+  }
+};
+
+const asksWithin = (src: string): boolean => {
+  try {
+    return new URL(src).searchParams.has(WITHIN);
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * The body of `response`, read no further than `maxBytes`. A larger body is
+ * refused as {@link MediaTooLargeError} whatever its `Content-Length` says,
+ * missing or understated, and the rest of it is not read.
+ */
+export const readWithin = async (response: Response, maxBytes: number): Promise<Blob> => {
+  const type = response.headers.get('Content-Type') ?? '';
+  if (Number(response.headers.get('Content-Length')) > maxBytes) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new MediaTooLargeError();
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return new Blob([], { type });
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxBytes) {
+      // eslint-disable-next-line no-await-in-loop
+      await reader.cancel().catch(() => undefined);
+      throw new MediaTooLargeError();
+    }
+    parts.push(value);
+  }
+  return new Blob(parts as BlobPart[], { type });
+};
+
 const tooLarge = (): Response =>
   new Response(null, { status: MEDIA_TOO_LARGE, statusText: 'too large to preview' });
 
@@ -223,6 +280,8 @@ export const fetchNative = async (
     response.status === WHOLE_REFUSED &&
     isNativeMediaSrc(src) &&
     !hasRange(init) &&
+    // A file larger than the page asked for is not read in ranges either.
+    !asksWithin(src) &&
     (init.method ?? 'GET').toUpperCase() === 'GET'
   ) {
     // The backend says how large the file is when it knows: one too large

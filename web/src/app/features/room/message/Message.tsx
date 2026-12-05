@@ -684,7 +684,7 @@ function QueueWait({ roomId }: { roomId: string }) {
   return <>{queueWaitText(wait)}</>;
 }
 
-function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
+export function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
   const { resend, discard } = useEchoActions(roomId, focus, item);
   const failed = item.sendState?.t === 'failed' ? item.sendState : undefined;
   if (failed?.encryptionHold) {
@@ -719,7 +719,8 @@ function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
         </button>
         <button className={css.MessageFailedToSendAction} type="button" onClick={discard}>
           <Text as="span" size="T200">
-            Delete
+            {/* An end not sent leaves the poll open: nothing is deleted. */}
+            {item.body.t === 'pollEnd' ? 'Cancel' : 'Delete'}
           </Text>
         </button>
       </Box>
@@ -728,7 +729,7 @@ function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
 }
 
 /** How far an attachment's upload is, with a way to give up on it. */
-function MessageUploading({ roomId, focus, item }: EchoProps) {
+export function MessageUploading({ roomId, focus, item }: EchoProps) {
   const { discard } = useEchoActions(roomId, focus, item);
   const progress = item.sendState?.t === 'pending' ? item.sendState.progress : undefined;
   const total = progress?.total ?? 0;
@@ -864,6 +865,8 @@ export type MessageProps = {
   senderLook?: SenderLook;
   hour24Clock: boolean;
   dateFormatString: string;
+  /** What it holds shows how far its sending is (a group of pictures). */
+  hideSendState?: boolean;
 };
 export const Message = as<'div', MessageProps>(
   (
@@ -898,6 +901,7 @@ export const Message = as<'div', MessageProps>(
       senderLook,
       hour24Clock,
       dateFormatString,
+      hideSendState,
       children,
       ...props
     },
@@ -1098,9 +1102,13 @@ export const Message = as<'div', MessageProps>(
             children
           )}
         </div>
-        {failedToSend && <MessageFailedToSend roomId={roomId} focus={focus} item={item} />}
+        {failedToSend && !hideSendState && (
+          <MessageFailedToSend roomId={roomId} focus={focus} item={item} />
+        )}
         {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
-        {isUploading(item) && <MessageUploading roomId={roomId} focus={focus} item={item} />}
+        {isUploading(item) && !hideSendState && (
+          <MessageUploading roomId={roomId} focus={focus} item={item} />
+        )}
         {reactions}
         {threadSummary}
       </Box>

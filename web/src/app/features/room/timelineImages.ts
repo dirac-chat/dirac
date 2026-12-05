@@ -1,0 +1,126 @@
+import { TimelineItem } from '../../../backend/protocol.gen';
+import {
+  IEncryptedFile,
+  IImageContent,
+  MATRIX_SPOILER_PROPERTY_NAME,
+} from '../../../types/matrix/common';
+import type { StartDownloadParams } from '../../hooks/useMediaDownload';
+import { mediaStableId } from '../../utils/downloadName';
+
+/** A picture of the timeline, as the viewer shows it. */
+export type TimelineImage = {
+  eventId: string;
+  alt: string;
+  filename?: string;
+  url: string;
+  size?: number;
+  width?: number;
+  height?: number;
+  sentAt: number;
+  mimeType?: string;
+  encInfo?: IEncryptedFile;
+  thumbnailUrl?: string;
+  thumbnailWidth?: number;
+  thumbnailHeight?: number;
+  thumbnailMimeType?: string;
+  thumbnailSize?: number;
+  thumbnailEncInfo?: IEncryptedFile;
+  markedAsSpoiler: boolean;
+  senderId: string;
+};
+
+const asObject = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/** The picture an item shows: an image message or a sticker, sent and not removed. */
+export const timelineImageOf = (entry: TimelineItem): TimelineImage | undefined => {
+  if (entry.kind !== 'event' || !entry.eventId) return undefined;
+  const { body } = entry;
+  let content: IImageContent;
+  if (body.t === 'sticker') {
+    content = asObject(body.content) as IImageContent;
+  } else if (body.t === 'message' && body.eventType === 'm.room.message') {
+    content = asObject(body.content) as IImageContent;
+    if (content.msgtype !== 'm.image') return undefined;
+  } else {
+    return undefined;
+  }
+
+  const mediaUrl = content.file?.url ?? content.url;
+  if (typeof mediaUrl !== 'string') return undefined;
+  const info = asObject(content.info) as NonNullable<IImageContent['info']>;
+  const thumbnailInfo = info.thumbnail_info;
+
+  return {
+    eventId: entry.eventId,
+    alt:
+      typeof content.body === 'string' && content.body.trim().length > 0 ? content.body : 'Image',
+    filename: typeof content.filename === 'string' ? content.filename : undefined,
+    url: mediaUrl,
+    size: info.size,
+    width: info.w,
+    height: info.h,
+    sentAt: entry.ts,
+    mimeType: info.mimetype,
+    encInfo: content.file,
+    thumbnailUrl: typeof info.thumbnail_url === 'string' ? info.thumbnail_url : undefined,
+    thumbnailWidth: thumbnailInfo?.w,
+    thumbnailHeight: thumbnailInfo?.h,
+    thumbnailMimeType: thumbnailInfo?.mimetype,
+    thumbnailSize: thumbnailInfo?.size,
+    thumbnailEncInfo: info.thumbnail_file,
+    markedAsSpoiler: content[MATRIX_SPOILER_PROPERTY_NAME] === true,
+    senderId: entry.sender,
+  };
+};
+
+const NO_ONE: ReadonlySet<string> = new Set();
+
+/**
+ * The pictures among the items, oldest first: the viewer's gallery. Pictures
+ * from ignored users are left out.
+ */
+export const timelineImages = (
+  items: ReadonlyArray<TimelineItem>,
+  ignoredUsers: ReadonlySet<string> = NO_ONE
+): TimelineImage[] => {
+  const images: TimelineImage[] = [];
+  items.forEach((entry) => {
+    const image = timelineImageOf(entry);
+    if (image && !ignoredUsers.has(image.senderId)) images.push(image);
+  });
+  return images;
+};
+
+/**
+ * Whether the gallery of these items holds the picture: false once it was
+ * removed, or its sender ignored.
+ */
+export const galleryHolds = (
+  items: ReadonlyArray<TimelineItem>,
+  ignoredUsers: ReadonlySet<string>,
+  eventId: string
+): boolean => {
+  const entry = items.find((item) => item.kind === 'event' && item.eventId === eventId);
+  const image = entry ? timelineImageOf(entry) : undefined;
+  return !!image && !ignoredUsers.has(image.senderId);
+};
+
+/**
+ * What the viewer's Download saves of a picture: the file that was sent, not
+ * what the viewer shows (a thumbnail, or a JPEG made from a HEIC picture).
+ * `src` is the address of that file.
+ */
+export const downloadOf = (image: TimelineImage, src: string): StartDownloadParams => ({
+  src,
+  encInfo: image.encInfo,
+  mimeType: image.mimeType,
+  filename: image.filename,
+  body: image.alt,
+  stableId: mediaStableId(image.encInfo, image.url),
+  nameUrl: image.url,
+  kind: 'image',
+  size: image.size,
+});

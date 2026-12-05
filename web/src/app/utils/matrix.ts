@@ -18,6 +18,8 @@ import {
   fetchNative,
   isNativeMediaSrc,
   nativeDecryptingSrc,
+  nativeWithin,
+  readWithin,
 } from './media/mediaClient';
 
 export { MediaTooLargeError };
@@ -286,28 +288,35 @@ export const tokenForSameOrigin = (
   }
 };
 
+/**
+ * A file, read whole; with `maxBytes`, read no further than that, and a
+ * larger one refused as {@link MediaTooLargeError} (a preview is skipped
+ * rather than read whole).
+ */
 export const downloadMedia = async (
   src: string,
   accessToken?: string | null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  maxBytes?: number
 ): Promise<Blob> => {
   const headers: Record<string, string> = {};
   if (accessToken) {
     headers.Authorization = `Bearer ${accessToken}`;
   }
-  const res = await fetchNative(src, { method: 'GET', headers, signal });
+  const url = maxBytes === undefined ? src : nativeWithin(src, maxBytes);
+  const res = await fetchNative(url, { method: 'GET', headers, signal });
   if (res.status === MEDIA_TOO_LARGE && isNativeMediaSrc(src)) throw new MediaTooLargeError();
   if (!res.ok) throw new Error(`Media download failed: ${res.status}`);
-  const blob = await res.blob();
-  return blob;
+  return maxBytes === undefined ? res.blob() : readWithin(res, maxBytes);
 };
 
 export const downloadEncryptedMedia = async (
   src: string,
   decryptContent: (buf: ArrayBuffer) => Promise<Blob>,
-  accessToken?: string | null
+  accessToken?: string | null,
+  maxBytes?: number
 ): Promise<Blob> => {
-  const encryptedContent = await downloadMedia(src, accessToken);
+  const encryptedContent = await downloadMedia(src, accessToken, undefined, maxBytes);
   const decryptedContent = await decryptContent(await encryptedContent.arrayBuffer());
 
   return decryptedContent;
@@ -322,14 +331,20 @@ export const downloadDecryptedMedia = async (
   src: string,
   type: string,
   encInfo: EncryptedAttachmentInfo,
-  accessToken?: string | null
+  accessToken?: string | null,
+  maxBytes?: number
 ): Promise<Blob> => {
   const native = nativeDecryptingSrc(src, encInfo);
   if (native) {
-    const decrypted = await downloadMedia(native);
+    const decrypted = await downloadMedia(native, undefined, undefined, maxBytes);
     return decrypted.slice(0, decrypted.size, type);
   }
-  return downloadEncryptedMedia(src, (buf) => decryptFile(buf, type, encInfo), accessToken);
+  return downloadEncryptedMedia(
+    src,
+    (buf) => decryptFile(buf, type, encInfo),
+    accessToken,
+    maxBytes
+  );
 };
 
 export type DownloadProgress = {

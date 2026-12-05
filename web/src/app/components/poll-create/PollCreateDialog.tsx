@@ -1,11 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  M_POLL_START,
-  M_POLL_KIND_DISCLOSED,
-  M_POLL_KIND_UNDISCLOSED,
-} from 'matrix-js-sdk/lib/@types/polls';
-import { M_TEXT } from 'matrix-js-sdk/lib/@types/extensible_events';
-import {
   Box,
   Text,
   Icon,
@@ -42,12 +36,20 @@ import { stopPropagation } from '../../utils/keyboard';
 import { useConnected } from '../../state/hooks/connectionState';
 import { useCommand } from '../../../backend/hooks';
 import { Focus, JsonValue } from '../../../backend/protocol.gen';
-import { POLL_REFUSED, POLL_START_TYPE, useCanStartPoll } from './pollPermission';
+import {
+  POLL_REFUSED,
+  POLL_START_TYPE,
+  STABLE_POLL_START_TYPE,
+  useCanStartPoll,
+} from './pollPermission';
+import { pollAnswerIds } from './pollAnswers';
+import { pollEditEvent, pollStartEvent, readPollStart } from '../../utils/pollContent';
 
 const MIN_OPTIONS = 2;
 const MAX_OPTIONS = 20;
 
-type PollOption = { id: string; text: string };
+/** An answer being written; in a change, also the answer of the poll it started as. */
+type PollOption = { id: string; text: string; answerId?: string; originalText?: string };
 
 type DragData = { optionId: string; index: number };
 
@@ -170,17 +172,20 @@ type PollCreateDialogProps = {
   /** The timeline the poll goes to: the room's, or a thread. */
   focus: Focus;
   onClose: () => void;
+  /**
+   * When set, the dialog changes this poll that was sent, showing what it
+   * asks now: the content of its latest edit. The backend refuses the
+   * change if the poll ended or someone voted meanwhile.
+   */
+  edit?: {
+    eventId: string;
+    content: Record<string, unknown>;
+  };
 };
 
-// Changing a poll that was sent is not offered: a poll with votes cannot be
-// changed, and telling whether it has any is the timeline's business.
-export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogProps) {
+export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDialogProps) {
   const command = useCommand();
-  // Checked again when Create is pressed: the right can be taken away while
-  // the dialog is open, and the homeserver would refuse the poll only after
-  // the dialog had closed.
-  const canPoll = useCanStartPoll(roomId);
-  const editing = false;
+  const editing = !!edit;
   const idRef = useRef(0);
   const makeOption = (text = ''): PollOption => {
     idRef.current += 1;
@@ -188,15 +193,47 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
   };
 
   const initial = useMemo(
-    () => ({
-      question: '',
-      options: [makeOption(), makeOption()],
-      multiAnswer: false,
-      maxSelections: MIN_OPTIONS,
-      undisclosed: false,
-    }),
+    () => {
+      if (!edit) {
+        return {
+          question: '',
+          options: [makeOption(), makeOption()],
+          answerIds: [] as string[],
+          multiAnswer: false,
+          maxSelections: MIN_OPTIONS,
+          undisclosed: false,
+          stable: false,
+        };
+      }
+      const poll = readPollStart(edit.content);
+      const answers = poll?.answers ?? [];
+      const max = poll?.maxSelections ?? 1;
+      return {
+        question: poll?.question ?? '',
+        options:
+          answers.length >= MIN_OPTIONS
+            ? answers.map(({ id, text }) => ({
+                ...makeOption(text),
+                answerId: id,
+                originalText: text,
+              }))
+            : [makeOption(), makeOption()],
+        answerIds: answers.map(({ id }) => id),
+        multiAnswer: max > 1,
+        maxSelections: Math.max(MIN_OPTIONS, max),
+        undisclosed: poll?.undisclosed ?? false,
+        stable: poll?.stable ?? false,
+      };
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
+  );
+  // Checked again when Create is pressed: the right can be taken away while
+  // the dialog is open, and the homeserver would refuse the poll only after
+  // the dialog had closed. A change goes in the form its poll was sent in.
+  const canPoll = useCanStartPoll(
+    roomId,
+    initial.stable ? STABLE_POLL_START_TYPE : POLL_START_TYPE
   );
 
   const [question, setQuestion] = useState(initial.question);
@@ -205,6 +242,7 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
   const [maxSelections, setMaxSelections] = useState(initial.maxSelections);
   const [undisclosed, setUndisclosed] = useState(initial.undisclosed);
   const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState<string>();
   const connected = useConnected();
   const modalRef = useRef<HTMLDivElement>(null);
 
@@ -250,43 +288,46 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
   const handleSubmit = async () => {
     if (!canSubmit) return;
 
-    const filledOptions = options.map((o) => o.text.trim()).filter((t) => t !== '');
-    const answers = filledOptions.map((text, i) => ({
-      id: `${i + 1}`,
-      [M_TEXT.name]: text,
-    }));
+    const filled = options.filter((o) => o.text.trim() !== '');
+    const filledOptions = filled.map((o) => o.text.trim());
+    const ids = pollAnswerIds(filled, initial.answerIds);
+    const answers = filledOptions.map((text, i) => ({ id: ids[i], text }));
     const fallbackText = `${question.trim()}\n${filledOptions
       .map((o, i) => `${i + 1}. ${o}`)
       .join('\n')}`;
-
-    const pollStart = {
-      [M_POLL_START.name]: {
-        question: {
-          [M_TEXT.name]: question.trim(),
-          body: question.trim(),
-          msgtype: 'm.text',
-        },
-        kind: undisclosed ? M_POLL_KIND_UNDISCLOSED.name : M_POLL_KIND_DISCLOSED.name,
-        max_selections: multiAnswer ? Math.min(effectiveMax, filledOptions.length) : 1,
-        answers,
-      },
-      [M_TEXT.name]: fallbackText,
-      body: fallbackText,
-      msgtype: 'm.text',
+    const poll = {
+      question: question.trim(),
+      answers,
+      maxSelections: multiAnswer ? Math.min(effectiveMax, filledOptions.length) : 1,
+      undisclosed,
     };
+    // A change is a new poll start that replaces the first, in the form the
+    // poll was sent in: clients that know edits show what it holds, others
+    // the poll as it was.
+    const event = edit
+      ? pollEditEvent(edit.eventId, poll, fallbackText, initial.stable)
+      : pollStartEvent(poll, fallbackText, false);
 
     setSending(true);
+    setRefusal(undefined);
     try {
       await command('timeline.send', {
         roomId,
         // A poll goes to the room's main timeline, also when it is made from
         // a thread, as in v1.9.3.
         focus: focus.t === 'thread' ? { t: 'live' } : focus,
-        eventType: POLL_START_TYPE,
-        content: pollStart as JsonValue,
+        eventType: event.eventType,
+        content: event.content as JsonValue,
       });
       onClose();
-    } catch {
+    } catch (error) {
+      // What was written stays, with why it wasn't sent: the poll ended or
+      // someone voted while the dialog was open, or sending was refused.
+      setRefusal(
+        error instanceof Error && error.message
+          ? error.message
+          : 'The poll could not be sent. Try again.'
+      );
       setSending(false);
     }
   };
@@ -447,6 +488,13 @@ export function PollCreateDialog({ roomId, focus, onClose }: PollCreateDialogPro
           <Box grow="Yes">
             <Text size="T200" style={{ color: color.Warning.Main }}>
               Offline — will reconnect
+            </Text>
+          </Box>
+        )}
+        {refusal && (
+          <Box grow="Yes">
+            <Text size="T200" style={{ color: color.Critical.Main }}>
+              {refusal}
             </Text>
           </Box>
         )}

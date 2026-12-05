@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.gen';
-import { buildRows, reachedStart, readMarkerIndex, rowForEvent, sentContent } from './timelineRows';
+import {
+  ImageRole,
+  buildRows,
+  groupImages,
+  reachedStart,
+  readMarkerIndex,
+  rowForEvent,
+  sentContent,
+} from './timelineRows';
 
 const MINUTE = 60_000;
 // Noon, so that a few minutes either way stay within one day everywhere.
@@ -213,4 +221,437 @@ test('a message is kept as it was sent, never as an edit made later', () => {
   // Edited, but what it said first is not known yet: nothing to keep.
   assert.equal(sentContent(item({ edited: true })), undefined);
   assert.equal(sentContent(item({ body: { t: 'redacted' } })), undefined);
+});
+
+test('the end of a poll shows once, with the poll, when it is the end that counts', () => {
+  const pollBody = (endedBy?: string, endEventId?: string): EventBody => ({
+    t: 'poll',
+    eventType: 'org.matrix.msc3381.poll.start',
+    content: {},
+    poll: {
+      question: 'Where to?',
+      kind: 'disclosed',
+      maxSelections: 1,
+      answers: [],
+      votes: [],
+      voterCount: 0,
+      ownAnswers: [],
+      unreadable: 0,
+      incomplete: false,
+      editable: false,
+      ...(endedBy ? { endTs: NOON + 3 * MINUTE, endedBy } : {}),
+      ...(endEventId ? { endEventId } : {}),
+      hasBeenEdited: false,
+    },
+  });
+  const endOf = (pollEventId: string): EventBody => ({
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId,
+  });
+  const started = event('@me:test', NOON, pollBody());
+  const pollId = (started as EventItem).eventId as string;
+  const counted = event('@me:test', NOON + 3 * MINUTE, endOf(pollId));
+  const poll = { ...started, body: pollBody('@me:test', (counted as EventItem).eventId) };
+  const rows = buildRows(
+    [
+      poll,
+      // Someone who may not end it, before the end that counts.
+      event('@b:test', NOON + MINUTE, endOf(pollId)),
+      counted,
+      // A second end by the same sender.
+      event('@me:test', NOON + 4 * MINUTE, endOf(pollId)),
+      // The end of a poll that is not loaded.
+      event('@me:test', NOON + 5 * MINUTE, endOf('$elsewhere')),
+    ],
+    SHOW_ALL
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.item.body.t, row.item.sender, row.poll?.eventId]),
+    [
+      ['poll', '@me:test', undefined],
+      ['pollEnd', '@me:test', pollId],
+    ]
+  );
+
+  // An open poll shows no end at all.
+  const open = event('@me:test', NOON, pollBody());
+  const openId = (open as EventItem).eventId as string;
+  assert.deepEqual(
+    buildRows([open, event('@b:test', NOON + MINUTE, endOf(openId))], SHOW_ALL).map(
+      (row) => row.item.body.t
+    ),
+    ['poll']
+  );
+});
+
+test('an end of ours that failed to send shows, also when another end counts', () => {
+  const pollId = '$lunch';
+  const counted = event('@b:test', NOON + MINUTE, {
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId: pollId,
+  });
+  const poll: TimelineItem = {
+    ...event('@b:test', NOON, {
+      t: 'poll',
+      eventType: 'org.matrix.msc3381.poll.start',
+      content: {},
+      poll: {
+        question: 'Lunch?',
+        kind: 'disclosed',
+        maxSelections: 1,
+        answers: [],
+        votes: [],
+        voterCount: 0,
+        ownAnswers: [],
+        unreadable: 0,
+        incomplete: false,
+        editable: false,
+        endTs: NOON + MINUTE,
+        endedBy: '@b:test',
+        endEventId: (counted as EventItem).eventId,
+        hasBeenEdited: false,
+      },
+    }),
+    eventId: pollId,
+  } as TimelineItem;
+  const ours = event('@me:test', NOON + 2 * MINUTE, {
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId: pollId,
+  }) as EventItem;
+  const failed = {
+    ...ours,
+    eventId: undefined,
+    txnId: 'txn-end',
+    sendState: { t: 'failed', recoverable: false, error: 'refused', tooLarge: false },
+  } as TimelineItem;
+  assert.deepEqual(
+    buildRows([poll, counted, failed], SHOW_ALL).map((row) => [row.item.id, !!row.poll]),
+    [
+      [poll.id, false],
+      [counted.id, true],
+      [failed.id, false],
+    ]
+  );
+  // While it is still being sent, it shows nothing.
+  const sending = { ...failed, sendState: { t: 'pending' } } as TimelineItem;
+  assert.deepEqual(
+    buildRows([poll, counted, sending], SHOW_ALL).map((row) => row.item.id),
+    [poll.id, counted.id]
+  );
+});
+
+test('an end of ours still being sent shows while its poll is open, without the results', () => {
+  const pollId = '$ballot';
+  // A poll whose votes are undisclosed stays open until the homeserver has
+  // the end.
+  const poll = {
+    ...event('@me:test', NOON, {
+      t: 'poll',
+      eventType: 'org.matrix.msc3381.poll.start',
+      content: {},
+      poll: {
+        question: 'Where?',
+        kind: 'undisclosed',
+        maxSelections: 1,
+        answers: [],
+        votes: [],
+        voterCount: 0,
+        ownAnswers: [],
+        unreadable: 0,
+        incomplete: false,
+        editable: false,
+        hasBeenEdited: false,
+      },
+    }),
+    eventId: pollId,
+  } as TimelineItem;
+  const sending = {
+    ...event('@me:test', NOON + MINUTE, {
+      t: 'pollEnd',
+      eventType: 'org.matrix.msc3381.poll.end',
+      content: {},
+      pollEventId: pollId,
+    }),
+    eventId: undefined,
+    txnId: 'txn-end',
+    sendState: { t: 'pending' },
+  } as TimelineItem;
+  assert.deepEqual(
+    buildRows([poll, sending], SHOW_ALL).map((row) => [row.item.id, !!row.poll]),
+    [
+      [poll.id, false],
+      [sending.id, false],
+    ]
+  );
+});
+
+test('the end of a poll shows on the very end that counts, after the poll', () => {
+  const pollBody = (endedBy: string, endEventId?: string): EventBody => ({
+    t: 'poll',
+    eventType: 'org.matrix.msc3381.poll.start',
+    content: {},
+    poll: {
+      question: 'Where to?',
+      kind: 'disclosed',
+      maxSelections: 1,
+      answers: [],
+      votes: [],
+      voterCount: 0,
+      ownAnswers: [],
+      unreadable: 0,
+      incomplete: false,
+      editable: false,
+      endTs: NOON + 3 * MINUTE,
+      endedBy,
+      ...(endEventId ? { endEventId } : {}),
+      hasBeenEdited: false,
+    },
+  });
+  const endOf = (pollEventId: string): EventBody => ({
+    t: 'pollEnd',
+    eventType: 'org.matrix.msc3381.poll.end',
+    content: {},
+    pollEventId,
+  });
+  const cards = (items: TimelineItem[]) =>
+    buildRows(items, SHOW_ALL)
+      .filter((row) => row.poll)
+      .map((row) => row.item.id);
+
+  // Two ends by whoever ended it: the card goes on the one that counts,
+  // even when the other comes first in the timeline.
+  const started = event('@me:test', NOON, pollBody('@me:test'));
+  const pollId = (started as EventItem).eventId as string;
+  const first = event('@me:test', NOON + 4 * MINUTE, endOf(pollId));
+  const counted = event('@me:test', NOON + 3 * MINUTE, endOf(pollId));
+  const poll = { ...started, body: pollBody('@me:test', (counted as EventItem).eventId) };
+  assert.deepEqual(cards([poll, first, counted]), [counted.id]);
+
+  // An end placed before its poll shows nothing.
+  assert.deepEqual(cards([counted, poll]), []);
+
+  // Our own end the homeserver has not acknowledged has no event ID yet.
+  const unsent = { ...event('@me:test', NOON + 3 * MINUTE, endOf(pollId)), eventId: undefined };
+  assert.deepEqual(cards([started, first, unsent]), [unsent.id]);
+
+  // While it is sent, the poll and the end's row learn its ID at different
+  // moments; the card stays on it meanwhile, whichever learns it first.
+  const sending = { ...unsent, txnId: 'txn-end' };
+  const known = { ...started, body: pollBody('@me:test', '$end-sent') };
+  assert.deepEqual(cards([known, first, sending]), [sending.id]);
+  const sent = { ...sending, eventId: '$end-sent' };
+  assert.deepEqual(cards([started, first, sent]), [sent.id]);
+  assert.deepEqual(cards([known, first, sent]), [sent.id]);
+  // Once a row has the ID that counts, only that row.
+  assert.deepEqual(cards([poll, first, counted, sending]), [counted.id]);
+});
+
+const picture = (body = 'pic.png', extra: Record<string, unknown> = {}): EventBody => ({
+  t: 'message',
+  eventType: 'm.room.message',
+  content: { msgtype: 'm.image', body, url: 'mxc://test/pic', ...extra },
+});
+const NO_ROLES = new Map<string, ImageRole>();
+const groupsOf = (rows: ReturnType<typeof groupImages>['rows']) =>
+  rows.map((row) => (row.images ? row.images.map((image) => image.id) : row.item.id));
+
+test('pictures one sender sends a few minutes apart show as one group', () => {
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@a:test', NOON + MINUTE, picture()),
+    event('@a:test', NOON + 6 * MINUTE, picture()),
+    event('@a:test', NOON + 11 * MINUTE, picture()),
+    event('@b:test', NOON + 11 * MINUTE, picture()),
+    event('@a:test', NOON + 12 * MINUTE, picture()),
+    event('@a:test', NOON + 12 * MINUTE),
+    event('@a:test', NOON + 13 * MINUTE, picture()),
+  ];
+  const ids = items.map((item) => item.id);
+  const { rows, roles } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(rows), [
+    [ids[0], ids[1], ids[2], ids[3]],
+    ids[4],
+    ids[5],
+    ids[6],
+    ids[7],
+  ]);
+  assert.equal(roles.get(ids[0]), 'head');
+  assert.equal(roles.get(ids[3]), 'member');
+  assert.equal(roles.get(ids[4]), 'single');
+  assert.equal(roles.has(ids[6]), false);
+});
+
+test('a picture in a group is found in the group', () => {
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@a:test', NOON + MINUTE, picture()),
+    event('@a:test', NOON + 2 * MINUTE, picture()),
+  ];
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.equal(rows.length, 1);
+  const last = items[2];
+  assert.ok(last.kind === 'event' && last.eventId);
+  assert.deepEqual(rowForEvent(items, rows, last.eventId), { row: rows[0], exact: true });
+});
+
+test('a picture with a caption, a reply, an edit or a thread stays on its own', () => {
+  const plain = () => event('@a:test', NOON, picture());
+  const reply = event('@a:test', NOON, picture());
+  if (reply.kind === 'event') reply.inReplyTo = { eventId: '$x' } as EventItem['inReplyTo'];
+  const edited = event('@a:test', NOON, picture());
+  if (edited.kind === 'event') edited.edited = true;
+  const thread = event('@a:test', NOON, picture());
+  if (thread.kind === 'event') {
+    thread.threadSummary = { count: 1 } as unknown as EventItem['threadSummary'];
+  }
+  const items = [
+    plain(),
+    event('@a:test', NOON, picture('look at this', { filename: 'pic.png' })),
+    plain(),
+    reply,
+    plain(),
+    edited,
+    plain(),
+    thread,
+    plain(),
+  ];
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.equal(rows.length, items.length);
+  assert.ok(rows.every((row) => !row.images));
+  // A file name equal to the body is no caption.
+  const named = [
+    event('@a:test', NOON, picture('pic.png', { filename: 'pic.png' })),
+    event('@a:test', NOON, picture()),
+  ];
+  assert.equal(
+    groupImages(buildRows(named, SHOW_ALL), { inThread: false, previousRoles: NO_ROLES }).rows
+      .length,
+    1
+  );
+});
+
+test('a group does not cross a day or the new messages line', () => {
+  const items = [
+    event('@a:test', NOON + DAY - 12 * 60 * MINUTE - 2 * MINUTE, picture()),
+    event('@a:test', NOON + DAY - 12 * 60 * MINUTE + MINUTE, picture()),
+    event('@a:test', NOON + DAY, picture()),
+    marker,
+    event('@a:test', NOON + DAY + MINUTE, picture()),
+  ];
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.equal(rows.length, 4);
+  assert.ok(rows.every((row) => !row.images));
+});
+
+test('a picture shown on its own or at the head of a group joins no older group', () => {
+  const older = event('@a:test', NOON, picture());
+  const head = event('@a:test', NOON + MINUTE, picture());
+  const member = event('@a:test', NOON + 2 * MINUTE, picture());
+  const first = groupImages(buildRows([head, member], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(first.rows), [[head.id, member.id]]);
+  // An older picture loads above the group: it stays on its own.
+  const second = groupImages(buildRows([older, head, member], SHOW_ALL), {
+    inThread: false,
+    previousRoles: first.roles,
+  });
+  assert.deepEqual(groupsOf(second.rows), [older.id, [head.id, member.id]]);
+});
+
+test('a picture joins its group while it is sent, and stays on its own while edited', () => {
+  const sent = event('@a:test', NOON, picture());
+  const sending = event('@a:test', NOON + MINUTE, picture());
+  const failed = event('@a:test', NOON + 2 * MINUTE, picture());
+  if (sending.kind === 'event') {
+    sending.sendState = {
+      t: 'pending',
+      progress: { current: 1, total: 4 },
+    } as EventItem['sendState'];
+  }
+  if (failed.kind === 'event') {
+    failed.sendState = {
+      t: 'failed',
+      recoverable: true,
+      error: 'offline',
+      tooLarge: false,
+    } as EventItem['sendState'];
+  }
+  const first = groupImages(buildRows([sent, sending, failed], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(first.rows), [[sent.id, sending.id, failed.id]]);
+  // Once sent, the item keeps its id and its place.
+  const arrived = { ...sending, sendState: undefined };
+  const second = groupImages(buildRows([sent, arrived, failed], SHOW_ALL), {
+    inThread: false,
+    previousRoles: first.roles,
+  });
+  assert.deepEqual(groupsOf(second.rows), [[sent.id, sending.id, failed.id]]);
+  const editing = groupImages(buildRows([sent, arrived], SHOW_ALL), {
+    inThread: false,
+    editId: sending.id,
+    previousRoles: second.roles,
+  });
+  assert.deepEqual(groupsOf(editing.rows), [sent.id, sending.id]);
+});
+
+test('a removed picture ends its group, though the timeline leaves it out', () => {
+  const first = event('@a:test', NOON, picture());
+  const middle = event('@a:test', NOON + MINUTE, picture());
+  const last = event('@a:test', NOON + 2 * MINUTE, picture());
+  const group = groupImages(buildRows([first, middle, last], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(group.rows), [[first.id, middle.id, last.id]]);
+  // The middle one is removed; with hidden events off it has no row.
+  const removed = { ...middle, body: { t: 'redacted' } } as TimelineItem;
+  const after = groupImages(buildRows([first, removed, last], SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(after.rows), [first.id, last.id]);
+  // With hidden events on, its row stands between the two.
+  const shown = groupImages(buildRows([first, removed, last], { ...SHOW_ALL, showHidden: true }), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+  });
+  assert.deepEqual(groupsOf(shown.rows), [first.id, removed.id, last.id]);
+});
+
+test('an ignored user ends a group, and their pictures form none', () => {
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@ignored:test', NOON + MINUTE, picture()),
+    event('@ignored:test', NOON + MINUTE, picture()),
+    event('@a:test', NOON + 2 * MINUTE, picture()),
+  ];
+  const ids = items.map((item) => item.id);
+  const { rows } = groupImages(buildRows(items, SHOW_ALL), {
+    inThread: false,
+    previousRoles: NO_ROLES,
+    ignoredUsers: new Set(['@ignored:test']),
+  });
+  assert.deepEqual(groupsOf(rows), ids);
 });

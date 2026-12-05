@@ -10,6 +10,18 @@ export type TimelineRow = {
   dayDivider: boolean;
   /** The "New Messages" line goes above the row. */
   newDivider: boolean;
+  /** For the end of a poll: the poll, whose final results the row shows. */
+  poll?: EventItem;
+  /**
+   * For the first of consecutive pictures shown as one group: the pictures
+   * of the group, this one first. The others have no row of their own.
+   */
+  images?: EventItem[];
+  /**
+   * A removed event that the timeline leaves out lies between this row and
+   * the one above: no group of pictures spans it.
+   */
+  afterRemoved?: true;
 };
 
 export type RowOptions = {
@@ -45,6 +57,9 @@ export const isShown = (item: EventItem, options: RowOptions): boolean => {
     case 'poll':
     case 'utd':
       return true;
+    // Shown with its poll, when it is the end that counts: see `buildRows`.
+    case 'pollEnd':
+      return true;
     case 'redacted':
       return (
         options.showHidden ||
@@ -77,7 +92,14 @@ export const sentContent = (item: EventItem): JsonValue | undefined => {
 
 export const isMessageRow = (item: EventItem): boolean => {
   const { t } = item.body;
-  return t === 'message' || t === 'sticker' || t === 'poll' || t === 'utd' || t === 'redacted';
+  return (
+    t === 'message' ||
+    t === 'sticker' ||
+    t === 'poll' ||
+    t === 'pollEnd' ||
+    t === 'utd' ||
+    t === 'redacted'
+  );
 };
 
 /** What two consecutive rows must share to be shown as one block. */
@@ -96,6 +118,37 @@ export const buildRows = (
   const rows: TimelineRow[] = [];
   let previous: EventItem | undefined;
   let markerPassed = false;
+  let removedPassed = false;
+
+  // The end of a poll shows the poll's final results, once: only the end
+  // that counts, after the poll and while it is loaded. Other ends (a second
+  // one, one by someone who may not end the poll) show nothing. Our own end
+  // the homeserver has not acknowledged has no event ID yet: it is the one
+  // of ours without one.
+  const polls = new Map<string, EventItem>();
+  const endShown = new Set<string>();
+  const endIds = new Set(
+    items.flatMap((entry) =>
+      entry.kind === 'event' && entry.body.t === 'pollEnd' && entry.eventId ? [entry.eventId] : []
+    )
+  );
+  const pollOfEnd = (item: EventItem): EventItem | undefined => {
+    if (item.body.t !== 'pollEnd') return undefined;
+    const poll = polls.get(item.body.pollEventId);
+    if (!poll || poll.body.t !== 'poll' || poll.body.poll.endedBy !== item.sender) return undefined;
+    const { endEventId } = poll.body.poll;
+    const exact = endEventId !== undefined && item.eventId === endEventId;
+    // Our own end while it is sent: the poll and the end's row learn its ID
+    // at different moments, so until a row has the ID that counts, the card
+    // stays on the end in flight.
+    const inFlight =
+      (item.eventId === undefined || item.txnId !== undefined) &&
+      !(endEventId !== undefined && endIds.has(endEventId));
+    if (!exact && !inFlight) return undefined;
+    if (endShown.has(item.body.pollEventId)) return undefined;
+    endShown.add(item.body.pollEventId);
+    return poll;
+  };
 
   items.forEach((entry) => {
     if (entry.kind === 'virtual') {
@@ -105,7 +158,22 @@ export const buildRows = (
       return;
     }
     const item = entry;
-    if (!isShown(item, options)) return;
+    if (item.body.t === 'poll' && item.eventId) polls.set(item.eventId, item);
+    if (!isShown(item, options)) {
+      if (item.body.t === 'redacted') removedPassed = true;
+      return;
+    }
+    const poll = pollOfEnd(item);
+    // An end of ours that failed to send shows, card or not, with what can
+    // be done about it; so does one still being sent while its poll shows
+    // open: one whose votes are undisclosed closes only once the homeserver
+    // has the end.
+    const ended = item.body.t === 'pollEnd' ? polls.get(item.body.pollEventId) : undefined;
+    const held =
+      item.sendState?.t === 'pending' &&
+      ended?.body.t === 'poll' &&
+      ended.body.poll.endedBy === undefined;
+    if (item.body.t === 'pollEnd' && !poll && item.sendState?.t !== 'failed' && !held) return;
 
     const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts);
     // The user's own messages are not new to them.
@@ -122,7 +190,12 @@ export const buildRows = (
       blockKind(previous) === blockKind(item) &&
       minuteDifference(previous.ts, item.ts) < 2;
 
-    rows.push({ item, collapse, dayDivider, newDivider });
+    const row: TimelineRow = poll
+      ? { item, collapse, dayDivider, newDivider, poll }
+      : { item, collapse, dayDivider, newDivider };
+    if (removedPassed) row.afterRemoved = true;
+    removedPassed = false;
+    rows.push(row);
     previous = item;
   });
 
@@ -145,7 +218,10 @@ export const rowForEvent = (
 ): { row: TimelineRow; exact: boolean } | undefined => {
   const index = items.findIndex((entry) => entry.kind === 'event' && entry.eventId === eventId);
   if (index < 0) return undefined;
-  const byId = new Map(rows.map((row) => [row.item.id, row]));
+  // A picture in a group is found in the group's row.
+  const byId = new Map(
+    rows.flatMap((row) => (row.images ?? [row.item]).map((item) => [item.id, row] as const))
+  );
   const own = byId.get(items[index].id);
   if (own) return { row: own, exact: true };
   const after = items.slice(index + 1).find((entry) => byId.has(entry.id));
@@ -162,4 +238,96 @@ export const rowForEvent = (
 export const reachedStart = (items: ReadonlyArray<TimelineItem>): boolean => {
   const first = items[0];
   return first !== undefined && first.kind === 'virtual' && first.v.t === 'timelineStart';
+};
+
+/** How a picture was shown the last time the rows were built. */
+export type ImageRole = 'head' | 'member' | 'single';
+
+export type ImageGroupOptions = {
+  /** The row being edited, which stays a message of its own. */
+  editId?: string;
+  /** In a thread, replies to the thread may join a group. */
+  inThread: boolean;
+  /** How each picture was shown before, by item id. */
+  previousRoles: ReadonlyMap<string, ImageRole>;
+  /** Users the account ignores: their events are never part of a group. */
+  ignoredUsers?: ReadonlySet<string>;
+};
+
+/** Pictures sent further apart than this do not form a group. */
+const IMAGE_GROUP_MINUTES = 5;
+
+/**
+ * A picture that may be shown in a group: an image message alone, without a
+ * caption, a reply, an edit or a thread. A picture still being sent joins
+ * its group at once, showing how far it is; the item keeps its id once sent.
+ */
+const groupable = (item: EventItem, options: ImageGroupOptions): 'yes' | 'no' | 'notYet' => {
+  const { body } = item;
+  if (body.t !== 'message' || body.eventType !== 'm.room.message') return 'no';
+  const content = body.content as { msgtype?: unknown; body?: unknown; filename?: unknown };
+  if (content.msgtype !== 'm.image') return 'no';
+  if (typeof content.filename === 'string' && content.filename !== content.body) return 'no';
+  if (item.edited) return 'no';
+  if (!options.inThread && (item.inReplyTo || item.threadSummary)) return 'no';
+  if (item.id === options.editId) return 'notYet';
+  return 'yes';
+};
+
+/**
+ * Shows pictures that one sender sent one after another, a few minutes
+ * apart at most, as one group: the first picture's row holds them all. A
+ * removed event between two pictures, or one from an ignored user, ends
+ * the group.
+ *
+ * A picture that was shown at the head of a group or on its own does not
+ * become part of an older group that loads above it, so the view does not
+ * jump; `roles` is what to pass as `previousRoles` the next time.
+ */
+export const groupImages = (
+  rows: ReadonlyArray<TimelineRow>,
+  options: ImageGroupOptions
+): { rows: TimelineRow[]; roles: Map<string, ImageRole> } => {
+  const grouped: TimelineRow[] = [];
+  const roles = new Map<string, ImageRole>();
+  let group: TimelineRow[] = [];
+
+  const flush = () => {
+    if (group.length === 1) {
+      roles.set(group[0].item.id, 'single');
+      grouped.push(group[0]);
+    } else if (group.length > 1) {
+      const [head, ...members] = group;
+      roles.set(head.item.id, 'head');
+      members.forEach((row) => roles.set(row.item.id, 'member'));
+      grouped.push({ ...head, images: group.map((row) => row.item) });
+    }
+    group = [];
+  };
+
+  rows.forEach((row) => {
+    const { item } = row;
+    if (row.afterRemoved) flush();
+    const kind = options.ignoredUsers?.has(item.sender) ? 'no' : groupable(item, options);
+    if (kind !== 'yes') {
+      flush();
+      grouped.push(row);
+      return;
+    }
+    const last = group[group.length - 1]?.item;
+    const previousRole = options.previousRoles.get(item.id);
+    const joins =
+      last !== undefined &&
+      last.sender === item.sender &&
+      !row.dayDivider &&
+      !row.newDivider &&
+      inSameDay(last.ts, item.ts) &&
+      minuteDifference(last.ts, item.ts) <= IMAGE_GROUP_MINUTES &&
+      (previousRole === undefined || previousRole === 'member');
+    if (!joins) flush();
+    group.push(row);
+  });
+  flush();
+
+  return { rows: grouped, roles };
 };

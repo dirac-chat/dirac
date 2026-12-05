@@ -430,6 +430,132 @@ const run = async (page) => {
     )
   );
 
+  // A picture opens in one viewer for the whole room: it steps to the room's
+  // other pictures, and its strip shows all of them, the open one marked.
+  await image.click();
+  const closeViewer = page.getByRole('button', { name: 'Close image viewer' }).first();
+  await closeViewer.waitFor(PATIENCE);
+  const inStrip = (alt) => page.locator(`button[aria-label="${alt}"]`);
+  const current = (alt) =>
+    eventually(async () => (await inStrip(alt).getAttribute('aria-current')) === 'true', PATIENCE);
+  await current('sunset.png');
+  await inStrip('the numbers').waitFor();
+  const previousImage = page.getByRole('button', { name: 'Previous image' });
+  const nextImage = page.getByRole('button', { name: 'Next image' });
+  assert.equal(await previousImage.isDisabled(), true);
+  await nextImage.click();
+  await current('the numbers');
+  await eventually(() => previousImage.isEnabled(), PATIENCE);
+  assert.equal(await nextImage.isDisabled(), true);
+  await previousImage.click();
+  await current('sunset.png');
+  // A picture of the strip opens when it is chosen.
+  await eventually(() => nextImage.isEnabled(), PATIENCE);
+  await inStrip('the numbers').click();
+  await current('the numbers');
+  await closeViewer.click();
+  await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+
+  // Pictures someone sends one after another show side by side in one
+  // message, each with its own menu, and open in the same viewer.
+  // The timeline shows a picture's thumbnail, the viewer its original.
+  const mediaRequests = [];
+  page.on('request', (request) => {
+    if (request.url().includes('/media/')) mediaRequests.push(request.url());
+  });
+  const mediaOf = {};
+  const requested = (kind, body, query = '') =>
+    eventually(
+      () =>
+        mediaRequests.some(
+          (url) => url.includes(`/${kind}/${mediaOf[body]}`) && url.includes(query)
+        ),
+      PATIENCE
+    );
+  const sendPicture = async (body, color) => {
+    const url = await friend.upload(png(64, color));
+    mediaOf[body] = url.slice('mxc://'.length);
+    return friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.image',
+      body,
+      url,
+      info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
+    });
+  };
+  const firstPicture = await sendPicture('dock.png', [40, 40, 200]);
+  const secondPicture = await sendPicture('pier.png', [200, 200, 40]);
+  const group = timeline.getByTestId('image-group');
+  await group.locator('img[alt="pier.png"]').waitFor(PATIENCE);
+  await group.locator('img[alt="dock.png"]').waitFor();
+  assert.equal(await group.count(), 1);
+  assert.equal(await group.locator('[data-image-tile]').count(), 2);
+  // The second picture has no message of its own.
+  assert.equal(
+    await timeline
+      .locator(`[data-message-id="${firstPicture}"]`)
+      .locator('[data-image-tile]')
+      .count(),
+    2
+  );
+  assert.equal(
+    await timeline.locator(`[data-message-id="${secondPicture}"][data-image-tile]`).count(),
+    1
+  );
+  const secondTile = group.locator('[data-image-tile]').nth(1);
+  await secondTile.getByRole('button', { name: 'Image options' }).click();
+  await page.getByRole('button', { name: 'Copy Link', exact: true }).waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await requested('thumbnail', 'pier.png', 'width=300&height=400');
+  await secondTile.locator('img[alt="pier.png"]').click();
+  await closeViewer.waitFor(PATIENCE);
+  await current('pier.png');
+  await inStrip('dock.png').waitFor();
+  await requested('download', 'pier.png');
+  await closeViewer.click();
+  await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+
+  // The settings for pictures: wrapped rows, no grouping, and originals in
+  // the timeline instead of thumbnails.
+  const imageSetting = (title) =>
+    page.getByText(title, { exact: true }).locator('xpath=../..').getByRole('switch');
+  const changeImageSettings = async (titles) => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Messages', exact: true }).click();
+    await titles.reduce(
+      (done, title) => done.then(() => imageSetting(title).click(PATIENCE)),
+      Promise.resolve()
+    );
+    await page.keyboard.press('Escape');
+    await timeline.waitFor(PATIENCE);
+  };
+  const wrapped = group.locator('[style*="flex-wrap: wrap"]');
+  assert.equal(await wrapped.count(), 0);
+  await changeImageSettings(['Wrap Compacted Image Attachments']);
+  await wrapped.first().waitFor(PATIENCE);
+  await changeImageSettings([
+    'Wrap Compacted Image Attachments',
+    'Compact Consecutive Image Attachments',
+    'Use Thumbnails for Timeline Images',
+  ]);
+  await group.waitFor({ state: 'detached', ...PATIENCE });
+  await timeline
+    .locator(`[data-message-id="${secondPicture}"]`)
+    .locator('img[alt="pier.png"]')
+    .waitFor(PATIENCE);
+  await sendPicture('buoy.png', [200, 40, 40]);
+  await timeline.locator('img[alt="buoy.png"]').waitFor(PATIENCE);
+  await requested('download', 'buoy.png');
+  assert.equal(
+    mediaRequests.some((url) => url.includes(`/thumbnail/${mediaOf['buoy.png']}`)),
+    false
+  );
+  assert.equal(await timeline.getByTestId('image-group').count(), 0);
+  await changeImageSettings([
+    'Compact Consecutive Image Attachments',
+    'Use Thumbnails for Timeline Images',
+  ]);
+  await group.waitFor(PATIENCE);
+
   // Someone typing is announced, and the announcement goes away.
   await friend.setTyping(talk, true);
   await page.getByText('is typing...').waitFor(PATIENCE);
@@ -627,24 +753,66 @@ const run = async (page) => {
   await page.keyboard.type('/poll');
   await page.locator('button').getByText('/poll', { exact: true }).click(PATIENCE);
   await page.keyboard.press('Enter');
-  await page.getByPlaceholder('Ask a question…').fill('Where to?');
+  await page.getByPlaceholder('Ask a question…').fill('Where?');
   await page.getByPlaceholder('Option 1').fill('North');
-  await page.getByPlaceholder('Option 2').fill('South');
+  await page.getByPlaceholder('Option 2').fill('Wset');
   await page.getByRole('button', { name: 'Create poll', exact: true }).click();
   const poll = timeline.getByTestId('poll').last();
-  await poll.getByText('Where to?').waitFor(PATIENCE);
-  // Someone else's vote is counted.
+  await poll.getByText('Where?').waitFor(PATIENCE);
   const POLL = 'org.matrix.msc3381.poll';
   const pollStart = await eventually(async () =>
-    (await friend.latest(talk, 20)).find((event) => event.type === `${POLL}.start`)
+    (
+      await friend.latest(talk, 20)
+    ).find((event) => event.type === `${POLL}.start` && !event.content['m.relates_to'])
   );
-  const [north, south] = pollStart.content[`${POLL}.start`].answers.map((answer) => answer.id);
+  // Whoever made it may change it while nobody has voted: the dialog opens
+  // with the poll as it is, and the change goes out as an edit.
+  await poll.getByText('Edit', { exact: true }).click();
+  await page.getByText('Edit poll').first().waitFor(PATIENCE);
+  assert.equal(await page.getByPlaceholder('Ask a question…').inputValue(), 'Where?');
+  assert.equal(await page.getByPlaceholder('Option 2').inputValue(), 'Wset');
+  await page.getByPlaceholder('Ask a question…').fill('Where to?');
+  await page.getByPlaceholder('Option 2').fill('South');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await poll.getByText('Where to?').waitFor(PATIENCE);
+  await poll.getByText('South', { exact: true }).waitFor(PATIENCE);
+  const pollEdit = await eventually(async () =>
+    (
+      await friend.latest(talk, 20)
+    ).find(
+      (event) =>
+        event.type === `${POLL}.start` &&
+        event.content['m.relates_to']?.rel_type === 'm.replace' &&
+        event.content['m.relates_to']?.event_id === pollStart.event_id
+    )
+  );
+  assert.equal(
+    pollEdit.content['m.new_content'][`${POLL}.start`].question['org.matrix.msc1767.text'],
+    'Where to?'
+  );
+  // Someone else's vote is counted.
+  const [north, south] = pollEdit.content['m.new_content'][`${POLL}.start`].answers.map(
+    (answer) => answer.id
+  );
   const reference = { rel_type: 'm.reference', event_id: pollStart.event_id };
+  const pollEnd = {
+    'm.relates_to': reference,
+    [`${POLL}.end`]: {},
+    'org.matrix.msc1767.text': 'Where to? (poll ended)',
+    body: 'Where to? (poll ended)',
+  };
+  // Only whoever made the poll, or may remove it, can end it: an end from
+  // anyone else closes nothing and shows nothing.
+  await friend.sendEvent(talk, `${POLL}.end`, pollEnd);
   await friend.sendEvent(talk, `${POLL}.response`, {
     'm.relates_to': reference,
     [`${POLL}.response`]: { answers: [south] },
   });
   await poll.getByText('1 vote', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await timeline.getByTestId('poll-results').count(), 0);
+  // With a vote in, it can no longer be changed.
+  assert.equal(await poll.getByText('Edit', { exact: true }).count(), 0);
+  assert.equal(await poll.getByText('Poll ended').count(), 0);
   // The account's own vote is marked, counted, and sent.
   await poll.getByRole('radio', { name: 'North' }).click();
   await poll.getByRole('radio', { name: /North/, checked: true }).waitFor(PATIENCE);
@@ -663,6 +831,29 @@ const run = async (page) => {
   await poll.getByText('End poll', { exact: true }).click();
   await page.getByRole('button', { name: 'End poll', exact: true }).last().click();
   await poll.getByText('Poll ended').waitFor(PATIENCE);
+  // Where it was ended, its final results show, once.
+  const results = timeline.getByTestId('poll-results');
+  await results.getByText('Final results').waitFor(PATIENCE);
+  await results.getByText('Where to?').waitFor(PATIENCE);
+  await results.getByText(/· 2 votes$/).waitFor(PATIENCE);
+  assert.equal(await results.count(), 1);
+  assert.equal(await results.getByRole('radio').count(), 0);
+  // Only whoever made a poll may change it, also while nobody has voted.
+  await friend.sendEvent(talk, `${POLL}.start`, {
+    [`${POLL}.start`]: {
+      question: { 'org.matrix.msc1767.text': 'Lunch?' },
+      kind: `${POLL}.disclosed`,
+      max_selections: 1,
+      answers: [
+        { id: 'soup', 'org.matrix.msc1767.text': 'Soup' },
+        { id: 'salad', 'org.matrix.msc1767.text': 'Salad' },
+      ],
+    },
+    'org.matrix.msc1767.text': 'Lunch?',
+  });
+  const theirPoll = timeline.getByTestId('poll').filter({ hasText: 'Lunch?' });
+  await theirPoll.getByText('0 votes', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await theirPoll.getByText('Edit', { exact: true }).count(), 0);
 
   // A link to a message from long ago opens the room on that message. How
   // much of what lies between it and today gets loaded is the homeserver's
@@ -1055,6 +1246,39 @@ const run = async (page) => {
     `sent in the clear: ${stored.map((event) => event.type)}`
   );
   assert.ok(!JSON.stringify(stored).includes('combination'));
+
+  // A poll there too: its maker may change it while nobody has voted, until
+  // it ends; where it was ended, its final results show. Neither the poll
+  // nor its end reaches the homeserver readable.
+  await composer.click();
+  await page.keyboard.type('/poll');
+  await page.locator('button').getByText('/poll', { exact: true }).click(PATIENCE);
+  await page.keyboard.press('Enter');
+  await page.getByPlaceholder('Ask a question…').fill('Which lock?');
+  await page.getByPlaceholder('Option 1').fill('Brass');
+  await page.getByPlaceholder('Option 2').fill('Steel');
+  await page.getByRole('button', { name: 'Create poll', exact: true }).click();
+  const vaultPoll = timeline.getByTestId('poll').filter({ hasText: 'Which lock?' });
+  await vaultPoll.getByText('Edit', { exact: true }).waitFor(PATIENCE);
+  await vaultPoll.getByText('End poll', { exact: true }).click();
+  await page.getByRole('button', { name: 'End poll', exact: true }).last().click();
+  await vaultPoll.getByText('Poll ended').waitFor(PATIENCE);
+  assert.equal(await vaultPoll.getByText('Edit', { exact: true }).count(), 0);
+  const vaultResults = timeline.getByTestId('poll-results');
+  await vaultResults.getByText('Final results').waitFor(PATIENCE);
+  await vaultResults.getByText('Which lock?').waitFor(PATIENCE);
+  await vaultResults.getByText(/· 0 votes$/).waitFor(PATIENCE);
+  assert.equal(await vaultResults.count(), 1);
+  const sealed = await eventually(async () => {
+    const events = (await me.latest(vault, 20)).filter(
+      (event) => event.sender === me.userId && event.state_key === undefined
+    );
+    return events.length >= 4 ? events : undefined;
+  });
+  assert.ok(
+    sealed.every((event) => event.type === 'm.room.encrypted'),
+    `sent in the clear: ${sealed.map((event) => event.type)}`
+  );
 
   // Coming back to the first room finds it as it was left.
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();

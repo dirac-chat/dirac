@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { EventType, MatrixClient, MatrixEvent, RelationType, Room } from 'matrix-js-sdk';
-import { getEffectiveUnreadInfo, isNotificationEvent, roomHaveUnread } from './room';
+import {
+  getEffectiveUnreadInfo,
+  getEventDisplayBody,
+  isNotificationEvent,
+  roomHaveUnread,
+} from './room';
 
 const createMessageEvent = (eventId: string) =>
   ({
@@ -10,7 +15,7 @@ const createMessageEvent = (eventId: string) =>
     isRedacted: () => false,
     getRelation: () => undefined,
     getWireContent: () => ({}),
-  }) as unknown as MatrixEvent;
+  } as unknown as MatrixEvent);
 
 const createEncryptedEvent = (
   eventId: string,
@@ -30,7 +35,7 @@ const createEncryptedEvent = (
             'm.relates_to': relation,
           }
         : {},
-  }) as unknown as MatrixEvent;
+  } as unknown as MatrixEvent);
 
 test('roomHaveUnread treats fully_read marker at the latest message as read', () => {
   const eventId = '$latest';
@@ -192,4 +197,21 @@ test('isNotificationEvent keeps encrypted room messages without relations', () =
   const mEvent = createEncryptedEvent('$message');
 
   assert.equal(isNotificationEvent(mEvent), true);
+});
+
+test("a poll's end reads as its text, also without a body", () => {
+  assert.equal(
+    getEventDisplayBody('org.matrix.msc3381.poll.end', {
+      'org.matrix.msc1767.text': 'Where to? (poll ended)',
+      body: 'Where to? (poll ended)',
+    }),
+    'Where to? (poll ended)'
+  );
+  assert.equal(
+    getEventDisplayBody('org.matrix.msc3381.poll.end', {
+      'org.matrix.msc1767.text': 'The poll has ended. Top answer: North',
+    }),
+    'The poll has ended. Top answer: North'
+  );
+  assert.equal(getEventDisplayBody('m.poll.end', {}), 'Poll ended');
 });
