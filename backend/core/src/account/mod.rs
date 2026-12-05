@@ -233,7 +233,7 @@ pub(crate) struct Active {
     /// How far a `crypto.restoreBackup` has come, while one runs.
     pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
     /// Held while the keys of the backup are being restored.
-    pub restoring: tokio::sync::Mutex<()>,
+    pub restoring: backup::Restoring,
     /// The checks of other users' presence, and the account's own.
     pub presence: presence::Presence,
     /// The call the account is in, from this device.

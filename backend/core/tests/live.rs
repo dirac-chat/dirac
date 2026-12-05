@@ -2655,14 +2655,24 @@ async fn each_key_backup_is_restored_once_by_itself() {
         .await;
 
     // The app stops in the middle of it and starts again: the restore is
-    // done again, to the end, and the old message can be read.
+    // done again. Restore Backup, asked for while it runs, joins it rather
+    // than fetching the backup once more.
     drop(second);
     second_backend.shutdown().await;
     drop(second_backend);
-    gate.hold_whole_backup(false);
     let (second_backend, mut second) = restart(&second_dir, &me).await;
     let asked = gate.wait_whole_backup_asked(2).await;
     assert_eq!(asked, [version.clone(), version.clone()]);
+    let asked_for = second.start::<p::CryptoRestoreBackup>(Some(&me), Empty {});
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    gate.hold_whole_backup(false);
+    let joined = second
+        .answer::<p::CryptoRestoreBackup>(asked_for)
+        .await
+        .expect("the restore asked for");
+    assert!(joined.imported >= 1, "{joined:?}");
+    assert_eq!(gate.whole_backup_asked().len(), 2, "fetched once more");
+    // To the end, and the old message can be read.
     restore_over(&mut second, &me).await;
     read_diary(&mut second, &me, &room_id).await;
 
