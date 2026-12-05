@@ -191,6 +191,13 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// The index applied every target up to `seq`.
     async fn acknowledge(&self, seq: u64) -> Result<(), String>;
 
+    /// The index applied these targets, each an event of a room: a
+    /// redaction of this account's waiting for its answer that redacts one
+    /// of them waits no more, as its sync brought it (its answer was lost)
+    /// and the index deleted the event for good. Its room is released once
+    /// nothing else of it is pending.
+    async fn applied(&self, events: &[(String, String)]) -> Result<(), String>;
+
     /// The rooms withheld: those with targets not acknowledged, and those
     /// with a redaction of this account's waiting for its answer. `None`
     /// until the store said which: until then nothing is read.
@@ -423,6 +430,16 @@ impl TargetStore for MemoryTargets {
         }
         // Once: the rooms released can be read again.
         self.revision.widen();
+        Ok(())
+    }
+
+    async fn applied(&self, events: &[(String, String)]) -> Result<(), String> {
+        let mut kept = self.inner.lock().unwrap();
+        let before = kept.queued.len();
+        kept.queued.retain(|_, entry| !events.contains(entry));
+        if kept.queued.len() != before {
+            self.revision.widen();
+        }
         Ok(())
     }
 
@@ -844,6 +861,29 @@ impl TargetStore for SdkTargets {
         Ok(())
     }
 
+    async fn applied(&self, events: &[(String, String)]) -> Result<(), String> {
+        let _writing = Box::pin(self.write_lock()).await?;
+        let released = {
+            let mut waiting = self.waiting.lock().unwrap();
+            let gone: Vec<String> = waiting
+                .queued
+                .iter()
+                .filter(|(_, entry)| events.contains(entry))
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in &gone {
+                waiting.queued.remove(key);
+                waiting.restored.remove(key);
+            }
+            !gone.is_empty()
+        };
+        if released {
+            self.revision.widen();
+            self.persist_queued().await?;
+        }
+        Ok(())
+    }
+
     fn pending_rooms(&self) -> Option<Pending> {
         let waiting = self.waiting.lock().unwrap();
         if !waiting.loaded || !waiting.queue_known {
@@ -1065,6 +1105,78 @@ mod tests {
             (read[0].room_id.as_str(), &read[0].what),
             ("!a:x", &What::Event("$1".to_owned()))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A redaction of this account's whose answer was lost waits until the
+    /// index applied the very target it names, which the SDK wrote from
+    /// the sync: then its room is released, and stays released at the next
+    /// start. A target of another event leaves it waiting.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn an_own_redaction_waits_until_its_own_target_is_applied() {
+        let dir = temp_dir("targets-applied");
+        let client = super::super::tests::stored_client(&dir.join("state")).await;
+        let targets = SdkTargets::new(Arc::new(Revision::new()), client.clone());
+        targets.load().await.unwrap();
+        targets.queue_known().await.unwrap();
+        targets.queue("txn", "!a:x", "$1").await.unwrap();
+        let synced = |event_id: &str| {
+            let mut write = RedactionTargetsWrite::default();
+            write
+                .events
+                .entry(OwnedRoomId::try_from("!a:x").unwrap())
+                .or_default()
+                .insert(OwnedEventId::try_from(event_id).unwrap());
+            write
+        };
+        let a = HashSet::from(["!a:x".to_owned()]);
+
+        client
+            .redaction_targets()
+            .record(synced("$2"))
+            .await
+            .unwrap();
+        let read = targets.read(10).await.unwrap();
+        targets.acknowledge(read[0].seq).await.unwrap();
+        targets
+            .applied(&[("!a:x".to_owned(), "$2".to_owned())])
+            .await
+            .unwrap();
+        assert_eq!(targets.pending_rooms().unwrap().rooms, a);
+        // The same event in another room is another target.
+        targets
+            .applied(&[("!b:x".to_owned(), "$1".to_owned())])
+            .await
+            .unwrap();
+        assert_eq!(targets.pending_rooms().unwrap().rooms, a);
+
+        client
+            .redaction_targets()
+            .record(synced("$1"))
+            .await
+            .unwrap();
+        let read = targets.read(10).await.unwrap();
+        assert_eq!(read.len(), 1);
+        // Withheld until the index applied it, by the target alone now.
+        assert_eq!(targets.pending_rooms().unwrap().rooms, a);
+        targets
+            .applied(&[("!a:x".to_owned(), "$1".to_owned())])
+            .await
+            .unwrap();
+        assert_eq!(targets.pending_rooms().unwrap().rooms, a);
+        targets.acknowledge(read[0].seq).await.unwrap();
+        assert!(targets.pending_rooms().unwrap().is_empty());
+        // Once the send queue answers after all, nothing comes back.
+        targets.accepted("txn").await.unwrap();
+        assert!(targets.read(10).await.unwrap().is_empty());
+        drop(targets);
+
+        let again = SdkTargets::new(Arc::new(Revision::new()), client);
+        again.load().await.unwrap();
+        again.queue_known().await.unwrap();
+        assert!(again.pending_rooms().unwrap().is_empty());
+        assert!(again.read(10).await.unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

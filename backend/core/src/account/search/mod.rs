@@ -1060,6 +1060,7 @@ impl SearchIndex {
             let Some(first) = targets.first() else {
                 return true;
             };
+            let mut events = Vec::new();
             let (op, last) = match &first.what {
                 // The whole index is rebuilt, its picks, choice and what it
                 // knows redacted kept.
@@ -1084,14 +1085,18 @@ impl SearchIndex {
                         .take_while(|t| matches!(t.what, What::Event(_)))
                         .collect();
                     let last = run.last().map_or(first.seq, |t| t.seq);
-                    let changes = run
+                    events = run
                         .into_iter()
                         .filter_map(|t| match &t.what {
-                            What::Event(event_id) => Some(Change::Redaction {
-                                room_id: t.room_id.clone(),
-                                event_id: event_id.clone(),
-                            }),
+                            What::Event(event_id) => Some((t.room_id.clone(), event_id.clone())),
                             What::Room | What::Everything => None,
+                        })
+                        .collect();
+                    let changes = events
+                        .iter()
+                        .map(|(room_id, event_id)| Change::Redaction {
+                            room_id: room_id.clone(),
+                            event_id: event_id.clone(),
                         })
                         .collect();
                     (Op::Remove { changes }, last)
@@ -1110,6 +1115,15 @@ impl SearchIndex {
                     if let Err(error) = self.targets.acknowledge(last).await {
                         tracing::warn!(%error, "could not acknowledge redactions the search index applied");
                         return false;
+                    }
+                    // A redaction of this account's whose answer was lost
+                    // and whose sync brought it is done: the index deleted
+                    // its event. Not waiting out `UNKNOWN_ANSWER` keeps the
+                    // rest of its room in the results.
+                    if !events.is_empty()
+                        && let Err(error) = self.targets.applied(&events).await
+                    {
+                        tracing::warn!(%error, "could not release the redactions the search index applied");
                     }
                     self.changed.send_modify(|n| *n += 1);
                 }
@@ -3803,7 +3817,9 @@ mod tests {
                 .apply(
                     vec![
                         said("$taken", HALL, "zqxaround"),
-                        said("$refused", HALL, "zqxaround")
+                        said("$refused", HALL, "zqxaround"),
+                        said("$lost", HALL, "zqxlost"),
+                        said("$kept", HALL, "zqxkept"),
                     ],
                     Vec::new(),
                     None,
@@ -3849,6 +3865,41 @@ mod tests {
             .unwrap();
         assert!(settled().await);
         assert_eq!(count_of(&active.search, &[HALL], "zqxaround").await, 0);
+
+        // The same, with the target written by the SDK where its sync is
+        // stored, as for every sync: once the index deleted the event, the
+        // room is read again at once, not after `UNKNOWN_ANSWER`. The
+        // redacted message is never in the results.
+        active
+            .search_redaction_queued("lost again", HALL, "$lost")
+            .await
+            .unwrap();
+        assert!(
+            active
+                .search
+                .targets
+                .pending_rooms()
+                .unwrap()
+                .contains(HALL)
+        );
+        let mut write = matrix_sdk_base::store::redaction_targets::RedactionTargetsWrite::default();
+        write
+            .events
+            .entry(RoomId::parse(HALL).unwrap())
+            .or_default()
+            .insert(event_id!("$lost").to_owned());
+        active
+            .client
+            .redaction_targets()
+            .record(write)
+            .await
+            .unwrap();
+        assert!(
+            settled().await,
+            "the room stayed withheld after its target was applied"
+        );
+        assert_eq!(count_of(&active.search, &[HALL], "zqxlost").await, 0);
+        assert_eq!(count_of(&active.search, &[HALL], "zqxkept").await, 1);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
