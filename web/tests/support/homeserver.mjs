@@ -230,5 +230,11 @@ export const say = async (page, text) => {
  */
 export const keepLinkPreviewsOff = (page) =>
   page.addLocatorHandler(page.getByText('Show link previews here?'), async () => {
-    await page.getByRole('button', { name: 'Keep off', exact: true }).click();
+    const question = page.getByText('Show link previews here?');
+    const keepOff = page.getByRole('button', { name: 'Keep off', exact: true });
+    // The question goes with its room: a room that closes meanwhile (the
+    // account was removed from it) leaves nothing to answer.
+    await keepOff.click({ timeout: 10_000 }).catch(async (error) => {
+      if (await question.isVisible()) throw error;
+    });
   });
