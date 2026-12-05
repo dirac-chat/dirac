@@ -1,7 +1,7 @@
 // Drives the notifications of the real app against a real homeserver: a
 // direct message is announced with a sound, a room that is on screen stays
 // quiet, an ordinary room only announces what names the user, an invitation
-// is announced, a message written before an invitation was accepted is
+// is announced, a message written before an invitation was accepted is not
 // announced after it, two tabs announce an event once, and the tab's icon
 // follows the unread state. It needs what the `app` suite needs, and three
 // accounts.
@@ -134,10 +134,10 @@ const run = async (context, page) => {
     );
   }, PATIENCE);
 
-  // A direct message written while the account was only invited is
-  // announced once the invitation is accepted, as one written after the
-  // join would be, and once. The app is not in front meanwhile, so the chat
-  // that opens on accepting does not quiet it.
+  // A direct message written while the account was only invited is history
+  // once the invitation is accepted: it is not announced, also when the app
+  // is not in front and the chat opens. One written after the join is
+  // announced, once.
   const doorstep = await friend.createRoom({
     name: 'Doorstep',
     preset: 'trusted_private_chat',
@@ -145,8 +145,6 @@ const run = async (context, page) => {
     invite: [me.userId],
   });
   const knock = await friend.send(doorstep, 'anyone home?');
-  // The invitation is accepted from the room's page, which offers to join
-  // it.
   await page.goto(`${base}/#/home/${encodeURIComponent(doorstep)}/`);
   await page.evaluate(() => {
     document.hasFocus = () => false;
@@ -155,13 +153,17 @@ const run = async (context, page) => {
     .getByTestId('room-card')
     .getByRole('button', { name: 'Join', exact: true })
     .click(PATIENCE);
-  const knocks = async () =>
-    (await recorded(page)).notifications.filter((notification) => notification.tag === knock)
-      .length;
-  await eventually(async () => (await knocks()) > 0, PATIENCE);
   await page.getByTestId('timeline').getByText('anyone home?').waitFor(PATIENCE);
+  const announced = async (eventId) =>
+    (await recorded(page)).notifications.filter((notification) => notification.tag === eventId)
+      .length;
+  await page.waitForTimeout(5000);
+  assert.equal(await announced(knock), 0);
+  const welcome = await friend.send(doorstep, 'come in');
+  await eventually(async () => (await announced(welcome)) > 0, PATIENCE);
   await page.waitForTimeout(3000);
-  assert.equal(await knocks(), 1);
+  assert.equal(await announced(welcome), 1);
+  assert.equal(await announced(knock), 0);
   await page.evaluate(() => {
     delete document.hasFocus;
   });
