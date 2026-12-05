@@ -6,37 +6,40 @@ import { clearPackMediaStore } from './pack-media-store';
 import { clearNavToActivePathStore } from '../state/navToActivePath';
 import { deleteLastActivePath } from '../pages/lastActivePath';
 
-let clearing = false;
-
-/** Whether this page is clearing an account's cache, and reloads itself after. */
-export const clearingCache = (): boolean => clearing;
+let clearing: Promise<void> | undefined;
 
 /**
- * Clear Cache & Reload, as before: the pictures the page keeps (avatars, and
- * emoji and stickers) and where the account was in each part of the app go;
- * the backend drops what the account's stores keep that the homeserver gives
- * again and syncs from nothing (`account.clearCache`), keeping the session,
- * the device's keys, the send queue, drafts and settings; then the page
- * reloads. Other pages of the account reload too once they see it start
- * again (`ClientSession`).
+ * Clear Cache & Reload. The backend stops the account, drops what its stores
+ * keep that the homeserver gives again and starts it again to sync from
+ * nothing (`account.clearCache`), keeping the session, the device's keys, the
+ * send queue and the media cache. Meanwhile every page of the account shows
+ * the splash over what it had open (`ClientSession`); the page is not
+ * reloaded, so drafts, files staged in the composer and the outbox stay as
+ * they are, in every tab. Once the backend is done, the pictures the page
+ * keeps (avatars, and emoji and stickers) and where the account was in each
+ * part of the app go, as before.
+ *
+ * Fails with the backend's reason when nothing was cleared (the homeserver
+ * cannot be reached, a file is being uploaded) or when the clear did not
+ * finish (the account then says so, and asking again finishes it). A clear
+ * asked while one runs waits for it.
  */
-export const clearCacheAndReload = async (
+export const clearCacheAndReload = (
   client: BackendClient,
   account: string,
   mediaClient?: MediaClient
 ): Promise<void> => {
-  clearing = true;
-  try {
+  if (clearing) return clearing;
+  const run = async () => {
+    await client.request('account.clearCache', {}, account);
     if (mediaClient) invalidateAvatarSession(mediaClient, false);
     await Promise.all([clearAvatarMediaStore(), clearPackMediaStore()]).catch(() => undefined);
     broadcastAvatarCacheClear();
     clearNavToActivePathStore(account);
     deleteLastActivePath(account);
-    await client.request('account.clearCache', {}, account);
-  } catch (error) {
-    // eslint-disable-next-line no-console
-    console.error('could not clear the cache:', error);
-  } finally {
-    window.location.reload();
-  }
+  };
+  clearing = run().finally(() => {
+    clearing = undefined;
+  });
+  return clearing;
 };

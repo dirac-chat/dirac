@@ -43,10 +43,11 @@ import {
   useStreamSize,
   useStreamStatus,
   useStreamValue,
+  useReplica,
 } from '../../../backend/hooks';
 import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
-import { clearCacheAndReload, clearingCache } from '../../utils/clearCache';
+import { clearCacheAndReload } from '../../utils/clearCache';
 import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
@@ -86,6 +87,14 @@ function ClientRootOptions() {
   const backend = useAppBackend();
   const account = useAccount();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [clearError, setClearError] = useState<string>();
+  const clearCache = () => {
+    setMenuAnchor(undefined);
+    setClearError(undefined);
+    clearCacheAndReload(backend.client, account).catch((error: unknown) =>
+      setClearError(error instanceof Error ? error.message : String(error))
+    );
+  };
 
   const handleToggle: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const cords = evt.currentTarget.getBoundingClientRect();
@@ -96,64 +105,131 @@ function ClientRootOptions() {
   };
 
   return (
-    <IconButton
-      style={{
-        position: 'absolute',
-        top: `calc(var(--safe-area-top) + ${config.space.S100})`,
-        right: `calc(var(--safe-area-right) + ${config.space.S100})`,
-      }}
-      variant="Background"
-      fill="None"
-      onClick={handleToggle}
-      aria-label="Options"
-    >
-      <Icon size="200" src={Icons.VerticalDots} />
-      <PopOut
-        anchor={menuAnchor}
-        position="Bottom"
-        align="End"
-        offset={6}
-        content={
-          <FocusTrap
-            focusTrapOptions={{
-              initialFocus: false,
-              returnFocusOnDeactivate: false,
-              onDeactivate: () => setMenuAnchor(undefined),
-              clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
-              allowOutsideClick: drawerAwareAllowOutsideClick,
-              isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
-              isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
-              escapeDeactivates: stopPropagation,
-            }}
+    <>
+      {clearError && (
+        <Box
+          style={{
+            position: 'absolute',
+            bottom: `calc(var(--safe-area-bottom) + ${config.space.S700})`,
+            left: 0,
+            right: 0,
+            padding: config.space.S400,
+          }}
+          justifyContent="Center"
+        >
+          <Text size="T300" data-testid="clear-cache-error">
+            {`Could not clear the cache: ${clearError}`}
+          </Text>
+        </Box>
+      )}
+      <IconButton
+        style={{
+          position: 'absolute',
+          top: `calc(var(--safe-area-top) + ${config.space.S100})`,
+          right: `calc(var(--safe-area-right) + ${config.space.S100})`,
+        }}
+        variant="Background"
+        fill="None"
+        onClick={handleToggle}
+        aria-label="Options"
+      >
+        <Icon size="200" src={Icons.VerticalDots} />
+        <PopOut
+          anchor={menuAnchor}
+          position="Bottom"
+          align="End"
+          offset={6}
+          content={
+            <FocusTrap
+              focusTrapOptions={{
+                initialFocus: false,
+                returnFocusOnDeactivate: false,
+                onDeactivate: () => setMenuAnchor(undefined),
+                clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
+                allowOutsideClick: drawerAwareAllowOutsideClick,
+                isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
+                isKeyBackward: (evt: KeyboardEvent) => evt.key === 'ArrowUp',
+                escapeDeactivates: stopPropagation,
+              }}
+            >
+              <Menu>
+                <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                  <MenuItem onClick={clearCache} size="300" radii="300">
+                    <Text as="span" size="T300" truncate>
+                      Clear Cache and Reload
+                    </Text>
+                  </MenuItem>
+                  <MenuItem
+                    onClick={() => removeAccount(backend, account)}
+                    size="300"
+                    radii="300"
+                    variant="Critical"
+                    fill="None"
+                  >
+                    <Text as="span" size="T300" truncate>
+                      Logout
+                    </Text>
+                  </MenuItem>
+                </Box>
+              </Menu>
+            </FocusTrap>
+          }
+        />
+      </IconButton>
+    </>
+  );
+}
+
+/**
+ * Shown when clearing the cache stopped past the point where it could be
+ * undone, and the account could not start again. Its session, keys and
+ * unsent messages are kept: trying again finishes the clear.
+ */
+function ClearUnfinished({ summary }: { summary: AccountSummary }) {
+  const backend = useAppBackend();
+  const [state, retry] = useAsyncCallback<void, Error, []>(
+    useCallback(
+      () => clearCacheAndReload(backend.client, summary.account),
+      [backend, summary.account]
+    )
+  );
+
+  return (
+    <SplashScreen>
+      <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
+        <Dialog>
+          <Box
+            direction="Column"
+            gap="400"
+            style={{ padding: config.space.S400 }}
+            data-testid="clear-unfinished"
           >
-            <Menu>
-              <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-                <MenuItem
-                  onClick={() => clearCacheAndReload(backend.client, account)}
-                  size="300"
-                  radii="300"
-                >
-                  <Text as="span" size="T300" truncate>
-                    Clear Cache and Reload
-                  </Text>
-                </MenuItem>
-                <MenuItem
-                  onClick={() => removeAccount(backend, account)}
-                  size="300"
-                  radii="300"
-                  variant="Critical"
-                  fill="None"
-                >
-                  <Text as="span" size="T300" truncate>
-                    Logout
-                  </Text>
-                </MenuItem>
-              </Box>
-            </Menu>
-          </FocusTrap>
-        }
-      />
-    </IconButton>
+            <Text>
+              {`Clearing the cache of ${
+                summary.userId ?? 'this account'
+              } did not finish. Its session, keys and unsent messages are kept. Try again to finish it.`}
+            </Text>
+            {state.status === AsyncStatus.Error && (
+              <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
+            )}
+            <Button
+              variant="Primary"
+              onClick={retry}
+              disabled={state.status === AsyncStatus.Loading}
+              before={
+                state.status === AsyncStatus.Loading && (
+                  <Spinner variant="Primary" fill="Solid" size="200" />
+                )
+              }
+            >
+              <Text as="span" size="B400">
+                Try Again
+              </Text>
+            </Button>
+          </Box>
+        </Dialog>
+      </Box>
+    </SplashScreen>
   );
 }
 
@@ -255,14 +331,23 @@ function ClientSession({ children }: { children: ReactNode }) {
   // which only its own worker can answer.
   const summary = useStreamItem('accounts', {}, undefined, account);
   const slot = summary?.slot;
-  // The account's cache was cleared from another page: it starts again, and
-  // what this page shows of it has ended. It reloads, as that page does.
+  // The account starts again once it ran (its cache is cleared, from this
+  // page or another): the splash covers what this page has open until it is
+  // back, and nothing below unmounts, so drafts, staged files and the
+  // outbox's messages stay; the streams open again on their own.
   const phase = summary?.phase;
-  const ran = useRef(false);
+  // Its streams ended for good when it stopped: they open again once it runs.
+  const replica = useReplica();
+  const wasStopped = useRef(false);
   useEffect(() => {
-    if (phase === 'ready') ran.current = true;
-    else if (phase === 'restoring' && ran.current && !clearingCache()) window.location.reload();
-  }, [phase]);
+    if (phase !== 'ready') {
+      wasStopped.current = true;
+      return;
+    }
+    if (!wasStopped.current) return;
+    wasStopped.current = false;
+    replica.reopen(account);
+  }, [phase, replica, account]);
   const mediaClient = useMemo(
     () => (homeserver && slot ? makeMediaClient(homeserver, account, slot) : undefined),
     [homeserver, account, slot]
@@ -276,8 +361,11 @@ function ClientSession({ children }: { children: ReactNode }) {
   // is nothing to show until the first sync response has been applied.
   const loading =
     !session || roomsStatus !== 'ready' || (!session.roomListLoaded && roomCount === 0);
+  // Once shown, the client stays mounted while the account starts again.
+  const [ran, setRan] = useState(false);
+  if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);
 
-  if (loading || !mediaClient) {
+  if (!ran || !mediaClient) {
     return (
       <>
         <ClientRootOptions />
@@ -289,6 +377,15 @@ function ClientSession({ children }: { children: ReactNode }) {
     <MediaClientProvider value={mediaClient}>
       <SyncStatus />
       {children}
+      {(loading || phase !== 'ready') && (
+        <Box
+          style={{ position: 'fixed', inset: 0, zIndex: 1000 }}
+          direction="Column"
+          data-testid="client-restarting"
+        >
+          <ClientRootLoading />
+        </Box>
+      )}
     </MediaClientProvider>
   );
 }
@@ -447,6 +544,9 @@ export function ClientRoot({ children }: ClientRootProps) {
   if (!active) return <LeaveForLogin />;
   if (active.attention === 'teardownUnfinished') {
     return <TeardownUnfinished summary={active} />;
+  }
+  if (active.attention === 'clearUnfinished') {
+    return <ClearUnfinished summary={active} />;
   }
   if (active.phase === 'failed' || active.attention === 'loggedOut') {
     return <SessionEnded summary={active} />;

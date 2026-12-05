@@ -129,9 +129,12 @@ const run = async (page) => {
     PATIENCE
   );
 
-  // Clear Cache & Reload on the About page: the page reloads on the same
-  // device, synced again from nothing, and what the account wrote in an
-  // encrypted room before is still readable with the keys the device kept.
+  // Clear Cache & Reload on the About page: the account syncs again from
+  // nothing on the same device, and what it wrote in an encrypted room
+  // before is still readable with the keys the device kept. The page is not
+  // reloaded: a draft, a file staged in the composer and another tab's draft
+  // stay. A clear refused (the homeserver cannot be reached) says why and
+  // clears nothing.
   const strongroom = await me.createRoom({
     name: 'Strongroom',
     initial_state: [
@@ -144,15 +147,106 @@ const run = async (page) => {
   });
   const roomRow = page.locator(`[data-room-id="${strongroom}"]`);
   const timeline = page.getByTestId('timeline');
+  const composer = page.locator('[data-editable-name="RoomInput"]');
   const sentence = 'kept under lock and key';
   await page.keyboard.press('Escape');
   await roomRow.getByText('Strongroom').click(PATIENCE);
   // The first encrypted room open on the device asks about link previews.
   await page.getByRole('button', { name: 'Keep off', exact: true }).click(PATIENCE);
-  await page.locator('[data-editable-name="RoomInput"]').click();
+  await composer.click();
   await page.keyboard.type(sentence);
   await page.keyboard.press('Enter');
   await timeline.getByText(sentence).waitFor(PATIENCE);
+  // A draft and a staged file, not sent.
+  const draft = 'half a thought, not sent';
+  await composer.click();
+  await page.keyboard.type(draft);
+  const fileChooser = page.waitForEvent('filechooser');
+  await page.getByRole('button', { name: 'Attach' }).click();
+  await (
+    await fileChooser
+  ).setFiles({ name: 'notes-kept.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') });
+  const board = page.getByTestId('upload-board');
+  await board.getByText('notes-kept.txt').waitFor(PATIENCE);
+  // Another tab of the account, with a draft of its own in the same room.
+  const other = await page.context().newPage();
+  other.on('pageerror', (error) => errors.push(`other tab: ${error.message}`));
+  await other.goto(page.url());
+  const otherComposer = other.locator('[data-editable-name="RoomInput"]');
+  await otherComposer.waitFor(PATIENCE);
+  // Asked once per device; a tab that asks again is answered the same.
+  await other
+    .getByRole('button', { name: 'Keep off', exact: true })
+    .click({ timeout: 3_000 })
+    .catch(() => undefined);
+  await otherComposer.click(PATIENCE);
+  const otherDraft = 'the other tab was writing';
+  await other.keyboard.type(otherDraft);
+  let loads = 0;
+  page.on('load', () => {
+    loads += 1;
+  });
+  other.on('load', () => {
+    loads += 1;
+  });
+  // A clear the homeserver cannot be asked about (on a device of its own,
+  // whose backend runs in a worker of its page, where requests can be
+  // stopped) says why, clears nothing and reloads nothing: its draft stays.
+  {
+    const isolated = await browser.newContext();
+    await isolated.addInitScript(() => {
+      delete window.SharedWorker;
+    });
+    await isolated.route('**/config.json', (route) =>
+      route.fulfill({
+        json: {
+          defaultHomeserver: 0,
+          homeserverList: [homeserver],
+          allowCustomHomeservers: false,
+          hashRouter: { enabled: true, basename: '/' },
+        },
+      })
+    );
+    const lone = await isolated.newPage();
+    lone.on('pageerror', (error) => errors.push(`isolated: ${error.message}`));
+    await lone.goto(loginUrl);
+    await lone.locator('input[name="usernameInput"]').fill(accounts[0].user);
+    await lone.locator('input[name="passwordInput"]').fill(accounts[0].password);
+    await lone.getByRole('button', { name: 'Login', exact: true }).click();
+    await lone.locator(`[data-room-id="${strongroom}"]`).getByText('Strongroom').click(PATIENCE);
+    await lone
+      .getByRole('button', { name: 'Keep off', exact: true })
+      .click({ timeout: 10_000 })
+      .catch(() => undefined);
+    const loneComposer = lone.locator('[data-editable-name="RoomInput"]');
+    await loneComposer.click(PATIENCE);
+    await lone.keyboard.type('written on the lone device');
+    let loneLoads = 0;
+    lone.on('load', () => {
+      loneLoads += 1;
+    });
+    await lone.getByTestId('account-tab').click();
+    await lone.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+    await isolated.route(
+      (url) => url.pathname.endsWith('/account/whoami'),
+      (route) => route.abort('internetdisconnected')
+    );
+    await lone
+      .getByText('Clear Cache & Reload', { exact: true })
+      .locator('xpath=../..')
+      .getByRole('button', { name: 'Clear Cache' })
+      .click();
+    const refusal = lone.getByTestId('clear-cache-error');
+    await refusal.waitFor(PATIENCE);
+    assert.match(await refusal.innerText(), /cannot be reached: nothing was cleared/);
+    await lone.keyboard.press('Escape');
+    assert.ok(
+      (await loneComposer.innerText()).includes('written on the lone device'),
+      'the draft after a refused clear'
+    );
+    assert.equal(loneLoads, 0, 'the page reloaded after a refused clear');
+    await isolated.close();
+  }
   const devices = async () => (await me.get('/devices')).devices.map((d) => d.device_id).sort();
   const devicesBefore = await eventually(async () => {
     const list = await devices();
@@ -160,13 +254,19 @@ const run = async (page) => {
   }, PATIENCE);
   await accountTab.click();
   await menu('About').click();
-  const reloaded = page.waitForEvent('load', PATIENCE);
-  await tile('Clear Cache & Reload').getByRole('button', { name: 'Clear Cache' }).click();
-  await reloaded;
-  await roomRow.getByText('Strongroom').click(PATIENCE);
+  const clearButton = tile('Clear Cache & Reload').getByRole('button', { name: 'Clear Cache' });
+  await clearButton.click();
+  // Back where it was, settings closed, once the account runs again.
+  await page.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
+  await clearButton.waitFor({ state: 'detached', ...PATIENCE });
   await timeline.getByText(sentence).waitFor(PATIENCE);
+  assert.ok((await composer.innerText()).includes(draft), 'the draft after the clear');
+  await board.getByText('notes-kept.txt').waitFor(PATIENCE);
+  await other.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok((await otherComposer.innerText()).includes(otherDraft), "the other tab's draft");
+  assert.equal(loads, 0, 'a page reloaded');
+  await other.close();
   assert.deepEqual(await devices(), devicesBefore, 'the devices after the clear');
-  assert.equal(await hour24.count(), 0);
   await accountTab.click();
   await hour24.waitFor(PATIENCE);
   assert.equal(await hour24.getAttribute('aria-checked'), 'true', 'a setting after the clear');

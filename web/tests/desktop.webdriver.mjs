@@ -1318,20 +1318,26 @@ const run = async () => {
   await shot('6-reloaded');
 
   // Clear Cache & Reload on the About page: the backend in the app's process
-  // drops its caches and syncs again on the same device, and the page
-  // reloads. The encrypted picture sent before shows again, decrypted with
-  // the keys the device kept.
+  // drops its caches and syncs again on the same device, while the page
+  // shows the splash over what it had open, and is not reloaded. The
+  // encrypted picture sent before shows again, decrypted with the keys the
+  // device kept.
   const devices = async () =>
     (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
   const devicesBeforeClear = await devices();
   await click('[data-testid="account-tab"]');
   await clickText('button', 'About');
-  await js('window.__diracReloading = true');
+  await js('window.__diracKept = true');
   await clickText('button', 'Clear Cache');
-  await eventually(() => js('return window.__diracReloading ? null : true'), {
-    ...PATIENCE,
-    what: 'the page to reload after the clear',
-  });
+  // The settings close once the account runs again.
+  await eventually(
+    () =>
+      js(`return document.querySelector('[data-testid="client-restarting"]') ||
+        [...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Clear Cache')
+        ? null : true`),
+    { ...PATIENCE, what: 'the account to run again after the clear' }
+  );
+  assert.equal(await js('return window.__diracKept === true'), true, 'the page reloaded');
   await waitFor(`[data-room-id="${vault}"]`);
   await clickText(`[data-room-id="${vault}"] *`, 'Vault');
   await eventually(() => loaded('blueprint.png'), {

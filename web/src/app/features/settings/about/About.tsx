@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Text, Icon, Icons, Scroll, Button, Spinner, config, toRem } from 'folds';
+import { Box, Text, Icon, Icons, Scroll, Button, Spinner, color, config, toRem } from 'folds';
 import { useSetAtom } from 'jotai';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
@@ -16,6 +16,8 @@ import { clearCacheAndReload } from '../../../utils/clearCache';
 
 type AboutProps = {
   requestClose: () => void;
+  /** Closes the whole settings, as a reload did after Clear Cache & Reload. */
+  closeSettings: () => void;
 };
 
 type TauriWindow = Window & {
@@ -30,7 +32,7 @@ const SOURCE_CODE_URL = 'https://github.com/dirac-chat/dirac';
 const RELEASES_URL = 'https://github.com/dirac-chat/dirac/releases';
 const PRIVACY_URL = 'https://dirac.chat/privacy.html';
 
-export function About({ requestClose }: AboutProps) {
+export function About({ requestClose, closeSettings }: AboutProps) {
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
   const [appVersion, setAppVersion] = useState(__APP_VERSION__);
@@ -40,6 +42,22 @@ export function About({ requestClose }: AboutProps) {
   const account = useAccount();
   const mediaClient = useMediaClient();
   const [clearing, setClearing] = useState(false);
+  const [clearError, setClearError] = useState<string>();
+  const handleClearCache = useCallback(() => {
+    setClearing(true);
+    setClearError(undefined);
+    clearCacheAndReload(backend, account, mediaClient).then(
+      () => {
+        setClearing(false);
+        // What a reload did to the page: back where it was, settings closed.
+        closeSettings();
+      },
+      (error: unknown) => {
+        setClearing(false);
+        setClearError(error instanceof Error ? error.message : String(error));
+      }
+    );
+  }, [backend, account, mediaClient, closeSettings]);
 
   const handleInstallApp = useCallback(async () => {
     if (!pwaState?.deferredPrompt) return;
@@ -168,10 +186,7 @@ export function About({ requestClose }: AboutProps) {
                     description="Clear all your locally stored data and reload from server."
                     after={
                       <Button
-                        onClick={() => {
-                          setClearing(true);
-                          clearCacheAndReload(backend, account, mediaClient);
-                        }}
+                        onClick={handleClearCache}
                         disabled={clearing}
                         variant="Secondary"
                         fill="Soft"
@@ -183,7 +198,17 @@ export function About({ requestClose }: AboutProps) {
                         <Text size="B300">Clear Cache</Text>
                       </Button>
                     }
-                  />
+                  >
+                    {clearError && (
+                      <Text
+                        size="T200"
+                        style={{ color: color.Critical.Main }}
+                        data-testid="clear-cache-error"
+                      >
+                        {`Could not clear the cache: ${clearError}`}
+                      </Text>
+                    )}
+                  </SettingTile>
                 </SequenceCard>
               </Box>
               <Box direction="Column" gap="100">

@@ -254,7 +254,9 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
       {activePage === SettingsPages.DevicesPage && (
         <Devices requestClose={handlePageRequestClose} />
       )}
-      {activePage === SettingsPages.AboutPage && <About requestClose={handlePageRequestClose} />}
+      {activePage === SettingsPages.AboutPage && (
+        <About requestClose={handlePageRequestClose} closeSettings={requestClose} />
+      )}
     </SettingsPageRoot>
   );
 }
