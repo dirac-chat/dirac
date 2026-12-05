@@ -483,6 +483,21 @@ pub(super) async fn follow_sync(active: Arc<Active>) {
     }
 }
 
+/// Makes every room that replaces a room that must be encrypted required
+/// itself, durably, at the start and after each sync response, as soon as
+/// the link is known (`Client::propagate_encryption_requirements`): the
+/// requirement then no longer depends on the chain of rooms staying known.
+/// Runs for as long as the account is logged in.
+pub(super) async fn propagate_requirements(active: Arc<Active>) {
+    loop {
+        let response = active.client.next_sync_response();
+        if let Err(error) = active.client.propagate_encryption_requirements().await {
+            tracing::warn!(%error, "could not carry encryption requirements over to replacement rooms");
+        }
+        response.await;
+    }
+}
+
 /// Waits out a stopped queue's pause, then until sync has had a response if
 /// it lost the homeserver meanwhile, for `limit` at most: whether a room
 /// turned encryption on while this device was offline comes with that

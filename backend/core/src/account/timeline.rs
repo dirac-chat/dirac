@@ -1511,6 +1511,8 @@ impl Active {
             .upload_attachment(&params.filename, &mime_type, data, config, progress)
             .await
             .context("uploading the attachment")?;
+        // What the file went up as goes with the event until it is sent.
+        let uploaded_clear = raw.get_field::<Value>("file").ok().flatten().is_none();
         // Uploaded unencrypted, but the room must be encrypted by now (this
         // device turned it on, or saw it on, meanwhile): the file is never
         // published so. Nothing is queued; the caller still has it, and
@@ -1539,7 +1541,13 @@ impl Active {
             .subscribe()
             .await
             .map_err(|e| BackendError::internal(format!("opening the send queue: {e}")))?;
-        let mut send = queue.send_raw(raw, "m.room.message".to_owned());
+        let mut send = queue
+            .send_raw(raw, "m.room.message".to_owned())
+            .with_local_media(if uploaded_clear {
+                matrix_sdk::store::LocalMediaStatus::Clear
+            } else {
+                matrix_sdk::store::LocalMediaStatus::Encrypted
+            });
         if let Some((txn_id, _)) = &chosen {
             send = send.with_transaction_id(txn_id.clone());
         }

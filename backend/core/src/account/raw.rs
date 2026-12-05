@@ -41,7 +41,9 @@ impl Active {
     /// `raw.request` as the UI asks for it: never a message, a room's
     /// encryption or a room created encrypted, which have commands of their
     /// own that record what this device asked for before it is asked.
-    pub(crate) async fn raw_command(&self, params: RawRequestParams) -> Result<Json> {
+    pub(crate) async fn raw_command(&self, mut params: RawRequestParams) -> Result<Json> {
+        // Classified and sent as the one route the homeserver will see.
+        params.path = canonical_path(&params.path);
         let method = Method::from_bytes(params.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| BackendError::bad_request(format!("unknown method {}", params.method)))?;
         // A message goes through the commands that decide whether it may go
@@ -90,6 +92,12 @@ impl Active {
         self.raw_request(params).await
     }
 
+    /// Whether the room must never get plaintext, from what the store keeps
+    /// of it and of the rooms it replaces.
+    async fn must_never_get_plaintext(&self, room_id: &matrix_sdk::ruma::RoomId) -> Result<bool> {
+        must_never_get_plaintext(&self.client, room_id).await
+    }
+
     /// A write of a room's `m.room.encryption` state event through the raw
     /// command, recorded as `room.setState` records it: the requirement and
     /// the content are stored first, then the request goes once.
@@ -127,7 +135,8 @@ impl Active {
         }
     }
 
-    pub(crate) async fn raw_request(&self, params: RawRequestParams) -> Result<Json> {
+    pub(crate) async fn raw_request(&self, mut params: RawRequestParams) -> Result<Json> {
+        params.path = canonical_path(&params.path);
         if !params.path.starts_with("/_matrix/") {
             return Err(BackendError::bad_request(
                 "the path must start with /_matrix/",
@@ -141,15 +150,11 @@ impl Active {
         // Whether the room being upgraded must be encrypted, from what the
         // store keeps of it too, read before the upgrade is asked for.
         let upgraded_protected = match &upgraded {
-            Some(old) => self
-                .client
-                .room_requires_encryption(old)
-                .await
-                .context("reading whether the room must be encrypted")?,
+            Some(old) => self.must_never_get_plaintext(old).await?,
             None => false,
         };
-        let state_read = (method == Method::GET)
-            .then(|| state_read(&params.path))
+        let read_room = (method == Method::GET)
+            .then(|| room_read(&params.path))
             .flatten();
         let body = match &params.body {
             Some(body) => Some((
@@ -162,43 +167,16 @@ impl Active {
         let answer = self
             .send_raw(method, &params.path, params.query.as_deref(), body)
             .await?;
-        // The replacement of a room that must be encrypted must be encrypted
-        // too, from the moment its ID is known, and the upgrade is reported
-        // only once the store keeps that (memory holds it either way).
-        if upgraded_protected
-            && let Some(new) = answer
-                .get("replacement_room")
-                .and_then(Json::as_str)
-                .and_then(|id| matrix_sdk::ruma::RoomId::parse(id).ok())
-        {
-            self.client
-                .require_room_encryption(&new)
-                .await
-                .map_err(|error| {
-                    BackendError::new(
-                        ErrorCode::Storage,
-                        format!(
-                            "the room was upgraded, but this device could not record that its \
-                         replacement must be encrypted: {error}"
-                        ),
-                    )
-                })?;
+        if let Some(old) = &upgraded {
+            bind_upgrade_replacement(&self.client, old, upgraded_protected, &answer).await?;
         }
-        // A room's encryption state read here counts as one sync brought.
-        if let Some((room_id, full)) = state_read {
-            let encrypted = if full {
-                answer.as_array().is_some_and(|events| {
-                    events.iter().any(|event| {
-                        event.get("type").and_then(Json::as_str) == Some("m.room.encryption")
-                            && event.get("state_key").and_then(Json::as_str) == Some("")
-                    })
-                })
-            } else {
-                true
-            };
-            if encrypted && let Err(error) = self.client.require_room_encryption(&room_id).await {
-                tracing::warn!(room = %room_id, %error, "could not store that the room must be encrypted");
-            }
+        // A room's encryption event read here, in any answer about the
+        // room, counts as one sync brought.
+        if let Some((room_id, encryption_state)) = read_room
+            && (encryption_state || encryption_event_in(&answer, &room_id))
+            && let Err(error) = self.client.require_room_encryption(&room_id).await
+        {
+            tracing::warn!(room = %room_id, %error, "could not store that the room must be encrypted");
         }
         Ok(answer)
     }
@@ -290,6 +268,51 @@ impl Active {
     }
 }
 
+/// Whether the room must never get plaintext, from what the store keeps of
+/// it and of the rooms it replaces.
+async fn must_never_get_plaintext(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+) -> Result<bool> {
+    match client.get_room(room_id) {
+        Some(room) => room.must_never_get_plaintext().await,
+        None => client.room_requires_encryption(room_id).await,
+    }
+    .context("reading whether the room must be encrypted")
+}
+
+/// After an upgrade of `old` was answered: the replacement of a room that
+/// must be encrypted must be encrypted too, from the moment its ID is known,
+/// and the upgrade is reported only once the store keeps that (memory holds
+/// it either way). Asked again after the answer, so that encryption turned on
+/// in the old room while the upgrade was on its way counts too.
+async fn bind_upgrade_replacement(
+    client: &matrix_sdk::Client,
+    old: &matrix_sdk::ruma::RoomId,
+    protected_before: bool,
+    answer: &Json,
+) -> Result<()> {
+    let Some(new) = answer
+        .get("replacement_room")
+        .and_then(Json::as_str)
+        .and_then(|id| matrix_sdk::ruma::RoomId::parse(id).ok())
+    else {
+        return Ok(());
+    };
+    if !protected_before && !must_never_get_plaintext(client, old).await? {
+        return Ok(());
+    }
+    client.require_room_encryption(&new).await.map_err(|error| {
+        BackendError::new(
+            ErrorCode::Storage,
+            format!(
+                "the room was upgraded, but this device could not record that its replacement \
+                 must be encrypted: {error}"
+            ),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::api::FeatureFlag;
@@ -349,24 +372,51 @@ fn writes_room_encryption(path: &str) -> Option<matrix_sdk::ruma::OwnedRoomId> {
     .then_some(room_id)
 }
 
-/// The room whose state `path` reads, and whether it reads all of it
-/// (`/rooms/{roomId}/state`) rather than its encryption event alone
+/// The room a `GET` of `path` reads about (`/rooms/{roomId}/…`), and whether
+/// it reads the room's encryption state event itself
 /// (`/rooms/{roomId}/state/m.room.encryption/`).
-fn state_read(path: &str) -> Option<(matrix_sdk::ruma::OwnedRoomId, bool)> {
+fn room_read(path: &str) -> Option<(matrix_sdk::ruma::OwnedRoomId, bool)> {
     let rest = path.split("/rooms/").nth(1)?;
     let mut parts = rest.split('/');
     let room_id = matrix_sdk::ruma::RoomId::parse(percent_decoded(parts.next()?)?).ok()?;
-    if parts.next()? != "state" {
-        return None;
-    }
-    match parts.next() {
-        None | Some("") => Some((room_id, true)),
-        Some(kind) if percent_decoded(kind).as_deref() == Some("m.room.encryption") => {
-            (parts.next().unwrap_or("").is_empty() && parts.next().is_none())
-                .then_some((room_id, false))
-        }
-        Some(_) => None,
-    }
+    let encryption_state = parts.next() == Some("state")
+        && parts.next().and_then(percent_decoded).as_deref() == Some("m.room.encryption")
+        && parts.next().unwrap_or("").is_empty()
+        && parts.next().is_none();
+    Some((room_id, encryption_state))
+}
+
+/// Whether `answer` holds the room's `m.room.encryption` state event with the
+/// empty state key: as the answer itself (a single event), or in its lists
+/// (`state`, `chunk`, `events_before`, `events_after`, `event`, or the answer
+/// as a list).
+fn encryption_event_in(answer: &Json, room_id: &matrix_sdk::ruma::RoomId) -> bool {
+    let is_encryption = |event: &Json| {
+        event.get("type").and_then(Json::as_str) == Some("m.room.encryption")
+            && event.get("state_key").and_then(Json::as_str) == Some("")
+            && event
+                .get("room_id")
+                .and_then(Json::as_str)
+                .is_none_or(|id| id == room_id.as_str())
+    };
+    let in_list = |list: Option<&Json>| {
+        list.and_then(Json::as_array)
+            .is_some_and(|events| events.iter().any(is_encryption))
+    };
+    is_encryption(answer)
+        || in_list(Some(answer))
+        || ["state", "chunk", "events_before", "events_after"]
+            .iter()
+            .any(|key| in_list(answer.get(*key)))
+        || answer.get("event").is_some_and(is_encryption)
+}
+
+/// `path` as the homeserver will see it: parsed as a URL's path, which takes
+/// out `.` and `..` segments, so that a route is classified as it is sent.
+fn canonical_path(path: &str) -> String {
+    let mut url = url::Url::parse("https://homeserver.invalid/").expect("a valid URL");
+    url.set_path(path);
+    url.path().to_owned()
 }
 
 /// The room that `path` upgrades (`/rooms/{roomId}/upgrade`), if it does.
@@ -400,7 +450,10 @@ fn percent_decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{sends_message, state_read, upgraded_room, writes_room_encryption};
+    use super::{
+        canonical_path, encryption_event_in, room_read, sends_message, upgraded_room,
+        writes_room_encryption,
+    };
 
     #[test]
     fn message_sends_and_upgrades_are_told_from_their_paths() {
@@ -438,15 +491,89 @@ mod path_tests {
             writes_room_encryption("/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/").is_none()
         );
         assert_eq!(
-            state_read("/_matrix/client/v3/rooms/%21a%3Ab.c/state")
-                .map(|(r, f)| (r.to_string(), f)),
-            Some(("!a:b.c".to_owned(), true))
-        );
-        assert_eq!(
-            state_read("/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/")
-                .map(|(r, f)| (r.to_string(), f)),
+            room_read("/_matrix/client/v3/rooms/%21a%3Ab.c/state").map(|(r, e)| (r.to_string(), e)),
             Some(("!a:b.c".to_owned(), false))
         );
-        assert!(state_read("/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/").is_none());
+        assert_eq!(
+            room_read("/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/")
+                .map(|(r, e)| (r.to_string(), e)),
+            Some(("!a:b.c".to_owned(), true))
+        );
+        // A route spelled with `.` segments is classified as the homeserver
+        // sees it.
+        let spelled =
+            canonical_path("/_matrix/client/v3/rooms/!a:b.c/./state/./m.room.encryption/");
+        assert_eq!(
+            spelled,
+            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/"
+        );
+        assert!(writes_room_encryption(&spelled).is_some());
+        assert!(sends_message(&canonical_path(
+            "/_matrix/client/v3/rooms/!a:b.c/x/../send/m.room.message/t"
+        )));
+    }
+
+    #[test]
+    fn an_encryption_event_is_found_in_any_answer_about_its_room() {
+        use matrix_sdk::ruma::room_id;
+        use serde_json::json;
+        let room = room_id!("!a:b.c");
+        let event = json!({ "type": "m.room.encryption", "state_key": "", "content": {} });
+        assert!(encryption_event_in(&event, room));
+        assert!(encryption_event_in(&json!([event]), room));
+        assert!(encryption_event_in(
+            &json!({ "state": [event], "events_before": [] }),
+            room
+        ));
+        assert!(encryption_event_in(&json!({ "event": event }), room));
+        assert!(encryption_event_in(&json!({ "chunk": [event] }), room));
+        let other = json!({ "type": "m.room.encryption", "state_key": "", "room_id": "!o:b.c" });
+        assert!(!encryption_event_in(&json!({ "state": [other] }), room));
+        let keyed = json!({ "type": "m.room.encryption", "state_key": "x" });
+        assert!(!encryption_event_in(&json!([keyed]), room));
+    }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use matrix_sdk::{
+        ruma::{device_id, room_id, user_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use serde_json::json;
+
+    use super::bind_upgrade_replacement;
+
+    #[tokio::test]
+    async fn an_enable_made_while_the_upgrade_was_asked_for_binds_the_replacement() {
+        let server = MatrixMockServer::new().await;
+        let client = server
+            .client_builder()
+            .logged_in_with_token(
+                "1234".to_owned(),
+                user_id!("@alice:example.org").to_owned(),
+                device_id!("THISDEVICE").to_owned(),
+            )
+            .build()
+            .await;
+        let old = room_id!("!old:example.org");
+        server.sync_joined_room(&client, old).await;
+
+        // A plain room upgraded while it stays plain: its replacement is free.
+        let first = room_id!("!first:example.org");
+        bind_upgrade_replacement(&client, old, false, &json!({ "replacement_room": first }))
+            .await
+            .unwrap();
+        assert!(!client.room_requires_encryption(first).await.unwrap());
+
+        // Encryption turned on in the old room while the upgrade was on its
+        // way: the upgrade started plain, but its replacement must be
+        // encrypted all the same.
+        client.require_room_encryption(old).await.unwrap();
+        let second = room_id!("!second:example.org");
+        bind_upgrade_replacement(&client, old, false, &json!({ "replacement_room": second }))
+            .await
+            .unwrap();
+        assert!(client.room_requires_encryption(second).await.unwrap());
     }
 }

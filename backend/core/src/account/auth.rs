@@ -1614,6 +1614,9 @@ impl Inner {
         active.keep(spawn(super::send_queue::finish_encryption_writes(
             active.clone(),
         )));
+        active.keep(spawn(super::send_queue::propagate_requirements(
+            active.clone(),
+        )));
         active.keep(spawn(super::presence::check_task(active.clone())));
         active.keep(spawn(super::presence::own_task(active.clone())));
         // A change of recovery key that the last run left half done.
