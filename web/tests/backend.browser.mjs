@@ -1648,7 +1648,12 @@ try {
   );
   await holder.evaluate(() => window.pruneStore.close());
   await until(blocked, pruningAccounts, 'the hub started', (s) => s.status === 'ready');
-  assert.equal(await registered(blocked), false, 'search cleanup held up account startup');
+  // The unfinished login is a recorded removal that the started hub
+  // finishes; the held search index must not hold it up.
+  await pollUntil(
+    'search cleanup held up account startup',
+    async () => (await registered(blocked)) === false
+  );
   assert.equal(await plantedKept(blocked, unfinishedSlot), true);
   await pollUntil(
     'the held index still has its deletion record',
