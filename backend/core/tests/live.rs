@@ -18927,3 +18927,352 @@ fn urlencode(text: &str) -> String {
         })
         .collect()
 }
+
+/// A caller whose calls did not connect tries again: each new attempt rings,
+/// up to three in ten minutes in one room, and the next is silent. The same
+/// ring read again, as a sync can bring it, never rings again: not while it
+/// rings, and not once it was declined.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
+    const MEMBER: &str = "org.matrix.msc3401.call.member";
+    const RING: &str = "org.matrix.msc4075.rtc.notification";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The callee's syncs pass a proxy, which brings a ring again when the
+    // test says so, after the events of a sync of the room. Other answers
+    // pass as the homeserver gave them.
+    let replay: Arc<std::sync::Mutex<Option<(String, Value)>>> = Default::default();
+    let replayed = Arc::new(tokio::sync::Notify::new());
+    let proxy = {
+        let (replay, replayed) = (replay.clone(), replayed.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if !seen.path.ends_with("simplified_msc3575/sync") || replay.lock().unwrap().is_none() {
+                return Verdict::Forward;
+            }
+            let (replay, replayed) = (replay.clone(), replayed.clone());
+            Verdict::Edit(Box::new(move |status, mut body| {
+                let mut wanted = replay.lock().unwrap();
+                if let Some((room_id, event)) = wanted.as_ref()
+                    && let Some(timeline) =
+                        body["rooms"][room_id.as_str()]["timeline"].as_array_mut()
+                    && !timeline.is_empty()
+                {
+                    timeline.push(event.clone());
+                    *wanted = None;
+                    replayed.notify_one();
+                }
+                drop(wanted);
+                (status, body)
+            }))
+        })
+        .await
+    };
+
+    let dir = data_dir("call-attempts");
+    let (backend, _host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let caller = login(&mut ui, &homeserver, &accounts[7]).await;
+    let callee = login(&mut ui, &proxy.url, &accounts[8]).await;
+    let whoami = raw_get(
+        &mut ui,
+        &caller,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await;
+    let caller_id = whoami["user_id"].as_str().unwrap().to_owned();
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let callee_id = raw_get(
+        &mut ui,
+        &callee,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await["user_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let raw = |method: &str, path: String, body: Value| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(body),
+    };
+
+    // A direct chat of the two, and the callee's account says so.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&caller),
+            CreateRoomParams {
+                request: json!({
+                    "preset": "private_chat", "is_direct": true, "invite": [callee_id],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&callee),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let direct_path = format!(
+        "/_matrix/client/v3/user/{}/account_data/m.direct",
+        urlencode(&callee_id)
+    );
+    let mut direct = raw_get(&mut ui, &callee, direct_path.clone()).await;
+    if direct.get("error").is_some() || !direct.is_object() {
+        direct = json!({});
+    }
+    let chats = direct
+        .as_object_mut()
+        .unwrap()
+        .entry(caller_id.clone())
+        .or_insert_with(|| json!([]));
+    if !chats.is_array() {
+        *chats = json!([]);
+    }
+    chats.as_array_mut().unwrap().push(json!(room_id));
+    ui.request::<p::RawRequest>(Some(&callee), raw("PUT", direct_path, direct))
+        .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&callee), Empty {}).await;
+    ui.wait(rooms, "the direct chat with the caller", |r| {
+        let room = r.keyed.get(&room_id)?;
+        (room["membership"] == "joined"
+            && room["directTargets"]
+                .as_array()?
+                .iter()
+                .any(|target| target == caller_id.as_str()))
+        .then_some(())
+    })
+    .await;
+    // The callee knows the caller is in the room, as the member list loads
+    // it: a homeserver that loads members lazily may not have sent it yet,
+    // and a call of someone not known to be in the room does not count.
+    let members = ui
+        .subscribe::<p::Members>(
+            Some(&callee),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    ui.wait(members, "the caller among the members", |r| {
+        (r.keyed.get(&caller_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    ui.unsubscribe(members);
+    let incoming = ui
+        .subscribe::<p::IncomingCalls>(Some(&callee), Empty {})
+        .await;
+
+    let create = raw_get(
+        &mut ui,
+        &caller,
+        format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.create"),
+    )
+    .await;
+    let version = create["room_version"].as_str().unwrap_or("1");
+    let tied = ["org.matrix.msc3757", "org.matrix.msc3779"]
+        .iter()
+        .any(|v| version.starts_with(v));
+    let key = format!(
+        "{}{caller_id}_{device_id}_m.call",
+        if tied { "" } else { "_" }
+    );
+    let state_path = format!(
+        "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
+        urlencode(&key)
+    );
+    let ringing = |r: &Replica| -> Vec<Value> { r.value.as_array().cloned().unwrap_or_default() };
+
+    // Four attempts within a minute or two, as a caller whose calls do not
+    // connect makes them: each joins the call again and rings anew, but for
+    // the fourth.
+    let mut attempts = Vec::new();
+    for attempt in 0..4 {
+        let started = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let membership = ui
+            .request::<p::RawRequest>(
+                Some(&caller),
+                raw(
+                    "PUT",
+                    state_path.clone(),
+                    json!({
+                        "application": "m.call", "call_id": "", "scope": "m.room",
+                        "device_id": device_id,
+                        "membershipID": format!("{caller_id}:{device_id}:{attempt}"),
+                        "created_ts": started,
+                        "expires": 14_400_000,
+                        "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                        "foci_preferred": [],
+                    }),
+                ),
+            )
+            .await["event_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let notification = ui
+            .request::<p::RawRequest>(
+                Some(&caller),
+                raw(
+                    "PUT",
+                    format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/{RING}/attempt-{started}-{attempt}"
+                    ),
+                    json!({
+                        "m.mentions": { "user_ids": [], "room": true },
+                        "notification_type": "ring",
+                        "m.relates_to": { "rel_type": "m.reference", "event_id": membership },
+                        "sender_ts": started,
+                        "lifetime": 30_000,
+                        "m.call.intent": "audio",
+                    }),
+                ),
+            )
+            .await["event_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        if attempt == 3 {
+            // Over the limit: the callee reads it, and nothing rings.
+            ui.wait(rooms, "the fourth attempt read", |r| {
+                (r.keyed.get(&room_id)?["latest"]["eventId"] == notification.as_str()).then_some(())
+            })
+            .await;
+            let settle = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < settle {
+                ui.pump(std::time::Duration::from_millis(250)).await;
+                assert!(
+                    ringing(ui.replica(incoming)).is_empty(),
+                    "the fourth attempt in ten minutes rang"
+                );
+            }
+            break;
+        }
+        let ring = ui
+            .wait(incoming, &format!("attempt {} to ring", attempt + 1), |r| {
+                ringing(r)
+                    .into_iter()
+                    .find(|ring| ring["notification"] == notification.as_str())
+            })
+            .await;
+        assert_eq!(ring["roomId"], room_id.as_str());
+        assert_eq!(ring["callerDevice"], device_id.as_str());
+        assert_eq!(ring["generation"], started);
+        attempts.push(ring);
+        if attempt != 2 {
+            continue;
+        }
+
+        // The third ring, read again through a sync while it rings: still
+        // the one ring, unchanged.
+        let ring = attempts[2].clone();
+        let mut ring_events = BTreeMap::new();
+        for which in [&attempts[0], &ring] {
+            let id = which["notification"].as_str().unwrap().to_owned();
+            let event = raw_get(
+                &mut ui,
+                &callee,
+                format!("/_matrix/client/v3/rooms/{room_id}/event/{id}"),
+            )
+            .await;
+            assert_eq!(event["event_id"], id.as_str(), "{event}");
+            ring_events.insert(id, event);
+        }
+        let again = |what: &'static str, which: &Value| {
+            let event = ring_events[which["notification"].as_str().unwrap()].clone();
+            *replay.lock().unwrap() = Some((room_id.clone(), event));
+            what
+        };
+        let what = again("the third ring read again", &ring);
+        let mut sent = 0;
+        let mut marker = |text: &str| {
+            sent += 1;
+            raw(
+                "PUT",
+                format!(
+                    "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/marker-{started}-{sent}"
+                ),
+                json!({ "msgtype": "m.text", "body": text }),
+            )
+        };
+        // A sync waiting since before is passed on as it was: messages
+        // follow until a sync of the room brings the ring again.
+        let deadline = std::time::Instant::now() + PATIENCE;
+        loop {
+            ui.request::<p::RawRequest>(Some(&caller), marker(what))
+                .await;
+            let step = std::time::Duration::from_secs(2);
+            if tokio::time::timeout(step, replayed.notified())
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+        }
+        let settle = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < settle {
+            ui.pump(std::time::Duration::from_millis(250)).await;
+            assert_eq!(ringing(ui.replica(incoming)), vec![ring.clone()], "{what}");
+        }
+
+        // Declined, then read again: it stays declined, and so does an
+        // older attempt read again.
+        let decline: p::calls::RingRef = serde_json::from_value(json!({
+            "roomId": ring["roomId"], "caller": ring["sender"],
+            "callerDevice": ring["callerDevice"], "generation": ring["generation"],
+            "notification": ring["notification"],
+        }))
+        .unwrap();
+        ui.request::<p::CallDecline>(Some(&callee), decline).await;
+        ui.wait(incoming, "the declined ring to go", |r| {
+            ringing(r).is_empty().then_some(())
+        })
+        .await;
+        for (what, which) in [
+            ("the declined ring read again", ring.clone()),
+            ("an older attempt read again", attempts[0].clone()),
+        ] {
+            let what = again(what, &which);
+            let deadline = std::time::Instant::now() + PATIENCE;
+            loop {
+                ui.request::<p::RawRequest>(Some(&caller), marker(what))
+                    .await;
+                let step = std::time::Duration::from_secs(2);
+                if tokio::time::timeout(step, replayed.notified())
+                    .await
+                    .is_ok()
+                {
+                    break;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "timed out waiting for {what}"
+                );
+            }
+            let settle = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < settle {
+                ui.pump(std::time::Duration::from_millis(250)).await;
+                assert!(ringing(ui.replica(incoming)).is_empty(), "{what}");
+            }
+        }
+    }
+    // Each attempt was a ring of its own.
+    let notifications: std::collections::BTreeSet<_> = attempts
+        .iter()
+        .map(|ring| ring["notification"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(notifications.len(), 3);
+}
