@@ -1752,16 +1752,20 @@ const OBSERVE_AFTER: Duration = Duration::from_secs(3);
 /// and sends markers and never changes anything; an account still offline
 /// after the marker decides [`Teller::Change`] (Synapse takes no account
 /// online from a marker). Anything else (online by another device, no room
-/// for the marker, a failure, a 404, a state set by hand) decides nothing,
-/// and nothing is written.
+/// for the marker, a failure, a 404 after the marker, a state set by hand)
+/// decides nothing, and nothing is written.
 async fn observe(active: &Active) -> Option<Teller> {
-    async fn read(active: &Active) -> Option<get_presence::v3::Response> {
+    /// The account's presence as the homeserver answers it: `Some(None)`
+    /// for "not found", Continuwuity's answer for an account that never had
+    /// presence there (which the marker below gives it), `None` when it
+    /// could not be read.
+    async fn read(active: &Active) -> Option<Option<get_presence::v3::Response>> {
         turn(&active.presence).await;
         if !still_wanted(active) {
             return None;
         }
         let path = ["presence", active.user_id.as_str(), "status"];
-        client_request(
+        match client_request(
             &active.client,
             matrix_sdk::reqwest::Method::GET,
             &path,
@@ -1770,9 +1774,13 @@ async fn observe(active: &Active) -> Option<Teller> {
         )
         .await
         .and_then(|bytes| response_of(&bytes))
-        .ok()
+        {
+            Ok(response) => Some(Some(response)),
+            Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 404) => Some(None),
+            Err(_) => None,
+        }
     }
-    if conduit_like(&read(active).await?) {
+    if read(active).await?.is_some_and(|read| conduit_like(&read)) {
         return Some(Teller::Marker);
     }
     if active.client.joined_rooms().is_empty() {
@@ -1781,13 +1789,10 @@ async fn observe(active: &Active) -> Option<Teller> {
     turn(&active.presence).await;
     send_marker(active).await;
     sleep(OBSERVE_AFTER).await;
-    let after = read(active).await?;
-    let teller = if conduit_like(&after) {
-        Teller::Marker
-    } else if after.presence == SdkPresence::Offline {
-        Teller::Change
-    } else {
-        return None;
+    let teller = match read(active).await? {
+        Some(after) if conduit_like(&after) => Teller::Marker,
+        Some(after) if after.presence == SdkPresence::Offline => Teller::Change,
+        _ => return None,
     };
     tracing::info!(?teller, "the homeserver's way found by what it does");
     Some(teller)
