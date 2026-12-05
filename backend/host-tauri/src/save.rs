@@ -75,6 +75,9 @@ pub(crate) struct Part {
     /// The extension the saved file takes whatever name the page gives:
     /// that of the picture a linked download turned out to be.
     extension: Option<&'static str>,
+    /// Where the user picked to save it, when the Save dialog came before
+    /// the download ([`picked_first`]).
+    picked: Option<tauri_plugin_dialog::FilePath>,
 }
 
 impl Drop for Part {
@@ -141,6 +144,42 @@ pub(crate) struct Downloaded {
     pub size: u64,
     /// What the file is, when it is a picture, a sound or a video.
     pub content_type: Option<String>,
+    /// The user closed the Save dialog that came first ([`picked_first`]):
+    /// nothing was downloaded.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dismissed: bool,
+}
+
+/// Whether the Save dialog comes before the download of `source`: for every
+/// linked picture. Only the user picks a place in that dialog, so the
+/// backend fetches a linked picture as the user's own Save
+/// ([`dirac_core::LinkedAsk::ByTheUsersSave`]: plain http, their own network
+/// and device included, as v1.9.3 saved it) only once they did, never what
+/// a page asks for on its own.
+fn picked_first(source: &Source) -> bool {
+    matches!(source, Source::Linked(_))
+}
+
+/// The name the Save dialog suggests for a linked picture: the last part
+/// of its address's path.
+fn linked_name(url: &str) -> String {
+    let stem = tauri::Url::parse(url)
+        .ok()
+        .and_then(|url| {
+            url.path_segments()
+                .and_then(|mut segments| segments.next_back().map(str::to_owned))
+        })
+        .map(|segment| {
+            percent_encoding::percent_decode_str(&segment)
+                .decode_utf8_lossy()
+                .into_owned()
+        })
+        .unwrap_or_default();
+    if stem.trim().is_empty() {
+        "image".to_owned()
+    } else {
+        file_name(&stem)
+    }
 }
 
 /// Where `save` should put the file.
@@ -322,8 +361,9 @@ impl Saves {
 
     /// Downloads the attachment of `handle` into the cache, reporting
     /// progress with `progress`, and keeps it for `save`.
-    pub(crate) async fn download(
+    pub(crate) async fn download<R: Runtime>(
         &self,
+        webview: &tauri::Webview<R>,
         backend: &Backend,
         owner: &Owner,
         handle: &str,
@@ -338,8 +378,35 @@ impl Saves {
         let Step::Begun { source, declared } = begun else {
             unreachable!()
         };
+        let picked = if picked_first(&source) {
+            let Source::Linked(url) = &source else {
+                unreachable!()
+            };
+            let suggested = linked_name(url);
+            let picked = tokio::select! {
+                picked = pick(webview, &suggested) => picked,
+                _ = stopped.wait_for(|stop| *stop) => None,
+            };
+            match picked {
+                Some(picked) => Some(picked),
+                None => {
+                    if let Some(op) = self.ops.lock().unwrap().remove(handle) {
+                        end(op);
+                    }
+                    return Ok(Downloaded {
+                        size: 0,
+                        content_type: None,
+                        dismissed: true,
+                    });
+                }
+            }
+        } else {
+            None
+        };
         let (mut part, file) = self.new_part().map_err(|e| format!("making a file: {e}"))?;
-        let work = write_download(backend, &source, declared, file, progress);
+        part.picked = picked;
+        let user_picked = part.picked.is_some();
+        let work = write_download(backend, &source, declared, file, progress, user_picked);
         let result = tokio::select! {
             result = work => result,
             _ = stopped.wait_for(|stop| *stop) => Err(CANCELLED.to_owned()),
@@ -375,13 +442,26 @@ impl Saves {
     ) -> Result<Saved, String> {
         let (ready, stopped) =
             self.advance(owner, handle, |s| matches!(s, Step::Ready(_)), Step::Saving)?;
-        let Step::Ready(part) = ready else {
+        let Step::Ready(mut part) = ready else {
             unreachable!()
         };
         let name = match part.extension {
             Some(extension) => with_extension(name, extension),
             None => name.to_owned(),
         };
+        // The user picked the place before the download: no second dialog.
+        if let Some(picked) = part.picked.take() {
+            let app = webview.app_handle().clone();
+            let result = tauri::async_runtime::spawn_blocking(move || {
+                write_picked(&app, picked, Content::Downloaded(part), &stopped)?;
+                Ok(Saved::Saved)
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|saved| saved);
+            self.ops.lock().unwrap().remove(handle);
+            return result;
+        }
         let result = save(
             webview,
             Content::Downloaded(part),
@@ -406,6 +486,7 @@ impl Saves {
                 path,
                 file: kept,
                 extension: None,
+                picked: None,
             },
             file,
         ))
@@ -565,7 +646,13 @@ async fn write_download(
     declared: Option<u64>,
     file: std::fs::File,
     progress: impl Fn(Progress),
+    user_picked: bool,
 ) -> Result<(Downloaded, Option<&'static str>), String> {
+    let asked = if user_picked {
+        dirac_core::LinkedAsk::ByTheUsersSave
+    } else {
+        dirac_core::LinkedAsk::ByTheApp
+    };
     let linked = matches!(source, Source::Linked(_));
     let mut writer = Writer {
         file,
@@ -574,7 +661,7 @@ async fn write_download(
     };
     let mut download = match source {
         Source::Matrix { account, source } => backend.download(account, source, declared).await,
-        Source::Linked(url) => backend.download_linked(url).await,
+        Source::Linked(url) => backend.download_linked(url, asked).await,
     }
     .map_err(|error| error.message)?;
     let total = download.total();
@@ -613,6 +700,7 @@ async fn write_download(
         Downloaded {
             size: writer.written,
             content_type,
+            dismissed: false,
         },
         extension,
     ))
@@ -1262,6 +1350,7 @@ mod tests {
             path,
             file,
             extension: None,
+            picked: None,
         })
     }
 
@@ -1643,5 +1732,26 @@ mod tests {
         );
         assert_eq!(linked("file:///etc/passwd"), None);
         assert_eq!(linked("blob:http://tauri.localhost/1234"), None);
+    }
+
+    /// A linked picture is fetched only once the user picked where it goes:
+    /// the dialog comes first, and only the user can answer it.
+    #[test]
+    fn only_the_users_save_fetches_a_linked_picture() {
+        assert!(picked_first(&Source::Linked(
+            "http://example.org/logo.png".to_owned()
+        )));
+        assert!(picked_first(&Source::Linked(
+            " HTTP://example.org/logo.png".to_owned()
+        )));
+        // https too: every linked picture is fetched as the user's Save.
+        assert!(picked_first(&Source::Linked(
+            "https://192.168.77.20/logo.png".to_owned()
+        )));
+        assert_eq!(
+            linked_name("http://example.org/a/logo%20big.png?x=1"),
+            "logo big.png"
+        );
+        assert_eq!(linked_name("http://example.org/"), "image");
     }
 }

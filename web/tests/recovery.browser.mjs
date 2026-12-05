@@ -6,7 +6,7 @@
 // needs; see the README.
 
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign as signWith } from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 
@@ -43,8 +43,13 @@ const redact = (text) =>
   text.replace(/[A-Za-z0-9]{4}( [A-Za-z0-9]{4}){3,}/g, '[a recovery key, left out]');
 
 /** A browser of its own: to the homeserver, another device of the account. */
-const newDevice = async () => {
+/**
+ * @param {{ user: string, password: string }} [account]
+ * @param {(context: import('playwright-core').BrowserContext) => Promise<void>} [prepare]
+ */
+const newDevice = async (account = accounts[0], prepare = undefined) => {
   const context = await browser.newContext();
+  if (prepare) await prepare(context);
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -64,8 +69,8 @@ const newDevice = async () => {
   pages.push(page);
 
   await page.goto(loginUrl);
-  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
-  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   return page;
 };
@@ -354,9 +359,136 @@ const run = async () => {
   assert.deepEqual(errors, []);
 };
 
+const DAMAGED =
+  'Your encryption identity on the homeserver is damaged, so this device cannot be verified with it.';
+
+/** Unpadded base64, as Matrix writes keys and signatures. */
+const base64 = (bytes) => Buffer.from(bytes).toString('base64').replace(/=+$/, '');
+/** Canonical JSON: keys sorted, no spaces. */
+const canonical = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object')
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`)
+      .join(',')}}`;
+  return JSON.stringify(value);
+};
+const ed25519 = () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  return {
+    privateKey,
+    public: base64(Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url')),
+  };
+};
+
+/**
+ * A complete cross-signing identity of `userId` that does not validate: its
+ * user-signing key carries a signature that the master key did not make.
+ */
+const brokenIdentity = (userId) => {
+  const [master, selfSigning, userSigning, impostor] = [ed25519(), ed25519(), ed25519(), ed25519()];
+  const masterId = `ed25519:${master.public}`;
+  const key = (usage, of) => ({
+    user_id: userId,
+    usage: [usage],
+    keys: { [`ed25519:${of.public}`]: of.public },
+  });
+  const signed = (object, by) => ({
+    ...object,
+    signatures: {
+      [userId]: {
+        [masterId]: base64(signWith(null, Buffer.from(canonical(object)), by.privateKey)),
+      },
+    },
+  });
+  return {
+    master: key('master', master),
+    selfSigning: signed(key('self_signing', selfSigning), master),
+    userSigning: signed(key('user_signing', userSigning), impostor),
+  };
+};
+
+/**
+ * An account whose homeserver serves a complete cross-signing identity that
+ * does not validate: a login is told so where the verification state shows,
+ * and offered the reset, and nothing replaces the identity on its own. Once
+ * the homeserver no longer serves it, the reset the notice offered is not
+ * done. The broken identity is put into the homeserver's answers here (the
+ * test homeservers refuse to store one), for this browser alone.
+ */
+const damaged = async () => {
+  const account = accounts[1];
+  const outside = await device(homeserver, account);
+  const { userId } = outside;
+  const broken = brokenIdentity(userId);
+  let serveBroken = true;
+  const page = await newDevice(account, async (context) => {
+    // The backend in a dedicated worker, whose requests the browser lets the
+    // suite see; a shared worker's it does not.
+    await context.addInitScript(() => {
+      delete window.SharedWorker;
+    });
+    await context.route('**/_matrix/client/v3/keys/query', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      if (serveBroken && route.request().postDataJSON()?.device_keys?.[userId]) {
+        body.master_keys = { ...body.master_keys, [userId]: broken.master };
+        body.self_signing_keys = { ...body.self_signing_keys, [userId]: broken.selfSigning };
+        body.user_signing_keys = { ...body.user_signing_keys, [userId]: broken.userSigning };
+      }
+      await route.fulfill({ response, json: body });
+    });
+  });
+  // Told once a second answer, half a minute later, still serves it.
+  const tab = page.locator('[data-testid="recovery-tab"][data-need="damaged"]');
+  await tab.waitFor({ timeout: 150_000 });
+  await tab.click();
+  const notice = page.getByTestId('identity-damaged');
+  await notice.getByText(DAMAGED, { exact: false }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  // The existing reset, with its confirmation; left unconfirmed here.
+  await page.getByText('Reset Device Verification').first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('account-tab').click();
+  await page.getByRole('button', { name: 'Devices', exact: true }).click();
+  const security = page.getByTestId('device-security');
+  const tile = security.getByTestId('identity-damaged').getByText(DAMAGED, { exact: false });
+  await tile.waitFor(PATIENCE);
+  await security.getByRole('button', { name: 'Reset', exact: true }).click();
+  const resetDialog = page.getByTestId('reset-dialog');
+  await resetDialog.getByRole('button', { name: 'Reset', exact: true }).click();
+
+  // The homeserver stops serving the broken identity (here it has none) while
+  // the reset is still open: it is not done. The dialog either goes by itself,
+  // or the reset is refused when sent.
+  serveBroken = false;
+  const continueButton = resetDialog.getByRole('button', { name: 'Continue', exact: true });
+  if (await continueButton.isVisible().catch(() => false)) {
+    await continueButton.click().catch(() => undefined);
+  }
+  const refused = page.getByText('no longer reported as damaged', { exact: false });
+  await refused.or(resetDialog).first().waitFor(PATIENCE);
+  await Promise.race([
+    refused.waitFor(PATIENCE),
+    resetDialog.waitFor({ state: 'detached', ...PATIENCE }),
+  ]);
+  // And the warning goes.
+  await tile.waitFor({ state: 'detached', timeout: 150_000 });
+
+  // Nothing was put on the homeserver: it still has no identity of the
+  // account.
+  const served = await outside.post('/keys/query', { device_keys: { [userId]: [] } });
+  assert.equal(served.master_keys?.[userId], undefined, 'an identity was uploaded');
+  assert.deepEqual(errors, []);
+};
+
 try {
   try {
     await run();
+    if (accounts.length > 1) await damaged();
+    else console.log('note: one account only; the damaged identity step was skipped');
   } catch (error) {
     // What the pages showed when a step failed says more than the failure.
     const texts = await Promise.all(
@@ -386,6 +518,7 @@ try {
       changeKey: true,
       deleteBackup: true,
       password: asked,
+      damaged: accounts.length > 1,
     })
   );
 } finally {

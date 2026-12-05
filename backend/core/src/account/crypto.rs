@@ -310,6 +310,295 @@ pub(super) async fn reset_progress_task(active: Arc<Active>) {
     }
 }
 
+/// What an answer to a query of the account's own keys says of its
+/// cross-signing identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Served {
+    /// A complete identity whose two subkeys the master key signed.
+    Valid,
+    /// A complete identity that does not validate: a key that is not one,
+    /// or a subkey the master key did not sign. Nothing a healthy account
+    /// shows, even in the middle of a setup or a reset, which put all
+    /// three keys in place in one upload.
+    Invalid,
+    /// Some of the three keys only: not evidence of anything (a client may
+    /// upload them one at a time).
+    Incomplete,
+    /// No keys at all: an account that has not set cross-signing up yet.
+    Nothing,
+    /// The answer could not say: the account's homeserver is among its
+    /// failures, whatever else it holds.
+    Unknown,
+}
+
+/// The canonical JSON of a signed object, as its signatures cover it.
+fn signed_json(object: &serde_json::Value) -> Option<String> {
+    let mut object = object.as_object()?.clone();
+    object.remove("signatures");
+    object.remove("unsigned");
+    matrix_sdk::ruma::CanonicalJsonValue::try_from(serde_json::Value::Object(object))
+        .ok()
+        .map(|canonical| canonical.to_string())
+}
+
+/// The one ed25519 key of a cross-signing key of `user_id` for `usage`, its
+/// ID and the key; `None` when it is not such a key.
+fn cross_signing_key(
+    key: &serde_json::Value,
+    user_id: &matrix_sdk::ruma::UserId,
+    usage: &str,
+) -> Option<(String, matrix_sdk_base::crypto::vodozemac::Ed25519PublicKey)> {
+    use matrix_sdk_base::crypto::vodozemac::Ed25519PublicKey;
+    if key.get("user_id")?.as_str()? != user_id.as_str() {
+        return None;
+    }
+    if !key
+        .get("usage")?
+        .as_array()?
+        .iter()
+        .any(|u| u.as_str() == Some(usage))
+    {
+        return None;
+    }
+    let keys = key.get("keys")?.as_object()?;
+    let [(id, public)] = keys.iter().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    if !id.starts_with("ed25519:") {
+        return None;
+    }
+    Some((
+        id.clone(),
+        Ed25519PublicKey::from_base64(public.as_str()?).ok()?,
+    ))
+}
+
+/// Whether `subkey` is a cross-signing key of `user_id` for `usage` that
+/// the master key (`master_id`, `master`) signed.
+fn signed_by_master(
+    subkey: &serde_json::Value,
+    user_id: &matrix_sdk::ruma::UserId,
+    usage: &str,
+    master_id: &str,
+    master: &matrix_sdk_base::crypto::vodozemac::Ed25519PublicKey,
+) -> bool {
+    use matrix_sdk_base::crypto::vodozemac::Ed25519Signature;
+    if cross_signing_key(subkey, user_id, usage).is_none() {
+        return false;
+    }
+    let Some(signature) = subkey
+        .get("signatures")
+        .and_then(|s| s.get(user_id.as_str()))
+        .and_then(|s| s.get(master_id))
+        .and_then(|s| s.as_str())
+        .and_then(|s| Ed25519Signature::from_base64(s).ok())
+    else {
+        return false;
+    };
+    signed_json(subkey).is_some_and(|json| master.verify(json.as_bytes(), &signature).is_ok())
+}
+
+/// What `response`, an answer to a query of the keys of `user_id`, serves
+/// of its identity, checked here as the SDK checks what it takes in.
+fn served_identity(
+    response: &matrix_sdk::ruma::api::client::keys::get_keys::v3::Response,
+    user_id: &matrix_sdk::ruma::UserId,
+) -> Served {
+    if response
+        .failures
+        .contains_key(user_id.server_name().as_str())
+    {
+        return Served::Unknown;
+    }
+    let read = |raw: Option<&matrix_sdk::ruma::serde::Raw<_>>| {
+        raw.map(|raw: &matrix_sdk::ruma::serde::Raw<_>| {
+            serde_json::from_str::<serde_json::Value>(raw.json().get()).unwrap_or_default()
+        })
+    };
+    let master = read(response.master_keys.get(user_id));
+    let self_signing = read(response.self_signing_keys.get(user_id));
+    let user_signing = read(response.user_signing_keys.get(user_id));
+    let (master, self_signing, user_signing) = match (master, self_signing, user_signing) {
+        (None, None, None) => return Served::Nothing,
+        (Some(master), Some(self_signing), Some(user_signing)) => {
+            (master, self_signing, user_signing)
+        }
+        _ => return Served::Incomplete,
+    };
+    let Some((master_id, master_key)) = cross_signing_key(&master, user_id, "master") else {
+        return Served::Invalid;
+    };
+    let valid = signed_by_master(
+        &self_signing,
+        user_id,
+        "self_signing",
+        &master_id,
+        &master_key,
+    ) && signed_by_master(
+        &user_signing,
+        user_id,
+        "user_signing",
+        &master_id,
+        &master_key,
+    );
+    if valid {
+        Served::Valid
+    } else {
+        Served::Invalid
+    }
+}
+
+/// What the homeserver serves of the account's identity now, asked only
+/// while the SDK has taken none in (one it holds is in use, so nothing is
+/// damaged for this device). `None` when the homeserver did not answer.
+async fn served_now(active: &Active) -> Option<Served> {
+    use matrix_sdk::ruma::api::client::keys::get_keys;
+
+    let encryption = active.client.encryption();
+    let taken_in = || async {
+        match encryption.get_user_identity(&active.user_id).await {
+            Ok(identity) => Some(identity.is_some()),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the account's identity");
+                None
+            }
+        }
+    };
+    if taken_in().await? {
+        return Some(Served::Valid);
+    }
+    let mut request = get_keys::v3::Request::new();
+    request
+        .device_keys
+        .insert(active.user_id.clone(), Vec::new());
+    let response = match active.client.send(request).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::debug!(%error, "could not ask for the account's own keys");
+            return None;
+        }
+    };
+    if taken_in().await? {
+        return Some(Served::Valid);
+    }
+    Some(served_identity(&response, &active.user_id))
+}
+
+/// How long an identity that does not validate must keep being served,
+/// on a second answer, before the user is told: one answer alone could
+/// catch a homeserver halfway through storing a new identity.
+#[cfg(not(test))]
+const CONFIRM_AFTER: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const CONFIRM_AFTER: Duration = Duration::from_millis(300);
+/// How often the homeserver is asked again while the SDK holds no identity
+/// of the account: whatever the last answer said, it can change.
+#[cfg(not(test))]
+const ASK_AGAIN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const ASK_AGAIN: Duration = Duration::from_millis(150);
+/// How soon after an answer that could not say, or none.
+#[cfg(not(test))]
+const ASK_AGAIN_UNKNOWN: Duration = Duration::from_secs(60);
+#[cfg(test)]
+const ASK_AGAIN_UNKNOWN: Duration = Duration::from_millis(150);
+
+/// Keeps `Active::identity_damaged` up to date, see
+/// `Session::identity_damaged`: set only once two answers, at least
+/// [`CONFIRM_AFTER`] apart, served a complete identity that does not
+/// validate ([`Served::Invalid`]), and cleared by any answer that serves
+/// something else or an identity the SDK took in. An answer that could not
+/// say changes nothing. Asked at the start, whenever the account's identity
+/// changes, and again and again while the SDK holds none.
+pub(super) async fn identity_damage_task(active: Arc<Active>) {
+    let encryption = active.client.encryption();
+    encryption.wait_for_e2ee_initialization_tasks().await;
+    let own = active.user_id.clone();
+    let mut identities: BoxStream<()> = match encryption.user_identities_stream().await {
+        Ok(updates) => boxed(
+            updates
+                .filter(move |update| {
+                    future::ready(
+                        update.new.contains_key(&own) || update.changed.contains_key(&own),
+                    )
+                })
+                .map(|_| ()),
+        ),
+        Err(error) => {
+            tracing::warn!(%error, "could not follow the account's identity");
+            boxed(stream::pending())
+        }
+    };
+    let mut invalid_since: Option<matrix_sdk::ruma::time::Instant> = None;
+    loop {
+        // Not while the identity is set up after a login, or reset here.
+        let served = {
+            let _resetting = active.resetting.lock().await;
+            served_now(&active).await
+        };
+        let wait = match served {
+            Some(Served::Invalid) => {
+                let since = *invalid_since.get_or_insert_with(matrix_sdk::ruma::time::Instant::now);
+                if since.elapsed() >= CONFIRM_AFTER {
+                    active.identity_damaged.set_if_not_eq(true);
+                    Some(ASK_AGAIN)
+                } else {
+                    Some(CONFIRM_AFTER.saturating_sub(since.elapsed()))
+                }
+            }
+            Some(Served::Valid) => {
+                invalid_since = None;
+                active.identity_damaged.set_if_not_eq(false);
+                // In use: asked again only when the identity changes.
+                let taken_in = matches!(
+                    encryption.get_user_identity(&active.user_id).await,
+                    Ok(Some(_))
+                );
+                (!taken_in).then_some(ASK_AGAIN)
+            }
+            Some(Served::Incomplete | Served::Nothing) => {
+                invalid_since = None;
+                active.identity_damaged.set_if_not_eq(false);
+                Some(ASK_AGAIN)
+            }
+            Some(Served::Unknown) | None => Some(ASK_AGAIN_UNKNOWN),
+        };
+        let again = async {
+            match wait {
+                Some(wait) => sleep(wait).await,
+                None => future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            update = identities.next() => {
+                if update.is_none() {
+                    identities = boxed(stream::pending());
+                }
+            }
+            () = again => {}
+        }
+    }
+}
+
+/// Whether the identity the homeserver serves is still damaged, asked
+/// again now: for a reset the damage notice offered, which goes ahead only
+/// while it is (`ResetIdentityParams::only_if_damaged`).
+pub(super) async fn still_damaged(active: &Active) -> bool {
+    if !active.identity_damaged.get() {
+        return false;
+    }
+    match served_now(active).await {
+        Some(Served::Invalid) => true,
+        // Nothing known now: not done, and the notice stays.
+        Some(Served::Unknown) | None => false,
+        // Repaired, replaced or gone: the notice goes too.
+        Some(Served::Valid | Served::Incomplete | Served::Nothing) => {
+            active.identity_damaged.set_if_not_eq(false);
+            false
+        }
+    }
+}
+
 impl Active {
     /// The ID of the account's default recovery key, as the homeserver has
     /// it.
@@ -888,6 +1177,14 @@ impl Active {
                  Recovery Key shown there.",
             ));
         }
+        // The notice's reset: only while the damage it was offered for is
+        // still there, as the homeserver answers now.
+        if params.only_if_damaged && !still_damaged(self).await {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "Your encryption identity is no longer reported as damaged, so nothing was reset.",
+            ));
+        }
         let reset = match self.reset_follow_up().await? {
             Some(reset) => reset,
             None => {
@@ -1426,5 +1723,232 @@ mod tests {
             ..carried.clone()
         };
         assert_eq!(unmarked.old_backup_to_delete(Some("2"), None), None);
+    }
+
+    /// The cross-signing keys of `@me:example.org` as a homeserver serves
+    /// them, made with fresh keys: the subkeys signed by the master key, or,
+    /// `broken`, the user-signing key's signature made by another key.
+    fn identity(broken: bool) -> serde_json::Value {
+        use matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey;
+
+        const ME: &str = "@me:example.org";
+        let master = Ed25519SecretKey::new();
+        let other = Ed25519SecretKey::new();
+        let master_id = format!("ed25519:{}", master.public_key().to_base64());
+        let key = |usage: &str, secret: &Ed25519SecretKey| {
+            let public = secret.public_key().to_base64();
+            serde_json::json!({
+                "user_id": ME,
+                "usage": [usage],
+                "keys": { format!("ed25519:{public}"): public },
+            })
+        };
+        let signed = |mut subkey: serde_json::Value, by: &Ed25519SecretKey| {
+            let json = super::signed_json(&subkey).unwrap();
+            let signature = by.sign(json.as_bytes()).to_base64();
+            subkey["signatures"] = serde_json::json!({ ME: { master_id.clone(): signature } });
+            subkey
+        };
+        serde_json::json!({
+            "device_keys": { ME: {} },
+            "failures": {},
+            "master_keys": { ME: key("master", &master) },
+            "self_signing_keys": {
+                ME: signed(key("self_signing", &Ed25519SecretKey::new()), &master),
+            },
+            "user_signing_keys": {
+                ME: signed(
+                    key("user_signing", &Ed25519SecretKey::new()),
+                    if broken { &other } else { &master },
+                ),
+            },
+        })
+    }
+
+    /// An answer as the check reads it: the keys of `body` under `names`,
+    /// and the failures of `failed`.
+    fn answer(
+        body: &serde_json::Value,
+        names: &[&str],
+        failed: &[&str],
+    ) -> matrix_sdk::ruma::api::client::keys::get_keys::v3::Response {
+        use matrix_sdk::ruma::{api::client::keys::get_keys, user_id};
+        let me = user_id!("@me:example.org");
+        let mut response = get_keys::v3::Response::new();
+        for name in names {
+            let raw = matrix_sdk::ruma::serde::Raw::from_json(
+                serde_json::value::to_raw_value(&body[name]["@me:example.org"]).unwrap(),
+            );
+            let map = match *name {
+                "master_keys" => &mut response.master_keys,
+                "self_signing_keys" => &mut response.self_signing_keys,
+                _ => &mut response.user_signing_keys,
+            };
+            map.insert(me.to_owned(), raw);
+        }
+        for server in failed {
+            response
+                .failures
+                .insert((*server).to_owned(), serde_json::json!({ "status": 503 }));
+        }
+        response
+    }
+
+    const ALL: [&str; 3] = ["master_keys", "self_signing_keys", "user_signing_keys"];
+
+    /// Only a complete identity that does not validate is damaged: a
+    /// healthy one, part of one, none, and an answer that could not say
+    /// are not, whatever else they hold.
+    #[test]
+    fn only_an_identity_that_fails_validation_is_damaged() {
+        use matrix_sdk::ruma::user_id;
+
+        use super::{Served, served_identity};
+
+        let me = user_id!("@me:example.org");
+        let healthy = identity(false);
+        let broken = identity(true);
+        assert_eq!(
+            served_identity(&answer(&healthy, &ALL, &[]), me),
+            Served::Valid
+        );
+        assert_eq!(
+            served_identity(&answer(&broken, &ALL, &[]), me),
+            Served::Invalid
+        );
+        // A master key that is not a key at all.
+        let mut garbled = healthy.clone();
+        garbled["master_keys"]["@me:example.org"]["keys"] =
+            serde_json::json!({ "ed25519:x": "not a key" });
+        assert_eq!(
+            served_identity(&answer(&garbled, &ALL, &[]), me),
+            Served::Invalid
+        );
+        // Part of an identity, as while a client uploads it a key at a time.
+        for names in [
+            &["master_keys"][..],
+            &["master_keys", "self_signing_keys"],
+            &["self_signing_keys", "user_signing_keys"],
+        ] {
+            assert_eq!(
+                served_identity(&answer(&broken, names, &[]), me),
+                Served::Incomplete,
+                "{names:?}"
+            );
+        }
+        assert_eq!(
+            served_identity(&answer(&broken, &[], &[]), me),
+            Served::Nothing
+        );
+        // Our homeserver failed: nothing is known, keys or not.
+        assert_eq!(
+            served_identity(&answer(&broken, &ALL, &["example.org"]), me),
+            Served::Unknown
+        );
+        assert_eq!(
+            served_identity(&answer(&broken, &[], &["example.org"]), me),
+            Served::Unknown
+        );
+        // Another server's failure says nothing of ours.
+        assert_eq!(
+            served_identity(&answer(&healthy, &ALL, &["elsewhere.example"]), me),
+            Served::Valid
+        );
+    }
+
+    /// Waits until `damaged` is `want`, or says it never was.
+    async fn becomes(active: &super::Active, want: bool) -> bool {
+        for _ in 0..100 {
+            if active.identity_damaged.get() == want {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// Stays `false` while the homeserver is asked several more times.
+    async fn stays_healthy(active: &super::Active, log: &crate::account::fake::Log) {
+        let queries = || {
+            log.lock()
+                .unwrap()
+                .iter()
+                .filter(|r| r.contains("/keys/query"))
+                .count()
+        };
+        let before = queries();
+        for _ in 0..200 {
+            assert!(
+                !active.identity_damaged.get(),
+                "a healthy identity was said to be damaged"
+            );
+            if queries() >= before + 4 {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("the homeserver was not asked again");
+    }
+
+    /// What a login is told as the homeserver's answers about its identity
+    /// change: nothing while they could not say, serve part of an identity
+    /// or a healthy one served late; damaged once a complete identity that
+    /// does not validate is served, and again healthy once it is not.
+    /// Nothing replaces what the homeserver serves.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_identity_is_said_damaged_only_while_it_fails_validation() {
+        let served = std::sync::Arc::new(std::sync::Mutex::new(answer_json(
+            &identity(true),
+            &ALL,
+            &["example.org"],
+        )));
+        let serving = served.clone();
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path == "/_matrix/client/v3/keys/query")
+                .then(|| (200, serving.lock().unwrap().clone()))
+        })
+        .await;
+        // Our homeserver failed, with keys in the answer.
+        stays_healthy(&active, &log).await;
+        // Part of an identity.
+        *served.lock().unwrap() = answer_json(&identity(true), &["master_keys"], &[]);
+        stays_healthy(&active, &log).await;
+        // Damaged.
+        *served.lock().unwrap() = answer_json(&identity(true), &ALL, &[]);
+        assert!(
+            becomes(&active, true).await,
+            "the identity was not said to be damaged"
+        );
+        // Repaired on the homeserver, as by a reset on another device.
+        *served.lock().unwrap() = answer_json(&identity(false), &ALL, &[]);
+        assert!(
+            becomes(&active, false).await,
+            "the repaired identity stayed damaged"
+        );
+        stays_healthy(&active, &log).await;
+        assert!(
+            !log.lock()
+                .unwrap()
+                .iter()
+                .any(|request| request.contains("/keys/device_signing/upload")),
+            "the identity was replaced: {:?}",
+            log.lock().unwrap()
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The JSON of an answer with the keys of `body` under `names`, and the
+    /// failures of `failed`.
+    fn answer_json(body: &serde_json::Value, names: &[&str], failed: &[&str]) -> serde_json::Value {
+        let mut out =
+            serde_json::json!({ "device_keys": { "@me:example.org": {} }, "failures": {} });
+        for name in names {
+            out[name] = serde_json::json!({ "@me:example.org": body[name]["@me:example.org"] });
+        }
+        for server in failed {
+            out["failures"][server] = serde_json::json!({ "status": 503 });
+        }
+        out
     }
 }

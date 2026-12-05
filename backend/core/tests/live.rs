@@ -748,7 +748,10 @@ async fn hold_the_identity(ui: &mut Ui, user: &str, password: &str) {
         let key = answer_passwords::<p::CryptoResetIdentity>(
             ui,
             user,
-            ResetIdentityParams { passphrase: None },
+            ResetIdentityParams {
+                passphrase: None,
+                ..Default::default()
+            },
             &[password],
         )
         .await
@@ -3329,7 +3332,10 @@ async fn a_new_device_is_verified_by_another() {
     let new_key = answer_passwords::<p::CryptoResetIdentity>(
         &mut first,
         &ivan,
-        ResetIdentityParams { passphrase: None },
+        ResetIdentityParams {
+            passphrase: None,
+            ..Default::default()
+        },
         &[account.password.as_str()],
     )
     .await
@@ -16122,6 +16128,7 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
     // the identity it is verified by.
     let reset = || ResetIdentityParams {
         passphrase: Some("a new tune for the kettle".to_owned()),
+        ..Default::default()
     };
     let mut asked = Vec::new();
     let gave_up = first
@@ -16871,7 +16878,10 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     let settled = |r: &support::Replica| {
         (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
     };
-    let reset = || ResetIdentityParams { passphrase: None };
+    let reset = || ResetIdentityParams {
+        passphrase: None,
+        ..Default::default()
+    };
     let password = json!({ "stage": "m.login.password", "password": account.password });
     let with_password = |_: p::AskKind, _: &Value| password.clone();
 

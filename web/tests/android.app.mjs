@@ -1819,6 +1819,60 @@ const run = async () => {
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
 
+  // A picture linked from a message over plain http, on a public website the
+  // page cannot read (Android's network policy keeps cleartext out of the
+  // webview): the user's Save has the backend fetch it, as v1.9.3 saved it.
+  // The card's metadata alone is a fixture; the original is the real
+  // address on the internet, and its bytes are what Node reads there too.
+  const linkedCover =
+    'https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_272x92dp.png';
+  const linkedOriginal = linkedCover.replace('https:', 'http:');
+  const linkedBytes = Buffer.from(await (await fetch(linkedOriginal)).arrayBuffer());
+  assert.equal(linkedBytes.subarray(1, 4).toString(), 'PNG', 'the linked picture is not a PNG');
+  const linkedStatus = '991230042';
+  await page.evaluate(
+    ({ id, cover, original }) => {
+      const pageFetch = window.fetch;
+      window.fetch = function fixture(input, ...rest) {
+        const url = new URL(input instanceof Request ? input.url : input, window.location.href);
+        if (url.hostname === 'api.fxtwitter.com' && url.pathname.includes(`/status/${id}`)) {
+          return Promise.resolve(
+            Response.json({
+              tweet: {
+                text: 'linked-logo',
+                media: { photos: [{ url: original }], mosaic: { formats: { jpeg: cover } } },
+              },
+            })
+          );
+        }
+        return pageFetch.call(this, input, ...rest);
+      };
+    },
+    { id: linkedStatus, cover: linkedCover, original: linkedOriginal }
+  );
+  const linkedEvent = await friend.send(talk, `https://x.com/diracfixture/status/${linkedStatus}`);
+  const linkedRow = page.getByTestId('timeline').locator(`[data-message-id="${linkedEvent}"]`);
+  const linkedImage = linkedRow.locator(`button > img[src="${linkedCover}"]`).last();
+  const linkedReveal = linkedRow.getByRole('button', { name: 'View image' });
+  await linkedImage.or(linkedReveal).first().waitFor(PATIENCE);
+  if (await linkedReveal.count()) await linkedReveal.first().click(PATIENCE);
+  await linkedImage.click(PATIENCE);
+  const linkedBefore = await onDevice('googlelogo_color_272x92dp');
+  await page
+    .getByRole('button', { name: /^Download(?: image)?$/ })
+    .first()
+    .click(PATIENCE);
+  await pressSystemButton(/^save$/i, PATIENCE);
+  await downloadSays(/^Downloaded googlelogo_color_272x92dp/);
+  const linkedSaved = await savedOnDevice(
+    'googlelogo_color_272x92dp',
+    linkedBytes.length,
+    linkedBefore,
+    PATIENCE
+  );
+  assert.equal(linkedSaved.hash, sha256(linkedBytes), linkedSaved.path);
+  await page.getByRole('button', { name: 'Close image viewer' }).first().click(PATIENCE);
+
   // A file far larger than the Java heap (ANDROID_TEST_LARGE: "<mxc> <sha256>
   // <size>", a WebM video put on the homeserver beforehand: the test
   // servers refuse uploads that large). It plays and seeks as a video, and
@@ -2072,34 +2126,46 @@ const run = async () => {
     // Shown inline, the same file is decrypted whole in the backend's
     // memory (a later item streams it): what happens is reported, not
     // asserted.
-    await friend.sendEvent(talk, 'm.room.message', {
+    const sealedVideo = await friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.video',
       body: 'sealed-pattern.webm',
       file,
       info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
     });
-    const inline = await page
-      .waitForFunction(
-        () => {
-          const rows = Array.from(
-            document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
-          );
-          const item = rows.filter((r) => r.innerText.includes('sealed-pattern.webm')).pop();
-          const player = item?.querySelector('video');
-          if (item && !player) {
-            Array.from(item.querySelectorAll('button'))
-              .find((button) => button.innerText.trim() === 'Watch')
-              ?.click();
-          }
-          return player && player.readyState >= 1 ? player.duration : null;
+    const inline = await (async () => {
+      const item = page.getByTestId('timeline').locator(`[data-message-id="${sealedVideo}"]`);
+      const watch = item.getByRole('button', { name: 'Watch', exact: true });
+      const video = item.locator('video');
+      const tooLarge = item.getByText('Too large to play here', { exact: true });
+      const patience = { timeout: 300_000 };
+      await watch.or(video).or(tooLarge).first().waitFor(patience);
+      if (await watch.isVisible()) await watch.click(patience);
+      await video.or(tooLarge).first().waitFor(patience);
+      if (await tooLarge.isVisible()) return `does not play: ${await tooLarge.innerText()}`;
+      await video.evaluate(
+        (player) => {
+          if (!(player instanceof HTMLVideoElement)) return;
+          player.muted = true;
+          player.play().catch(() => undefined);
         },
-        null,
-        { timeout: 300_000 }
-      )
-      .then(
-        async (h) => `plays (${await h.jsonValue()} s)`,
-        (e) => `does not play: ${e.message.split('\n')[0]}`
+        undefined,
+        patience
       );
+      // Loading metadata alone leaves a video at HAVE_METADATA without
+      // proving that it can decode and play any of the attachment.
+      const played = await page.waitForFunction(
+        (id) => {
+          const item = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
+          const player = item?.querySelector('video');
+          return player && player.currentTime >= 0.25 && player.readyState >= 2 && !player.error
+            ? player.duration
+            : null;
+        },
+        sealedVideo,
+        patience
+      );
+      return `plays (${await played.jsonValue()} s)`;
+    })().catch((error) => `does not play: ${error.message.split('\n')[0]}`);
     const alive = (await phone.shell(`pidof ${pkg}`)).toString().trim();
     console.log(`encrypted large video inline: ${inline}; app ${alive ? 'running' : 'gone'}`);
   } else {

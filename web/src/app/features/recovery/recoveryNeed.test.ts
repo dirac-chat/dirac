@@ -18,6 +18,16 @@ test('an account without recovery is offered to set it up from a verified device
   assert.equal(recoveryNeed({ recovery: 'disabled', verified: false }), 'unverified');
 });
 
+test('a damaged identity asks for a reset ahead of anything else', () => {
+  for (const recovery of ['unknown', 'incomplete', 'disabled', 'enabled'] as const) {
+    assert.equal(recoveryNeed({ recovery, verified: false, identityDamaged: true }), 'damaged');
+  }
+  assert.equal(
+    recoveryNeed({ recovery: 'incomplete', verified: false, identityDamaged: false }),
+    'verify'
+  );
+});
+
 test('nothing is asked once recovery is on', () => {
   assert.equal(recoveryNeed({ recovery: 'enabled', verified: true }), undefined);
 });

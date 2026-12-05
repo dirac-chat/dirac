@@ -28,6 +28,11 @@ export type NativeDownloaded = {
   size: number;
   /** For pictures, sound and video, what the file is. */
   contentType?: string | null;
+  /**
+   * The user closed the Save dialog that a linked picture over plain http
+   * opens before its download: nothing was downloaded.
+   */
+  dismissed?: boolean;
 };
 
 /**

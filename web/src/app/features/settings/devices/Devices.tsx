@@ -50,6 +50,7 @@ import { Device } from '../../../../backend/protocol.gen';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
   ChangeRecoveryKey,
+  DAMAGED_IDENTITY_NOTICE,
   FinishReset,
   ResetIdentity,
   ResetProgressNotice,
@@ -386,7 +387,14 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
   );
 }
 
-type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset' | 'changeKey' | 'finishReset';
+type RecoveryDialog =
+  | 'verify'
+  | 'setup'
+  | 'unverified'
+  | 'reset'
+  | 'damagedReset'
+  | 'changeKey'
+  | 'finishReset';
 
 type VerificationOptionsProps = {
   /** Recovery is set up and this device holds what it keeps. */
@@ -538,6 +546,9 @@ export function Devices({ requestClose }: DevicesProps) {
                     title="Device Verification"
                     description={
                       (verified && 'This device is verified and reads your encrypted messages.') ||
+                      (need === 'damaged' && (
+                        <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
+                      )) ||
                       (session?.identityReplaced &&
                         'Your identity was reset on another device. Verify this device again.') ||
                       'Verify this device to read your encrypted messages on it.'
@@ -558,10 +569,12 @@ export function Devices({ requestClose }: DevicesProps) {
                             radii="300"
                             variant={need === 'setup' ? 'Secondary' : 'Critical'}
                             fill="Soft"
-                            onClick={() => setDialog(need)}
+                            onClick={() => setDialog(need === 'damaged' ? 'damagedReset' : need)}
                           >
                             <Text size="B300">
-                              {need === 'setup' ? 'Set Up Recovery' : 'Verify'}
+                              {(need === 'setup' && 'Set Up Recovery') ||
+                                (need === 'damaged' && 'Reset') ||
+                                'Verify'}
                             </Text>
                           </Button>
                         )}
@@ -626,6 +639,9 @@ export function Devices({ requestClose }: DevicesProps) {
       {dialog === 'setup' && <SetUpRecovery onClose={() => setDialog(undefined)} />}
       {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
       {dialog === 'reset' && <ResetIdentity onClose={() => setDialog(undefined)} />}
+      {dialog === 'damagedReset' && (
+        <ResetIdentity onClose={() => setDialog(undefined)} onlyIfDamaged />
+      )}
       {dialog === 'changeKey' && <ChangeRecoveryKey onClose={() => setDialog(undefined)} />}
       {dialog === 'finishReset' && <FinishReset onClose={() => setDialog(undefined)} />}
     </Page>

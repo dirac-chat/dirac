@@ -671,7 +671,7 @@ async fn download<R: Runtime>(
     let owner = state.owner(webview.label())?;
     state
         .saves
-        .download(&backend, &owner, &id, |p| {
+        .download(&webview, &backend, &owner, &id, |p| {
             let _ = progress.send(p);
         })
         .await

@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 26;
+export const PROTOCOL_VERSION = 27;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1645,7 +1645,14 @@ export type ResetIdentityParams = {
 /**
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
-passphrase?: string, };
+passphrase?: string,
+/**
+ * For the reset the damaged-identity notice offers: done only while
+ * the homeserver still serves an identity that does not validate, as
+ * asked again before anything is replaced (`Session::identity_damaged`);
+ * refused `conflict` otherwise.
+ */
+onlyIfDamaged: boolean, };
 
 export type ResetIndexParams = {
 /**
@@ -2294,7 +2301,14 @@ resetId?: number,
  * had in use, as when the identity was reset on another device: this
  * device has to be verified again.
  */
-identityReplaced: boolean, };
+identityReplaced: boolean,
+/**
+ * True when the homeserver serves this account's cross-signing keys
+ * and they do not validate, so that this device took no identity in:
+ * neither the recovery key nor another device can verify it, only a
+ * reset can. A homeserver that failed to answer leaves it as it was.
+ */
+identityDamaged: boolean, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,
