@@ -150,12 +150,14 @@ pub(crate) struct Downloaded {
     pub dismissed: bool,
 }
 
-/// Whether the Save dialog comes before the download of `source`: for a
-/// linked picture over plain http. Only the user picks a place in that
-/// dialog, so the backend fetches in cleartext only what the user's own
-/// Save asked for, never what a page asks for on its own.
+/// Whether the Save dialog comes before the download of `source`: for every
+/// linked picture. Only the user picks a place in that dialog, so the
+/// backend fetches a linked picture as the user's own Save
+/// ([`dirac_core::LinkedAsk::ByTheUsersSave`]: plain http, their own network
+/// and device included, as v1.9.3 saved it) only once they did, never what
+/// a page asks for on its own.
 fn picked_first(source: &Source) -> bool {
-    matches!(source, Source::Linked(url) if url.trim().to_ascii_lowercase().starts_with("http:"))
+    matches!(source, Source::Linked(_))
 }
 
 /// The name the Save dialog suggests for a linked picture: the last part
@@ -646,6 +648,11 @@ async fn write_download(
     progress: impl Fn(Progress),
     user_picked: bool,
 ) -> Result<(Downloaded, Option<&'static str>), String> {
+    let asked = if user_picked {
+        dirac_core::LinkedAsk::ByTheUsersSave
+    } else {
+        dirac_core::LinkedAsk::ByTheApp
+    };
     let linked = matches!(source, Source::Linked(_));
     let mut writer = Writer {
         file,
@@ -654,7 +661,7 @@ async fn write_download(
     };
     let mut download = match source {
         Source::Matrix { account, source } => backend.download(account, source, declared).await,
-        Source::Linked(url) => backend.download_linked(url, user_picked).await,
+        Source::Linked(url) => backend.download_linked(url, asked).await,
     }
     .map_err(|error| error.message)?;
     let total = download.total();
@@ -1727,19 +1734,19 @@ mod tests {
         assert_eq!(linked("blob:http://tauri.localhost/1234"), None);
     }
 
-    /// A linked picture over plain http is fetched only once the user picked
-    /// where it goes: the dialog comes first, and only the user can answer
-    /// it. https links and the account's attachments go as before.
+    /// A linked picture is fetched only once the user picked where it goes:
+    /// the dialog comes first, and only the user can answer it.
     #[test]
-    fn only_the_users_save_fetches_a_linked_picture_over_plain_http() {
+    fn only_the_users_save_fetches_a_linked_picture() {
         assert!(picked_first(&Source::Linked(
             "http://example.org/logo.png".to_owned()
         )));
         assert!(picked_first(&Source::Linked(
             " HTTP://example.org/logo.png".to_owned()
         )));
-        assert!(!picked_first(&Source::Linked(
-            "https://example.org/logo.png".to_owned()
+        // https too: every linked picture is fetched as the user's Save.
+        assert!(picked_first(&Source::Linked(
+            "https://192.168.77.20/logo.png".to_owned()
         )));
         assert_eq!(
             linked_name("http://example.org/a/logo%20big.png?x=1"),

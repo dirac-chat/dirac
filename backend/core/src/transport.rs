@@ -347,38 +347,55 @@ pub(crate) fn public(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// Who asked for a linked picture (one a message links to, outside Matrix),
+/// which decides where it may be fetched from ([`linked_destination`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkedAsk {
+    /// The app, or a page, on its own: over https, from public addresses
+    /// only, redirects included.
+    ByTheApp,
+    /// The user's own Save, once they picked where the file goes in the
+    /// system's Save dialog, which no page can answer for them (the host's
+    /// save path holds that line). The address is the user's choice: http
+    /// or https, on the public internet or their own network or device,
+    /// redirects followed as v1.9.3 followed them (anywhere), as v1.9.3
+    /// saved a linked picture on the desktop and on Android.
+    ByTheUsersSave,
+}
+
 /// Whether a linked picture may be fetched from `url`, or followed to it on
-/// a redirect: https (or http, with `cleartext`), no user name or password
-/// in the address, and a host that is not this device by name or a
-/// non-[`public`] address by number. A name is checked again on the
+/// a redirect, when `asked` so. Never with a user name or password in the
+/// address, nor over anything but http(s). [`LinkedAsk::ByTheApp`] also
+/// needs https and a host that is not this device by name or a
+/// non-[`public`] address by number, a name being checked again on the
 /// addresses it resolves to ([`PublicOnly`], or [`resolves_public`] through
-/// a proxy).
-///
-/// Plain http (`cleartext`) is allowed only for a fetch the user's own Save
-/// asked for, once they picked where the file goes (the host's save path
-/// holds that line): a bodyless GET carrying no token, cookie or
-/// credential, to a public website, as browsers and v1.9.3 fetch a linked
-/// picture. https still verifies the certificate as usual.
+/// a proxy). Whoever asked, the request is a bodyless GET with no token,
+/// cookie or `Referer`, https verifies the certificate as usual, and the
+/// download is held to its size cap and checked to be a picture.
 pub(crate) fn linked_destination(
     url: &Url,
-    cleartext: bool,
+    asked: LinkedAsk,
 ) -> std::result::Result<(), LinkedRefused> {
-    let host_ok = match url.host() {
-        Some(url::Host::Domain(name)) => {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
-            name != "localhost" && !name.ends_with(".localhost")
-        }
-        Some(url::Host::Ipv4(ip)) => public(ip.into()),
-        Some(url::Host::Ipv6(ip)) => public(ip.into()),
-        None => false,
-    };
-    let scheme_ok = url.scheme() == "https" || (cleartext && url.scheme() == "http");
-    let ok = scheme_ok && url.username().is_empty() && url.password().is_none();
-    if ok && host_ok {
-        Ok(())
-    } else {
-        Err(LinkedRefused)
-    }
+    let web = matches!(url.scheme(), "http" | "https") && url.host().is_some();
+    let no_credentials = url.username().is_empty() && url.password().is_none();
+    let ok = web
+        && no_credentials
+        && match asked {
+            LinkedAsk::ByTheUsersSave => true,
+            LinkedAsk::ByTheApp => {
+                let host_ok = match url.host() {
+                    Some(url::Host::Domain(name)) => {
+                        let name = name.trim_end_matches('.').to_ascii_lowercase();
+                        name != "localhost" && !name.ends_with(".localhost")
+                    }
+                    Some(url::Host::Ipv4(ip)) => public(ip.into()),
+                    Some(url::Host::Ipv6(ip)) => public(ip.into()),
+                    None => false,
+                };
+                url.scheme() == "https" && host_ok
+            }
+        };
+    if ok { Ok(()) } else { Err(LinkedRefused) }
 }
 
 /// Resolves a name as the system does, and refuses it when any address it
@@ -421,12 +438,12 @@ async fn resolves_public(url: &Url) -> std::result::Result<(), LinkedRefused> {
 
 /// The client that fetches a picture a message links to (outside Matrix,
 /// so under a policy of its own, not the homeserver's): it follows no
-/// redirect itself ([`linked_get`] does, checking each one), names are
-/// resolved by [`PublicOnly`] where it connects to the website itself, and
-/// no `Referer` is sent. With `proxy`, the proxy connects, and
-/// [`linked_get`] checks each name here first.
-pub(crate) fn linked_client(proxy: Option<String>) -> Result<reqwest::Client> {
-    linked_client_where(proxy, true)
+/// redirect itself ([`linked_get`] does, checking each one), no `Referer`
+/// is sent, and for [`LinkedAsk::ByTheApp`] names are resolved by
+/// [`PublicOnly`] where it connects to the website itself. With `proxy`,
+/// the proxy connects, and [`linked_get`] checks each name here first.
+pub(crate) fn linked_client(proxy: Option<String>, asked: LinkedAsk) -> Result<reqwest::Client> {
+    linked_client_where(proxy, asked == LinkedAsk::ByTheApp)
 }
 
 fn linked_client_where(proxy: Option<String>, public_only: bool) -> Result<reqwest::Client> {
@@ -463,22 +480,23 @@ pub(crate) enum LinkedFailure {
     Http(reqwest::Error),
 }
 
-/// GETs the linked picture at `url` over `client` (a [`linked_client`]),
-/// following at most ten redirects itself: the first address and every one
-/// a redirect names must pass [`linked_destination`] (with `cleartext`, see
-/// there), and, `proxied`, resolve here to public addresses only. Without a
-/// proxy, [`PublicOnly`] checks the very addresses connected to.
+/// GETs the linked picture at `url` over `client` (a [`linked_client`] for
+/// the same `asked`), following at most ten redirects itself, as v1.9.3's
+/// client did: the first address and every one a redirect names must pass
+/// [`linked_destination`], and, for [`LinkedAsk::ByTheApp`] through a proxy
+/// (`proxied`), resolve here to public addresses only. Without a proxy,
+/// [`PublicOnly`] checks the very addresses connected to.
 pub(crate) async fn linked_get(
     client: &reqwest::Client,
     url: Url,
-    cleartext: bool,
+    asked: LinkedAsk,
     proxied: bool,
 ) -> std::result::Result<reqwest::Response, LinkedFailure> {
     linked_get_where(
         client,
         url,
-        |url| linked_destination(url, cleartext),
-        proxied,
+        |url| linked_destination(url, asked),
+        proxied && asked == LinkedAsk::ByTheApp,
     )
     .await
 }
@@ -487,11 +505,11 @@ async fn linked_get_where(
     client: &reqwest::Client,
     mut url: Url,
     allowed: impl Fn(&Url) -> std::result::Result<(), LinkedRefused>,
-    proxied: bool,
+    check_names: bool,
 ) -> std::result::Result<reqwest::Response, LinkedFailure> {
     for _ in 0..=10 {
         allowed(&url).map_err(|_| LinkedFailure::Refused)?;
-        if proxied {
+        if check_names {
             resolves_public(&url)
                 .await
                 .map_err(|_| LinkedFailure::Refused)?;
@@ -1136,39 +1154,117 @@ mod tests {
         }
     }
 
+    /// The rows of the v1.9.3 comparison (`diag-saves.md`), on the desktop
+    /// and on Android alike, as v1.9.3's one HTTP client saved them on both:
+    /// the user's Save reaches whatever address v1.9.3 reached, the user's
+    /// network and device included; the app or a page on its own reaches
+    /// public https only. Certificates, the size cap and the picture check
+    /// are not this decision (rows decided there say so).
     #[test]
-    fn a_linked_picture_is_fetched_only_from_a_public_host_and_without_credentials() {
-        assert!(linked_destination(&url("https://example.org/a.png"), false).is_ok());
-        assert!(linked_destination(&url("https://1.1.1.1:8443/a.png"), false).is_ok());
-        // Plain http too, for the user's Save (`cleartext`), as v1.9.3
-        // saved a public cleartext picture; never otherwise.
-        assert!(linked_destination(&url("http://example.org/a.png"), true).is_ok());
-        assert!(linked_destination(&url("http://93.184.215.14/a.png"), true).is_ok());
-        assert!(linked_destination(&url("http://example.org/a.png"), false).is_err());
-        assert!(linked_destination(&url("http://93.184.215.14/a.png"), false).is_err());
-        for refused in [
-            "http://user:secret@example.org/a.png",
-            "http://localhost/a.png",
-            "http://127.0.0.1:8080/a.png",
-            "http://10.20.30.4/a.png",
-            "http://[fd00::1]/a.png",
-            "http://169.254.169.254/latest/meta-data",
-            "https://user:secret@example.org/a.png",
-            "https://user@example.org/a.png",
-            "https://localhost/a.png",
-            "https://LOCALHOST./a.png",
-            "https://printer.localhost/a.png",
-            "https://127.0.0.1/a.png",
-            "https://192.168.77.1/a.png",
-            "https://[::1]/a.png",
-            "https://[fe80::1]/a.png",
-            "https://[::ffff:10.0.0.1]/a.png",
-            "ftp://example.org/a.png",
-        ] {
-            for cleartext in [false, true] {
-                assert!(
-                    linked_destination(&url(refused), cleartext).is_err(),
-                    "{refused}"
+    fn who_asked_decides_where_a_linked_picture_comes_from_as_in_v1_9_3() {
+        use LinkedAsk::{ByTheApp, ByTheUsersSave};
+        // (row, address, saved by the user's Save, fetched for the app)
+        let rows = [
+            (
+                "public https, CORS",
+                "https://pictures.example.org/png.png",
+                true,
+                true,
+            ),
+            (
+                "public http, no CORS",
+                "http://www.example.com/logo.png",
+                true,
+                false,
+            ),
+            (
+                "redirect to same-origin https",
+                "https://pictures.example.org/redirect-to",
+                true,
+                true,
+            ),
+            (
+                "text/plain picture",
+                "https://pictures.example.org/base64/x",
+                true,
+                true,
+            ),
+            // Refused by its certificate, not here, in both versions.
+            (
+                "private CA on this device",
+                "https://localhost:18649/test.png",
+                true,
+                false,
+            ),
+            (
+                "self-signed on this device",
+                "https://localhost:18650/test.png",
+                true,
+                false,
+            ),
+            // Refused by the size cap after the decision, in 2.0.
+            (
+                "60 MiB JPEG",
+                "https://upload.example.org/quarry.jpg",
+                true,
+                true,
+            ),
+            (
+                "public https, no CORS",
+                "https://www.example.com/logo.png",
+                true,
+                true,
+            ),
+            // The user's own network and device: v1.9.3 saved them.
+            (
+                "home server by address",
+                "http://192.168.77.20/photo.png",
+                true,
+                false,
+            ),
+            (
+                "office intranet by name",
+                "https://intranet.corp.example/a.png",
+                true,
+                true,
+            ),
+            (
+                "intranet over http",
+                "http://10.20.30.4:8080/a.png",
+                true,
+                false,
+            ),
+            ("this device", "http://127.0.0.1:8080/a.png", true, false),
+            ("this device by name", "http://localhost/a.png", true, false),
+            ("unique local IPv6", "http://[fd00::1]/a.png", true, false),
+            (
+                "link-local",
+                "http://169.254.169.254/latest/meta-data",
+                true,
+                false,
+            ),
+            ("private https", "https://192.168.77.1/a.png", true, false),
+            // Never: credentials in the address, other schemes.
+            (
+                "user and password",
+                "http://user:secret@example.org/a.png",
+                false,
+                false,
+            ),
+            ("user only", "https://user@example.org/a.png", false, false),
+            ("ftp", "ftp://example.org/a.png", false, false),
+        ];
+        for platform in ["desktop", "android"] {
+            for (row, address, by_save, by_app) in rows {
+                assert_eq!(
+                    linked_destination(&url(address), ByTheUsersSave).is_ok(),
+                    by_save,
+                    "{platform}, the user's Save: {row}"
+                );
+                assert_eq!(
+                    linked_destination(&url(address), ByTheApp).is_ok(),
+                    by_app,
+                    "{platform}, on the app's own: {row}"
                 );
             }
         }
@@ -1251,7 +1347,7 @@ mod tests {
                     if *hop == start {
                         Ok(())
                     } else {
-                        linked_destination(hop, true)
+                        linked_destination(hop, LinkedAsk::ByTheApp)
                     }
                 },
                 false,
@@ -1302,7 +1398,7 @@ mod tests {
                 if *hop == start {
                     Ok(())
                 } else {
-                    linked_destination(hop, false)
+                    linked_destination(hop, LinkedAsk::ByTheApp)
                 }
             },
             false,
@@ -1338,5 +1434,52 @@ mod tests {
             requests.try_recv().is_err(),
             "a request went to this device"
         );
+    }
+
+    /// The user's Save follows a redirect from a public address to one on
+    /// their own network or device, as v1.9.3's client did, and to a plain
+    /// http address; never to an address with credentials in it.
+    #[tokio::test]
+    async fn the_users_save_follows_redirects_as_v1_9_3_did() {
+        let (address, mut requests) = linking("/end".to_owned()).await;
+        let client = linked_client(None, LinkedAsk::ByTheUsersSave).unwrap();
+        let answer = linked_get(
+            &client,
+            url(&format!("http://{address}/start")),
+            LinkedAsk::ByTheUsersSave,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer.status(), 200);
+        assert!(requests.recv().await.unwrap().starts_with("GET /start"));
+        assert!(requests.recv().await.unwrap().starts_with("GET /end"));
+        // On the app's own, the same address is refused before anything is
+        // sent.
+        let client = linked_client(None, LinkedAsk::ByTheApp).unwrap();
+        let failure = linked_get(
+            &client,
+            url(&format!("http://{address}/start")),
+            LinkedAsk::ByTheApp,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(failure, LinkedFailure::Refused), "{failure:?}");
+        assert!(requests.try_recv().is_err());
+        // A redirect to an address with credentials in it is not followed.
+        let (address, mut requests) =
+            linking("http://user:secret@127.0.0.1:9/a.png".to_owned()).await;
+        let client = linked_client(None, LinkedAsk::ByTheUsersSave).unwrap();
+        let failure = linked_get(
+            &client,
+            url(&format!("http://{address}/start")),
+            LinkedAsk::ByTheUsersSave,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(failure, LinkedFailure::Refused), "{failure:?}");
+        assert!(requests.recv().await.unwrap().starts_with("GET /start"));
     }
 }

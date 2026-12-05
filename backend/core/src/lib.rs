@@ -24,6 +24,8 @@ pub mod runtime;
 pub mod test_hooks;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) mod transport;
+#[cfg(not(target_family = "wasm"))]
+pub use transport::LinkedAsk;
 pub mod util;
 
 use std::{
@@ -243,14 +245,13 @@ impl Backend {
     /// Starts a download of a file linked from a message, at `url` (the
     /// picture of a link preview or a gallery, outside Matrix), a part at a
     /// time: what a native host writes to disk when the user saves it. It is
-    /// fetched under the backend's connection rules, never with a token:
-    /// over https, from public addresses only. `user_picked` says that the
-    /// user's own Save asked for it and they have picked where it goes in
-    /// the system's Save dialog, which no page can do for them: only then
-    /// may it come over plain http too, as v1.9.3 saved it.
+    /// fetched under the backend's rules for linked pictures, never with a
+    /// token: from where `asked` allows (see [`LinkedAsk`]). A host says
+    /// [`LinkedAsk::ByTheUsersSave`] only once the user picked where the file
+    /// goes in the system's Save dialog, which no page can do for them.
     #[cfg(not(target_family = "wasm"))]
-    pub async fn download_linked(&self, url: &str, user_picked: bool) -> Result<MediaDownload> {
-        MediaDownload::linked(url, self.inner.host.proxy(), user_picked).await
+    pub async fn download_linked(&self, url: &str, asked: LinkedAsk) -> Result<MediaDownload> {
+        MediaDownload::linked(url, self.inner.host.proxy(), asked).await
     }
 
     /// A whole file of an account, named by its MXID, as

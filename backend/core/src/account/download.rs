@@ -266,26 +266,25 @@ impl MediaDownload {
     /// A file at `url`, linked from a message instead of stored on a
     /// homeserver (the picture of a link preview or of a gallery), fetched
     /// without any account's token over the client for linked pictures
-    /// ([`crate::transport::linked_client`]): https, or plain http as well
-    /// when `user_picked` (see [`crate::transport::linked_destination`]),
-    /// from public addresses only, redirects included, with no credentials
-    /// in the address and no `Referer`. It may hold at most
-    /// [`LINKED_LIMIT`] bytes and must be complete within
+    /// ([`crate::transport::linked_client`]), from where `asked` allows
+    /// (see [`crate::transport::linked_destination`]), redirects included,
+    /// with no credentials in the address and no `Referer`. It may hold at
+    /// most [`LINKED_LIMIT`] bytes and must be complete within
     /// [`LINKED_DEADLINE`].
     pub(crate) async fn linked(
         url: &str,
         proxy: Option<String>,
-        user_picked: bool,
+        asked: crate::transport::LinkedAsk,
     ) -> Result<Self> {
         let parsed =
             url::Url::parse(url.trim()).map_err(|_| BackendError::bad_request("not an address"))?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
             return Err(BackendError::bad_request("only web addresses are fetched"));
         }
-        crate::transport::linked_destination(&parsed, user_picked).map_err(|_| refused_linked())?;
+        crate::transport::linked_destination(&parsed, asked).map_err(|_| refused_linked())?;
         let proxied = proxy.is_some();
-        let client = crate::transport::linked_client(proxy)?;
-        let fetch = crate::transport::linked_get(&client, parsed, user_picked, proxied);
+        let client = crate::transport::linked_client(proxy, asked)?;
+        let fetch = crate::transport::linked_get(&client, parsed, asked, proxied);
         Self::linked_over(fetch, LINKED_LIMIT, LINKED_DEADLINE).await
     }
 
@@ -1023,6 +1022,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_linked_file_is_refused_unless_it_is_on_a_public_https_address() {
+        use crate::transport::LinkedAsk::{ByTheApp, ByTheUsersSave};
         for refused in [
             "http://example.org/a.png",
             "https://user:secret@example.org/a.png",
@@ -1030,16 +1030,18 @@ mod tests {
             "https://127.0.0.1/a.png",
             "https://192.168.77.10/a.png",
         ] {
-            let error = MediaDownload::linked(refused, None, false)
+            let error = MediaDownload::linked(refused, None, ByTheApp)
                 .await
                 .err()
                 .unwrap();
             assert_eq!(error.code, ErrorCode::Insecure, "{refused}");
         }
-        // Plain http only for the user's Save, and still from public
-        // addresses only.
-        for refused in ["http://localhost/a.png", "http://10.20.30.4/a.png"] {
-            let error = MediaDownload::linked(refused, None, true)
+        // Credentials in the address, whoever asks.
+        for refused in [
+            "http://user:secret@example.org/a.png",
+            "https://user@192.168.77.10/a.png",
+        ] {
+            let error = MediaDownload::linked(refused, None, ByTheUsersSave)
                 .await
                 .err()
                 .unwrap();
@@ -1050,12 +1052,34 @@ mod tests {
             "dirac-media://localhost/a",
             "not an address",
         ] {
-            let refused = MediaDownload::linked(not_web, None, true)
+            let refused = MediaDownload::linked(not_web, None, ByTheUsersSave)
                 .await
                 .err()
                 .unwrap();
             assert_eq!(refused.code, ErrorCode::BadRequest, "{not_web}");
         }
+    }
+
+    /// The user's Save fetches a picture on their own device or network, as
+    /// v1.9.3 saved it, over plain http too; the app on its own does not.
+    #[tokio::test]
+    async fn the_users_save_fetches_a_picture_on_their_own_network() {
+        use crate::transport::LinkedAsk::{ByTheApp, ByTheUsersSave};
+        let ok = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\n";
+        let url = website(ok, b"image".to_vec(), 1, Duration::ZERO).await;
+        let mut saved = MediaDownload::linked(url.as_str(), None, ByTheUsersSave)
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        while let Some(part) = saved.next_part().await.unwrap() {
+            bytes.extend(part);
+        }
+        assert_eq!(bytes, b"image");
+        let refused = MediaDownload::linked(url.as_str(), None, ByTheApp)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refused.code, ErrorCode::Insecure);
     }
 
     #[tokio::test]
