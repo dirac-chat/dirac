@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(all(feature = "capture-probe", target_os = "macos"))]
+mod capture_probe;
 #[cfg(desktop)]
 mod desktop;
 #[cfg(target_os = "linux")]
@@ -106,6 +108,10 @@ fn main() {
     let builder = builder
         .menu(menu::menu)
         .on_web_content_process_terminate(desktop::web_content_gone);
+
+    // The test build's screen capture probe; a release build has none.
+    #[cfg(all(feature = "capture-probe", target_os = "macos"))]
+    let builder = builder.plugin(capture_probe::init());
 
     // The backend runs in this process. The UI loads from Tauri's own
     // protocol (the Vite dev server in dev mode) and media from the
