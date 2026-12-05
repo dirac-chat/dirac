@@ -47,6 +47,12 @@ pub struct Session {
     /// device has to be verified again.
     #[serde(default)]
     pub identity_replaced: bool,
+    /// True when the homeserver serves this account's cross-signing keys
+    /// and they do not validate, so that this device took no identity in:
+    /// neither the recovery key nor another device can verify it, only a
+    /// reset can. A homeserver that failed to answer leaves it as it was.
+    #[serde(default)]
+    pub identity_damaged: bool,
 }
 
 /// Where an identity reset stands, as the homeserver's answers show it.

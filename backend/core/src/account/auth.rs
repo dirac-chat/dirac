@@ -1461,6 +1461,7 @@ impl Inner {
             reset_unfinished: eyeball::SharedObservable::new(false),
             reset: eyeball::SharedObservable::new(None),
             identity_replaced: eyeball::SharedObservable::new(false),
+            identity_damaged: eyeball::SharedObservable::new(false),
             staged_reset_key: Default::default(),
             reset_changed: Default::default(),
             resets_done: Default::default(),
@@ -1621,6 +1622,7 @@ impl Inner {
         let settling = active.clone();
         active.keep(spawn(async move { settling.settle_identity_reset().await }));
         active.keep(spawn(super::crypto::reset_progress_task(active.clone())));
+        active.keep(spawn(super::crypto::identity_damage_task(active.clone())));
         active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so

@@ -34,4 +34,4 @@ pub use table::*;
 /// Bumped on every incompatible change. Web and native bundle the UI and the
 /// backend together; only a bouncer can differ, and it refuses a UI whose
 /// major version is not its own.
-pub const PROTOCOL_VERSION: u32 = 19;
+pub const PROTOCOL_VERSION: u32 = 30;

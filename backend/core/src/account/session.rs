@@ -119,6 +119,7 @@ impl Active {
             reset_progress: reset.map(|(progress, _)| progress),
             reset_id: reset.map(|(_, id)| id),
             identity_replaced: self.identity_replaced.get(),
+            identity_damaged: self.identity_damaged.get(),
         }
     }
 
@@ -138,6 +139,7 @@ impl Active {
             boxed(self.reset_unfinished.subscribe().map(|_| ())),
             boxed(self.reset.subscribe().map(|_| ())),
             boxed(self.identity_replaced.subscribe().map(|_| ())),
+            boxed(self.identity_damaged.subscribe().map(|_| ())),
             boxed(self.unreachable.subscribe().map(|_| ())),
         ]);
         let mut last = None;

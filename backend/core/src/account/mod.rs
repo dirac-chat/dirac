@@ -203,6 +203,8 @@ pub(crate) struct Active {
     pub reset: SharedObservable<Option<(dirac_protocol::session::ResetProgress, u64)>>,
     /// See `Session::identity_replaced`.
     pub identity_replaced: SharedObservable<bool>,
+    /// See `Session::identity_damaged`.
+    pub identity_damaged: SharedObservable<bool>,
     /// The new recovery key of a reset, while it waits to be kept, for
     /// another window to show, see `crypto.stagedRecoveryKey`.
     pub staged_reset_key: std::sync::Mutex<Option<dirac_protocol::crypto::RecoveryKey>>,

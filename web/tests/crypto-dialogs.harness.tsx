@@ -45,6 +45,7 @@ const baseSession: Session = {
   recovery: 'enabled',
   verified: true,
   identityReplaced: false,
+  identityDamaged: false,
 };
 const session = backend.value('session', {}, baseSession);
 const verification = backend.value('verification', {}, null);
