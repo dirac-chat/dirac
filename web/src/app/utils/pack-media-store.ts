@@ -276,6 +276,9 @@ type PendingWrite = {
   done: Array<(stored: boolean) => void>;
 };
 const pendingWrites = new Map<string, PendingWrite>();
+// Count only queued writes. Scanning the queue on every insertion can block
+// IndexedDB callbacks long enough for an in-flight transaction to time out.
+let pendingBytes = 0;
 let flushTimer: ReturnType<typeof setTimeout> | undefined;
 let flushing: Promise<void> | undefined;
 
@@ -339,7 +342,10 @@ const flush = (): Promise<void> => {
   if (flushing) return flushing.then(() => flush());
   const batch = Array.from(pendingWrites).slice(0, 32);
   if (!batch.length) return Promise.resolve();
-  batch.forEach(([key]) => pendingWrites.delete(key));
+  batch.forEach(([key, entry]) => {
+    pendingWrites.delete(key);
+    pendingBytes -= entry.blob.size;
+  });
   flushing = writeBatch(batch)
     .then(
       () => true,
@@ -405,14 +411,12 @@ export const putPackMedia = (key: string, blob: Blob, unreferenced = false): Pro
   const generation = packMediaGeneration();
   return new Promise<boolean>((resolve) => {
     const previous = pendingWrites.get(key);
-    const queuedBytes = Array.from(pendingWrites.values()).reduce(
-      (total, entry) => total + entry.blob.size,
-      0
-    );
-    if (queuedBytes - (previous?.blob.size ?? 0) + blob.size > 16 * 1024 * 1024) {
+    const nextPendingBytes = pendingBytes - (previous?.blob.size ?? 0) + blob.size;
+    if (nextPendingBytes > 16 * 1024 * 1024) {
       resolve(false);
       return;
     }
+    pendingBytes = nextPendingBytes;
     pendingWrites.set(key, {
       blob,
       generation,
@@ -468,8 +472,11 @@ export const sweepPackMedia = async (
 
 export const removePackMedia = async (key: string): Promise<void> => {
   const pending = pendingWrites.get(key);
-  pendingWrites.delete(key);
-  pending?.done.forEach((done) => done(false));
+  if (pending) {
+    pendingWrites.delete(key);
+    pendingBytes -= pending.blob.size;
+    pending.done.forEach((done) => done(false));
+  }
   // Existing transactions precede this transaction in IndexedDB's ordering.
   await removeWhere(() => true, key).catch(() => undefined);
 };
@@ -478,6 +485,7 @@ export const clearPackMediaStore = async (): Promise<void> => {
   clearPackMediaRegistry();
   pendingWrites.forEach((entry) => entry.done.forEach((done) => done(false)));
   pendingWrites.clear();
+  pendingBytes = 0;
   clearTimeout(flushTimer);
   flushTimer = undefined;
   transactions.forEach((tx) => {
