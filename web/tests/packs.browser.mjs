@@ -85,6 +85,40 @@ const run = async () => {
   await page.getByText('Dogs', { exact: true }).waitFor(PATIENCE);
   await eventually(async () => (await packsOf()).some((pack) => pack.name === 'Dogs'));
 
+  // A pack named `sync` has the state key `sync`. It is read from the
+  // homeserver before it is edited or deleted, and that read is no classic
+  // sync: both work.
+  const packButton = (name, button) =>
+    page
+      .getByText(name, { exact: true })
+      .locator(`xpath=ancestor::*[.//button[normalize-space()="${button}"]][1]`)
+      .getByRole('button', { name: button, exact: true });
+  await page.locator('input[name="nameInput"]').fill('sync');
+  await page.getByRole('button', { name: 'Create', exact: true }).click();
+  await page.getByText('sync', { exact: true }).waitFor(PATIENCE);
+  await eventually(async () =>
+    (await packsOf()).some((pack) => pack.key === 'sync' && pack.name === 'sync')
+  );
+  await packButton('sync', 'View').click();
+  await page.getByText('Images Usage', { exact: true }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.locator('input[name="nameInput"]').fill('Synced');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply Changes', exact: true }).click();
+  await eventually(
+    async () => (await packsOf()).some((pack) => pack.key === 'sync' && pack.name === 'Synced'),
+    PATIENCE
+  );
+  await page.getByRole('button', { name: 'Emojis & Stickers', exact: true }).last().click();
+  await page.getByText('Synced', { exact: true }).waitFor(PATIENCE);
+  await packButton('Synced', 'Delete…').click();
+  await page.getByRole('button', { name: 'Delete packs', exact: true }).click();
+  await eventually(
+    async () => (await packsOf()).some((pack) => pack.key === 'sync' && pack.name === undefined),
+    PATIENCE
+  );
+  await page.getByText('Synced', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+
   // A pack opens with its pictures, each under its shortcode.
   await page
     .getByText('Cats', { exact: true })
