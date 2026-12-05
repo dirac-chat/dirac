@@ -1742,6 +1742,7 @@ impl Active {
         let room = self.room(&params.room_id)?;
         if params.typing {
             self.note_foreground();
+            self.note_writing_in(room.room_id());
         }
         self.own_typing.set(&room, params.typing, &self.tasks).await
     }
@@ -1764,8 +1765,9 @@ impl Active {
         ) {
             return Ok(false);
         }
-        // Only for a room still open in a window shown, the app in front.
-        if !self.keeps_ready(room.room_id()).await {
+        // Only with a window shown and the app in front; the request itself
+        // comes from the room's view, its composer.
+        if !self.keeps_ready() {
             return Ok(false);
         }
         let Some(_gate) = self.preparation_gate().await else {
@@ -1785,16 +1787,19 @@ impl Active {
         Ok(prepared)
     }
 
-    /// Whether a room may be kept ready for a message now: it is open in a
-    /// view (one of its timelines held), a window shows the account, the app is
-    /// not in the background, and the user wrote or sent lately (a browser
-    /// tab hidden counts as shown: the pause ends it there).
-    pub(super) async fn keeps_ready(&self, room_id: &RoomId) -> bool {
-        let last = *self.foreground.lock().unwrap();
-        !*self.background_now.borrow()
-            && self.shown_in_a_window()
-            && now_ms().saturating_sub(last) < KEEP_READY_IDLE.as_millis() as u64
-            && self.timelines.held(room_id).await
+    /// Whether rooms may be kept ready for a message now: a window shows the
+    /// account and the app is not in the background. A room itself is kept
+    /// ready only while the user writes in it, see `Active::keep_ready`.
+    pub(super) fn keeps_ready(&self) -> bool {
+        !*self.background_now.borrow() && self.shown_in_a_window()
+    }
+
+    /// Notes that the user writes in the room: a room kept ready stays so for
+    /// `KEEP_READY_IDLE` more, see `Active::keep_ready`.
+    pub(super) fn note_writing_in(&self, room_id: &RoomId) {
+        if let Some(until) = self.keeping_ready.lock().unwrap().get_mut(room_id) {
+            *until = (*until).max(now_ms() + KEEP_READY_IDLE.as_millis() as u64);
+        }
     }
 
     /// The guard a preparation runs under, or nothing once the account is
@@ -1815,16 +1820,17 @@ impl Active {
         }
     }
 
-    /// Keeps the room ready for the message for `KEEP_READY` after its last
-    /// preparation, while it is open in a view shown, the app in front (see
-    /// `Active::keeps_ready`): whatever leaves its member list to be loaded
+    /// Keeps the room ready for the message for `KEEP_READY_IDLE` after its
+    /// last preparation or the user's last typing in it (leaving the room's
+    /// view, or hiding it, ends that), with a window shown and the app in
+    /// front (see `Active::keeps_ready`): whatever leaves its member list to be loaded
     /// again (a sync gap, which a room list answer with one event per room
     /// says for every room) has the preparation run again in the
     /// background. That loads the list again and, as the list cannot show
     /// who came and went in a gap, gives the room a new key, which goes out
     /// before the message rather than with it.
     fn keep_ready(self: &Arc<Self>, room: &Room) {
-        let until = now_ms() + KEEP_READY.as_millis() as u64;
+        let until = now_ms() + KEEP_READY_IDLE.as_millis() as u64;
         let first = self
             .keeping_ready
             .lock()
@@ -1872,9 +1878,9 @@ impl Active {
                 if room.are_members_synced() {
                     continue;
                 }
-                // Not for a room no longer open in a view shown, nor once
-                // the account is being signed out.
-                if !active.keeps_ready(room.room_id()).await {
+                // Not with no window shown or the app in the background,
+                // nor once the account is being signed out.
+                if !active.keeps_ready() {
                     break;
                 }
                 let Some(_gate) = active.preparation_gate().await else { break };
@@ -1887,12 +1893,8 @@ impl Active {
     }
 }
 
-/// How long a room is kept ready to encrypt after its last preparation, see
-/// `Active::keep_ready`.
-const KEEP_READY: Duration = Duration::from_secs(60);
-
-/// How long after the user last wrote or sent a room is still kept ready,
-/// see `Active::keeps_ready`.
+/// How long after its last preparation, or the user's last typing in it, a
+/// room is still kept ready, see `Active::keep_ready`.
 const KEEP_READY_IDLE: Duration = Duration::from_secs(30);
 
 /// How long a sign-out waits for the preparations running, see
