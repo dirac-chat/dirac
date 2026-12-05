@@ -14,7 +14,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { allowCalls, device, eventually } from './support/homeserver.mjs';
+import { allowCalls, device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { report, scrubber } from './support/scrub.mjs';
 
@@ -123,6 +123,9 @@ const signIn = async (account, userId) => {
     };
   });
   const page = await context.newPage();
+  // The question about link previews in an encrypted chat is answered as it
+  // comes; it would cover the call's controls and notices.
+  await keepLinkPreviewsOff(page);
   const lines = [];
   page.on('pageerror', (error) => errors.push(`${userId}: ${error.message}`));
   page.on('console', (message) => lines.push(`${message.type()}: ${message.text()}`));
@@ -542,6 +545,7 @@ const run = async (sessions) => {
   // browser keeps the app: the call is left for it at once, whether the
   // homeserver has delayed leaves (Continuwuity has none) or not.
   const spare = await two.context.newPage();
+  await keepLinkPreviewsOff(spare);
   spare.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
   spare.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
   await spare.goto(`${base}/#/home/`);
@@ -580,6 +584,7 @@ const run = async (sessions) => {
   };
   await eventually(async () => (await voiceMembership()).length === 1, PATIENCE);
   const twin = await two.context.newPage();
+  await keepLinkPreviewsOff(twin);
   // Every time the other tab loads Element Call is a launch.
   let launches = 0;
   twin.on('request', (request) => {
@@ -626,6 +631,7 @@ const run = async (sessions) => {
   await two.page.close();
   const stillIn = (await membership(callee)).length === 1;
   const again = await two.context.newPage();
+  await keepLinkPreviewsOff(again);
   again.on('pageerror', (error) => errors.push(`${callee.userId}: ${error.message}`));
   again.on('console', (message) => two.lines.push(`${message.type()}: ${message.text()}`));
   const reopened = Date.now();
