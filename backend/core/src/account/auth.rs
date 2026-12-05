@@ -1499,6 +1499,7 @@ impl Inner {
             ),
             emoji: Default::default(),
             own_typing: Default::default(),
+            profile_asks: Default::default(),
             tasks: Default::default(),
         });
 

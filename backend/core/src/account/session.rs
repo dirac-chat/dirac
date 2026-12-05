@@ -7,6 +7,7 @@ use std::{
 };
 
 use dirac_protocol::{
+    BackendError, ErrorCode,
     accounts::UnreadTotals,
     session::{RecoveryState, Session, SyncState},
 };
@@ -25,7 +26,7 @@ use matrix_sdk_ui::{
     room_list_service::{RoomListLoadingState, State as RoomListState},
     sync_service::State,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::{
     Active, Inner, ledger,
@@ -168,6 +169,54 @@ impl Active {
     }
 }
 
+/// The asks for the account's own profile (`profile.refresh`), and what came
+/// of the fetches that answer them. A fetch answers every ask made before it
+/// started, the backend's own fetches of the profile included: an ask made
+/// while one is under way waits for the next.
+pub(crate) struct ProfileAsks {
+    /// How many asks were made.
+    asked: watch::Sender<u64>,
+    /// How many asks the last fetch answered, and whether it got the profile.
+    answered: watch::Sender<(u64, bool)>,
+}
+
+impl Default for ProfileAsks {
+    fn default() -> Self {
+        Self {
+            asked: watch::channel(0).0,
+            answered: watch::channel((0, false)).0,
+        }
+    }
+}
+
+impl Active {
+    /// `profile.refresh`: asks the homeserver for the account's name and
+    /// picture, which the account's summary then shows, and answers once a
+    /// fetch that started after the ask is through.
+    pub(super) async fn refresh_profile(&self) -> Result<()> {
+        let asks = &self.profile_asks;
+        let mut answered = asks.answered.subscribe();
+        let mut ask = 0;
+        asks.asked.send_modify(|asked| {
+            *asked += 1;
+            ask = *asked;
+        });
+        let got = answered
+            .wait_for(|(covered, _)| *covered >= ask)
+            .await
+            .map(|answer| answer.1)
+            .map_err(|_| BackendError::new(ErrorCode::Cancelled, "the account stopped"))?;
+        if got {
+            Ok(())
+        } else {
+            Err(BackendError::new(
+                ErrorCode::Network,
+                "could not read the account's profile from the homeserver",
+            ))
+        }
+    }
+}
+
 /// What a room's member event says of the account: its name and picture.
 type Said = (Option<String>, Option<String>);
 
@@ -224,7 +273,10 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     // shown until then.
     let profile_inner = inner.clone();
     let profile_client = active.client.clone();
+    let profile_active = active.clone();
     let profile = async move {
+        let asks = &profile_active.profile_asks;
+        let mut asked = asks.asked.subscribe();
         // Listened to before the fetch, so that no change is missed.
         let changes = profile_client.subscribe_to_own_profile().ok();
         // A change of the profile, made here or on another device, reaches
@@ -259,7 +311,9 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
             });
         };
         let fetch = || async {
-            match profile_client.account().fetch_user_profile().await {
+            // The asks made by now are answered by this fetch.
+            let covered = *asks.asked.borrow();
+            let got = match profile_client.account().fetch_user_profile().await {
                 Ok(profile) => {
                     show(
                         profile.get_static::<DisplayName>().ok().flatten(),
@@ -271,7 +325,9 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     tracing::debug!(%error, "could not fetch the account's profile");
                     false
                 }
-            }
+            };
+            asks.answered.send_replace((covered, got));
+            got
         };
         let mut refresh = ProfileRefresh::default();
         let mut retry = refresh.fetched(fetch().await);
@@ -303,6 +359,14 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     let burst = std::iter::once(first)
                         .chain(std::iter::from_fn(|| member_changes.try_recv().ok()));
                     if refresh.burst(burst, &shown) {
+                        retry = refresh.fetched(fetch().await);
+                    }
+                }
+                // Asked for (`profile.refresh`), unless a fetch that started
+                // since answered it already.
+                Ok(()) = asked.changed() => {
+                    let wanted = *asked.borrow_and_update();
+                    if wanted > asks.answered.borrow().0 {
                         retry = refresh.fetched(fetch().await);
                     }
                 }

@@ -597,6 +597,12 @@ commands! {
     "profile.setDisplayName" => ProfileSetDisplayName(SetDisplayNameParams) -> (), Account;
     /// Changes the account's picture to an uploaded one, or removes it.
     "profile.setAvatar" => ProfileSetAvatar(SetAvatarParams) -> (), Account;
+    /// Asks the homeserver for the account's own name and picture now, for
+    /// a homeserver that does not tell the sync of a change and an account
+    /// in no room that would: the `accounts` stream carries what it says.
+    /// A fetch the backend has under way answers it if it started after the
+    /// ask; fails `network` when the homeserver could not be read.
+    "profile.refresh" => ProfileRefresh(Empty) -> (), Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
     /// Stops showing what these users send, invites included.

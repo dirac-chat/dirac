@@ -2741,6 +2741,7 @@ export interface Commands {
   'media.cancelUpload': { params: CancelUploadParams; result: null };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
+  'profile.refresh': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
@@ -2889,6 +2890,7 @@ export const COMMANDS = {
   'media.cancelUpload': { scope: 'account' },
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
+  'profile.refresh': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },

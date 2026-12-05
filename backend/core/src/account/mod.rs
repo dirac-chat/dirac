@@ -249,6 +249,8 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
+    /// The asks for the account's own profile.
+    pub profile_asks: session::ProfileAsks,
     tasks: Tasks,
 }
 
@@ -1214,6 +1216,9 @@ impl Inner {
                 self.reset_password(p, asker).await?
             )),
             Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout().await?)),
+            Request::ProfileRefresh(_) => op!(reply::<dirac_protocol::ProfileRefresh>(
+                self.active().await?.refresh_profile().await?
+            )),
             Request::AccountClearCache(_) => op!({
                 Box::pin(self.clear_cache()).await?;
                 reply::<dirac_protocol::AccountClearCache>(())

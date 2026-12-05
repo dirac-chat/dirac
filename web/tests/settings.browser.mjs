@@ -171,6 +171,21 @@ const run = async (page) => {
   await hour24.waitFor(PATIENCE);
   assert.equal(await hour24.getAttribute('aria-checked'), 'true', 'a setting after the clear');
 
+  // An account in no room hears of a name set on another device when its
+  // Account settings open, as before: the page asks the homeserver, which
+  // tells no room of it.
+  const { joined_rooms: joined } = await me.get('/joined_rooms');
+  await Promise.all(
+    joined.map((roomId) => me.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {}))
+  );
+  await eventually(async () => (await me.get('/joined_rooms')).joined_rooms.length === 0, PATIENCE);
+  await me.put(`/profile/${encodeURIComponent(me.userId)}/displayname`, {
+    displayname: 'Captain Nowhere',
+  });
+  await menu('About').click();
+  await menu('Account').click();
+  await eventually(async () => (await nameInput.inputValue()) === 'Captain Nowhere', PATIENCE);
+
   // Logging out asks first, and returns to the login page.
   await menu('Logout').click();
   const dialog = page.getByTestId('logout-dialog');

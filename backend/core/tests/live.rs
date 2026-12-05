@@ -4496,6 +4496,7 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let account = accounts
         .get(15)
         .expect("this test needs a dedicated sixteenth account");
+    let _sixteenth = SIXTEENTH.lock().await;
     let here_dir = data_dir("profile-here");
     let there_dir = data_dir("profile-there");
     let here_backend = start(&here_dir).await;
@@ -4564,6 +4565,84 @@ async fn the_profile_follows_a_change_made_elsewhere() {
         let summary = r.keyed.get(&me)?;
         (summary["avatarUrl"] == picture.url.as_str() && summary["displayName"] == name.as_str())
             .then_some(())
+    })
+    .await;
+
+    drop(here);
+    drop(there);
+    here_backend.shutdown().await;
+    there_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&here_dir);
+    let _ = std::fs::remove_dir_all(&there_dir);
+}
+
+/// The tests that use the sixteenth account, whose profile they change.
+static SIXTEENTH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The account's own profile is read when asked (`profile.refresh`, as the
+/// Account settings ask when they open): in no room, a change made on
+/// another device reaches this one only so, on a homeserver that does not
+/// tell the sync of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_roomless_account_reads_its_profile_when_asked() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(15)
+        .expect("this test needs a dedicated sixteenth account");
+    let _sixteenth = SIXTEENTH.lock().await;
+    let here_dir = data_dir("roomless-here");
+    let there_dir = data_dir("roomless-there");
+    let here_backend = start(&here_dir).await;
+    let there_backend = start(&there_dir).await;
+    let mut there = Ui::connect(&there_backend);
+    let me = login(&mut there, &homeserver, account).await;
+
+    // In no room: those earlier runs left it in are left and forgotten.
+    let raw = |method: &str, path: String| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(json!({})),
+    };
+    let joined = there
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                body: None,
+                ..raw("GET", "/_matrix/client/v3/joined_rooms".to_owned())
+            },
+        )
+        .await;
+    for room_id in joined["joined_rooms"].as_array().into_iter().flatten() {
+        let room_id = room_id.as_str().expect("a room ID");
+        for step in ["leave", "forget"] {
+            there
+                .request::<p::RawRequest>(
+                    Some(&me),
+                    raw("POST", format!("/_matrix/client/v3/rooms/{room_id}/{step}")),
+                )
+                .await;
+        }
+    }
+
+    let mut here = Ui::connect(&here_backend);
+    assert_eq!(login(&mut here, &homeserver, account).await, me);
+    let summaries = here.subscribe::<p::Accounts>(None, Empty {}).await;
+    let name = format!("Roomless {}", dirac_core::util::random_id());
+    there
+        .request::<p::ProfileSetDisplayName>(
+            Some(&me),
+            SetDisplayNameParams {
+                display_name: name.clone(),
+            },
+        )
+        .await;
+    here.request::<p::ProfileRefresh>(Some(&me), Empty {}).await;
+    here.wait(summaries, "the name read when asked", |r| {
+        (r.keyed.get(&me)?["displayName"] == name.as_str()).then_some(())
     })
     .await;
 
