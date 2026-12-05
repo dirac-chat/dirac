@@ -46,6 +46,16 @@ impl Active {
         }
         let method = Method::from_bytes(params.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| BackendError::bad_request(format!("unknown method {}", params.method)))?;
+        // A message goes through the commands that decide whether it may go
+        // in plaintext, never around them.
+        if method == Method::PUT && sends_message(&params.path) {
+            return Err(BackendError::bad_request(
+                "messages are sent with the timeline commands",
+            ));
+        }
+        let upgraded = (method == Method::POST)
+            .then(|| upgraded_room(&params.path))
+            .flatten();
         let body = match &params.body {
             Some(body) => Some((
                 "application/json",
@@ -54,8 +64,27 @@ impl Active {
             )),
             None => None,
         };
-        self.send_raw(method, &params.path, params.query.as_deref(), body)
-            .await
+        let answer = self
+            .send_raw(method, &params.path, params.query.as_deref(), body)
+            .await?;
+        // The replacement of a room that must be encrypted must be encrypted
+        // too, from the moment its ID is known.
+        if let Some(old) = upgraded
+            && let Some(new) = answer
+                .get("replacement_room")
+                .and_then(Json::as_str)
+                .and_then(|id| matrix_sdk::ruma::RoomId::parse(id).ok())
+        {
+            let protected = self
+                .client
+                .get_room(&old)
+                .is_some_and(|room| room.encryption_ever_seen())
+                || self.client.requires_room_encryption(&old);
+            if protected && let Err(error) = self.client.require_room_encryption(&new).await {
+                tracing::warn!(room = %new, %error, "could not store that the new room must be encrypted");
+            }
+        }
+        Ok(answer)
     }
 
     /// Sends a request to the homeserver as the account, with a body of the
@@ -176,5 +205,72 @@ mod tests {
         assert!(unstable(&[MatrixVersion::V1_12], &["org.matrix.msc4151"]));
         assert!(!unstable(&[MatrixVersion::V1_13], &["org.matrix.msc4151"]));
         assert!(!unstable(&[MatrixVersion::V1_12], &[]));
+    }
+}
+
+/// Whether `path` sends a message-like event to a room
+/// (`/rooms/{roomId}/send/{eventType}/{txnId}`, in any version).
+fn sends_message(path: &str) -> bool {
+    let mut parts = path.split('/').filter(|part| !part.is_empty());
+    while let Some(part) = parts.next() {
+        if part == "rooms" {
+            return parts.next().is_some() && parts.next() == Some("send");
+        }
+    }
+    false
+}
+
+/// The room that `path` upgrades (`/rooms/{roomId}/upgrade`), if it does.
+fn upgraded_room(path: &str) -> Option<matrix_sdk::ruma::OwnedRoomId> {
+    let rest = path.strip_suffix("/upgrade")?;
+    let encoded = rest.rsplit('/').next()?;
+    let (before, _) = rest.rsplit_once('/')?;
+    if !before.ends_with("/rooms") {
+        return None;
+    }
+    matrix_sdk::ruma::RoomId::parse(percent_decoded(encoded)?).ok()
+}
+
+/// `text` with its `%XX` escapes decoded.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::{sends_message, upgraded_room};
+
+    #[test]
+    fn message_sends_and_upgrades_are_told_from_their_paths() {
+        assert!(sends_message(
+            "/_matrix/client/v3/rooms/!a:b.c/send/m.room.message/t1"
+        ));
+        assert!(sends_message(
+            "/_matrix/client/r0/rooms/%21a%3Ab.c/send/m.reaction/t"
+        ));
+        assert!(!sends_message(
+            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/"
+        ));
+        assert!(!sends_message("/_matrix/client/v3/sendToDevice/m.x/t"));
+        assert_eq!(
+            upgraded_room("/_matrix/client/v3/rooms/%21old%3Ab.c/upgrade")
+                .unwrap()
+                .as_str(),
+            "!old:b.c"
+        );
+        assert!(upgraded_room("/_matrix/client/v3/rooms/%21old%3Ab.c/state").is_none());
     }
 }

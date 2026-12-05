@@ -89,6 +89,10 @@ pub enum ErrorCode {
     /// have done it.
     Timeout,
     Internal,
+    /// Nothing was sent because the room's encryption is not settled yet:
+    /// whether it is encrypted could not be asked, or it must be encrypted
+    /// and its encryption is not known here yet. Trying again settles it.
+    EncryptionPending,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

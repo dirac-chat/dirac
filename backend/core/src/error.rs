@@ -166,6 +166,10 @@ impl IntoBackendError for matrix_sdk::Error {
                     retry_after_ms: None,
                 }),
             },
+            // Nothing was sent; trying again settles it.
+            matrix_sdk::Error::EncryptionHeld(_) => {
+                BackendError::new(ErrorCode::EncryptionPending, self.to_string())
+            }
             other => BackendError::internal(other.to_string()),
         }
     }

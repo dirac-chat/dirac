@@ -1455,9 +1455,8 @@ impl Active {
         })
     }
 
-    /// `timeline.sendAttachment` with `direct`: the file is uploaded now (once
-    /// the run's first sync is in, and a response since sync last lost the
-    /// homeserver), encrypted in an encrypted room, and only
+    /// `timeline.sendAttachment` with `direct`: the file is uploaded now,
+    /// encrypted in an encrypted room (decided for each upload), and only
     /// the event goes through the send queue, under the transaction ID the
     /// caller chose. Once the file is uploaded, `claim` takes the upload away
     /// from `media.cancelUpload`: when a cancel came first it answers false
@@ -1471,17 +1470,10 @@ impl Active {
         progress: SharedObservable<TransmissionProgress>,
         claim: impl FnOnce() -> bool,
     ) -> Result<Sent> {
-        // Nothing goes up before the run's first sync, which tells whether
-        // the room is encrypted now (see `Gate::released`). Fails at once
-        // when the session is ending; not held during the upload, which the
-        // purge must not wait for.
-        self.queue_gate.released().await?;
-        // Nor while sync has not heard from the homeserver since it lost it,
-        // for one long poll at most: the room may have turned encryption on
-        // meanwhile.
-        self.queue_gate
-            .caught_up_within(super::send_queue::SYNC_WAIT)
-            .await?;
+        // Whether the room is encrypted is decided for each upload, asking
+        // the homeserver (`Room::encryption_state_for_sending`): no wait for
+        // sync is added. Fails at once when the session is ending.
+        drop(self.queue_gate.queueing().await?);
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type
@@ -1799,7 +1791,32 @@ impl Active {
                         .map_err(|e| BackendError::internal(format!("canceling: {e}")))?;
                     return Ok(Cancelled { cancelled });
                 }
-                None => return Err(error),
+                // Any message still in the room's queue, by its transaction
+                // ID, also one an earlier run queued.
+                None => {
+                    let queued = timeline
+                        .room()
+                        .send_queue()
+                        .subscribe()
+                        .await
+                        .map_err(|e| BackendError::internal(format!("reading the queue: {e}")))?
+                        .0
+                        .into_iter()
+                        .find(|echo| echo.transaction_id.as_str() == params.item_id);
+                    let Some(queued) = queued else {
+                        return Err(error);
+                    };
+                    let cancelled = match queued.content {
+                        matrix_sdk::send_queue::LocalEchoContent::Event { send_handle, .. } => {
+                            send_handle
+                                .abort_unless_being_sent()
+                                .await
+                                .map_err(|e| BackendError::internal(format!("canceling: {e}")))?
+                        }
+                        _ => false,
+                    };
+                    return Ok(Cancelled { cancelled });
+                }
             },
         };
         let cancelled = timeline
@@ -2165,8 +2182,8 @@ fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
     };
     Some(match hold {
         Held::Storage => EncryptionHold::Storage,
-        Held::Finishing => EncryptionHold::Finishing,
-        Held::NotOn => EncryptionHold::NotOn,
+        Held::Checking => EncryptionHold::Checking,
+        Held::Waiting => EncryptionHold::Waiting,
         Held::Refused => EncryptionHold::Refused,
     })
 }
@@ -2302,12 +2319,12 @@ mod tests {
         use matrix_sdk::{EncryptionHold as Held, QueueWedgeError};
         let live = matrix_sdk::Error::EncryptionHeld(Held::Refused);
         assert_eq!(encryption_hold(&live), Some(EncryptionHold::Refused));
-        // Shown again after a restart: the queue's own record of the failure.
+        // A record an older version kept in the queue.
         let kept =
             matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::EncryptionHeld {
-                hold: Held::NotOn,
+                hold: Held::Waiting,
             }));
-        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::NotOn));
+        assert_eq!(encryption_hold(&kept), Some(EncryptionHold::Waiting));
         let other =
             matrix_sdk::Error::SendQueueWedgeError(Box::new(QueueWedgeError::GenericApiError {
                 msg: "no".to_owned(),

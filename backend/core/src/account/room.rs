@@ -960,62 +960,31 @@ impl Active {
                     )
                 })
             });
-        // A send into the room while it is being made waits until it is
-        // made: the homeserver may list it before its encryption. The store
-        // keeps the creation before the request goes, so that the room it
-        // makes is held back from plaintext after a restart too; nothing is
-        // created if it cannot.
-        let creating = if encrypted {
-            Some(
-                self.client
-                    .begin_encrypted_create()
-                    .await
-                    .context("recording the encrypted creation")?,
-            )
-        } else {
-            None
-        };
-        let response = match self
+        // Sent once; a lost answer is never sent again to find the room it
+        // made, which could make a second room.
+        let response = self
             .raw_request(RawRequestParams {
                 method: "POST".to_owned(),
                 path: "/_matrix/client/v3/createRoom".to_owned(),
                 query: None,
                 body: Some(params.request),
             })
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                // Refused, it made no room; any other failure may have.
-                let refused = error
-                    .matrix
-                    .as_ref()
-                    .is_some_and(|matrix| (400..500).contains(&matrix.status));
-                if let Some(creating) = creating
-                    && refused
-                {
-                    creating.refused().await;
-                }
-                return Err(error);
-            }
-        };
+            .await?;
         let room_id = response
             .get("room_id")
             .and_then(Value::as_str)
             .ok_or_else(|| BackendError::internal("the homeserver returned no room ID"))?;
         let id = Self::room_id(room_id)?;
-        match creating {
-            Some(creating) => {
-                // Nothing goes out in plaintext to it until the homeserver
-                // says it is encrypted.
-                if let Err(error) = creating.created(&id).await {
-                    // Held in memory; the store keeps the creation instead,
-                    // which holds the room after a restart.
-                    tracing::warn!(room = %id, %error, "could not store that the new room is expected to be encrypted");
-                }
-                self.settle_encryption(&id).await;
-            }
-            None => self.client.room_created_unencrypted(&id).await,
+        // A room created encrypted never gets plaintext from this device,
+        // from the moment its ID is known, before anything else is done with
+        // it; any room created here is given its settle time before the
+        // homeserver's "not encrypted" counts (`Client::room_created_here`).
+        if encrypted && let Err(error) = self.client.require_room_encryption(&id).await {
+            // Held in memory; stored again before the next send.
+            tracing::warn!(room = %id, %error, "could not store that the new room must be encrypted");
+        }
+        if let Err(error) = self.client.room_created_here(&id).await {
+            tracing::warn!(room = %id, %error, "could not store when the new room was created");
         }
         if !direct_with.is_empty()
             && let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await
@@ -1025,28 +994,6 @@ impl Active {
         Ok(RoomIdResult {
             room_id: room_id.to_owned(),
         })
-    }
-
-    /// Waits until a room this backend created encrypted is known as
-    /// encrypted, asking the homeserver: a sync can list a new room before
-    /// its encryption event, which reads as "not encrypted". Gives up after a
-    /// few seconds; the SDK holds back what is sent to the room until then
-    /// (`Client::expect_room_encryption`).
-    async fn settle_encryption(&self, room_id: &RoomId) {
-        let settled = async {
-            let room = self.client.await_room_remote_echo(room_id).await;
-            room.confirm_encryption_state().await
-        };
-        tokio::select! {
-            answer = settled => {
-                if let Err(error) = answer {
-                    tracing::warn!(room = %room_id, %error, "could not ask whether the new room is encrypted");
-                }
-            }
-            () = matrix_sdk::sleep::sleep(std::time::Duration::from_secs(10)) => {
-                tracing::warn!(room = %room_id, "the new room did not arrive in time to ask whether it is encrypted");
-            }
-        }
     }
 
     pub(super) async fn join(&self, params: JoinParams) -> Result<RoomIdResult> {
@@ -1245,22 +1192,14 @@ impl Active {
             .context("unbanning")
     }
 
-    /// Turns encryption on again where turning it on was cut off, on the
-    /// user's word: what the room's queue held for it then goes encrypted.
-    pub(super) async fn finish_encryption(&self, params: RoomParams) -> Result<()> {
-        self.room(&params.room_id)?
-            .finish_encryption()
-            .await
-            .context("turning encryption on")
-    }
-
     pub(super) async fn set_state(&self, params: SetStateParams) -> Result<EventIdResult> {
         let room = self.room(&params.room_id)?;
-        // Encryption turned on here counts at once: nothing goes out in
-        // plaintext until the homeserver confirms it, and a write that fails
-        // without a refusal from the homeserver may have been taken.
-        // Only the event with the empty state key is the room's encryption;
-        // the write starts only once the store keeps that it is on its way.
+        // Encryption turned on here counts at once and for good: nothing goes
+        // to the room in plaintext from this device again. The store keeps
+        // the write with that before it goes; a write that fails without a
+        // refusal from the homeserver may have been taken, and is finished by
+        // itself (`finish_encryption_writes`). Only the event with the empty
+        // state key is the room's encryption.
         let writing = if turns_encryption_on(Some(&params.event_type), Some(&params.state_key)) {
             Some(
                 self.client
@@ -1288,6 +1227,9 @@ impl Active {
             Err(error) => {
                 if let Some(writing) = writing {
                     writing.failed(&error).await;
+                    if !matrix_sdk::encryption_write_refused(&error) {
+                        self.encryption_writes.notify_one();
+                    }
                 }
                 return Err(error).context("sending the state event");
             }

@@ -43,7 +43,7 @@ test('a moved text comes back after a reload until it has left the composer', as
   assert.equal(stored.size, 0);
 });
 
-test('a move cut off before the held message was cancelled is finished by its row', async () => {
+test('a move cut off before the held message was cancelled is found by its transaction ID', async () => {
   const { composerSent, moveCancelled, movesToRestore, rememberMove, unfinishedMoveOf } =
     await load();
   stored.clear();
@@ -83,4 +83,46 @@ test('a move that cannot be written down does not happen', async () => {
     storage.setItem = setItem;
   }
   assert.deepEqual(movesToRestore(ME), []);
+});
+
+test('a move cut off before its message was cancelled cancels it before the text comes back', async () => {
+  const { reconcileMoves, rememberMove, movesToRestore } = await load();
+  stored.clear();
+  const order: string[] = [];
+  const cut = rememberMove({ ...held, text: 'cut off' });
+  const sending = rememberMove({ ...held, txnId: 'txn2', text: 'on its way' });
+  const unknown = rememberMove({ ...held, txnId: 'txn3', text: 'not known' });
+  const gone = rememberMove({ ...held, txnId: 'txn4', text: 'gone' });
+  const fates: Record<string, 'cancelled' | 'sending' | 'gone' | 'unknown'> = {
+    txn1: 'cancelled',
+    txn2: 'sending',
+    txn3: 'unknown',
+    txn4: 'gone',
+  };
+  await reconcileMoves(
+    ME,
+    async (move) => {
+      order.push(`cancel ${move.txnId}`);
+      return fates[move.txnId ?? ''];
+    },
+    (move) => order.push(`stage ${move.text}`)
+  );
+  assert.deepEqual(order, [
+    'cancel txn1',
+    'stage cut off',
+    'cancel txn2',
+    'cancel txn3',
+    'cancel txn4',
+    'stage gone',
+  ]);
+  const left = movesToRestore(ME);
+  // The message on its way stays where it was; the one whose fate is not
+  // known waits for the next start, uncancelled.
+  assert.equal(
+    left.find((move) => move.id === sending.id),
+    undefined
+  );
+  assert.equal(left.find((move) => move.id === unknown.id)?.cancelled, false);
+  assert.equal(left.find((move) => move.id === cut.id)?.cancelled, true);
+  assert.equal(left.find((move) => move.id === gone.id)?.cancelled, true);
 });

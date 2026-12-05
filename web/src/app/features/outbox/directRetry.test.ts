@@ -29,6 +29,13 @@ describe('directRetryDelay', () => {
     assert.equal(directRetryDelay(matrix(429, 'M_LIMIT_EXCEEDED', 100), 1), 4_000);
   });
 
+  it('tries an upload held for its room encryption again for as long as it takes', () => {
+    const pending = new BackendError({ code: 'encryption_pending', message: 'not yet' });
+    assert.equal(directRetryDelay(pending, 0), 2_000);
+    assert.equal(directRetryDelay(pending, 3), 16_000);
+    assert.equal(directRetryDelay(pending, 50), 30_000);
+  });
+
   it('tries again five times, then stops', () => {
     let retries = 0;
     while (directRetryDelay(matrix(502), retries) !== undefined) retries += 1;

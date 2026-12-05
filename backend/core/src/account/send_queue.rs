@@ -244,6 +244,82 @@ fn pause(failures: u32) -> Duration {
     PAUSES[(failures as usize).min(PAUSES.len() - 1)]
 }
 
+/// How long a room whose queue is held for its encryption waits before it
+/// decides again: soon at first, since a room that must be encrypted is
+/// usually known encrypted within moments, then at most every 30 seconds.
+const ENCRYPTION_PAUSES: [Duration; 4] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+];
+
+fn encryption_pause(failures: u32) -> Duration {
+    ENCRYPTION_PAUSES[(failures as usize).min(ENCRYPTION_PAUSES.len() - 1)]
+}
+
+/// Finishes, by itself, every write of a room's encryption that this device
+/// began and that may not have reached the homeserver
+/// (`Room::finish_encryption_write`): at the start, whenever such a write
+/// fails, and after a pause that grows while it keeps failing, honoring the
+/// delay a homeserver asks for. Runs for as long as the account is logged
+/// in. A refusal ends a write; the room stays required to be encrypted.
+pub(super) async fn finish_encryption_writes(active: Arc<Active>) {
+    let mut failures: HashMap<OwnedRoomId, u32> = HashMap::new();
+    loop {
+        let woken = active.encryption_writes.notified();
+        tokio::pin!(woken);
+        woken.as_mut().enable();
+        let rooms = match active.client.rooms_with_encryption_writes().await {
+            Ok(rooms) => rooms,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the encryption writes on their way");
+                Vec::new()
+            }
+        };
+        failures.retain(|room_id, _| rooms.contains(room_id));
+        let mut next: Option<Duration> = None;
+        for room_id in rooms {
+            let again = match active.client.get_room(&room_id) {
+                Some(room) => match room.finish_encryption_write().await {
+                    Ok(matrix_sdk::room::EncryptionWriteFinished::Again(after)) => after,
+                    Ok(_) => {
+                        failures.remove(&room_id);
+                        continue;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%room_id, %error, "could not finish turning encryption on");
+                        None
+                    }
+                },
+                // Not known here (yet): looked at again later.
+                None => None,
+            };
+            let count = failures.entry(room_id).or_default();
+            let delay = pause(*count).max(again.unwrap_or_default());
+            *count = count.saturating_add(1);
+            next = Some(next.map_or(delay, |next| next.min(delay)));
+        }
+        let was_woken = match next {
+            Some(delay) => {
+                tokio::select! {
+                    () = &mut woken => true,
+                    () = sleep(delay) => false,
+                }
+            }
+            None => {
+                woken.await;
+                true
+            }
+        };
+        // A write that just failed is not written again at once: a
+        // homeserver that limits it asks for a moment.
+        if was_woken {
+            sleep(ENCRYPTION_PAUSES[0]).await;
+        }
+    }
+}
+
 fn stale(created_at: MilliSecondsSinceUnixEpoch, now: MilliSecondsSinceUnixEpoch) -> bool {
     let age = u64::from(now.0).saturating_sub(u64::from(created_at.0));
     age > STALE_AFTER.as_millis() as u64
@@ -317,6 +393,13 @@ pub(super) async fn prepare(client: &Client) -> Queued {
 /// anyway.
 pub(super) async fn release(active: Arc<Active>) {
     active.first_sync().await;
+    // What older versions kept of the rooms that must be encrypted is taken
+    // over first, and the sends they held back for it are released to be
+    // decided again (`Client::prepare_encryption_protection`). Tried again
+    // by each send's decision if it fails here.
+    if let Err(error) = active.client.prepare_encryption_protection().await {
+        tracing::warn!(%error, "could not take over the older records of encrypted rooms");
+    }
     // The session may have ended meanwhile.
     let _queueing = active.queue_gate.queueing.read().await;
     if active.queue_gate.closed.load(Ordering::SeqCst) {
@@ -362,7 +445,10 @@ async fn may_restart(gate: &Gate, room_id: &RoomId, pause: Duration, limit: Dura
     let ticket = gate.waits.start(room_id);
     gate.waits.show(room_id, ticket, false, pause);
     sleep(pause).await;
-    if gate.behind.load(Ordering::SeqCst) && gate.waits.show(room_id, ticket, true, limit) {
+    if !limit.is_zero()
+        && gate.behind.load(Ordering::SeqCst)
+        && gate.waits.show(room_id, ticket, true, limit)
+    {
         let _ = gate.caught_up_within(limit).await;
     }
     gate.waits.end(room_id, Some(ticket)) && gate.open()
@@ -451,13 +537,18 @@ pub(super) async fn keep_going(active: Arc<Active>) {
             error = errors.recv() => match error {
                 Ok(error) if error.is_recoverable => {
                     let count = failures.entry(error.room_id.clone()).or_default();
-                    let delay = pause(*count);
+                    // Held for the room's encryption: decided again soon,
+                    // with no wait for sync on top, since each decision asks
+                    // the homeserver itself.
+                    let encryption = matches!(*error.error, matrix_sdk::Error::EncryptionHeld(_));
+                    let delay = if encryption { encryption_pause(*count) } else { pause(*count) };
+                    let limit = if encryption { Duration::ZERO } else { SYNC_WAIT };
                     *count = count.saturating_add(1);
                     tracing::info!(room_id = %error.room_id, ?delay, "the room's queue stopped; trying again later");
                     let active = active.clone();
                     let room_id = error.room_id;
                     waiting.push(async move {
-                        let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT).await;
+                        let restart = may_restart(&active.queue_gate, &room_id, delay, limit).await;
                         (room_id, restart)
                     });
                 }

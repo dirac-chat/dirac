@@ -1,13 +1,14 @@
 /**
- * Text messages moved out of a room where they were held, because the room
- * is not known as encrypted, into the composer of an encrypted room (see
- * `EncryptionHeld`). A composer's draft lives in memory only, so each move is
- * written down here before the held message is cancelled, and stays until
- * the text has left that composer: until then a reload puts it back.
+ * Text messages that an earlier version moved out of a room where they were
+ * held, because the room was not known as encrypted, into the composer of an
+ * encrypted room. Messages are no longer moved, but such records may remain
+ * from that version: each stays until its text has left that composer, and
+ * until then a page start puts the text back (see `RestoreMovedTexts`).
  *
  * A record also names the held message by its transaction ID: a move cut
- * off between writing it down and cancelling the message is finished by the
- * held row when it shows again, so that the text is not in both places.
+ * off between writing it down and cancelling the message is finished at the
+ * next page start, by cancelling the message first (see `reconcileMoves`),
+ * so that the text is never in both places.
  *
  * Kept in `localStorage`, which the app clears when an account is removed.
  * It holds the plaintext of a message bound for an encrypted room, as the
@@ -126,5 +127,34 @@ export const composerSent = (account: string, roomId: string | undefined): void 
     );
   } catch {
     // Kept as it was: at worst the text comes back once more after a reload.
+  }
+};
+
+/** What became of the held message of a move cut off before it was cancelled. */
+export type HeldMessageCancel = 'cancelled' | 'sending' | 'gone' | 'unknown';
+
+/**
+ * Puts the text of each move back in its composer, after finishing the moves
+ * cut off before their held message was cancelled: the message is cancelled
+ * first. One already on its way stays where it was, and the move is dropped;
+ * one no longer queued (sent, or cancelled before the record said so) cannot
+ * be told apart, so its text is put back too; one whose fate is not known
+ * is left for the next start, its record kept.
+ */
+export const reconcileMoves = async (
+  account: string,
+  cancel: (move: MovedText) => Promise<HeldMessageCancel>,
+  stage: (move: MovedText) => void
+): Promise<void> => {
+  // eslint-disable-next-line no-restricted-syntax
+  for (const move of movesToRestore(account)) {
+    let fate: HeldMessageCancel = 'cancelled';
+    if (!move.cancelled && move.txnId) {
+      // eslint-disable-next-line no-await-in-loop
+      fate = await cancel(move).catch((): HeldMessageCancel => 'unknown');
+      if (fate === 'sending') forgetMove(move.id);
+      else if (fate !== 'unknown') moveCancelled(move.id);
+    }
+    if (fate === 'cancelled' || fate === 'gone') stage(move);
   }
 };
