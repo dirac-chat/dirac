@@ -24,6 +24,10 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies used by the WASM build script
+        run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
       - uses: actions/upload-artifact@v7
         with:
@@ -33,6 +37,7 @@ jobs:
           retention-days: 1
 
   fixture:
+    needs: prepare-web
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:
