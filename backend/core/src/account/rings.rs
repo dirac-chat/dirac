@@ -63,7 +63,8 @@ use crate::{
     error::{Context, Result},
 };
 
-const RING_TYPES: [&str; 2] = ["org.matrix.msc4075.rtc.notification", "m.rtc.notification"];
+pub(crate) const RING_TYPES: [&str; 2] =
+    ["org.matrix.msc4075.rtc.notification", "m.rtc.notification"];
 const DECLINE_TYPES: [&str; 2] = ["org.matrix.msc4310.rtc.decline", "m.rtc.decline"];
 
 /// How often live rings are checked again: a call joined, ended or declined

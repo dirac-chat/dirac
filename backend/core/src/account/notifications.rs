@@ -125,6 +125,7 @@ struct Event {
 pub(super) fn live_updates(
     client: &matrix_sdk::Client,
     states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
+    newest: Arc<std::sync::Mutex<Newest>>,
 ) -> (
     tokio::sync::mpsc::UnboundedReceiver<RoomUpdates>,
     matrix_sdk::event_handler::EventHandlerHandle,
@@ -133,7 +134,6 @@ pub(super) fn live_updates(
         client.subscribe_to_all_room_updates(),
     ));
     let states = Arc::new(states);
-    let newest = Arc::new(std::sync::Mutex::new(Newest::new()));
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
         let live = super::session::announces(&states.get());
@@ -148,8 +148,12 @@ pub(super) fn live_updates(
     (receiver, handle)
 }
 
-/// The newest event of each room that a sync of this run brought.
-type Newest = HashMap<OwnedRoomId, OwnedEventId>;
+/// The newest event of each room that a sync of this run brought. The read
+/// after a join (`Active::read_after_join`) puts the join there when no sync
+/// brought it (Continuwuity's answer that crosses the join leaves it out), as
+/// the sync would have: what a later sync brings again up to the join is no
+/// news then either.
+pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 
 /// Takes the rooms sent so far, leaves out of each the events up to the
 /// newest one an earlier sync brought (`newest`), and hands on those with
@@ -215,47 +219,33 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
         let Some(room) = active.client.get_room(room_id) else {
             continue;
         };
-        announce_events(active, &room, &update.timeline.events).await;
-    }
-}
-
-/// Announces the room's events, oldest first, as a sync brings them, or as
-/// the read after a join found them (`Active::read_after_join`): each event
-/// once, however often it comes.
-pub(crate) async fn announce_events(active: &Arc<Active>, room: &Room, events: &[TimelineEvent]) {
-    let room_id = room.room_id();
-    for event in events {
-        if event
-            .event_id()
-            .is_some_and(|id| !active.joins.first_announce(id))
-        {
-            continue;
-        }
-        let Ok(Some(event_type)) = event.raw().get_field::<String>("type") else {
-            continue;
-        };
-        if event_type != ENCRYPTED {
-            super::rings::observe(active, room_id, event.raw());
-            if let Some(notification) = notice(active, room, event).await {
-                let _ = active.notifications.send(notification);
-            }
-            continue;
-        }
-        let active = active.clone();
-        let room = room.clone();
-        let raw = event.raw().clone();
-        spawn(async move {
-            for _ in 0..KEY_WAIT_TRIES {
-                sleep(KEY_WAIT_STEP).await;
-                if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
-                    super::rings::observe(&active, room.room_id(), event.raw());
-                    if let Some(notification) = notice(&active, &room, &event).await {
-                        let _ = active.notifications.send(notification);
-                    }
-                    return;
+        for event in &update.timeline.events {
+            let Ok(Some(event_type)) = event.raw().get_field::<String>("type") else {
+                continue;
+            };
+            if event_type != ENCRYPTED {
+                super::rings::observe(active, room_id, event.raw());
+                if let Some(notification) = notice(active, &room, event).await {
+                    let _ = active.notifications.send(notification);
                 }
+                continue;
             }
-        });
+            let active = active.clone();
+            let room = room.clone();
+            let raw = event.raw().clone();
+            spawn(async move {
+                for _ in 0..KEY_WAIT_TRIES {
+                    sleep(KEY_WAIT_STEP).await;
+                    if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
+                        super::rings::observe(&active, room.room_id(), event.raw());
+                        if let Some(notification) = notice(&active, &room, &event).await {
+                            let _ = active.notifications.send(notification);
+                        }
+                        return;
+                    }
+                }
+            });
+        }
     }
 }
 

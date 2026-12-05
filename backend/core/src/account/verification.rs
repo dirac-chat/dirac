@@ -795,7 +795,7 @@ impl Verifications {
                     match this.active.get().and_then(Weak::upgrade) {
                         Some(active) => active.read_after_join(
                             room.room_id(),
-                            Some(event.origin_server_ts.get().into()),
+                            super::joined::Join::Seen(event.event_id.clone()),
                         ),
                         None => {
                             let looking = this.clone();
@@ -903,17 +903,20 @@ impl Verifications {
         };
         // Oldest first, so that what ends a request comes after it.
         let events: Vec<_> = messages.chunk.into_iter().rev().collect();
-        self.take_in_history(client, room, &events).await;
+        let joined = || room.state() == matrix_sdk::RoomState::Joined;
+        self.take_in_history(client, room, &events, &joined).await;
     }
 
     /// Takes in the requests to the account among `events`, the latest of a
     /// room, oldest first, as `look_back_for_requests` reads them, or as they
-    /// were read once after a join (`Active::read_after_join`).
+    /// were read once after a join (`Active::read_after_join`). Nothing is
+    /// handed on once `still` says the room is no longer joined as it was.
     pub(crate) async fn take_in_history(
         self: &Arc<Self>,
         client: &Client,
         room: &Room,
         events: &[TimelineEvent],
+        still: &(dyn Fn() -> bool + Send + Sync),
     ) {
         // Only a direct chat is read, see above.
         if room.active_members_count() > 2 {
@@ -925,6 +928,9 @@ impl Verifications {
         let mut unfinished = false;
         let mut handed = Vec::new();
         for (event, info) in &events {
+            if !still() {
+                return;
+            }
             let request = match event {
                 // A request may be among the events that cannot be read yet,
                 // unless it is too old to be answered anyway.
@@ -980,6 +986,15 @@ impl Verifications {
             let next_sync = pin!(synced.recv());
             let at_most = pin!(sleep(SETTLE));
             future::select(next_sync, at_most).await;
+        }
+        if !still() {
+            // Left meanwhile: nothing is asked, and what was handed is free
+            // to be handed again, should the account join again.
+            let mut handed_ids = self.requests_handed.lock().unwrap();
+            for message in &handed {
+                handed_ids.remove(&message.event_id);
+            }
+            return;
         }
         for message in handed {
             if !self.take_room_request(client, message).await {

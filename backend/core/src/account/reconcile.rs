@@ -360,7 +360,7 @@ impl Active {
         *actions.entry(room_id.to_owned()).or_default() += 1;
     }
 
-    fn membership_actions(&self, room_id: &RoomId) -> u64 {
+    pub(crate) fn membership_actions(&self, room_id: &RoomId) -> u64 {
         let actions = self
             .membership_actions
             .lock()

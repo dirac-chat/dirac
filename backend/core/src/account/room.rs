@@ -1245,6 +1245,9 @@ impl Active {
         };
         let lock = membership_lock(&self.user_id, &room_id);
         let _held = lock.lock().await;
+        let since: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+            .get()
+            .into();
         self.note_membership_action(&room_id);
         let joined = self
             .client
@@ -1254,7 +1257,7 @@ impl Active {
         let room = joined.context("joining")?;
         // What the room held before the join comes through no sync, or
         // not on every homeserver: it is read once.
-        self.read_after_join(room.room_id(), None);
+        self.read_after_join(room.room_id(), super::joined::Join::Local { since });
         // The room takes text again from here, under a new cut.
         self.search_joined_here(room.room_id().as_str()).await;
         Ok(RoomIdResult {
