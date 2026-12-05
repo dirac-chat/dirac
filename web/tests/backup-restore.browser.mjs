@@ -1,14 +1,16 @@
 // Drives the automatic restore of the key backup in the real app against a
 // real homeserver, with two browsers as two devices of one account. The
 // first device sets recovery up, writes in an encrypted room and closes, so
-// that the room's key is in the backup alone. The second opens recovery and
-// is refused every room key of a single room or message from the backup: it
+// that the room's key is in the backup alone. The second reaches the
+// homeserver through a gate the suite runs, opens recovery and is refused
+// every room key of a single room or message from the backup: it
 // reads the old messages and finds them with the search only because it
 // restored the whole backup by itself, without the room being opened. Restore
 // Backup on the Devices page still fetches it again. It needs what the `app`
 // suite needs, and an account that has never used encryption; see the README.
 
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 
@@ -23,7 +25,6 @@ if (!homeserver || accounts.length < 1) {
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 const MESSAGES = ['The keeper logs a storm at dusk', 'The keeper logs calm seas at dawn'];
 
@@ -32,10 +33,67 @@ const consoleLines = [];
 const pages = [];
 
 /**
- * A browser of its own: to the homeserver, another device of the account.
- * `prepare` sets the context up before the app loads.
+ * A gate in front of the homeserver, for the second device: every room key
+ * of a single room or message is refused, as if the backup held none, and
+ * each request for the whole backup is counted. It stands between the
+ * browser and the homeserver, so it sees what any engine's backend worker
+ * asks, shared or not.
  */
-const newDevice = async (prepare = async () => {}) => {
+const whole = [];
+const gate = http.createServer((request, response) => {
+  const url = new URL(request.url ?? '/', 'http://gate');
+  const answer = (status, body) => {
+    response.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+    });
+    response.end(JSON.stringify(body));
+  };
+  // Discovery stays with the gate's address.
+  if (url.pathname.startsWith('/.well-known/')) {
+    answer(404, { errcode: 'M_NOT_FOUND' });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname.includes('/room_keys/keys')) {
+    if (url.pathname.split('/room_keys/keys')[1]) {
+      answer(404, { errcode: 'M_NOT_FOUND', error: 'refused by the suite' });
+      return;
+    }
+    const asked = { version: url.searchParams.get('version'), answered: false };
+    whole.push(asked);
+    response.on('finish', () => {
+      asked.answered = true;
+    });
+  }
+  const upstream = new URL(homeserver);
+  const forwarded = http.request(
+    {
+      host: upstream.hostname,
+      port: upstream.port,
+      method: request.method,
+      path: request.url,
+      headers: { ...request.headers, host: upstream.host },
+    },
+    (reply) => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(response);
+    }
+  );
+  forwarded.on('error', () => response.destroy());
+  request.pipe(forwarded);
+});
+await new Promise((resolve) => {
+  gate.listen({ port: 0, host: '127.0.0.1' }, () => resolve(undefined));
+});
+const gated = `http://127.0.0.1:${
+  /** @type {import('node:net').AddressInfo} */ (gate.address()).port
+}`;
+
+/**
+ * A browser of its own: to the homeserver, or to `server`, another device of
+ * the account.
+ */
+const newDevice = async (server = homeserver) => {
   const context = await browser.newContext();
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
@@ -43,20 +101,19 @@ const newDevice = async (prepare = async () => {}) => {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [server],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
     })
   );
-  await prepare(context);
   const page = await context.newPage();
   await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   pages.push(page);
 
-  await page.goto(loginUrl);
+  await page.goto(`${base}/#/login/${encodeURIComponent(server)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -64,7 +121,6 @@ const newDevice = async (prepare = async () => {}) => {
 };
 
 let indexState = 'available';
-let routeState = 'available';
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
@@ -107,59 +163,12 @@ const run = async () => {
   }, PATIENCE);
   await first.context().close();
 
-  // The second device runs its backend in a dedicated worker, whose requests
-  // the browser lets the suite see (a shared worker's it does not). Every
-  // room key of a single room or message is refused it, as if the backup
-  // held none; the whole backup it may fetch.
-  const whole = [];
-  let seen = 0;
-  const second = await newDevice(async (context) => {
-    await context.addInitScript(() => {
-      delete window.SharedWorker;
-    });
-    // Whether the browser lets the suite see the worker's requests at all.
-    await context.route(
-      (url) => url.pathname.includes('/_matrix/client/'),
-      async (route) => {
-        seen += 1;
-        await route.fallback();
-      }
-    );
-    await context.route(
-      (url) =>
-        url.pathname.includes('/_matrix/client/') && url.pathname.includes('/room_keys/keys'),
-      async (route) => {
-        if (route.request().method() !== 'GET') {
-          await route.fallback();
-          return;
-        }
-        const url = new URL(route.request().url());
-        if (url.pathname.split('/room_keys/keys')[1]) {
-          await route.fulfill({
-            status: 404,
-            json: { errcode: 'M_NOT_FOUND', error: 'refused by the suite' },
-          });
-          return;
-        }
-        const asked = { version: url.searchParams.get('version'), answered: false };
-        whole.push(asked);
-        const response = await route.fetch();
-        await route.fulfill({ response });
-        asked.answered = true;
-      }
-    );
-  });
+  // The second device reaches the homeserver through the gate.
+  const second = await newDevice(gated);
 
   // It opens recovery, and restores the whole backup by itself, before the
   // room is ever opened.
   await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
-  if (seen === 0) {
-    // WebKit under Playwright does not show a worker's requests to the
-    // suite: nothing can be refused or counted there.
-    routeState = 'unavailable';
-    assert.deepEqual(errors, []);
-    return;
-  }
   await second.getByTestId('recovery-tab').click();
   const verify = second.getByTestId('recovery-dialog');
   await verify.locator('input[name="keyInput"]').fill(recoveryKey);
@@ -260,19 +269,17 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify(
-      routeState === 'available'
-        ? {
-            browser: browserName,
-            restoredByItself: true,
-            readable: true,
-            index: indexState,
-            found: indexState === 'available',
-            restoreAgain: true,
-          }
-        : { browser: browserName, workerRequests: routeState }
-    )
+    JSON.stringify({
+      browser: browserName,
+      restoredByItself: true,
+      readable: true,
+      index: indexState,
+      found: indexState === 'available',
+      restoreAgain: true,
+    })
   );
 } finally {
   await browser.close();
+  gate.close();
+  gate.closeAllConnections();
 }
