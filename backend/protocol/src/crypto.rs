@@ -105,6 +105,11 @@ pub struct ResetIdentityParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub passphrase: Option<String>,
+    /// The account's first identity, set up by the user: refused if the
+    /// homeserver serves an identity of the account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub first_setup: Option<bool>,
 }
 
 #[derive(Clone, Serialize, Deserialize, TS)]

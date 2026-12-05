@@ -171,6 +171,12 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub asked_device: Option<String>,
+    /// In the `confirmed` phase of a code this device scanned: why the answer
+    /// to it did not reach the other side. Every view of the verification
+    /// offers to send it again (`verification.scan` once more).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub answer_failed: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

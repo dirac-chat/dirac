@@ -47,6 +47,10 @@ pub struct Session {
     /// device has to be verified again.
     #[serde(default)]
     pub identity_replaced: bool,
+    /// True when the account has no identity as far as this device knows:
+    /// it was never set up, or its first setup did not go through. The user
+    /// can set it up (`crypto.resetIdentity` with `firstSetup`).
+    pub identity_missing: bool,
 }
 
 /// Where an identity reset stands, as the homeserver's answers show it.

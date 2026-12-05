@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 30;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1595,7 +1595,12 @@ export type ResetIdentityParams = {
 /**
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
-passphrase?: string, };
+passphrase?: string,
+/**
+ * The account's first identity, set up by the user: refused if the
+ * homeserver serves an identity of the account.
+ */
+firstSetup?: boolean, };
 
 export type ResetIndexParams = {
 /**
@@ -2225,7 +2230,13 @@ resetId?: number,
  * had in use, as when the identity was reset on another device: this
  * device has to be verified again.
  */
-identityReplaced: boolean, };
+identityReplaced: boolean,
+/**
+ * True when the account has no identity as far as this device knows:
+ * it was never set up, or its first setup did not go through. The user
+ * can set it up (`crypto.resetIdentity` with `firstSetup`).
+ */
+identityMissing: boolean, };
 
 /**
  * A removed account whose session the homeserver was not told had ended,
@@ -2700,7 +2711,13 @@ crossed: boolean,
  * `crypto.requestDeviceVerification`: that device, which asking again
  * asks again, and no other.
  */
-askedDevice?: string, };
+askedDevice?: string,
+/**
+ * In the `confirmed` phase of a code this device scanned: why the answer
+ * to it did not reach the other side. Every view of the verification
+ * offers to send it again (`verification.scan` once more).
+ */
+answerFailed?: string, };
 
 /**
  * One of the seven emoji both devices show.

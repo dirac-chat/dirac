@@ -748,7 +748,10 @@ async fn hold_the_identity(ui: &mut Ui, user: &str, password: &str) {
         let key = answer_passwords::<p::CryptoResetIdentity>(
             ui,
             user,
-            ResetIdentityParams { passphrase: None },
+            ResetIdentityParams {
+                passphrase: None,
+                first_setup: None,
+            },
             &[password],
         )
         .await
@@ -3328,7 +3331,10 @@ async fn a_new_device_is_verified_by_another() {
     let new_key = answer_passwords::<p::CryptoResetIdentity>(
         &mut first,
         &ivan,
-        ResetIdentityParams { passphrase: None },
+        ResetIdentityParams {
+            passphrase: None,
+            first_setup: None,
+        },
         &[account.password.as_str()],
     )
     .await
@@ -12716,6 +12722,135 @@ async fn registration_signs_the_new_account_in() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A new account's first identity goes out with its registration, once, and
+/// the answer is lost: a gateway answers in the homeserver's place. Nothing
+/// is uploaded again on its own, with the password at hand or after a
+/// restart, and the account says it has no identity. The user sets it up
+/// from there (`firstSetup`), and the device is verified, with a recovery
+/// key. Needs a registration token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let Ok(token) = std::env::var("DIRAC_TEST_REGISTRATION_TOKEN") else {
+        eprintln!("skipped: no DIRAC_TEST_REGISTRATION_TOKEN");
+        return;
+    };
+    let uploads = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let proxy = {
+        let uploads = uploads.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "POST"
+                && seen.path.ends_with("/keys/device_signing/upload")
+                && uploads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+            {
+                Verdict::Answer(502, json!({}))
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let uploaded = || uploads.load(std::sync::atomic::Ordering::SeqCst);
+    let dir = data_dir("first-setup");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = pending_on(&mut ui, &proxy.url).await;
+    let password = "a password of the test";
+    let username = format!("first{}", dirac_core::util::random_id().to_lowercase());
+    let registered = ui
+        .try_request_answering::<p::AuthRegister>(
+            Some(&pending),
+            RegisterParams {
+                server: proxy.url.clone(),
+                username,
+                password: password.to_owned(),
+                device_name: None,
+            },
+            |_, ask| match next_stage(ask).as_str() {
+                "m.login.registration_token" => {
+                    json!({ "stage": "m.login.registration_token", "token": token })
+                }
+                "m.login.dummy" => json!({ "stage": "m.login.dummy" }),
+                other => panic!("asked for {other}"),
+            },
+        )
+        .await
+        .expect("registered");
+    let account = registered.account;
+    let missing = |r: &support::Replica| (r.value["identityMissing"] == true).then_some(());
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    ui.wait(session, "the account to have no identity", missing)
+        .await;
+    // The login's setup goes out once the start's tasks are done; then
+    // nothing more.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while uploaded() == 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the login's setup never went out"
+        );
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+    ui.pump(std::time::Duration::from_secs(5)).await;
+    assert_eq!(uploaded(), 1, "the setup went out once");
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    ui.wait(session, "no identity after a restart", missing)
+        .await;
+    ui.pump(std::time::Duration::from_secs(5)).await;
+    assert_eq!(uploaded(), 1, "nothing went out on its own after a restart");
+
+    let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
+        &mut ui,
+        &account,
+        ResetIdentityParams {
+            passphrase: None,
+            first_setup: Some(true),
+        },
+        &[password],
+    )
+    .await
+    .expect("the user sets the identity up");
+    assert!(!key.recovery_key.is_empty());
+    // Once, and once more as the answer to the homeserver's question if it
+    // asked one.
+    let after_setup = uploaded();
+    assert!((2..=3).contains(&after_setup), "{after_setup} uploads");
+    ui.wait(session, "the device to be verified", |r| {
+        (r.value["verified"] == true && r.value["identityMissing"] == false).then_some(())
+    })
+    .await;
+
+    // Asked again, the first setup is refused: the account has an identity.
+    let refused = ui
+        .try_request::<p::CryptoResetIdentity>(
+            Some(&account),
+            ResetIdentityParams {
+                passphrase: None,
+                first_setup: Some(true),
+            },
+        )
+        .await
+        .expect_err("an account with an identity is not set up again");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+    assert_eq!(uploaded(), after_setup);
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A password reset has the homeserver mail its link first, then asks the
 /// user to follow it, and asks again while the homeserver says the link has
 /// not been followed. An address the homeserver does not know fails at
@@ -14384,6 +14519,7 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
     // the identity it is verified by.
     let reset = || ResetIdentityParams {
         passphrase: Some("a new tune for the kettle".to_owned()),
+        first_setup: None,
     };
     let mut asked = Vec::new();
     let gave_up = first
@@ -15133,7 +15269,10 @@ async fn reset_through_a_proxy(homeserver: &str, account: &TestAccount) {
     let settled = |r: &support::Replica| {
         (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
     };
-    let reset = || ResetIdentityParams { passphrase: None };
+    let reset = || ResetIdentityParams {
+        passphrase: None,
+        first_setup: None,
+    };
     let password = json!({ "stage": "m.login.password", "password": account.password });
     let with_password = |_: p::AskKind, _: &Value| password.clone();
 

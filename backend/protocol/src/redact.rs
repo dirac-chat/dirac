@@ -359,7 +359,8 @@ mod tests {
             format!(
                 "{:?}",
                 ResetIdentityParams {
-                    passphrase: Some(secret.into())
+                    passphrase: Some(secret.into()),
+                    first_setup: None,
                 }
             ),
             format!(

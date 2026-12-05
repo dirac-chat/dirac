@@ -299,6 +299,18 @@ impl Active {
         if let Some(reset) = self.reset_waiting_for(&params.change).await? {
             return self.acknowledge_reset(reset, &params.change).await;
         }
+        // A reset's new key whose reset no longer holds its identity, as
+        // when another identity was put in use since: it is not made the
+        // account's key.
+        if self.staged_for_reset(&params.change).await?
+            && self.default_recovery_key().await?.as_deref() != Some(params.change.as_str())
+        {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "Your identity changed since this Recovery Key was made, so it was not saved. \
+                 Verify this device, then set up recovery again.",
+            ));
+        }
         // Kept already, in another window.
         if self.default_recovery_key().await?.as_deref() == Some(params.change.as_str()) {
             return Ok(());
