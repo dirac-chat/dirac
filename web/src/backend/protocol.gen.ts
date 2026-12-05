@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 30;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -31,6 +31,11 @@ export type AcceptVerificationParams = { flowId: string,
  * Whether the UI can scan a QR code with a camera.
  */
 canScan: boolean, };
+
+/**
+ * One account data event: its type and its content.
+ */
+export type AccountDataEntry = { type: string, content: JsonValue, };
 
 export type AccountDataParams = {
 /**
@@ -838,6 +843,17 @@ export type KeywordMatch = "wholeWord" | "substring";
  * The level of ordinary messages by the kind of room.
  */
 export type LevelDefaults = { dm: MessageLevel, encryptedDm: MessageLevel, room: MessageLevel, encryptedRoom: MessageLevel, };
+
+/**
+ * `account.listData` and the `accountDataEvents` stream: the account data
+ * this device holds, of the account or of one room or space.
+ */
+export type ListAccountDataParams = {
+/**
+ * A room's or a space's account data when set, the account's global
+ * account data otherwise.
+ */
+roomId?: string, };
 
 export type ListNotificationsParams = {
 /**
@@ -2698,6 +2714,7 @@ export interface Commands {
   'search.setIndexing': { params: SetIndexingParams; result: null };
   'room.checkMembership': { params: RoomParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
@@ -2767,6 +2784,7 @@ export interface Streams {
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
+  'accountDataEvents': { params: ListAccountDataParams; shape: 'keyed'; item: AccountDataEntry; snapshot: Array<AccountDataEntry>; op: KeyedOp<AccountDataEntry> };
   'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
   'ownPresence': { params: Empty; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
   'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
@@ -2845,6 +2863,7 @@ export const COMMANDS = {
   'search.setIndexing': { scope: 'account' },
   'room.checkMembership': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'account.listData': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
@@ -2908,6 +2927,7 @@ export const STREAMS = {
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
+  'accountDataEvents': { scope: 'account', shape: 'keyed', key: 'type' },
   'presence': { scope: 'account', shape: 'keyed', key: 'userId' },
   'ownPresence': { scope: 'account', shape: 'value' },
   'call': { scope: 'account', shape: 'value' },

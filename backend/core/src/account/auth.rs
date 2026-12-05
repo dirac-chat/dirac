@@ -1450,6 +1450,7 @@ impl Inner {
             notifications,
             devices_changed,
             state_sent: tokio::sync::broadcast::channel(16).0,
+            account_data_written: tokio::sync::broadcast::channel(16).0,
             state_cache: Default::default(),
             verifications,
             unread_rules: watch::channel(Arc::new(unread::Rules::new(

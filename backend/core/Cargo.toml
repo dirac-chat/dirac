@@ -24,6 +24,8 @@ tokio = { version = "1", default-features = false, features = ["sync", "macros"]
 eyeball = "0.8"
 eyeball-im = "0.9"
 url = "2"
+# Decodes a path the UI sends before checking what it names (`raw.rs`).
+percent-encoding = "2"
 mime = "0.3"
 unicode-normalization = "0.1"
 # The SDK's own; streamed bodies on the web too, for a call's avatars, read

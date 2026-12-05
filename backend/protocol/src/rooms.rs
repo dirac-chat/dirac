@@ -351,6 +351,27 @@ pub struct AccountDataParams {
     pub after_sync: Option<bool>,
 }
 
+/// `account.listData` and the `accountDataEvents` stream: the account data
+/// this device holds, of the account or of one room or space.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAccountDataParams {
+    /// A room's or a space's account data when set, the account's global
+    /// account data otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub room_id: Option<String>,
+}
+
+/// One account data event: its type and its content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDataEntry {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub content: Json,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SetAccountDataParams {

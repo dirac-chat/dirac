@@ -7,16 +7,16 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
-        AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
-        GetStatesParams, HistoryShare, InviteResult, JoinParams, Member, MemberActionParams,
-        MemberParams, RoomDetails, RoomIdResult, RoomParams, RoomStateEvent, RoomStateParams,
-        RoomStates, RoomTyping, RowRule, SetAccountDataParams, SetStateParams, TypingParams,
-        UserParams, UserRooms, UsersParams,
+        AccountDataEntry, AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult,
+        GetStateParams, GetStatesParams, HistoryShare, InviteResult, JoinParams,
+        ListAccountDataParams, Member, MemberActionParams, MemberParams, RoomDetails, RoomIdResult,
+        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RoomTyping, RowRule,
+        SetAccountDataParams, SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
 use matrix_sdk::{
-    HistoryNotShared, InviteHistory, Room, RoomMemberships, RoomState,
+    Client, HistoryNotShared, InviteHistory, Room, RoomMemberships, RoomState,
     deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent},
     event_handler::RawEvent,
     reqwest::Method,
@@ -903,6 +903,120 @@ impl Active {
         }
     }
 
+    /// The room or space of an account data request, which must be one the
+    /// device knows; `None` for global account data.
+    fn account_data_room(&self, params: &ListAccountDataParams) -> Result<Option<OwnedRoomId>> {
+        params
+            .room_id
+            .as_deref()
+            .map(|room_id| Ok(self.room(room_id)?.room_id().to_owned()))
+            .transpose()
+    }
+
+    pub(super) async fn list_account_data(
+        &self,
+        params: ListAccountDataParams,
+    ) -> Result<Vec<AccountDataEntry>> {
+        let room_id = self.account_data_room(&params)?;
+        stored_account_data(&self.client, room_id.as_deref()).await
+    }
+
+    pub(super) async fn account_data_events_stream(
+        &self,
+        params: ListAccountDataParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        let room_id = self.account_data_room(&params)?;
+        // The handlers say which type the sync brought; everything is then
+        // read from the store again, the same way as the snapshot.
+        let (changed, mut changes) = mpsc::unbounded_channel::<Option<String>>();
+        let type_of = |raw: &RawEvent| {
+            serde_json::from_str::<Value>(raw.get())
+                .ok()
+                .and_then(|event| event.get("type")?.as_str().map(str::to_owned))
+        };
+        let handle = match &room_id {
+            None => {
+                self.client
+                    .add_event_handler(move |_: AnyGlobalAccountDataEvent, raw: RawEvent| {
+                        let _ = changed.send(type_of(&raw));
+                        async {}
+                    })
+            }
+            Some(room_id) => self.client.add_room_event_handler(
+                room_id,
+                move |_: AnyRoomAccountDataEvent, raw: RawEvent| {
+                    let _ = changed.send(type_of(&raw));
+                    async {}
+                },
+            ),
+        };
+        let _guard = self.client.event_handler_drop_guard(handle);
+        let mut written = self.account_data_written.subscribe();
+
+        // What this device wrote, by type, shown until the sync brings that
+        // type again: the homeserver's answer to the write, or a newer one.
+        let mut echoes = HashMap::<String, Json>::new();
+        let keyed = |entries: Vec<AccountDataEntry>| {
+            entries
+                .into_iter()
+                .map(|entry| (entry.event_type.clone(), entry))
+                .collect::<Vec<_>>()
+        };
+        let mut differ = KeyedDiffer::new();
+        let entries = stored_account_data(&self.client, room_id.as_deref()).await?;
+        differ.reset(keyed(entries.clone()));
+        emitter.snap(&entries);
+
+        loop {
+            tokio::select! {
+                change = changes.recv() => {
+                    let Some(event_type) = change else {
+                        return Ok(());
+                    };
+                    let mut synced = vec![event_type];
+                    while let Ok(event_type) = changes.try_recv() {
+                        synced.push(event_type);
+                    }
+                    for event_type in synced {
+                        match event_type {
+                            Some(event_type) => echoes.remove(&event_type),
+                            None => continue,
+                        };
+                    }
+                }
+                write = written.recv() => match write {
+                    Ok((room, event_type, content)) => {
+                        if room != room_id {
+                            continue;
+                        }
+                        echoes.insert(event_type, content);
+                    }
+                    Err(RecvError::Lagged(_)) => {}
+                    Err(RecvError::Closed) => return Ok(()),
+                },
+            }
+            let mut entries = stored_account_data(&self.client, room_id.as_deref()).await?;
+            // An echo the store has caught up with is no longer needed.
+            echoes.retain(|event_type, content| {
+                !entries
+                    .iter()
+                    .any(|entry| entry.event_type == *event_type && entry.content == *content)
+            });
+            for (event_type, content) in &echoes {
+                entries.retain(|entry| entry.event_type != *event_type);
+                entries.push(AccountDataEntry {
+                    event_type: event_type.clone(),
+                    content: content.clone(),
+                });
+            }
+            let ops = differ.update(keyed(entries));
+            if !ops.is_empty() {
+                emitter.diff(&ops);
+            }
+        }
+    }
+
     pub(super) async fn set_account_data(&self, params: SetAccountDataParams) -> Result<()> {
         let content =
             serde_json::value::to_raw_value(&params.content).context("account data content")?;
@@ -927,6 +1041,13 @@ impl Active {
                     .context("writing room account data")?;
             }
         }
+        let room_id = params
+            .room_id
+            .as_deref()
+            .and_then(|room_id| OwnedRoomId::try_from(room_id).ok());
+        let _ = self
+            .account_data_written
+            .send((room_id, params.event_type, params.content));
         Ok(())
     }
 
@@ -1749,6 +1870,44 @@ fn history_share(shared: matrix_sdk::Result<usize>) -> HistoryShare {
     }
 }
 
+/// Every account data event the device's store holds, of the account or of
+/// one room, as the running sync stored it, sorted by type. Reads the store
+/// alone: asking the homeserver with a sync of its own could take the
+/// device's to-device messages away from its running sync.
+pub(super) async fn stored_account_data(
+    client: &Client,
+    room_id: Option<&RoomId>,
+) -> Result<Vec<AccountDataEntry>> {
+    let store = client.state_store();
+    let events: Vec<Value> = match room_id {
+        None => store
+            .get_account_data_events()
+            .await
+            .context("reading account data")?
+            .iter()
+            .filter_map(raw_value)
+            .collect(),
+        Some(room_id) => store
+            .get_room_account_data_events(room_id)
+            .await
+            .context("reading room account data")?
+            .iter()
+            .filter_map(raw_value)
+            .collect(),
+    };
+    let mut entries = events
+        .into_iter()
+        .filter_map(|mut event| {
+            Some(AccountDataEntry {
+                event_type: event.get("type")?.as_str()?.to_owned(),
+                content: event.get_mut("content").map(Value::take)?,
+            })
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by(|a, b| a.event_type.cmp(&b.event_type));
+    Ok(entries)
+}
+
 #[cfg(test)]
 mod tests {
     use matrix_sdk::ruma::RoomVersionId;
@@ -1758,6 +1917,75 @@ mod tests {
         Echoes, RowRule, redact_state, route_unknown, row_shown, shown_in_timeline,
         turns_encryption_on,
     };
+
+    /// Developer Tools lists account data from what the running sync stored:
+    /// the global and each room's, apart, and no request of its own, least of
+    /// all a sync (which on some homeservers takes the device's to-device
+    /// messages away from its running sync).
+    #[tokio::test]
+    async fn account_data_is_listed_from_the_store_without_a_request() {
+        use matrix_sdk::{
+            config::SyncSettings, ruma::room_id, test_utils::mocks::MatrixMockServer,
+        };
+
+        use super::stored_account_data;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room = room_id!("!devtools:example.org");
+        let space = room_id!("!devtools:example.org.space");
+        let entry =
+            |event_type: &str, content: Value| json!({ "type": event_type, "content": content });
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "s1",
+                "account_data": { "events": [
+                    entry("org.example.second", json!({ "n": 2 })),
+                    entry("org.example.first", json!({ "n": 1 })),
+                ] },
+                "rooms": { "join": {
+                    room.as_str(): {
+                        "account_data": { "events": [entry("org.example.room", json!({ "n": 3 }))] },
+                    },
+                    space.as_str(): {
+                        "account_data": { "events": [entry("org.example.space", json!({ "n": 4 }))] },
+                    },
+                } },
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let requests = server.server().received_requests().await.unwrap().len();
+
+        let listed = |entries: Vec<dirac_protocol::rooms::AccountDataEntry>| {
+            entries
+                .into_iter()
+                .map(|entry| (entry.event_type, entry.content))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            listed(stored_account_data(&client, None).await.unwrap()),
+            vec![
+                ("org.example.first".to_owned(), json!({ "n": 1 })),
+                ("org.example.second".to_owned(), json!({ "n": 2 })),
+            ]
+        );
+        assert_eq!(
+            listed(stored_account_data(&client, Some(room)).await.unwrap()),
+            vec![("org.example.room".to_owned(), json!({ "n": 3 }))]
+        );
+        assert_eq!(
+            listed(stored_account_data(&client, Some(space)).await.unwrap()),
+            vec![("org.example.space".to_owned(), json!({ "n": 4 }))]
+        );
+        assert_eq!(
+            server.server().received_requests().await.unwrap().len(),
+            requests,
+            "listing asked the homeserver nothing"
+        );
+    }
 
     #[test]
     fn only_the_encryption_event_with_the_empty_state_key_turns_encryption_on() {

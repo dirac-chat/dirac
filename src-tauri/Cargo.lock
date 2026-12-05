@@ -1359,6 +1359,7 @@ dependencies = [
  "matrix-sdk-base",
  "matrix-sdk-ui",
  "mime",
+ "percent-encoding",
  "reqwest 0.13.5",
  "rustls",
  "serde",

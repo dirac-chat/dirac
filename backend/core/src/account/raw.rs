@@ -26,6 +26,29 @@ fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
     }
 }
 
+/// Whether `path`, set on the homeserver's address as `send_raw` sets it,
+/// names a sync endpoint of the client-server API: `/_matrix/client/<version>/
+/// sync` or `/_matrix/client/unstable/<feature>/sync`, after the address is
+/// normalized and its segments decoded, so neither a dot segment, an encoded
+/// letter, an empty segment nor a trailing slash gets one through.
+fn is_sync(homeserver: &url::Url, path: &str) -> bool {
+    let mut url = homeserver.clone();
+    url.set_path(path);
+    let Some(segments) = url.path_segments() else {
+        return false;
+    };
+    let segments = segments
+        .map(|segment| percent_encoding::percent_decode_str(segment).decode_utf8_lossy())
+        .filter(|segment| !segment.is_empty())
+        .collect::<Vec<_>>();
+    let segments = segments.iter().map(|s| s.as_ref()).collect::<Vec<&str>>();
+    match segments.as_slice() {
+        ["_matrix", "client", "unstable", _, "sync"] => true,
+        ["_matrix", "client", version, "sync"] => *version != "unstable",
+        _ => false,
+    }
+}
+
 impl Active {
     /// The SDK keeps the homeserver's `/versions` answer, so this asks the
     /// homeserver at most once.
@@ -36,6 +59,20 @@ impl Active {
             .await
             .context("asking the homeserver for its versions")?;
         Ok(features_of(&supported))
+    }
+
+    /// `raw.request` as the UI sends it: anything but a sync. A sync of the
+    /// page's own, classic or sliding, could take the device's to-device
+    /// messages (room keys, verifications) away from its running sync on
+    /// some homeservers, and the device's account data and state are read
+    /// from its store instead (`account.listData`, `accountDataEvents`).
+    pub(crate) async fn page_raw_request(&self, params: RawRequestParams) -> Result<Json> {
+        if is_sync(&self.client.homeserver(), &params.path) {
+            return Err(BackendError::bad_request(
+                "a sync cannot be requested: the device's own sync runs already",
+            ));
+        }
+        self.raw_request(params).await
     }
 
     pub(crate) async fn raw_request(&self, params: RawRequestParams) -> Result<Json> {
@@ -156,6 +193,38 @@ mod tests {
             versions: versions.iter().copied().collect(),
             features: features.iter().map(|f| FeatureFlag::from(*f)).collect(),
         }
+    }
+
+    #[test]
+    fn no_sync_endpoint_can_be_requested_by_the_page() {
+        let homeserver = url::Url::parse("https://matrix.example.org").unwrap();
+        for path in [
+            "/_matrix/client/v3/sync",
+            "/_matrix/client/r0/sync",
+            "/_matrix/client/v3/sync/",
+            "/_matrix/client/v3//sync",
+            "/_matrix/client/v3/%73ync",
+            "/_matrix/client/v3/joined_rooms/../sync",
+            "/_matrix/client/v3/./sync",
+            "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
+            "/_matrix/client/unstable/org.matrix.msc3575/sync",
+        ] {
+            assert!(is_sync(&homeserver, path), "{path} is a sync");
+        }
+        for path in [
+            "/_matrix/client/v3/joined_rooms",
+            "/_matrix/client/v3/user/@a:example.org/account_data/sync",
+            "/_matrix/client/v3/rooms/!r:example.org/state",
+            "/_matrix/client/v3/user/@a:example.org/filter",
+            "/_matrix/federation/v1/sync",
+            "/_matrix/client/sync",
+            "/_matrix/client/unstable/sync",
+        ] {
+            assert!(!is_sync(&homeserver, path), "{path} is not a sync");
+        }
+        // The path replaces a homeserver's own, as `send_raw` sets it.
+        let prefixed = url::Url::parse("https://example.org/matrix/").unwrap();
+        assert!(is_sync(&prefixed, "/_matrix/client/v3/sync"));
     }
 
     #[test]

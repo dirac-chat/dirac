@@ -21,8 +21,8 @@ export function useDeveloperAccountData(expanded: boolean, roomId?: string) {
   const save = useCallback(
     async (type: string, content: EventContent) => {
       await command('account.setData', { roomId, type, content });
-      // An initial /sync response may be cached by the homeserver. Show
-      // the acknowledged write in the editor and list immediately.
+      // The device's store has the write once its sync brings it back.
+      // Show the acknowledged write in the editor and list immediately.
       setList((current) => {
         const data = new Map(current.status === AsyncStatus.Success ? current.data : undefined);
         data.set(type, content);
