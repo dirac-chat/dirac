@@ -334,7 +334,6 @@ export function MessageSearch({
       }),
     [joinedRooms, roomKinds, mDirects]
   );
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -1215,7 +1214,6 @@ export function MessageSearch({
                     highlights={highlights}
                     searchTerm={msgSearchParams.term}
                     items={group.items}
-                    urlPreview={urlPreview}
                     onOpen={(roomId, eventId, threadRootId) =>
                       navigateRoom(roomId, eventId, undefined, threadRootId)
                     }

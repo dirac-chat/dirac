@@ -25,6 +25,8 @@ import * as customHtmlCss from '../../../styles/CustomHtml.css';
 import { EventItem, PollState } from '../../../../backend/protocol.gen';
 import { IImageContent } from '../../../../types/matrix/common';
 import { useSetting } from '../../../state/hooks/settings';
+import { useLinkPreviews } from '../../../state/hooks/encUrlPreview';
+import { useRoomSummary } from '../../../hooks/useRooms';
 import { settingsAtom } from '../../../state/settings';
 import { useRoomMediaAutoLoad } from '../../../state/hooks/hiddenMedia';
 import { SenderLook, useSenderLook } from '../../../hooks/usePowerTags';
@@ -73,14 +75,12 @@ export type RoomEventSummaryRenderer = {
  */
 export function useRoomEventSummaryRenderer(
   roomId: string,
-  encrypted: boolean,
   direct: boolean
 ): RoomEventSummaryRenderer {
   const memberOf = useMemberLookup(roomId);
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
-  const [encUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
+  const urlPreview = useLinkPreviews(useRoomSummary(roomId));
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -91,7 +91,7 @@ export function useRoomEventSummaryRenderer(
   return {
     roomId,
     mediaAutoLoad,
-    urlPreview: encrypted ? encUrlPreview : urlPreview,
+    urlPreview,
     htmlReactParserOptions,
     linkifyOpts,
     senderLook,

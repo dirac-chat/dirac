@@ -47,6 +47,7 @@ import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './mess
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
+import { isCancelledEdit, useEditSave } from './useEditSave';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
@@ -60,16 +61,16 @@ type MessageEditorProps = {
 export const MessageEditor = as<'div', MessageEditorProps>(
   ({ roomId, focus, item, onCancel, ...props }, ref) => {
     const ownUserId = useAccount();
-    const command = useCommand();
     const editor = useEditor();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [globalToolbar] = useSetting(settingsAtom, 'editorToolbar');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
-    // From Save until the edit is handed to the backend, Cancel, Escape and
-    // leaving abort the save (`saveController`); after that they are locked
-    // until the homeserver answers, as in v1.9.3.
+    const command = useCommand();
+    const { save: saveEdit, cancel: cancelPendingEdit } = useEditSave();
+    // Cancel can abort a reply lookup or a save waiting on its local echo.
+    // A save of a server event locks Cancel once handed to the backend.
     const saveController = useRef<AbortController>(undefined);
     const [handedOver, setHandedOver] = useState(false);
     const handedOverRef = useRef(false);
@@ -77,8 +78,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const handleCancel = useCallback(() => {
       if (handedOverRef.current) return;
       saveController.current?.abort();
+      cancelPendingEdit();
       onCancel();
-    }, [onCancel]);
+    }, [cancelPendingEdit, onCancel]);
     useEffect(
       () => () => {
         if (!handedOverRef.current) saveController.current?.abort();
@@ -104,17 +106,22 @@ export const MessageEditor = as<'div', MessageEditorProps>(
             signal: controller.signal,
             fetchEvent: (eventId) => command('event.raw', { roomId, eventId }),
             onHandOver: () => {
-              handedOverRef.current = true;
-              setHandedOver(true);
+              if (item.eventId) {
+                handedOverRef.current = true;
+                setHandedOver(true);
+              }
             },
             sendEdit: (edit) =>
-              command('timeline.edit', {
-                roomId,
-                focus,
-                itemId: item.id,
-                content: edit.content as JsonValue,
-                mentions: edit.mentions as JsonValue,
-              }),
+              saveEdit(
+                {
+                  roomId,
+                  focus,
+                  itemId: item.id,
+                  content: edit.content as JsonValue,
+                  mentions: edit.mentions as JsonValue,
+                },
+                !item.eventId
+              ),
           });
           // Emoji, formatting, or autocomplete can change Slate even while
           // Editable is read-only. Keep any changes made after submission.
@@ -124,7 +131,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
           handedOverRef.current = false;
           setHandedOver(false);
         }
-      }, [command, ownUserId, editor, roomId, focus, item, isMarkdown])
+      }, [command, saveEdit, ownUserId, editor, roomId, focus, item, isMarkdown])
     );
 
     useEscapeWhile(saveState.status === AsyncStatus.Loading && !handedOver, handleCancel);
@@ -134,7 +141,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         // `useAsyncCallback` rethrows so the caller can await it; nothing here
         // does, and the failure is already reflected in `saveState`.
         save().catch((error) => {
-          if (error instanceof EditAborted) return;
+          if (error instanceof EditAborted || isCancelledEdit(error)) return;
           console.error('[MessageEditor] Failed to save edit:', error);
         });
       }

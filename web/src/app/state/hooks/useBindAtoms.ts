@@ -31,8 +31,12 @@ export const useBindAtoms = () => {
   useEffect(() => {
     const rooms = replica.store('rooms', {}, account);
     const spaces = replica.store('spaces', {}, account);
+    // Who is typing where is known from the moment the stream opens; it
+    // stays open with the client so that the room list knows it at once.
+    const typing = replica.store('typingRooms', {}, account);
     replica.retain(rooms);
     replica.retain(spaces);
+    replica.retain(typing);
 
     const update = () => {
       const all = rooms.all();
@@ -74,6 +78,7 @@ export const useBindAtoms = () => {
       stopSpaces();
       replica.release(rooms);
       replica.release(spaces);
+      replica.release(typing);
     };
   }, [
     replica,

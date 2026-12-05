@@ -4,7 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -1116,6 +1116,7 @@ const run = async (page) => {
   });
   await phone.addInitScript(holdScript);
   const mobile = await phone.newPage();
+  await keepLinkPreviewsOff(mobile);
   phonePage = mobile;
   mobile.on('pageerror', (error) => errors.push(error.message));
   // A notice that answers a message the phone has not loaded (see
@@ -1422,6 +1423,7 @@ try {
   const context = await openContext();
   await context.addInitScript(holdScript);
   const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   try {

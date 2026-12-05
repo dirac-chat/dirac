@@ -505,7 +505,6 @@ export function RoomViewHeader({
               >
                 <RoomPinMenu
                   roomId={room.roomId}
-                  encrypted={room.encrypted}
                   pinnedEventIds={pinnedEventIds}
                   canPinEvent={canPinEvent}
                   direct={direct}

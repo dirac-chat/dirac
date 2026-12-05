@@ -24,6 +24,7 @@ import { SettingTile } from '../../../components/setting-tile';
 import { useMessageLayoutItems } from '../../../hooks/useMessageLayout';
 import { useMessageSpacingItems } from '../../../hooks/useMessageSpacing';
 import { useSetting, useSetSetting } from '../../../state/hooks/settings';
+import { useEncUrlPreview } from '../../../state/hooks/encUrlPreview';
 import {
   MediaAutoLoadMode,
   MessageLayout,
@@ -495,8 +496,8 @@ function MediaAutoLoadTile() {
 
 function MediaAndPreviews() {
   const [urlPreview, setUrlPreview] = useSetting(settingsAtom, 'urlPreview');
-  const [encUrlPreview, setEncUrlPreview] = useSetting(settingsAtom, 'encUrlPreview');
-  const setEncUrlPreviewDecided = useSetSetting(settingsAtom, 'encUrlPreviewDecided');
+  // Toggling here is an explicit choice, which also answers the question.
+  const [{ show: encUrlPreview }, chooseEncUrlPreview] = useEncUrlPreview();
   const [compactImageAttachmentMessages, setCompactImageAttachmentMessages] = useSetting(
     settingsAtom,
     'compactImageAttachmentMessages'
@@ -540,17 +541,7 @@ function MediaAndPreviews() {
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile
           title="Url Preview in Encrypted Room"
-          after={
-            <Switch
-              variant="Primary"
-              value={encUrlPreview}
-              onChange={(value) => {
-                setEncUrlPreview(value);
-                // Toggling here is an explicit choice; suppress the first-run prompt.
-                setEncUrlPreviewDecided(true);
-              }}
-            />
-          }
+          after={<Switch variant="Primary" value={encUrlPreview} onChange={chooseEncUrlPreview} />}
         />
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">

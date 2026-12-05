@@ -237,7 +237,8 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
             RoomNotificationMode::Mute => NotificationMode::Mute,
         });
     let is_direct = room.is_direct().await.unwrap_or(false);
-    let encrypted = room.encryption_state().is_encrypted();
+    let encryption = room.encryption_state();
+    let encrypted = encryption.is_encrypted();
     let mut direct_targets: Vec<String> = room
         .direct_targets()
         .iter()
@@ -276,6 +277,7 @@ pub(crate) async fn summarize(room: &Room, rules: &Arc<Rules>, book: &Book) -> R
         joined_count: clamp_u32(room.joined_members_count()),
         invited_count: clamp_u32(room.invited_members_count()),
         encrypted,
+        encryption_known: !encryption.is_unknown(),
         tombstoned: room.is_tombstoned(),
         successor: room.successor_room().map(|s| s.room_id.to_string()),
         join_rule: room.join_rule().map(|rule| rule.as_str().to_owned()),

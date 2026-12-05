@@ -44,6 +44,8 @@ import { useAlive } from '../../hooks/useAlive';
 import { Drawer } from '../drawer/Drawer';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../utils/user-agent';
+import { HistoryShareNotice } from './HistoryShareNotice';
+import { useSendInvite } from '../../state/hooks/historyShare';
 
 const SEARCH_OPTIONS: UseAsyncSearchOptions = {
   limit: 1000,
@@ -86,12 +88,21 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
     ? makeHighlightRegex(result.query.split(' '))
     : undefined;
 
+  // The last user invited from here, whose history keys the notice follows.
+  const [invited, setInvited] = useState<string>();
+  const sendInvite = useSendInvite();
   const [inviteState, invite] = useAsyncCallback<void, Error, [string, string | undefined]>(
     useCallback(
       async (userId, reason) => {
-        await command('room.invite', { roomId, userId, reason });
+        setInvited(undefined);
+        await sendInvite(
+          roomId,
+          userId,
+          async () => (await command('room.invite', { roomId, userId, reason })).history
+        );
+        setInvited(userId);
       },
-      [command, roomId]
+      [command, roomId, sendInvite]
     )
   );
 
@@ -264,6 +275,7 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
             <b>{inviteState.error.message}</b>
           </Text>
         )}
+        {invited && <HistoryShareNotice key={invited} roomId={roomId} userId={invited} />}
         <Button
           type="submit"
           disabled={!validUserId || inviting}

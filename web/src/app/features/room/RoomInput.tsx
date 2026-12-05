@@ -114,6 +114,7 @@ import { settingsAtom } from '../../state/settings';
 import { getMentionContent, trimReplyFromBody } from '../../utils/room';
 import { scaleSystemEmojiWithSpoilers } from '../../plugins/react-custom-html-parser';
 import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './message/messageEdit';
+import { isCancelledEdit, useEditSave } from './message/useEditSave';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
@@ -227,32 +228,31 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // and ignores this.
     const composerEdit = mobileOrTablet();
     const editing = composerEdit && !!editItem;
-    // A save is under way from Save until the homeserver's answer. Until the
-    // edit is handed to the backend, Cancel, Escape and leaving the edit
-    // abort it (`editSaveRef`); after that they are locked
-    // (`editSavingRef`), as v1.9.3 locked them while its request was out.
-    // Throughout, nothing changes the editor (`lockEditor`): what is saved is
-    // what it shows.
+    // Lock the text from Save until the answer. Cancel can stop a reply
+    // lookup or an edit waiting for its local echo to be sent. A save of a
+    // server event locks Cancel once it is handed to the backend.
     const [editSaving, setEditSaving] = useState(false);
     const [editHandedOver, setEditHandedOver] = useState(false);
     const editSaveRef = useRef<AbortController>(undefined);
     const editUnlockRef = useRef<() => void>(undefined);
     const editSavingRef = useRef(false);
+    const { save: saveEdit, cancel: cancelEditSave } = useEditSave();
     const cancelEdit = useCallback(() => {
       onEdit?.(undefined);
     }, [onEdit]);
-    /** Ends the save under way, if it has not been handed over. */
+    /** Stops a lookup or an edit that can still be waiting on its local echo. */
     const abortSave = useCallback((): boolean => {
       if (editSavingRef.current) return false;
       const save = editSaveRef.current;
       if (save) {
         save.abort();
+        cancelEditSave();
         editSaveRef.current = undefined;
         editUnlockRef.current?.();
         setEditSaving(false);
       }
       return true;
-    }, []);
+    }, [cancelEditSave]);
     const abortEdit = useCallback(() => {
       if (abortSave()) cancelEdit();
     }, [abortSave, cancelEdit]);
@@ -264,14 +264,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       () => () => {
         const save = editSaveRef.current;
         if (!save) return;
-        if (!editSavingRef.current) save.abort();
+        if (!editSavingRef.current) {
+          save.abort();
+          cancelEditSave();
+        }
         editSaveRef.current = undefined;
         editSavingRef.current = false;
         editUnlockRef.current?.();
         setEditSaving(false);
         setEditHandedOver(false);
       },
-      [editItem?.id, draftId, editFocus]
+      [editItem?.id, draftId, editFocus, cancelEditSave]
     );
 
     // The same color the timeline gives the name.
@@ -759,17 +762,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           signal: controller.signal,
           fetchEvent: (eventId) => command('event.raw', { roomId, eventId }),
           onHandOver: () => {
-            editSavingRef.current = true;
-            setEditHandedOver(true);
+            if (editItem.eventId) {
+              editSavingRef.current = true;
+              setEditHandedOver(true);
+            }
           },
           sendEdit: (edit) =>
-            command('timeline.edit', {
-              roomId,
-              focus: editFocus,
-              itemId: editItem.id,
-              content: edit.content as JsonValue,
-              mentions: edit.mentions as JsonValue,
-            }),
+            saveEdit(
+              {
+                roomId,
+                focus: editFocus,
+                itemId: editItem.id,
+                content: edit.content as JsonValue,
+                mentions: edit.mentions as JsonValue,
+              },
+              !editItem.eventId
+            ),
         })
           .then(() => {
             // Not when the user moved on to another edit meanwhile, nor over
@@ -780,7 +788,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             sendTypingStatus(false);
           })
           .catch((error) => {
-            if (error instanceof EditAborted || editSaveRef.current !== controller) return;
+            if (
+              error instanceof EditAborted ||
+              isCancelledEdit(error) ||
+              editSaveRef.current !== controller
+            ) {
+              return;
+            }
             // The editor stays open with the user's text.
             logSendError(error);
             pushNotice('Failed to save edit', 'error');
@@ -975,7 +989,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setReplyDraft(undefined);
       sendTypingStatus(false);
     }, [
-      command,
       ownUserId,
       roomId,
       movedTextsRoom,
@@ -989,6 +1002,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       editing,
       editItem,
       cancelEdit,
+      command,
+      saveEdit,
       commands,
       pushNotice,
       setSelectedFiles,

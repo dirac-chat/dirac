@@ -1,8 +1,8 @@
 import React, { createContext, ReactNode, useContext, useMemo } from 'react';
 import { Text as DomText } from 'domhandler';
 import { Options, Opts, tokenize } from 'linkifyjs';
-import { useMatrixClient } from '../hooks/useMatrixClient';
-import { useRoomDisplayName } from '../hooks/useRoomDisplayName';
+import { useAccount, useStreamItem } from '../../backend/hooks';
+import { useMember } from '../hooks/useMembers';
 import { useNotificationSettings } from '../hooks/useNotificationSettings';
 import { getMxIdLocalPart } from '../utils/matrix';
 import {
@@ -26,10 +26,15 @@ export function NotificationTextProvider({
   senderId?: string;
   children: ReactNode;
 }) {
-  const mx = useMatrixClient();
   const settings = useNotificationSettings();
-  const userId = mx.getUserId();
-  const displayName = useRoomDisplayName(mx.getRoom(roomId));
+  const account = useAccount();
+  const summary = useStreamItem('accounts', {}, undefined, account);
+  const userId = summary?.userId;
+  // The name the room knows the user by, else the account's own: as the
+  // notifications match it, without a suffix that tells equal names apart.
+  const member = useMember(roomId, userId ?? account);
+  const roomName = member?.displayName?.trim() ? member.displayName : undefined;
+  const displayName = (roomName !== userId && roomName) || summary?.displayName;
   const terms = useMemo(
     () =>
       !userId || senderId === userId

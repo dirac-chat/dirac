@@ -97,7 +97,7 @@ export function MessageContent({
     const filteredUrls = urls.filter((url) => !testMatrixTo(url));
     if (filteredUrls.length === 0) return undefined;
     return (
-      <UrlPreviewHolder>
+      <UrlPreviewHolder data-testid="url-previews">
         {filteredUrls.map((url) => (
           <UrlPreviewCard
             key={url}

@@ -221,3 +221,14 @@ export const say = async (page, text) => {
   });
   await page.keyboard.press('Enter');
 };
+
+/**
+ * Answers a question the app asks once on a device, the first time an
+ * encrypted room is open, for the suites that are not about it: link
+ * previews stay off there. The answer is given whenever the question is in
+ * the way of a step.
+ */
+export const keepLinkPreviewsOff = (page) =>
+  page.addLocatorHandler(page.getByText('Show link previews here?'), async () => {
+    await page.getByRole('button', { name: 'Keep off', exact: true }).click();
+  });

@@ -15,6 +15,7 @@ import { tryAgainIn } from '../tryAgainIn';
 import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
+import { accountSignedIn } from '../../../plugins/message-cache';
 
 export enum LoginError {
   ServerNotAllowed = 'ServerNotAllowed',
@@ -161,7 +162,11 @@ export const usablePendingAccount = async (
  * login for the next.
  */
 const loggedIn = (result: LoggedIn): LoggedIn => {
-  if (!result.switched) pending = undefined;
+  if (!result.switched) {
+    pending = undefined;
+    // A new session: the texts of an account removed before are kept again.
+    accountSignedIn(result.account);
+  }
   return result;
 };
 

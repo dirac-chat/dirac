@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ListedNotification } from '../../../../backend/protocol.gen';
-import { mergeNotifications } from './mergeNotifications';
+import { markReadSince, mergeNotifications, notifiedSource, sourceKey } from './mergeNotifications';
 
 const row = (
   eventId: string,
@@ -60,5 +60,24 @@ test('a message the homeserver says was read is listed from neither list', () =>
   assert.deepEqual(
     merged.map((n) => (n.event as { event_id: string }).event_id),
     ['$b', '$c']
+  );
+});
+
+test('a row read since the homeserver listed it goes, with its message', () => {
+  const reply = row('$r', 30, false, {
+    body: 'about that',
+    'm.relates_to': { rel_type: 'm.thread', event_id: '$root' },
+  });
+  assert.deepEqual(notifiedSource(reply), {
+    roomId: '!room:example.org',
+    eventId: '$r',
+    threadRootId: '$root',
+  });
+  const readNow = new Set([sourceKey(notifiedSource(row('$a', 10))!)]);
+  const server = markReadSince([row('$a', 10), reply], readNow);
+  const merged = mergeNotifications(server, [row('$a', 10)], false);
+  assert.deepEqual(
+    merged.map((n) => (n.event as { event_id: string }).event_id),
+    ['$r']
   );
 });

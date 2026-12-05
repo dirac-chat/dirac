@@ -1,14 +1,20 @@
 // The inline message editor on the mock backend. The message comes through
 // a `timeline` stream as in the room view, and saving runs `timeline.edit`,
-// which the suite (`message-edit.browser.mjs`) answers.
+// which the suite (`message-edit.browser.mjs`) answers. `?touch` mounts the
+// room composer instead, which edits the message in place on a phone.
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { MemoryRouter } from 'react-router-dom';
+import { OverlayContainerProvider } from 'folds';
+import { LightTheme, ThemeContextProvider } from '../src/app/hooks/useTheme';
+import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
+import { RoomInput } from '../src/app/features/room/RoomInput';
 import { useAccount, useStreamList } from '../src/backend/hooks';
-import type { Focus, JsonValue, TimelineItem } from '../src/backend/protocol.gen';
+import type { Edited, EventItem, Focus, JsonValue, TimelineItem } from '../src/backend/protocol.gen';
 import {
   Deferred,
   MockBackend,
@@ -16,8 +22,9 @@ import {
   backendError,
   deferred,
   exposeMockBackend,
+  fixtureMediaClient,
 } from './support/mockBackend';
-import { eventItem } from './support/fixtures';
+import { eventItem, roomDetails, roomSummary } from './support/fixtures';
 
 const roomId = '!edits:example.org';
 const focus: Focus = { t: 'live' };
@@ -25,15 +32,17 @@ const backend = new MockBackend();
 const scenario = new URLSearchParams(window.location.search);
 const quotedAuthor = '@reader:example.org';
 const unloadedReply = scenario.has('unloaded-reply');
+const sent = scenario.has('sent');
 
-// The message being edited, still a local echo: its send is pending.
+// Most cases start editing while the original message is still a local echo.
 const echo = eventItem({
   id: 'item-1',
   txnId: 'txn-1',
+  eventId: sent ? '$original' : undefined,
   sender: backend.account,
   isOwn: true,
   editable: true,
-  sendState: { t: 'pending' },
+  sendState: sent ? undefined : { t: 'pending' },
   body: {
     t: 'message',
     eventType: 'm.room.message',
@@ -59,19 +68,58 @@ const committed: { item?: EventTimelineItem; objects: number } = { objects: 0 };
 const lookup = deferred<JsonValue>();
 backend.handle('event.raw', () => lookup.promise);
 
-const saves: Deferred<null>[] = [];
+const saves: Deferred<Edited>[] = [];
 // The event ID of the committed item when each save was sent.
 const sentWith: (string | null)[] = [];
 backend.handle('timeline.edit', () => {
-  const save = deferred<null>();
+  const save = deferred<Edited>();
   saves.push(save);
   sentWith.push(committed.item?.eventId ?? null);
   return save.promise;
 });
+// Cancel while a save runs asks the backend to stop that save.
+backend.handle('timeline.cancelEdit', async () => null);
 
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
 const withComposer = scenario.has('composer');
+// `?touch` mounts the composer of a phone (the suite gives the page a phone's
+// user agent), editing the message in place.
+const touch = scenario.has('touch');
+if (touch) {
+  backend.value('room', { roomId }, roomDetails(roomSummary({ roomId, name: 'Edits' })));
+  backend.keyed('members', { roomId }, []);
+  backend.keyed('roomState', { roomId, type: 'in.cinny.room.power_level_tags' }, []);
+  backend.value('accountData', { type: 'm.direct' }, null);
+}
+
+function TouchComposer({ item }: { item: EventTimelineItem }) {
+  const editor = useEditor();
+  const dropZone = useRef<HTMLDivElement>(null);
+  const [editItem, setEditItem] = useState<EventItem | undefined>(item);
+  return (
+    <MemoryRouter>
+      <ThemeContextProvider value={LightTheme}>
+        <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
+          <OverlayContainerProvider value={document.body}>
+            <div ref={dropZone}>
+              <RoomInput
+                editor={editor}
+                fileDropContainerRef={dropZone}
+                roomName="Edits"
+                roomId={roomId}
+                direct={false}
+                editItem={editItem}
+                editScope={JSON.stringify([roomId, focus, undefined])}
+                onEdit={setEditItem}
+              />
+            </div>
+          </OverlayContainerProvider>
+        </MediaConfigProvider>
+      </ThemeContextProvider>
+    </MemoryRouter>
+  );
+}
 
 function RoomComposer({ editing }: { editing: boolean }) {
   const editor = useEditor();
@@ -89,7 +137,7 @@ function Harness() {
   const account = useAccount();
   const items = useStreamList('timeline', timelineParams, account);
   const item = items.find(isEvent);
-  const [open, setOpen] = useState(!withComposer);
+  const [open, setOpen] = useState(!withComposer && !touch);
   useEffect(() => {
     if (item && item !== committed.item) {
       committed.item = item;
@@ -114,9 +162,16 @@ function Harness() {
         lookups: () => backend.callsOf('event.raw').length,
         releaseLookup: () => lookup.resolve({ sender: quotedAuthor }),
         fail: () => saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
-        succeed: () => saves.shift()?.resolve(null),
+        succeed: () => saves.shift()?.resolve({ eventId: '$saved-edit' }),
+        /** The answer of a save the backend stopped on Cancel. */
+        stop: () => saves.shift()?.reject(backendError('cancelled', 'The edit was cancelled')),
         open: () => setOpen(true),
-        snapshot: () => ({ sends: backend.callsOf('timeline.edit'), sentWith, open }),
+        snapshot: () => ({
+          sends: backend.callsOf('timeline.edit'),
+          cancels: backend.callsOf('timeline.cancelEdit'),
+          sentWith,
+          open,
+        }),
         committed: () => ({ eventId: committed.item?.eventId ?? null, objects: committed.objects }),
       },
     });
@@ -127,13 +182,14 @@ function Harness() {
         <MessageEditor roomId={roomId} focus={focus} item={item} onCancel={() => setOpen(false)} />
       )}
       {withComposer && <RoomComposer editing={open} />}
+      {touch && item && <TouchComposer item={item} />}
     </>
   );
 }
 
 exposeMockBackend(backend);
 createRoot(document.getElementById('root')!).render(
-  <MockBackendProvider backend={backend}>
+  <MockBackendProvider backend={backend} media={fixtureMediaClient(backend.account)}>
     <ScreenSizeProvider value={ScreenSize.Desktop}>
       <Harness />
     </ScreenSizeProvider>

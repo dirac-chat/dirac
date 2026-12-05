@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -378,7 +378,9 @@ const run = async (page) => {
   await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
   await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
   await showHidden(false);
-  await deleted.waitFor({ state: 'detached', ...PATIENCE });
+  // This device kept its text, so the row stays, as a deleted message whose
+  // text the menu shows again.
+  await deleted.filter({ hasText: 'This message has been deleted' }).waitFor(PATIENCE);
   await eventually(async () =>
     (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
   );
@@ -1301,6 +1303,7 @@ try {
     });
   }, browserName === 'chromium');
   const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => {
     // WebKit reports a resize notification deferred to a later frame here.
     if (

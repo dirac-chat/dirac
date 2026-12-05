@@ -1,4 +1,4 @@
-import { EventItem, TimelineItem } from '../../../backend/protocol.gen';
+import { EventItem, JsonValue, TimelineItem } from '../../../backend/protocol.gen';
 import { inSameDay, minuteDifference } from '../../utils/time';
 
 /** One event as the timeline shows it, with what goes above it. */
@@ -17,6 +17,11 @@ export type RowOptions = {
   showHidden: boolean;
   hideMembershipEvents: boolean;
   hideNickAvatarEvents: boolean;
+  /**
+   * Whether this device kept the text of a deleted message: such a message
+   * keeps its row, from which the text can be shown again.
+   */
+  keptDeleted?: (eventId: string) => boolean;
 };
 
 /** State events that are shown without `showHidden`. */
@@ -41,7 +46,10 @@ export const isShown = (item: EventItem, options: RowOptions): boolean => {
     case 'utd':
       return true;
     case 'redacted':
-      return options.showHidden;
+      return (
+        options.showHidden ||
+        (!!item.eventId && !!options.keptDeleted && options.keptDeleted(item.eventId))
+      );
     case 'membership':
       if (EMPTY_MEMBERSHIP.has(body.change)) return options.showHidden;
       return !options.hideMembershipEvents;
@@ -55,6 +63,18 @@ export const isShown = (item: EventItem, options: RowOptions): boolean => {
 };
 
 /** Rows that look like messages: sender, avatar, body. Only these collapse. */
+/**
+ * What a message said when it was sent, to keep for after it is deleted: its
+ * content, or for an edited message the original the backend found. An
+ * edited message whose original is not known yet gives nothing, so that its
+ * latest text is never kept in its place.
+ */
+export const sentContent = (item: EventItem): JsonValue | undefined => {
+  if (item.body.t !== 'message') return undefined;
+  if (item.previousContents.length > 0) return item.previousContents[0];
+  return item.edited ? undefined : item.body.content;
+};
+
 export const isMessageRow = (item: EventItem): boolean => {
   const { t } = item.body;
   return t === 'message' || t === 'sticker' || t === 'poll' || t === 'utd' || t === 'redacted';

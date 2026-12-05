@@ -68,11 +68,24 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sender_profile: Option<UserRef>,
+    /// Who shared the keys to this event with the user when they invited
+    /// them to the room (MSC4268): the event's authenticity rests on them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub key_forwarder: Option<UserRef>,
+    /// Another member of the room has the same display name as the sender.
+    #[serde(default)]
+    pub sender_name_ambiguous: bool,
     #[ts(type = "number")]
     pub ts: u64,
     pub is_own: bool,
     pub editable: bool,
     pub edited: bool,
+    /// What an edited message said before its latest edit, oldest first: its
+    /// original content, then the `m.new_content` of each earlier edit by its
+    /// sender that this device has. Empty when it was not edited.
+    #[serde(default)]
+    pub previous_contents: Vec<Json>,
     pub can_reply: bool,
     /// A push rule highlighted this event for the user.
     pub highlighted: bool,
@@ -557,6 +570,17 @@ pub struct Cancelled {
     pub cancelled: bool,
 }
 
+/// What `timeline.edit` did, answered once the homeserver has answered.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Edited {
+    /// The edit's event ID. Absent when the message was still in the send
+    /// queue and was changed there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct EditParams {
@@ -573,6 +597,19 @@ pub struct EditParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mentions: Option<Json>,
+    /// A name for this edit, by which `timeline.cancelEdit` cancels it while
+    /// it has not been sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub edit_id: Option<String>,
+}
+
+/// The parameters of `timeline.cancelEdit`.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CancelEditParams {
+    /// The `editId` the edit was started with.
+    pub edit_id: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

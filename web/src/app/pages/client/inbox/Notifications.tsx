@@ -14,7 +14,7 @@ import {
 } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -31,7 +31,7 @@ import { SearchEvent } from '../../../features/message-search/searchIndex';
 import { BackendError } from '../../../../backend/client';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { ListedNotification } from '../../../../backend/protocol.gen';
-import { mergeNotifications } from './mergeNotifications';
+import { markReadSince, mergeNotifications, notifiedSource, sourceKey } from './mergeNotifications';
 
 const PAGE_SIZE = 30;
 
@@ -92,7 +92,6 @@ export function Notifications() {
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [urlPreview] = useSetting(settingsAtom, 'urlPreview');
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -126,7 +125,7 @@ export function Notifications() {
     () =>
       rooms
         .all()
-        .filter((room) => room.unread.notifications > 0)
+        .filter((room) => room.unread.notifications > 0 || room.unread.dot)
         .map((room) => `${room.roomId}:${room.unread.listed}`)
         .join(' '),
     [rooms]
@@ -143,29 +142,52 @@ export function Notifications() {
     refetchLocal();
   }, [listed, refetchLocal]);
 
+  const server = useMemo(
+    () =>
+      (data?.pages ?? [])
+        .flatMap((page) => page.notifications)
+        .filter(
+          (notification) =>
+            // Messages only: an invitation, say, is a notification too, and
+            // the invites have a page of their own.
+            !isStateEvent(notification) &&
+            rooms.get(notification.roomId) !== undefined &&
+            // The backend applies this device's mutes.
+            rooms.get(notification.roomId)?.unread.muted !== true
+        ),
+    [data, rooms]
+  );
+  // Whether each of the homeserver's unread rows is still unread, as the
+  // rooms' counts have it: asked again whenever a count changes (`listed`),
+  // without fetching the homeserver's list again.
+  const asked = useMemo(
+    () =>
+      server.flatMap((notification) => {
+        const source = notification.read ? undefined : notifiedSource(notification);
+        return source ? [source] : [];
+      }),
+    [server]
+  );
+  const askedKey = asked.map(sourceKey).join(' ');
+  const stillUnread = useQuery({
+    queryKey: ['inbox-still-unread', account, listed, askedKey],
+    queryFn: async () => {
+      const unread = await command('notifications.stillUnread', { messages: asked });
+      return new Set(asked.filter((_, index) => unread[index] === false).map(sourceKey));
+    },
+    enabled: asked.length > 0,
+    placeholderData: keepPreviousData,
+  });
+
   const groups = useMemo(() => {
-    const server = (data?.pages ?? [])
-      .flatMap((page) => page.notifications)
-      .filter(
-        (notification) =>
-          // Messages only: an invitation, say, is a notification too, and
-          // the invites have a page of their own.
-          !isStateEvent(notification) &&
-          rooms.get(notification.roomId) !== undefined &&
-          // The backend applies this device's mutes.
-          rooms.get(notification.roomId)?.unread.muted !== true &&
-          // A room read since the list was fetched, here or elsewhere, has
-          // nothing left to list (v1.9.3 listed only what was still unread
-          // here). One the homeserver says was read stays, to say so.
-          (notification.read || (rooms.get(notification.roomId)?.unread.notifications ?? 0) > 0)
-      );
+    const readNow = stillUnread.data ?? new Set<string>();
     const own = (local.data ?? []).filter(
       (notification) =>
         rooms.get(notification.roomId) !== undefined &&
         rooms.get(notification.roomId)?.unread.muted !== true
     );
-    return groupByRoom(mergeNotifications(server, own, onlyHighlights));
-  }, [data, local.data, rooms, onlyHighlights]);
+    return groupByRoom(mergeNotifications(markReadSince(server, readNow), own, onlyHighlights));
+  }, [server, stillUnread.data, local.data, rooms, onlyHighlights]);
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 
@@ -284,7 +306,6 @@ export function Notifications() {
                       direct={mDirects.has(group.roomId)}
                       highlights={[]}
                       items={group.items}
-                      urlPreview={urlPreview}
                       onOpen={(roomId, eventId, threadRootId) =>
                         navigateRoom(roomId, eventId, undefined, threadRootId)
                       }

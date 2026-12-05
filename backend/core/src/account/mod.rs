@@ -64,16 +64,17 @@ use dirac_protocol::{
     CryptoStagedRecoveryKey, DevicesDelete, DevicesRename, EmojiImportUsage, ErrorCode,
     EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
     NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
-    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
-    RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates,
-    RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames,
-    RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping, RoomStopMentions, RoomUnban,
-    RoomVia, RoomWarm, RoomsListShown, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage,
-    SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe,
-    TimelineCancel, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
+    RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget,
+    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
+    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
+    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
+    VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -341,7 +342,6 @@ impl Active {
 
     fn stop_tasks(&self) {
         self.tasks.stop();
-        self.book.stop();
     }
 }
 
@@ -447,6 +447,9 @@ pub(crate) struct Inner {
     uploads: Mutex<Uploads>,
     /// Stops each `room.mentions` look that has a `scan` name, by name.
     scans: Mutex<std::collections::HashMap<String, futures_util::future::AbortHandle>>,
+    /// Each `timeline.edit` in flight that has an `editId`, by it: set to
+    /// true by `timeline.cancelEdit`.
+    edits: Mutex<std::collections::HashMap<String, watch::Sender<bool>>>,
     /// Stops each command in flight that works on the session, by a number
     /// of its own: an identity reset waiting on the user, say, which would
     /// otherwise outlive a logout and go on with the old client.
@@ -712,6 +715,7 @@ impl AccountBackend {
             sso_waiting: Mutex::new(None),
             uploads: Default::default(),
             scans: Default::default(),
+            edits: Default::default(),
             commands: Default::default(),
             background: watch::channel(false).0,
         });
@@ -834,6 +838,24 @@ impl AccountBackend {
                 conn.respond(id, result);
             });
             return;
+        }
+        // An edit is named when it arrives, before it is started, and a
+        // cancel that follows it on the connection always finds it.
+        if let Request::TimelineCancelEdit(params) = request {
+            if let Some(cancel) = inner.edits.lock().unwrap().get(&params.edit_id) {
+                cancel.send_replace(true);
+            }
+            conn.respond(id, reply::<TimelineCancelEdit>(()));
+            return;
+        }
+        if let Request::TimelineEdit(params) = &request
+            && let Some(name) = &params.edit_id
+        {
+            inner
+                .edits
+                .lock()
+                .unwrap()
+                .insert(name.clone(), watch::channel(false).0);
         }
         if let Request::MediaCancelUpload(params) = request {
             if let Some(abort) = inner.uploads.lock().unwrap().cancel(&params.progress) {
@@ -1188,9 +1210,18 @@ impl Inner {
                         .await?,
                 )
             }),
-            Request::TimelineEdit(p) => {
-                op!(reply::<TimelineEdit>(self.active().await?.edit(p).await?))
-            }
+            Request::TimelineEdit(p) => op!({
+                let name = p.edit_id.clone();
+                let cancel = name.as_ref().and_then(|name| {
+                    let edits = self.edits.lock().unwrap();
+                    edits.get(name).map(watch::Sender::subscribe)
+                });
+                let edited = Box::pin(self.active().await?.edit(p, cancel)).await;
+                if let Some(name) = name {
+                    self.edits.lock().unwrap().remove(&name);
+                }
+                reply::<TimelineEdit>(edited?)
+            }),
             Request::TimelineRedact(p) => op!(reply::<TimelineRedact>(
                 self.active().await?.redact(p).await?
             )),
@@ -1230,6 +1261,9 @@ impl Inner {
             Request::RoomInvite(p) => {
                 op!(reply::<RoomInvite>(self.active().await?.invite(p).await?))
             }
+            Request::RoomShareHistory(p) => op!(reply::<RoomShareHistory>(
+                self.active().await?.share_history(p).await?
+            )),
             Request::RoomKick(p) => op!(reply::<RoomKick>(self.active().await?.kick(p).await?)),
             Request::RoomBan(p) => op!(reply::<RoomBan>(self.active().await?.ban(p).await?)),
             Request::RoomUnban(p) => op!(reply::<RoomUnban>(self.active().await?.unban(p).await?)),
@@ -1252,10 +1286,6 @@ impl Inner {
             Request::RoomMarkRead(p) => op!(reply::<RoomMarkRead>(
                 self.active().await?.mark_room_read(p).await?
             )),
-            Request::RoomsListShown(_) => op!({
-                self.active().await?.book.pacer().list_shown();
-                reply::<RoomsListShown>(())
-            }),
             Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.active().await?.warm(p).await?)),
             Request::RoomMentions(p) => op!(reply::<RoomMentions>(
                 self.active().await?.mentions(p).await?
@@ -1271,6 +1301,7 @@ impl Inner {
             )),
             // Answered before dispatch.
             Request::RoomStopMentions(_) => op!(reply::<RoomStopMentions>(())),
+            Request::TimelineCancelEdit(_) => op!(reply::<TimelineCancelEdit>(())),
             Request::SearchMessages(p) => op!(reply::<SearchMessages>(
                 self.active().await?.search_messages(p).await?
             )),
@@ -1309,6 +1340,9 @@ impl Inner {
             )),
             Request::NotificationsList(p) => op!(reply::<NotificationsList>(
                 self.active().await?.list_notifications(p).await?
+            )),
+            Request::NotificationsStillUnread(p) => op!(reply::<NotificationsStillUnread>(
+                self.active().await?.still_unread(p).await
             )),
             Request::NotificationsSetRules(p) => op!(reply::<NotificationsSetRules>(
                 self.set_unread_rules(p).await?
@@ -1476,6 +1510,7 @@ impl Inner {
             Subscribe::EventChangesStream(p) => {
                 work(move || active.event_changes_stream(p, emitter))
             }
+            Subscribe::TypingRooms(_) => work(move || active.typing_rooms_stream(emitter)),
             Subscribe::Notifications(_) => work(move || active.notifications_stream(emitter)),
             Subscribe::Devices(_) => work(move || active.devices_stream(emitter)),
             Subscribe::SearchIndexStream(_) => work(move || active.search_index_stream(emitter)),

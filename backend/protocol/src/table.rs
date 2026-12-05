@@ -261,7 +261,21 @@ commands! {
     /// one again. What is still queued when the app closes goes out at the
     /// next start, unless it is more than seven days old.
     "timeline.sendAttachment" => TimelineSendAttachment(SendAttachmentParams) -> Sent, Account;
-    "timeline.edit" => TimelineEdit(EditParams) -> (), Account;
+    /// Sends an edit of a message past the room's send queue and answers
+    /// with what the homeserver said: the edit's event ID, or its refusal or
+    /// a network failure as the error. On desktop and Android the request
+    /// is tried up to three times, with one transaction ID and the client's
+    /// request timeout; on the web it is sent once, with no timeout of its
+    /// own. Nothing is kept to try again after, and the timeline shows the
+    /// edit once it comes back from the homeserver. A message still in the queue is changed there instead. An
+    /// edit of a message that is still being sent waits up to 30 s for it,
+    /// and one made before this run's first sync waits for it as long. A
+    /// deleted message is not edited (`bad_request`).
+    "timeline.edit" => TimelineEdit(EditParams) -> Edited, Account;
+    /// Cancels the edit named `editId` while it waits and has not been sent:
+    /// it fails `cancelled` and nothing is sent. One already on its way is
+    /// not taken back. Nothing happens for a name no edit in flight has.
+    "timeline.cancelEdit" => TimelineCancelEdit(CancelEditParams) -> (), Account;
     "timeline.redact" => TimelineRedact(RedactParams) -> (), Account;
     /// Adds the reaction, or removes it if the account already sent it.
     "timeline.react" => TimelineReact(ReactParams) -> (), Account;
@@ -288,7 +302,14 @@ commands! {
     "room.join" => RoomJoin(JoinParams) -> RoomIdResult, Account;
     "room.leave" => RoomLeave(RoomParams) -> (), Account;
     "room.forget" => RoomForget(RoomParams) -> (), Account;
-    "room.invite" => RoomInvite(MemberActionParams) -> (), Account;
+    /// Invites a user. When the room's history is visible to new members,
+    /// its keys are sent to the invitee once the invite is taken (MSC4268).
+    "room.invite" => RoomInvite(MemberActionParams) -> InviteResult, Account;
+    /// Sends the keys of the room's history to a user again, after an invite
+    /// whose `history` was not done: when the homeserver, asked right before
+    /// they leave, says that this account is in the room and the user is
+    /// invited to it or in it. Any member may.
+    "room.shareHistory" => RoomShareHistory(MemberParams) -> HistoryShare, Account;
     "room.kick" => RoomKick(MemberActionParams) -> (), Account;
     "room.ban" => RoomBan(MemberActionParams) -> (), Account;
     "room.unban" => RoomUnban(MemberActionParams) -> (), Account;
@@ -310,16 +331,17 @@ commands! {
     "room.eventAt" => RoomEventAt(EventAtParams) -> EventIdResult, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
-    /// The page shows the room list: sent once the list the backend reported
-    /// loaded is on screen. Until a page says so, the backend keeps the work
-    /// that competes with the first list (store reads for the unread counts,
-    /// readying rooms, fetching history) waiting.
-    "rooms.listShown" => RoomsListShown(Empty) -> (), Account;
     /// A page of the events the homeserver notified about, newest first, in
     /// rooms the account is in. The homeserver keeps this record by its push
     /// rules alone; encrypted events are decrypted here. Fails `unsupported`
     /// where the homeserver keeps no such record.
     "notifications.list" => NotificationsList(ListNotificationsParams) -> NotificationsPage, Account;
+    /// Which of these messages of the homeserver's record may still be
+    /// unread, in the same order, as the rooms' counts have them now: a
+    /// message held here is unread while its room counts it, one not held
+    /// while no receipt held reads it. A message of a room left, or not
+    /// counted yet, is unread or read as the record said.
+    "notifications.stillUnread" => NotificationsStillUnread(StillUnreadParams) -> Vec<bool>, Account;
     /// The messages this device's rules count as unread notifications, in
     /// rooms the account is in and has not muted, among the events held
     /// here: what the room list counts, one message at a time, as each
@@ -616,6 +638,10 @@ streams! {
     /// The events of a room that read differently from the moment it is
     /// subscribed: deleted or edited, as sync brings it.
     "eventChanges" => EventChangesStream(RoomParams) -> Shape::Value, EventChanges, Account;
+    /// The rooms someone is typing in, with who, without the account itself;
+    /// a room nobody is typing in is not there. It knows of typing from the
+    /// moment it is opened.
+    "typingRooms" => TypingRooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomTyping, Account;
     /// The devices the account is logged in on.
     "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
     /// The verification with another device of the account, or with another

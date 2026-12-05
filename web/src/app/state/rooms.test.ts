@@ -29,6 +29,7 @@ const room = (roomId: string, fields: Partial<RoomSummary> = {}): RoomSummary =>
   joinedCount: 2,
   invitedCount: 0,
   encrypted: false,
+  encryptionKnown: true,
   tombstoned: false,
   unread: {
     messages: 0,

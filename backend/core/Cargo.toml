@@ -57,7 +57,14 @@ libc = "0.2.191"
 matrix-sdk = { workspace = true, features = ["js", "indexeddb"] }
 matrix-sdk-ui = { workspace = true, features = ["js"] }
 
+[features]
+# Pause points that tests hold a stream at, to make something happen in a
+# window that is otherwise too short to hit (`test_hooks`). Tests only.
+test-hooks = []
+
 [dev-dependencies]
+# The crate itself, with its pause points, for its own tests.
+dirac-core = { path = ".", features = ["test-hooks"] }
 # Sync responses and pages of history in the order a test chooses, against a
 # mocked homeserver (`account/ledger/tests.rs`).
 matrix-sdk = { workspace = true, features = ["testing"] }

@@ -1,0 +1,621 @@
+// Drives the smaller parts of the room timeline in the real app against a
+// real homeserver: the text of deleted messages this device kept, and the
+// notes and marks around a message. Needs a homeserver and accounts; see the
+// README.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually, say } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+const PATIENCE = { timeout: 60_000 };
+
+const errors = [];
+const consoleLines = [];
+const done = {};
+const pages = [];
+
+/** The app in a browser of its own, logged in to an account. */
+const newDevice = async (account, settings) => {
+  const context = await browser.newContext();
+  // While `window.holdRoomVia` is set, the page's requests for the servers
+  // that can find a room wait in `window.heldRoomVia`, as at a backend that
+  // is busy, until `window.releaseRoomVia()` lets them go. `window.previewAsks` lists
+  // the links the page asked the homeserver to preview.
+  await context.addInitScript(() => {
+    // Shared workers listen on a port, a tab's own worker on itself.
+    [MessagePort, Worker].forEach(({ prototype }) => {
+      const original = prototype.postMessage;
+      // eslint-disable-next-line no-param-reassign
+      prototype.postMessage = function postMessage(...args) {
+        const [message] = args;
+        if (
+          message?.t === 'req' &&
+          message.method === 'raw.request' &&
+          String(message.params?.path).endsWith('/preview_url')
+        ) {
+          const link = message.params.query?.find(([key]) => key === 'url')?.[1];
+          window.previewAsks = [...(window.previewAsks ?? []), link];
+        }
+        if (window.holdRoomVia && message?.t === 'req' && message.method === 'room.via') {
+          window.heldRoomVia = [...(window.heldRoomVia ?? []), () => original.apply(this, args)];
+          return undefined;
+        }
+        return original.apply(this, args);
+      };
+    });
+    window.releaseRoomVia = () => {
+      const held = window.heldRoomVia ?? [];
+      window.holdRoomVia = false;
+      window.heldRoomVia = [];
+      held.forEach((send) => send());
+    };
+  });
+  // Device-wide settings as the user left them, before the app first reads
+  // them.
+  if (settings)
+    await context.addInitScript((stored) => {
+      if (localStorage.getItem('settings') === null) localStorage.setItem('settings', stored);
+    }, JSON.stringify(settings));
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  pages.push(page);
+  await page.goto(loginUrl);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  return page;
+};
+
+const openRoom = async (page, roomId, name) => {
+  await page.getByTestId('home-tab').click(PATIENCE);
+  // The room's row, not a group of search results from it.
+  await page
+    .locator(`[data-room-id="${roomId}"]:not([data-testid="search-result-group"])`)
+    .getByText(name, { exact: true })
+    .click(PATIENCE);
+  await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
+};
+
+/** Deletes an event as its sender's other device would. */
+const redact = (who, roomId, eventId, reason) =>
+  who.put(
+    `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(
+      eventId
+    )}/redact-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+    reason ? { reason } : {}
+  );
+
+const run = async () => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+
+  const details = await me.createRoom({ name: 'Details', preset: 'public_chat' });
+  await friend.join(details);
+  // Deleted before this device ever showed it: nothing of it was kept.
+  const unseen = await friend.send(details, 'gone before anyone looked');
+  await redact(friend, details, unseen);
+  await friend.send(details, 'the plan is on the board');
+
+  const page = await newDevice(accounts[0], { notificationSettings: { keywords: ['lighthouse'] } });
+
+  const timeline = page.getByTestId('timeline');
+  const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
+  const deletedRows = timeline
+    .locator('[data-item-id]')
+    .filter({ hasText: 'This message has been deleted' });
+  const openOptions = async (row) => {
+    await row.hover();
+    await row.getByRole('button', { name: 'Message options' }).click();
+  };
+
+  await openRoom(page, details, 'Details');
+  await message('the plan is on the board').waitFor(PATIENCE);
+  assert.equal(await page.getByText('Show link previews here?').count(), 0);
+
+  // The text of a deleted message that was shown here is kept on this
+  // device: its row stays, and the text can be brought back from its menu.
+  const secret = await friend.send(details, 'meet at the north gate');
+  await message('meet at the north gate').waitFor(PATIENCE);
+  await redact(friend, details, secret, 'wrong gate');
+  await message('meet at the north gate').waitFor({ state: 'detached', ...PATIENCE });
+  const deleted = deletedRows.filter({ hasText: 'wrong gate' });
+  await deleted.waitFor(PATIENCE);
+  // The one deleted before it was shown left nothing to show.
+  assert.equal(await deletedRows.count(), 1);
+
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  const kept = deleted.getByText('meet at the north gate', { exact: true });
+  await kept.waitFor(PATIENCE);
+  assert.equal(
+    await kept.evaluate((node) => getComputedStyle(node).textDecorationLine),
+    'line-through'
+  );
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await kept.waitFor({ state: 'detached', ...PATIENCE });
+  // A message that is not deleted has nothing hidden to show.
+  await openOptions(message('the plan is on the board'));
+  await page.getByRole('button', { name: 'Copy Link' }).waitFor(PATIENCE);
+  assert.equal(await page.getByRole('button', { name: 'Show Hidden Content' }).count(), 0);
+  await page.keyboard.press('Escape');
+  // With "Show Redacted Content" on in the settings, the kept text shows
+  // without asking, and the menu hides it for that message only.
+  const switchRedactedContent = async () => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Messages', exact: true }).click(PATIENCE);
+    const title = page.getByText('Show Redacted Content', { exact: true });
+    const toggle = title.locator('xpath=../..').getByRole('switch');
+    await toggle.click(PATIENCE);
+    const on = await toggle.getAttribute('aria-checked');
+    await page.keyboard.press('Escape');
+    await title.waitFor({ state: 'detached', ...PATIENCE });
+    return on;
+  };
+  assert.equal(await switchRedactedContent(), 'true');
+  await kept.waitFor(PATIENCE);
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await kept.waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await switchRedactedContent(), 'false');
+  await deleted.waitFor(PATIENCE);
+  assert.equal(await kept.count(), 0);
+  // The kept text outlasts a reload.
+  await page.reload();
+  await openRoom(page, details, 'Details');
+  await deleted.waitFor(PATIENCE);
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await kept.waitFor(PATIENCE);
+  await openOptions(deleted);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await kept.waitFor({ state: 'detached', ...PATIENCE });
+  done.deletedText = true;
+
+  // What in a message names the user, or is one of their keywords, is marked
+  // inside the text: their user name and the keyword here, as whole words.
+  // Their own messages mark nothing.
+  const myName = me.userId.slice(1).split(':')[0];
+  await friend.send(details, `is ${myName} coming to the lighthouse tonight?`);
+  await friend.send(details, 'lighthouses are tall');
+  await me.send(details, 'the lighthouse is mine to keep');
+  const marks = (text) => message(text).locator('mark').allInnerTexts();
+  await message('coming to the lighthouse tonight').waitFor(PATIENCE);
+  await message('the lighthouse is mine to keep').waitFor(PATIENCE);
+  const marked = await marks('coming to the lighthouse tonight');
+  assert.ok(marked.includes(myName), JSON.stringify(marked));
+  assert.ok(marked.includes('lighthouse'), JSON.stringify(marked));
+  assert.deepEqual(await marks('lighthouses are tall'), []);
+  assert.deepEqual(await marks('the lighthouse is mine to keep'), []);
+  done.marks = true;
+
+  // So it is where a message is listed: in the inbox, and among the
+  // results of a search.
+  const listedIn = (where, text) =>
+    where.getByTestId('search-result').filter({ hasText: text }).first();
+  const markedIn = async (where, text) => {
+    const found = await listedIn(where, text).locator('mark').allInnerTexts();
+    assert.ok(found.includes(myName) && found.includes('lighthouse'), JSON.stringify(found));
+  };
+  await page.getByTestId('inbox-tab').click();
+  const inboxList = page.getByTestId('inbox-notifications');
+  await inboxList.waitFor(PATIENCE);
+  // Written while the room is not open, so that it stays unread: some
+  // homeservers list only those. The inbox asks the homeserver when it
+  // opens.
+  const called = `${myName}, the lighthouse keeper called`;
+  await friend.send(details, called);
+  // Some homeservers keep no list of notifications.
+  const noList = inboxList.getByText('does not keep a list of notifications');
+  const shows = (locator) =>
+    locator.waitFor({ timeout: 4_000 }).then(
+      () => true,
+      () => false
+    );
+  await eventually(async () => {
+    await page.getByTestId('search-tab').click();
+    await page.getByTestId('inbox-tab').click();
+    return (await shows(listedIn(inboxList, called))) || shows(noList);
+  }, PATIENCE);
+  if ((await noList.count()) === 0) await markedIn(inboxList, called);
+  await page.getByTestId('search-tab').click();
+  const searchBox = page.locator('input[name="searchInput"]');
+  await searchBox.fill('tonight');
+  // A homeserver takes a moment to index what was just sent.
+  const tonight = 'coming to the lighthouse tonight';
+  await eventually(async () => {
+    await searchBox.press('Enter');
+    return shows(listedIn(page, tonight));
+  }, PATIENCE);
+  await markedIn(page, tonight);
+  done.listedMarks = true;
+  await openRoom(page, details, 'Details');
+
+  // A room picked by its ID from the composer's suggestions links to it
+  // with the servers that can find it.
+  const composer = page.locator('[data-editable-name="RoomInput"]');
+  await composer.click();
+  await page.keyboard.type('notes go in #Details');
+  const suggestions = page.locator('div[tabindex="-1"]', {
+    has: page.getByText('Rooms', { exact: true }),
+  });
+  await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
+  const mention = composer.getByText('#Details', { exact: true });
+  await mention.waitFor(PATIENCE);
+  // Undoing the pick takes it back in one step, and redoing brings it again.
+  await page.waitForTimeout(1000);
+  await page.keyboard.press('Control+z');
+  await mention.waitFor({ state: 'detached', ...PATIENCE });
+  await page.keyboard.press('Control+Shift+z');
+  await mention.waitFor(PATIENCE);
+  await page.keyboard.type('from now on');
+  await page.keyboard.press('Enter');
+  const linked = await eventually(async () =>
+    (
+      await friend.latest(details)
+    ).find((event) => event.content?.formatted_body?.includes('from now on'))
+  );
+  assert.ok(
+    linked.content.formatted_body.includes(
+      `href="https://matrix.to/#/${details}?via=${me.server}"`
+    ),
+    linked.content.formatted_body
+  );
+  // Picked while its servers are still being asked for, the mention goes
+  // out with the message at once: sending never waits for them. (A wait of
+  // up to five seconds once held the message back.)
+  const outstanding = () => page.evaluate(() => (window.heldRoomVia ?? []).length);
+  await page.evaluate(() => {
+    window.holdRoomVia = true;
+  });
+  await composer.click();
+  await page.keyboard.type('and #Details');
+  await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
+  await mention.waitFor(PATIENCE);
+  assert.ok((await outstanding()) > 0, 'the servers of the mention were not being asked for');
+  await page.keyboard.type('at once');
+  await page.keyboard.press('Enter');
+  await mention.waitFor({ state: 'detached', timeout: 2000 });
+  assert.ok((await outstanding()) > 0, 'the servers were answered before the message went');
+  const atOnce = await eventually(async () =>
+    (
+      await friend.latest(details)
+    ).find((event) => event.content?.formatted_body?.includes('at once'))
+  );
+  assert.ok(
+    atOnce.content.formatted_body.includes(`href="https://matrix.to/#/${details}`),
+    atOnce.content.formatted_body
+  );
+  // Answered after the pick, the servers are kept with the mention, and the
+  // message sent then carries them.
+  await composer.click();
+  await page.keyboard.type('then #Details');
+  await suggestions.getByRole('button', { name: 'Details' }).click(PATIENCE);
+  await mention.waitFor(PATIENCE);
+  assert.ok((await outstanding()) > 0, 'the servers of the mention were not being asked for');
+  assert.equal(await composer.locator('[data-via]').count(), 0);
+  await page.evaluate(() => window.releaseRoomVia());
+  await composer.locator(`[data-via="${me.server}"]`).waitFor(PATIENCE);
+  await page.keyboard.type('once known');
+  await page.keyboard.press('Enter');
+  const known = await eventually(async () =>
+    (
+      await friend.latest(details)
+    ).find((event) => event.content?.formatted_body?.includes('once known'))
+  );
+  assert.ok(
+    known.content.formatted_body.includes(`href="https://matrix.to/#/${details}?via=${me.server}"`),
+    known.content.formatted_body
+  );
+  done.via = true;
+
+  // An edited message shows what it said before, struck through, oldest
+  // first, from its menu. Deleted, it keeps what it said first.
+  const edit = (eventId, body) =>
+    friend.sendEvent(details, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `* ${body}`,
+      'm.new_content': { msgtype: 'm.text', body },
+      'm.relates_to': { rel_type: 'm.replace', event_id: eventId },
+    });
+  const drafted = await friend.send(details, 'version one');
+  await message('version one').waitFor(PATIENCE);
+  await edit(drafted, 'version two');
+  await edit(drafted, 'version three');
+  const latest = message('version three');
+  await latest.getByText('(edited)').waitFor(PATIENCE);
+  await openOptions(latest);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await latest.getByText('version two', { exact: true }).waitFor(PATIENCE);
+  assert.deepEqual(await latest.getByText(/^version (one|two)$/).allInnerTexts(), [
+    'version one',
+    'version two',
+  ]);
+  assert.equal(
+    await latest
+      .getByText('version one', { exact: true })
+      .evaluate((node) => getComputedStyle(node).textDecorationLine),
+    'line-through'
+  );
+  await openOptions(latest);
+  await page.getByRole('button', { name: 'Hide Hidden Content' }).click();
+  await latest
+    .getByText('version one', { exact: true })
+    .waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await latest.getByText(/^version (one|two)$/).count(), 0);
+  await redact(friend, details, drafted);
+  const gone = deletedRows.filter({ hasNot: page.getByText('wrong gate') });
+  await gone.waitFor(PATIENCE);
+  await openOptions(gone);
+  await page.getByRole('button', { name: 'Show Hidden Content' }).click();
+  await gone.getByText('version one', { exact: true }).waitFor(PATIENCE);
+  done.earlierVersions = true;
+
+  // The keys of an encrypted room's history go with an invite: the friend
+  // writes in the app before inviting, and the messages they wrote name them
+  // as the one who shared their keys. A message written after the join
+  // names nobody.
+  const notes = await friend.createRoom({
+    name: 'Field notes',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  const friendPage = await newDevice(accounts[1]);
+  // The app has set up the account's identity: keys go only from and to
+  // devices that an identity signed.
+  const identityReady = '[data-testid="recovery-tab"][data-need="setup"]';
+  await friendPage.locator(identityReady).waitFor(PATIENCE);
+  await page.locator(identityReady).waitFor(PATIENCE);
+  await openRoom(friendPage, notes, 'Field notes');
+  // The first encrypted room open on a device asks whether to show link
+  // previews in encrypted rooms; the answer is the account's, kept on the
+  // device.
+  const question = (on) => on.getByText('Show link previews here?', { exact: true });
+  const answerOf = (on, account) =>
+    on.evaluate(
+      (key) => JSON.parse(localStorage.getItem(key) ?? 'null'),
+      `encUrlPreview${account}`
+    );
+  await question(friendPage).waitFor(PATIENCE);
+  await friendPage.getByRole('button', { name: 'Show previews', exact: true }).click();
+  await question(friendPage).waitFor({ state: 'detached', ...PATIENCE });
+  assert.deepEqual(await answerOf(friendPage, friend.userId), { decided: true, show: true });
+  const friendTimeline = friendPage.getByTestId('timeline');
+  await say(friendPage, 'the creek rose overnight');
+  await friendTimeline.getByText('the creek rose overnight').waitFor(PATIENCE);
+  await friendPage.getByRole('button', { name: 'More options' }).click();
+  await friendPage.getByRole('button', { name: 'Invite', exact: true }).click();
+  await friendPage.locator('input[name="userIdInput"]').fill(me.userId);
+  await friendPage.getByRole('button', { name: 'Invite', exact: true }).last().click();
+  await eventually(async () => {
+    const member = await friend
+      .get(
+        `/rooms/${encodeURIComponent(notes)}/state/m.room.member/${encodeURIComponent(me.userId)}`
+      )
+      .catch(() => undefined);
+    return member?.membership === 'invite';
+  });
+  await friendPage.keyboard.press('Escape');
+
+  // The inbox opens on its invites once this device has heard of one.
+  const inboxTab = page.getByTestId('inbox-tab');
+  await eventually(async () => {
+    await inboxTab.click();
+    return shows(page.getByText('Field notes', { exact: true }));
+  }, PATIENCE);
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await page.getByTestId('room-title').getByText('Field notes', { exact: true }).waitFor(PATIENCE);
+  // Sent away without an answer, the question waits for another launch.
+  await question(page).waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await question(page).waitFor({ state: 'detached', ...PATIENCE });
+  // Named as the room knows them: by their display name, else their user
+  // name.
+  const profile = await friend
+    .get(`/profile/${encodeURIComponent(friend.userId)}`)
+    .catch(() => ({}));
+  const friendName = profile.displayname || friend.userId.slice(1).split(':')[0];
+  const shared = message('the creek rose overnight');
+  await shared.waitFor(PATIENCE);
+  const note = shared.getByRole('note');
+  await note.getByText(`Keys shared by ${friendName}`).waitFor(PATIENCE);
+  assert.equal(
+    await note.getAttribute('title'),
+    `${friend.userId} shared the keys to this message when they invited you. Its authenticity can't be verified.`
+  );
+  // A message written now is readable. Whether its keys count as shared
+  // depends on whether the bundle or the friend's own key came first.
+  await say(friendPage, 'bring boots');
+  await message('bring boots').waitFor(PATIENCE);
+  done.keyForwarder = true;
+
+  // Not again in this session, and never in a room that is not encrypted.
+  await openRoom(page, details, 'Details');
+  await message('the plan is on the board').waitFor(PATIENCE);
+  await openRoom(page, notes, 'Field notes');
+  await message('bring boots').waitFor(PATIENCE);
+  await page.waitForTimeout(1000);
+  assert.equal(await question(page).count(), 0);
+  // Sent away, the question leaves no answer: only that this tab is not to
+  // ask again.
+  assert.notEqual((await answerOf(page, me.userId))?.decided, true);
+  done.previewQuestion = true;
+
+  // Without that answer, a link written in the encrypted room gets no
+  // preview: not in its timeline, not in the inbox, not among the results
+  // of a search. Each is checked on the message as it is shown, beside a
+  // link in a room that is not encrypted, where the ordinary setting holds
+  // and shows a preview in the same place.
+  const asked = () => page.evaluate(() => window.previewAsks ?? []);
+  // The holder of a message's link previews is there when the message shows
+  // previews, empty while the homeserver has none for an invented link.
+  const previews = (locator) => locator.getByTestId('url-previews');
+  const SHOWN = { ...PATIENCE, state: 'attached' };
+  const boardLink = 'https://board.example.invalid/plan';
+  const gaugeLink = 'https://gauge.example.invalid/creek';
+  const board = 'the plan is also at';
+  const gauge = 'the creek gauge reads high';
+  // Written while the inbox is open, so that both are unread there. Both
+  // name the account: this device lists the encrypted one only then.
+  await page.getByTestId('inbox-tab').click();
+  await inboxList.waitFor(PATIENCE);
+  await friend.send(details, `${myName}, ${board} ${boardLink}`);
+  await say(friendPage, `${myName}, ${gauge} ${gaugeLink}`);
+  await eventually(async () => {
+    await page.getByTestId('search-tab').click();
+    await page.getByTestId('inbox-tab').click();
+    return (await shows(listedIn(inboxList, board))) && shows(listedIn(inboxList, gauge));
+  }, PATIENCE);
+  await previews(listedIn(inboxList, board)).waitFor(SHOWN);
+  assert.equal(
+    await previews(listedIn(inboxList, gauge)).count(),
+    0,
+    'the inbox shows a preview of a link in the encrypted room'
+  );
+  await openRoom(page, details, 'Details');
+  await previews(message(board)).waitFor(SHOWN);
+  await openRoom(page, notes, 'Field notes');
+  await message(gauge).waitFor(PATIENCE);
+  assert.equal(
+    await previews(message(gauge)).count(),
+    0,
+    'the timeline shows a preview of a link in the encrypted room'
+  );
+  await page.getByTestId('search-tab').click();
+  const searchInput = page.locator('input[name="searchInput"]');
+  await page.getByRole('tab', { name: 'Unencrypted Channels', exact: true }).click();
+  await searchInput.fill('plan');
+  await eventually(async () => {
+    await searchInput.press('Enter');
+    return shows(listedIn(page, board));
+  }, PATIENCE);
+  await previews(listedIn(page, board)).waitFor(SHOWN);
+  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
+  await searchInput.fill('gauge');
+  await eventually(async () => {
+    await searchInput.press('Enter');
+    return shows(listedIn(page, gauge));
+  }, PATIENCE);
+  assert.equal(
+    await previews(listedIn(page, gauge)).count(),
+    0,
+    'a search result shows a preview of a link in the encrypted room'
+  );
+  // Nor was the homeserver asked for one from anywhere until now.
+  assert.equal(
+    (await asked()).includes(gaugeLink),
+    false,
+    'the encrypted link was sent for a preview'
+  );
+  done.noPreviewWithoutAnswer = true;
+  // Details was left while it offered the way back to where reading
+  // stopped, so it is still unread, and an unread row shows no typing.
+  await openRoom(page, notes, 'Field notes');
+  const detailsBadge = page.locator(`[data-room-id="${details}"]`).getByTestId('unread-badge');
+  if (await shows(detailsBadge)) {
+    await page.locator(`[data-room-id="${details}"]`).click({ button: 'right' });
+    await page.getByRole('button', { name: 'Mark as Read' }).click();
+    await detailsBadge.waitFor({ state: 'detached', ...PATIENCE });
+  }
+
+  // Someone typing in a room that is not open shows in its row, and goes
+  // when they stop.
+  const row = (roomId) => page.locator(`[data-room-id="${roomId}"]`);
+  const typing = () => row(details).getByTestId('room-typing');
+  await friend.setTyping(details, true);
+  await typing().waitFor(PATIENCE);
+  await friend.setTyping(details, false);
+  await typing().waitFor({ state: 'detached', ...PATIENCE });
+  // Opened while they type, the room's row shows it no more; left, it shows
+  // it again, as they are still typing.
+  await friend.setTyping(details, true);
+  await typing().waitFor(PATIENCE);
+  await openRoom(page, details, 'Details');
+  await typing().waitFor({ state: 'detached', ...PATIENCE });
+  await openRoom(page, notes, 'Field notes');
+  await typing().waitFor(PATIENCE);
+  // With "Hide Typing & Read Receipts" switched on while they type, no row
+  // shows it; switched off again, the row shows it again.
+  const switchHideActivity = async () => {
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
+    const title = page.getByText('Hide Typing & Read Receipts', { exact: true });
+    const toggle = title.locator('xpath=../..').getByRole('switch');
+    await toggle.click(PATIENCE);
+    const on = await toggle.getAttribute('aria-checked');
+    await page.keyboard.press('Escape');
+    await title.waitFor({ state: 'detached', ...PATIENCE });
+    return on;
+  };
+  await friend.setTyping(details, true);
+  assert.equal(await switchHideActivity(), 'true');
+  await typing().waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await switchHideActivity(), 'false');
+  await typing().waitFor(PATIENCE);
+  await friend.setTyping(details, false);
+  done.typing = true;
+
+  // A session ended elsewhere, as when a lost device is signed out from
+  // another one, keeps none of the texts it showed, without anyone pressing
+  // anything.
+  const keptTexts = () => page.evaluate(() => localStorage.getItem('dirac_message_cache') ?? '');
+  await eventually(async () => (await keptTexts()).includes('meet at the north gate'));
+  await me.post('/logout/all', {});
+  await page.getByText('Log in again', { exact: true }).waitFor(PATIENCE);
+  await eventually(async () => !(await keptTexts()).includes('meet at the north gate'));
+  done.sessionEnded = true;
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  try {
+    await run();
+  } catch (error) {
+    // What the pages showed when a step failed says more than the failure.
+    const shown = await Promise.all(
+      pages.map(async (page) => {
+        const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+        return `URL: ${page.url()}\nPAGE: ${text.slice(-1500)}`;
+      })
+    );
+    shown.forEach((text) => console.error(text));
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    throw error;
+  }
+  console.log(JSON.stringify({ browser: browserName, ...done }));
+} finally {
+  await browser.close();
+}

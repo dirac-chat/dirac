@@ -50,6 +50,7 @@ import {
   getRoomNotificationMode,
   getRoomNotificationModeIcon,
   RoomNotificationMode,
+  shouldHideRoomActivityOutsideRoom,
   useRoomsNotificationPreferencesContext,
 } from '../../hooks/useRoomsNotificationPreferences';
 import { RoomMediaAutoLoadItem } from '../../components/RoomMediaAutoLoadItem';
@@ -59,12 +60,14 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { usePinnedRooms, usePinnedRoomsActions } from '../../hooks/usePinnedRooms';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { PopOut } from '../../components/popout';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamItem } from '../../../backend/hooks';
+import { TypingIndicator } from '../../components/typing-indicator';
 import { useWarmRoom } from '../../hooks/useWarmRoom';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 import { RoomSummary } from '../../../backend/protocol.gen';
 import { useRoomSummary, useRooms } from '../../hooks/useRooms';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { useListShown } from '../../hooks/useListShown';
 import { aliasOrRoomId, isCallRoom, roomAvatarMxc } from '../../state/rooms';
 import { RoomSettingsPage } from '../../state/roomSettings';
 import { useEncryptedSearchAvailability } from '../message-search/searchIndex';
@@ -383,8 +386,6 @@ function RoomNavRow({
   itemOptions,
   dragHandleRef,
 }: Omit<RoomNavItemProps, 'roomId'> & { room: RoomSummary }) {
-  // A room list shows a room: the backend's first-list wait can end.
-  useListShown();
   const screenSize = useScreenSizeContext();
   const selectedRoomId = useSelectedRoom();
   // On mobile the room list is reached two ways: navigating to an index route
@@ -420,6 +421,11 @@ function RoomNavRow({
   };
 
   const optionsVisible = hover || !!menuAnchor;
+  const account = useAccount();
+  const typing = useStreamItem('typingRooms', {}, account, room.roomId);
+  // "Hide Typing & Read Receipts" hides who is typing here too.
+  const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const hideRoomActivity = shouldHideRoomActivityOutsideRoom(notificationMode) || hideActivity;
 
   const callRoom = isCallRoom(room);
   const participants = room.call?.participants ?? [];
@@ -482,6 +488,18 @@ function RoomNavRow({
           {room.name}
         </Text>
       </Box>
+      {!optionsVisible && !hideRoomActivity && !unread && !selected && !!typing && (
+        <Badge
+          size="300"
+          variant="Secondary"
+          fill="Soft"
+          radii="Pill"
+          outlined
+          data-testid="room-typing"
+        >
+          <TypingIndicator size="300" disableAnimation />
+        </Badge>
+      )}
       {!optionsVisible && unread && (
         <UnreadBadgeCenter>
           <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />

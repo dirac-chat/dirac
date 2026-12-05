@@ -43,8 +43,6 @@ impl Active {
             .filter(|item| item.as_event().is_some())
             .count();
         if events < usize::from(SCREENFUL) {
-            // History for the unread counts waits for this.
-            let _acting = self.book.pacer().acting();
             timeline
                 .paginate_backwards(SCREENFUL)
                 .await
@@ -76,7 +74,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         }
     }
     let mut updates = active.client.subscribe_to_all_room_updates();
-    active.book.pacer().settled().await;
+    super::ledger::syncs_settled(&active.client).await;
 
     // Newest activity first; a room without any known comes last.
     let mut rooms: Vec<_> = active

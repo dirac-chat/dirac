@@ -64,6 +64,8 @@ declare global {
     heldDatabase: any;
     pruneStarted: boolean;
     pruneStore: IDBDatabase;
+    heldIndexFile: any;
+    heldRoomVia: any;
     heldStore: any;
     heldVia: any;
     hiddenListWrites: any;
@@ -77,6 +79,7 @@ declare global {
     sendTxnIds: (string | undefined)[];
     sendMethods: string[];
     typingRequests: { at: number; typing: boolean }[];
+    holdRoomVia: any;
     logout: any;
     lookedUp: any;
     lookup: any;
@@ -87,10 +90,12 @@ declare global {
     repliesSeen: Record<string, number>;
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
+    previewAsks: any;
     releaseLocks: any;
     refuseClipboard: any;
     release: any;
     releaseOlderHub: any;
+    releaseRoomVia: any;
     releaseTake: any;
     releaseVia: any;
     releaseThumbnail?: () => void;

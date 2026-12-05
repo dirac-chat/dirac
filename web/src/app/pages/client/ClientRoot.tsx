@@ -24,7 +24,6 @@ import React, {
   useState,
 } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { ListShownContext } from '../../hooks/useListShown';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
@@ -39,7 +38,6 @@ import { useAppBackend } from '../../components/BackendLoader';
 import {
   AccountProvider,
   useAccount,
-  useCommand,
   useStreamItem,
   useStreamItems,
   useStreamSize,
@@ -48,6 +46,7 @@ import {
 } from '../../../backend/hooks';
 import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
+import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
 import {
@@ -230,50 +229,16 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
   );
 }
 
-/**
- * Tells the backend a room list is on screen, once per account, after a
- * list has painted a room (`useListShown`): not merely once the backend
- * reported the list loaded, which a page that shows no list (the inbox, the
- * settings) would say as well. Until a page says so, the backend keeps what
- * competes with the first list waiting: reading the stores for the unread
- * counts, readying rooms, fetching history.
- */
-function useListShownNotice(): () => void {
-  const command = useCommand();
-  // Another account's client remounts this: it says so again.
-  const said = useRef(false);
-  const pending = useRef<() => void>(undefined);
-  useEffect(
-    () => () => {
-      pending.current?.();
-    },
-    []
-  );
-  return useCallback(() => {
-    if (said.current) return;
-    said.current = true;
-    // After the next paint: the frame that shows the row, then a task.
-    let timer: number | undefined;
-    const frame = window.requestAnimationFrame(() => {
-      timer = window.setTimeout(() => {
-        pending.current = undefined;
-        command('rooms.listShown', {}).catch((error) => {
-          console.warn('[ClientRoot] Could not say the room list is shown:', error);
-        });
-      }, 0);
-    });
-    pending.current = () => {
-      window.cancelAnimationFrame(frame);
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [command]);
-}
-
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
-  const listShown = useListShownNotice();
   // Another account's client remounts this, at the same address or not.
   useEffect(() => cancelPendingNavigation, []);
+  // The text of deleted messages is kept again after the last account signed
+  // out on this page. An account that is being removed stays so: only a new
+  // session of it takes that back (`accountSignedIn`).
+  useEffect(() => {
+    openMessageCache();
+  }, [account]);
   const session = useStreamValue('session', {}, account);
   const homeserver = session?.homeserver;
   // Names the account in the addresses of files that are not uploaded yet,
@@ -303,10 +268,8 @@ function ClientSession({ children }: { children: ReactNode }) {
   }
   return (
     <MediaClientProvider value={mediaClient}>
-      <ListShownContext.Provider value={listShown}>
-        <SyncStatus />
-        {children}
-      </ListShownContext.Provider>
+      <SyncStatus />
+      {children}
     </MediaClientProvider>
   );
 }
@@ -403,6 +366,27 @@ export function ClientRoot({ children }: ClientRootProps) {
   const active = pickActiveAccount(accounts, backend.lastActive);
   const [clicked, setClicked] = useShellNotifications(active);
   const navigate = useNavigate();
+  // A session ended elsewhere, as when a lost device is signed out from
+  // another one: the texts of deleted messages it kept go at once, not when
+  // someone gets to "Log in again".
+  useEffect(() => {
+    accounts
+      .filter((summary) => summary.attention === 'loggedOut')
+      .forEach((summary) => forgetAccountMessages(summary.account));
+  }, [accounts]);
+  // An account removed in another tab leaves this tab's list: what this tab
+  // kept for it goes too.
+  const accountsStatus = useStreamStatus('accounts', {}, undefined);
+  const listed = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (accountsStatus !== 'ready') return;
+    const now = new Set(accounts.map((summary) => summary.account));
+    listed.current.forEach((account) => {
+      if (!now.has(account)) forgetAccountMessages(account);
+    });
+    listed.current = now;
+  }, [accounts, accountsStatus]);
+
   const { key: locationKey } = useLocation();
   const stale = isStaleClientEntry();
   useLayoutEffect(() => {

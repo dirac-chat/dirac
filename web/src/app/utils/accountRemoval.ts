@@ -1,5 +1,10 @@
 import { AppBackend, loggedInAccounts } from '../state/backend';
-import { clearMessageCache } from '../plugins/message-cache';
+import {
+  clearMessageCache,
+  forgetAccountMessages,
+  markAccountRemoving,
+  unmarkAccountRemoving,
+} from '../plugins/message-cache';
 import { clearAvatarMediaStore } from './avatar-media-store';
 import { clearMediaCache } from './media-cache';
 import { clearPackMediaStore } from './pack-media-store';
@@ -9,6 +14,8 @@ import { queryClient } from '../state/queryClient';
 import { dropSearchCache } from '../features/message-search/searchKeys';
 import { deleteLastActivePath } from '../pages/lastActivePath';
 import { announceSessionLeft } from './sessionLeft';
+import { forgetEncUrlPreview } from '../state/encUrlPreview';
+import { forgetHistoryShares } from '../state/historyShare';
 
 export type { SessionLeft } from './sessionLeft';
 export { onSessionLeft } from './sessionLeft';
@@ -21,7 +28,15 @@ export { onSessionLeft } from './sessionLeft';
  */
 export const removeAccount = async (backend: AppBackend, account: string): Promise<void> => {
   const userId = backend.accounts.all().find((a) => a.account === account)?.userId ?? undefined;
-  const removed = await backend.client.request('accounts.remove', { account });
+  // No tab keeps texts for it from here on, whether or not it has heard of
+  // the removal yet.
+  markAccountRemoving(account);
+  const removed = await backend.client
+    .request('accounts.remove', { account })
+    .catch((error: unknown) => {
+      unmarkAccountRemoving(account);
+      throw error;
+    });
   deleteLastActivePath(account);
   // Decrypted text the Recent Mentions menu kept for it.
   forgetMentionScans(account);
@@ -29,6 +44,12 @@ export const removeAccount = async (backend: AppBackend, account: string): Promi
   await purgeJournal(account).catch(() => undefined);
   // What its searches found must not show to the next account.
   dropSearchCache(queryClient, account);
+  // The texts of deleted messages it kept, which are its own.
+  forgetAccountMessages(account);
+  // Its answer about link previews in encrypted rooms.
+  forgetEncUrlPreview(account);
+  // What came of its invites' history keys.
+  forgetHistoryShares(account);
   if (!removed.sessionEnded) {
     announceSessionLeft({ account, userId, neverReached: removed.neverReached });
   }
