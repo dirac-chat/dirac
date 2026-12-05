@@ -126,6 +126,8 @@ function localMedia(slot: string, mediaId: string): Promise<Response> {
         new Response(answer.data, {
           headers: {
             'Content-Type': answer.mimeType ?? 'application/octet-stream',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+            'X-Content-Type-Options': 'nosniff',
             // The file leaves the device once it is uploaded; nothing keeps
             // a copy of it under this address.
             'Cache-Control': 'no-store',
@@ -147,13 +149,29 @@ function fetchConfig(token: string): RequestInit {
 }
 
 self.addEventListener('fetch', (event: FetchEvent) => {
-  const { url, method } = event.request;
+  const { url, method, mode } = event.request;
 
-  if (method !== 'GET') return;
+  if (method !== 'GET' || !isMediaRequest(url)) return;
+  if (mode === 'navigate' && new URL(url).origin === self.location.origin) {
+    event.respondWith(
+      (async () => {
+        const response = await fetch(event.request);
+        if (!response.ok) return notFound();
+        return new Response(response.body, {
+          headers: {
+            'Content-Type': 'application/octet-stream',
+            'Content-Disposition': 'attachment',
+            'Content-Security-Policy': "default-src 'none'; sandbox",
+            'X-Content-Type-Options': 'nosniff',
+          },
+        });
+      })()
+    );
+    return;
+  }
   // Requests that already carry a token are left alone.
   if (event.request.headers.has('Authorization')) return;
   if (!event.clientId) return;
-  if (!isMediaRequest(url)) return;
 
   event.respondWith(
     (async () => {

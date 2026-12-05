@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { isAppMediaUrl, receivedImage } from '../utils/media/receivedMedia';
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
@@ -46,6 +47,9 @@ export const useAvatarMedia = (
     };
   }, [element, options?.size]);
   const mxc = avatarMxc(mx, source);
+  const direct =
+    !mxc && source && /^(blob:|data:image\/|https?:\/|\/)/i.test(source) ? source : undefined;
+  const localSource = direct && isAppMediaUrl(direct) ? direct : undefined;
   const size = eager ? avatarSize(options?.size ?? 64, window.devicePixelRatio) : pixels;
   const original = !!options?.original;
   const animated = original || !reduced;
@@ -63,14 +67,26 @@ export const useAvatarMedia = (
   const active =
     enabled && (visible || eager) && (size > 0 || original) && avatarSessionActive(mx, generation);
   useEffect(() => {
-    if (!active || !mxc) {
+    if (!active) {
+      setResolved(undefined);
+      return undefined;
+    }
+    const load = mxc
+      ? loadAvatarMedia(mx, mxc, { size, animated, authentication, original, retry: attempt > 0 })
+      : localSource &&
+        fetch(localSource).then((response) => {
+          if (!response.ok) throw new Error('Avatar request failed');
+          return response.blob();
+        });
+    if (!load) {
       setResolved(undefined);
       return undefined;
     }
     let cancelled = false;
     let url: string | undefined;
     setFailedKey(undefined);
-    loadAvatarMedia(mx, mxc, { size, animated, authentication, original, retry: attempt > 0 })
+    load
+      .then((blob) => receivedImage(blob))
       .then((blob) => {
         if (cancelled || !avatarSessionActive(mx, generation)) return;
         url = URL.createObjectURL(blob);
@@ -86,7 +102,19 @@ export const useAvatarMedia = (
       cancelled = true;
       if (url) URL.revokeObjectURL(url);
     };
-  }, [active, mx, mxc, key, size, animated, authentication, original, generation, attempt]);
+  }, [
+    active,
+    mx,
+    mxc,
+    localSource,
+    key,
+    size,
+    animated,
+    authentication,
+    original,
+    generation,
+    attempt,
+  ]);
   // Retry when connectivity/session setup recovers. Shared failure TTL still
   // suppresses repeated unsupported-thumbnail requests from other instances.
   useEffect(() => {
@@ -106,11 +134,9 @@ export const useAvatarMedia = (
       navigator.serviceWorker?.removeEventListener('controllerchange', retry);
     };
   }, [failedKey, key]);
-  const direct =
-    !mxc && source && /^(blob:|data:image\/|https?:\/|\/)/i.test(source) ? source : undefined;
   let displaySrc: string | undefined;
   if (active && failedKey !== key) {
-    if (!mxc) displaySrc = direct;
+    if (!mxc && !localSource) displaySrc = direct;
     else if (resolved?.key === key) displaySrc = resolved.src;
   }
   return {

@@ -1,5 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { receivedBlob } from './media/receivedMedia';
 import { mobileOrTablet } from './user-agent';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
@@ -131,7 +132,7 @@ export const saveFile = async (
   }
 
   const FileSaver = (await import('file-saver')).default;
-  FileSaver.saveAs(data, filename);
+  FileSaver.saveAs(receivedBlob(await toBlob(data), 'download'), filename);
   return true;
 };
 

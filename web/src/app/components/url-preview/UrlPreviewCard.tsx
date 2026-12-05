@@ -22,6 +22,7 @@ import {
   color,
   config,
 } from 'folds';
+import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { MediaClient } from '../../utils/media/mediaClient';
@@ -318,7 +319,8 @@ function useAuthenticatedImgSrc(
     // bearer header there would leak the token and trips a CORS preflight the
     // host rejects, failing the request before the catch below could fall back.
     const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
-    if (!useAuthentication || !token) {
+    const mustFetch = isAppMediaUrl(httpUrl);
+    if (!mustFetch && (!useAuthentication || !token)) {
       setBlobUrl(httpUrl);
       return undefined;
     }
@@ -326,7 +328,8 @@ function useAuthenticatedImgSrc(
     let revoked = false;
     let objectUrl: string | undefined;
 
-    downloadMedia(httpUrl, token)
+    downloadMedia(httpUrl, useAuthentication ? token : undefined)
+      .then((blob) => receivedImage(blob))
       .then((blob) => {
         if (revoked) return;
         if (blob.size === 0) return;
@@ -334,7 +337,7 @@ function useAuthenticatedImgSrc(
         setBlobUrl(objectUrl);
       })
       .catch(() => {
-        if (!revoked) setBlobUrl(httpUrl);
+        if (!revoked) setBlobUrl(mustFetch ? null : httpUrl);
       });
 
     return () => {
@@ -361,7 +364,7 @@ function AuthImg({
   alt: string;
   useAuthentication: boolean;
   accessToken: string | null;
-  onResolvedClick?: (resolvedSrc: string) => void;
+  onResolvedClick?: (resolvedSrc: string, downloadUrls: string[]) => void;
 }) {
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
@@ -373,7 +376,7 @@ function AuthImg({
   return (
     <button
       type="button"
-      onClick={() => onResolvedClick(blobSrc)}
+      onClick={() => onResolvedClick(blobSrc, src ? [src] : [])}
       style={imageButtonResetStyles}
       aria-label={alt}
     >
@@ -855,7 +858,7 @@ function TwitterEmbed({
     mediaNode = (
       <button
         type="button"
-        onClick={() => onImageClick(imgSrc, status?.photoUrls)}
+        onClick={() => onImageClick(imgSrc, status?.photoUrls ?? (fullImgUrl ? [fullImgUrl] : []))}
         style={imageButtonResetStyles}
         aria-label={previewTitle || 'Open image preview'}
       >
@@ -1203,7 +1206,9 @@ function TwitterEmbed({
           accessToken={mx.getAccessToken()}
           src={quote.photoUrl}
           alt={quoteText || 'Quoted tweet image'}
-          onResolvedClick={(resolvedSrc) => onImageClick(resolvedSrc, quote.photoUrls)}
+          onResolvedClick={(resolvedSrc, originals) =>
+            onImageClick(resolvedSrc, quote.photoUrls ?? originals)
+          }
           style={{
             maxWidth: '100%',
             maxHeight: '300px',
@@ -1253,6 +1258,7 @@ type UrlPreviewRenderContent = {
 };
 
 type UrlPreviewResolvedImage = {
+  downloadUrls?: string[];
   src: string;
   alt: string;
   ownedSrc: boolean;
@@ -1521,15 +1527,18 @@ export const UrlPreviewCard = as<
 
   const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(async () => {
     if (!galleryImageInfo) return null;
-    if (useAuthentication) {
+    const mustFetch = isAppMediaUrl(galleryImageInfo.src);
+    if (useAuthentication || mustFetch) {
       try {
         const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
         return {
-          src: URL.createObjectURL(blob),
+          src: URL.createObjectURL(await receivedImage(blob)),
+          downloadUrls: [galleryImageInfo.src],
           alt: galleryImageInfo.alt,
           ownedSrc: true,
         };
       } catch {
+        if (mustFetch) return null;
         return {
           src: galleryImageInfo.src,
           alt: galleryImageInfo.alt,
@@ -2229,6 +2238,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
               src: resolved.src,
               alt: resolved.alt,
               ownedSrc: resolved.ownedSrc,
+              downloadUrls: resolved.downloadUrls,
               prevUrl: findNeighborUrl(targetUrl, -1),
               nextUrl: findNeighborUrl(targetUrl, 1),
               navigating: false,
@@ -2299,6 +2309,7 @@ export const UrlPreviewHolder = as<'div', UrlPreviewHolderProps>(
               src: resolved.src,
               alt: resolved.alt,
               ownedSrc: resolved.ownedSrc,
+              downloadUrls: resolved.downloadUrls,
               prevUrl: findNeighborUrl(previewUrl, -1),
               nextUrl: findNeighborUrl(previewUrl, 1),
               navigating: false,

@@ -4,6 +4,7 @@
 // README.
 
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, say } from './support/homeserver.mjs';
 
@@ -146,6 +147,85 @@ const redact = (who, roomId, eventId, reason) =>
     )}/redact-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     reason ? { reason } : {}
   );
+
+const checkReceivedDocuments = async (page, friend, roomId, message) => {
+  const svg = Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48"><title>Vector fixture</title><rect width="48" height="48" fill="blue"/></svg>'
+  );
+  const svgType = 'image/svg+xml';
+  const url = await friend.upload(svg, svgType);
+  const imageName = 'vector-preview.svg';
+  await friend.sendEvent(roomId, 'm.room.message', {
+    msgtype: 'm.image',
+    body: imageName,
+    url,
+    info: { w: 48, h: 48, mimetype: svgType, size: svg.length, thumbnail_url: url },
+  });
+  const inlineImage = page.getByTestId('timeline').getByRole('img', { name: imageName });
+  await inlineImage.waitFor(PATIENCE);
+
+  const assertRaster = async (image) => {
+    await eventually(() => image.evaluate((img) => img.naturalWidth === 48), PATIENCE);
+    const source = await image.evaluate((img) => img.currentSrc);
+    assert.match(source, /^blob:/);
+    const type = await page.evaluate(
+      async (src) => (await fetch(src)).headers.get('content-type'),
+      source
+    );
+    assert.equal(type, 'image/png');
+    return source;
+  };
+  await assertRaster(inlineImage);
+  await inlineImage.click();
+  const viewerImage = page.locator(`img[alt="${imageName}"][draggable="false"]`).last();
+  await viewerImage.waitFor(PATIENCE);
+  const source = await assertRaster(viewerImage);
+  const tab = await page.context().newPage();
+  try {
+    // The browser's open-image action can only see the raster display URL.
+    await tab.goto(source);
+    assert.equal(await tab.evaluate(() => document.contentType), 'image/png');
+    await tab.locator('img').waitFor(PATIENCE);
+  } finally {
+    await tab.close();
+  }
+
+  const save = async (button, original) => {
+    const [download] = await Promise.all([page.waitForEvent('download', PATIENCE), button.click()]);
+    assert.deepEqual(await readFile(await download.path()), original);
+  };
+  await save(page.getByRole('button', { name: 'Download image', exact: true }), svg);
+  await page.keyboard.press('Escape');
+
+  const fileName = 'vector-attachment.svg';
+  await friend.sendEvent(roomId, 'm.room.message', {
+    msgtype: 'm.file',
+    body: fileName,
+    url,
+    info: { mimetype: svgType, size: svg.length },
+  });
+  const svgFile = message(fileName);
+  await svgFile.waitFor(PATIENCE);
+  assert.equal(await svgFile.getByRole('button', { name: 'Open File' }).count(), 0);
+  await save(svgFile.getByRole('button', { name: /^Download / }), svg);
+
+  const html = Buffer.from('<p>Plain text viewer fixture</p>');
+  const htmlUrl = await friend.upload(html, 'text/html');
+  const htmlName = 'text-preview.html';
+  await friend.sendEvent(roomId, 'm.room.message', {
+    msgtype: 'm.file',
+    body: htmlName,
+    url: htmlUrl,
+    info: { mimetype: 'text/html', size: html.length },
+  });
+  const htmlFile = message(htmlName);
+  await htmlFile.getByRole('button', { name: 'Open File' }).click(PATIENCE);
+  const sourceText = page.locator('pre').filter({ hasText: 'Plain text viewer fixture' });
+  await sourceText.waitFor(PATIENCE);
+  assert.equal(await sourceText.textContent(), html.toString());
+  await page.keyboard.press('Escape');
+  await save(htmlFile.getByRole('button', { name: /^Download / }), html);
+};
 
 const checkPreviewPlayers = async (page, friend, roomId, message) => {
   const tweetVideoUrl = `${previewMedia}?player=tweet`;
@@ -738,6 +818,8 @@ const run = async () => {
   await openRoom(page, details, 'Details');
   await checkPreviewPlayers(page, friend, details, message);
   done.previewPlayers = true;
+  await checkReceivedDocuments(page, friend, details, message);
+  done.receivedDocuments = true;
 
   // A session ended elsewhere, as when a lost device is signed out from
   // another one, keeps none of the texts it showed, without anyone pressing

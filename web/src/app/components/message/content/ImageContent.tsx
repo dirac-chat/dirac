@@ -24,6 +24,7 @@ import {
   MATRIX_IMAGE_ANIMATED_PROPERTY_NAME,
 } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import * as css from './style.css';
 import { bytesToSize } from '../../../utils/common';
@@ -293,7 +294,7 @@ export const ImageContent = as<'div', ImageContentProps>(
             mimeType: preferredSource.mimeType,
             encInfo: parsedEncInfo,
           });
-          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
+          const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadDecryptedMedia(
               mediaUrl,
               preferredSource.mimeType ?? FALLBACK_MIMETYPE,
@@ -303,17 +304,19 @@ export const ImageContent = as<'div', ImageContentProps>(
             // The webview can't render image/heic; transcode to JPEG for display.
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
+          const display = await receivedImage(cached, preferredSource.mimeType);
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
-        if (useAuthentication) {
+        if (useAuthentication || isAppMediaUrl(mediaUrl)) {
           const cacheKey = buildMediaCacheKey({
             url: mediaUrl,
             mimeType: preferredSource.mimeType,
           });
-          const display = await loadCachedMedia(mediaPool, cacheKey, async () => {
+          const cached = await loadCachedMedia(mediaPool, cacheKey, async () => {
             const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
             return maybeDecodeHeicForDisplay(fileContent, preferredSource.mimeType);
           });
+          const display = await receivedImage(cached, preferredSource.mimeType);
           return { src: URL.createObjectURL(display), owned: true, bytes: display.size };
         }
         // Anonymous media: only fetch bytes when we must decode HEIC ourselves;

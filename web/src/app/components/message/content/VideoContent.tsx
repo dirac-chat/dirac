@@ -27,6 +27,7 @@ import {
   resumeNativePlayer,
 } from '../../../utils/media/mediaClient';
 import { loopsByRestart, notePause, notePlay, restartVideo } from '../../../utils/media/videoLoop';
+import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { bytesToSize, millisecondsToMinutesAndSeconds } from '../../../utils/common';
@@ -153,7 +154,7 @@ export const VideoContent = as<'div', VideoContentProps>(
               mx.getAccessToken()
             )
           : await downloadMedia(mediaUrl, mx.getAccessToken());
-        return URL.createObjectURL(fileContent);
+        return URL.createObjectURL(receivedBlob(fileContent, 'playback'));
       }, [mx, url, useAuthentication, mimeType, encInfoKey])
     );
 

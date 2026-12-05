@@ -4,6 +4,7 @@ import { Badge, Chip, Icon, IconButton, Icons, ProgressBar, Spinner, Text, toRem
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { Range } from 'react-range';
 import { nativePlayableSrc } from '../../../utils/media/mediaClient';
+import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { IAudioInfo } from '../../../../types/matrix/common';
@@ -74,7 +75,7 @@ export function AudioContent({
             mx.getAccessToken()
           )
         : await downloadMedia(mediaUrl, mx.getAccessToken());
-      return URL.createObjectURL(fileContent);
+      return URL.createObjectURL(receivedBlob(fileContent, 'playback'));
     }, [mx, url, useAuthentication, mimeType, encInfo])
   );
 
