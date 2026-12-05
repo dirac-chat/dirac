@@ -487,6 +487,7 @@ impl Active {
         };
 
         // What is stored comes first; the full list follows from the server.
+        let opening = self.note_opening(room.room_id());
         let members = load(room.clone()).await?;
         differ.reset(keyed(&members));
         emitter.snap(&members);
@@ -498,6 +499,7 @@ impl Active {
             emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
         }
         self.learn_member_devices(&room);
+        drop(opening);
 
         loop {
             // The stored list falls behind in two ways: a sync with a gap
@@ -1686,27 +1688,21 @@ impl Active {
         Ok(())
     }
 
-    /// Notes the rooms of a new set of room subscriptions: one subscribed now
-    /// is opening until the first answer for it arrives, or for
-    /// `OPENING_PATIENCE` at most. Rooms no longer subscribed are forgotten.
-    pub(super) fn note_opening(&self, rooms: &[&RoomId]) {
-        let mut opening = self.opening.lock().unwrap();
-        opening.retain(|room_id, _| rooms.contains(&&**room_id));
-        for room_id in rooms {
-            if opening.contains_key(*room_id) {
-                continue;
-            }
-            let (opened, watch) = tokio::sync::watch::channel(false);
-            opening.insert((*room_id).to_owned(), watch);
-            let mut updates = self.client.subscribe_to_room_updates(room_id);
-            self.tasks.spawn_tracked(async move {
-                let _ = matrix_sdk::timeout::timeout(updates.recv(), OPENING_PATIENCE).await;
-                let _ = opened.send(true);
-            });
+    /// Notes that the room is opening, until the returned mark is dropped:
+    /// its member list is being loaded for the first time in this view.
+    pub(super) fn note_opening(&self, room_id: &RoomId) -> Opening<'_> {
+        let (opened, watch) = tokio::sync::watch::channel(false);
+        self.opening.lock().unwrap().insert(room_id.to_owned(), watch.clone());
+        Opening {
+            rooms: &self.opening,
+            room_id: room_id.to_owned(),
+            opened,
+            watch,
         }
     }
 
-    /// Waits until the room has finished opening, see `Active::note_opening`.
+    /// Waits until the room is not opening, see `Active::note_opening`, for
+    /// `OPENING_PATIENCE` at most.
     async fn after_opening(&self, room_id: &RoomId) {
         let watch = self.opening.lock().unwrap().get(room_id).cloned();
         if let Some(mut watch) = watch {
@@ -1747,9 +1743,9 @@ impl Active {
     pub(super) async fn prepare_to_encrypt(&self, params: RoomParams) -> Result<bool> {
         let room = self.room(&params.room_id)?;
         self.note_foreground();
-        // Not while the room opens: its subscription's first answer asks for
-        // the members again and brings a burst of work, which the
-        // preparation would slow and be slowed by.
+        // Not while the room opens: its member list is being loaded and
+        // their devices learned, which the preparation would wait for or
+        // slow; once they are, it finds them done.
         self.after_opening(room.room_id()).await;
         if !matches!(
             self.room_list.loading_state().get(),
@@ -1769,6 +1765,25 @@ impl Active {
 
 /// How long a room counts as opening at most, see `Active::note_opening`.
 const OPENING_PATIENCE: Duration = Duration::from_secs(5);
+
+/// A room opening, see `Active::note_opening`: when dropped, whatever waits
+/// for the room's opening goes on.
+pub(super) struct Opening<'a> {
+    rooms: &'a std::sync::Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
+    room_id: OwnedRoomId,
+    opened: tokio::sync::watch::Sender<bool>,
+    watch: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let _ = self.opened.send(true);
+        let mut rooms = self.rooms.lock().unwrap();
+        if rooms.get(&self.room_id).is_some_and(|watch| watch.same_channel(&self.watch)) {
+            rooms.remove(&self.room_id);
+        }
+    }
+}
 
 /// A room's place among those being got ready for an encrypted message,
 /// given up when the preparation ends or is dropped.
