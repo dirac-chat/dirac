@@ -219,7 +219,10 @@ mod tests {
         // A new name or avatar while joined.
         assert!(!is_own_join(&member(me, "join", Some("join")), me));
         assert!(!is_own_join(&member(me, "invite", None), me));
-        assert!(!is_own_join(&member("@friend:example.org", "join", Some("invite")), me));
+        assert!(!is_own_join(
+            &member("@friend:example.org", "join", Some("invite")),
+            me
+        ));
     }
 
     #[test]

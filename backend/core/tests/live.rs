@@ -19066,11 +19066,10 @@ async fn a_room_joined_from_its_invitation_holds_what_came_before() {
         .then_some(())
     })
     .await;
-    assert_eq!(
-        unread_of(ui.replica(rooms), &room_id).map(|u| (u.0, u.1, u.2)),
-        Some((0, 0, 0)),
-        "nothing from before the join is unread"
-    );
+    ui.wait(rooms, "nothing from before the join unread", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
 
     // Opened, the room shows what was said before the join at once, the
     // poll with it, without asking for more (on Tuwunel, only once more was
@@ -19272,11 +19271,32 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
     )
     .await;
     let device_id = whoami["device_id"].as_str().unwrap().to_owned();
-    let incoming = ui
-        .subscribe::<p::IncomingCalls>(Some(&bob), Empty {})
-        .await;
+    let incoming = ui.subscribe::<p::IncomingCalls>(Some(&bob), Empty {}).await;
 
-    // Alice calls in the direct chat while Bob is invited. Once he has
+    // In a new direct chat, the call is Alice's first act once Bob has
+    // joined. It rings him, without his device having looked at the
+    // room's members (Continuwuity, which sends members lazily, may leave hers
+    // out, and the call did not count).
+    let room_id = join_after(
+        &mut ui,
+        &alice,
+        &bob,
+        "Ring again",
+        async |_: &mut Ui, _: &str| {},
+    )
+    .await;
+    let alice_rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(alice_rooms, "Bob in the chat", |r| {
+        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+    let ring = ring_bob(&mut ui, &alice, &device_id, &bob, &room_id).await;
+    ui.wait(incoming, "the ring in the new chat", |r| {
+        rings(r, &room_id, &ring)
+    })
+    .await;
+
+    // Alice calls in another direct chat while Bob is invited. Once he has
     // joined, the call rings him, as it would had he joined before it
     // started.
     let mut ring = String::new();
@@ -19294,20 +19314,6 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
         rings(r, &room_id, &ring)
     })
     .await;
-
-    // In another new direct chat, the call is Alice's first act once Bob has
-    // joined. It rings him too, without his device having looked at the
-    // room's members (Continuwuity, which sends members lazily, may leave hers
-    // out, and the call did not count).
-    let room_id = join_after(&mut ui, &alice, &bob, "Ring again", async |_: &mut Ui, _: &str| {}).await;
-    let alice_rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
-    ui.wait(alice_rooms, "Bob in the chat", |r| {
-        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
-    })
-    .await;
-    let ring = ring_bob(&mut ui, &alice, &device_id, &bob, &room_id).await;
-    ui.wait(incoming, "the ring in the new chat", |r| rings(r, &room_id, &ring))
-        .await;
 
     drop(ui);
     backend.shutdown().await;
