@@ -41,7 +41,7 @@ const locators = {
   server: ['input:not([name])', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[1]'],
   username: ['input[name="usernameInput"]', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[2]'],
   password: ['input[name="passwordInput"]', '//XCUIElementTypeWebView//XCUIElementTypeSecureTextField'],
-  composer: ['[data-editable-name="RoomInput"]', '//XCUIElementTypeWebView//XCUIElementTypeTextView'],
+  composer: ['[data-editable-name="RoomInput"]', `//XCUIElementTypeWebView//XCUIElementTypeTextView | ${nativeText('Send a message...')}`],
   login: ['button[type="submit"]', nativeButton('Login')],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
@@ -104,30 +104,52 @@ async function signedOut() {
 }
 
 async function login(details) {
+  checkpoint = 'locate the logged-out homeserver picker';
   await signedOut();
+  checkpoint = 'select the fixture homeserver';
   if (mac) {
-    // Replace the field in one native key sequence so its debounce never
-    // sees a half-typed server. The URL is HTTPS on the hosted workflow.
+    // Paste the public fixture address atomically so React receives a real
+    // edit and never tries discovery on a partially typed address.
     const server = await first(locators.server);
     await session.click(server);
-    await session.execute('macos: keys', { keys: [{ key: 'a', modifierFlags: 1 << 4 }] });
-    await session.type(server, details.url);
+    const command = 1 << 4;
+    await session.execute('macos: setClipboard', { content: Buffer.from(details.url).toString('base64') });
+    try {
+      await session.execute('macos: keys', { keys: [{ key: 'a', modifierFlags: command }, { key: 'v', modifierFlags: command }, 'XCUIKeyboardKeyReturn'] });
+    } finally {
+      await session.execute('macos: setClipboard', { content: Buffer.from(' ').toString('base64') });
+    }
+    await first(['', `//XCUIElementTypeWebView//XCUIElementTypeTextField[@value=${JSON.stringify(details.url)}]`]);
   } else {
     // Keep the real form and native discovery. Only select its server via
     // the same route as the picker, as the existing desktop suite does.
     await session.execute('location.hash = arguments[0]', `#/login/${encodeURIComponent(details.url)}/`);
   }
+  checkpoint = 'wait for password discovery on the fixture homeserver';
+  try {
+    await first(locators.username);
+  } catch (error) {
+    if (await textPresent('Failed to find homeserver.') ||
+        await textPresent('Failed to connect. Either homeserver is unavailable at this moment or does not exist.')) {
+      results.loginEvidence = 'Dirac displayed its homeserver discovery error';
+    }
+    throw error;
+  }
+  checkpoint = 'enter the username and password';
   await type(locators.username, details.account.user);
   await type(locators.password, details.account.password);
+  checkpoint = 'submit the password form';
   await click(locators.login);
 }
 
 async function openRoom(details) {
+  checkpoint = 'wait for the fixture room in the sidebar';
   const room = await eventually(async () => mac
-    ? (await session.find(`//XCUIElementTypeWebView//*[self::XCUIElementTypeButton or self::XCUIElementTypeLink][${names(details.roomName)} or .//*[${names(details.roomName)}]]`, 'xpath'))[0]
+    ? (await session.find(nativeText(details.roomName), 'xpath'))[0]
     : (await session.find(`[data-room-id=${JSON.stringify(details.room)}]`))[0],
   { what: 'fixture room in the sidebar' });
   await session.click(room);
+  checkpoint = 'find the room composer';
   await first(locators.composer);
 }
 
