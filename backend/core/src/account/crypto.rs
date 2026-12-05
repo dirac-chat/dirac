@@ -23,7 +23,7 @@ use matrix_sdk::{
         recovery::RecoveryError,
         secret_storage::{ImportError, SecretStorageError},
     },
-    ruma::{MilliSecondsSinceUnixEpoch, events::GlobalAccountDataEventType, serde::Raw},
+    ruma::{events::GlobalAccountDataEventType, serde::Raw},
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
@@ -175,16 +175,22 @@ pub(super) struct IdentityReset {
     /// which the new backup may not hold, and it stays.
     #[serde(default)]
     carried_mark: Option<BackupMark>,
-    /// How many attempts to upload new identity keys the SDK had recorded
-    /// when the reset was: until there is a newer one, its keys have not
-    /// gone out.
-    #[serde(default)]
-    attempts_before: Option<u64>,
     /// Names this reset for `crypto.cancelReset`: the time it was recorded,
     /// in milliseconds since the Unix epoch. Zero for one recorded before
     /// resets had one.
     #[serde(default)]
     id: u64,
+    /// Whether the SDK's archive names this reset's upload attempt by `id`
+    /// (`ArchiveState::attempt_tag`): what ties the reset to its own
+    /// identity. A record from before has nothing that does, and owns no
+    /// identity.
+    #[serde(default)]
+    tagged: bool,
+    /// How many upload attempts the SDK's archive had counted when the reset
+    /// was recorded: the reset's own attempt comes after these, whatever its
+    /// tag, as a second check beside it.
+    #[serde(default)]
+    attempts_before: Option<u64>,
 }
 
 /// What the homeserver says of a version of the key backup, which changes
@@ -203,24 +209,31 @@ impl IdentityReset {
         self.staged.is_some() && self.staged.as_deref() == default_key
     }
 
-    /// Whether the archive's latest attempt is this reset's: one made after
-    /// the reset was recorded, whose keys have the master key `master`. A
-    /// reset recorded before the archive told the attempt's master key is
-    /// taken to own any identity but the one it replaced.
-    fn owns(&self, archive: &ArchiveState, master: &str) -> bool {
-        match self.attempts_before {
-            Some(before) => {
-                archive.generation > before && archive.attempt_master.as_deref() == Some(master)
-            }
-            None => self.replaced.as_deref() != Some(master),
-        }
+    /// Whether the archive's latest attempt is this reset's own: the SDK
+    /// recorded it with this reset's ID, before its keys went out
+    /// (`reset_cross_signing_tagged`). Nothing else can carry that ID, also
+    /// not an attempt made after a crash.
+    fn attempt_is_ours(&self, archive: &ArchiveState) -> bool {
+        self.tagged
+            && archive.attempt_tag == Some(self.id)
+            && self
+                .attempts_before
+                .is_none_or(|before| archive.generation > before)
     }
 
-    /// Whether no attempt to upload this reset's keys was made: the archive
-    /// counts none since the reset was recorded.
+    /// Whether `master` is the master key of this reset's own identity: the
+    /// one its attempt carried, as the archive tells it. Never for a record
+    /// that is not tied to its attempt: that one is shown as unconfirmed,
+    /// see `read_reset_progress`.
+    fn owns(&self, archive: &ArchiveState, master: &str) -> bool {
+        self.attempt_is_ours(archive) && archive.attempt_master.as_deref() == Some(master)
+    }
+
+    /// Whether no attempt to upload this reset's keys was recorded: the
+    /// archive's latest attempt is not this reset's, and the reset never
+    /// learned its identity. Only for a record tied to its attempt.
     fn nothing_went_out(&self, archive: &ArchiveState) -> bool {
-        self.attempts_before
-            .is_some_and(|before| archive.generation <= before)
+        self.tagged && self.new.is_none() && !self.attempt_is_ours(archive)
     }
 
     /// The old key backup to delete, given the backup now in use, `latest`,
@@ -240,20 +253,24 @@ impl IdentityReset {
 /// this device's verification changes, and when a command asks. While a reset
 /// is `checking`, the homeserver is asked for the account's identity every
 /// half minute: its answer is what settles the reset.
-/// A new reset's ID, which no earlier reset had: the time in microseconds,
-/// as far as the clock tells, and above every ID made before in this run, as
-/// one window may start a reset in the millisecond another one ended. Below
-/// 2^53, so the page reads it exactly.
+/// A new reset's ID, which no earlier reset had and no later one will: 53
+/// random bits, whatever the clock says (a clock set back repeats times,
+/// never these). Below 2^53, so the page reads it exactly; never zero, the
+/// ID of records from before resets had one.
 fn new_reset_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static LAST: AtomicU64 = AtomicU64::new(0);
-    let now = u64::from(MilliSecondsSinceUnixEpoch::now().get()) * 1000;
-    let mut last = LAST.load(Ordering::Relaxed);
     loop {
-        let id = now.max(last + 1);
-        match LAST.compare_exchange_weak(last, id, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => return id,
-            Err(seen) => last = seen,
+        // A random transaction ID, folded into 64 bits (FNV-1a): the same
+        // source of randomness on every target, the web included.
+        let random = matrix_sdk::ruma::TransactionId::new();
+        let folded = random
+            .as_str()
+            .bytes()
+            .fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+        let id = folded & ((1 << 53) - 1);
+        if id != 0 {
+            return id;
         }
     }
 }
@@ -616,6 +633,9 @@ impl Active {
     }
 
     pub(super) async fn recover(&self, params: RecoverParams) -> Result<()> {
+        // Under the lock a reset's commands hold, from the import on: a reset
+        // is never finished for an identity this recovery puts in use.
+        let _resetting = self.resetting.lock().await;
         self.client
             .encryption()
             .recovery()
@@ -653,12 +673,21 @@ impl Active {
             }
         }
         // The user opened recovery as it is: a reset that may not have
-        // reached the homeserver has nothing left to finish.
-        let _resetting = self.resetting.lock().await;
+        // reached the homeserver has nothing left to finish. Its attempt, if
+        // still open, is superseded by the identity the user recovered: an
+        // answer that serves its keys later does not put them in use over
+        // it; only a verification does.
         if let Some(reset) = self.identity_reset().await?
             && reset.new.is_none()
             && self.reset_follow_up().await?.is_none()
         {
+            if reset.tagged {
+                self.client
+                    .encryption()
+                    .close_identity_attempt_tagged(reset.id, Ended::Superseded)
+                    .await
+                    .context("closing the reset's attempt")?;
+            }
             self.record_identity_reset(None).await?;
         }
         Ok(())
@@ -698,13 +727,19 @@ impl Active {
     /// The recorded reset whose new identity is in place and whose recovery
     /// is not set up yet: this device holds every key of the reset's own
     /// identity, the one its upload carried, which the SDK's archive names
-    /// until the reset records it. A reset the homeserver did not take, or
-    /// whose identity another device replaced since, has nothing to finish;
-    /// nor has one whose place an identity recovered or imported since took.
+    /// by the reset's ID. A reset the homeserver did not take, or whose
+    /// identity another device replaced since, has nothing to finish; nor
+    /// has one whose place an identity recovered or imported since took, nor
+    /// a record not tied to its attempt. The record comes back with `new`
+    /// set to that identity's master key, which what follows (signing,
+    /// recovery, cleanup) acts on, never on whatever is in use by then.
     async fn reset_follow_up(&self) -> Result<Option<IdentityReset>> {
-        let Some(reset) = self.identity_reset().await? else {
+        let Some(mut reset) = self.identity_reset().await? else {
             return Ok(None);
         };
+        if !reset.tagged {
+            return Ok(None);
+        }
         let encryption = self.client.encryption();
         if !encryption
             .cross_signing_status()
@@ -727,6 +762,7 @@ impl Active {
                 reset.owns(&archive, &current)
             }
         };
+        reset.new = Some(current);
         Ok(ours.then_some(reset))
     }
 
@@ -807,6 +843,10 @@ impl Active {
         } else if reset.nothing_went_out(&archive) {
             // Its keys have not gone out yet.
             ResetProgress::Checking
+        } else if !reset.attempt_is_ours(&archive) {
+            // Nothing ties the record to the archive's latest attempt:
+            // Dirac cannot tell which identity the reset made.
+            ResetProgress::Unconfirmed
         } else {
             match archive.attempt {
                 Some(AttemptState::Ended {
@@ -837,6 +877,10 @@ impl Active {
                 let progress = reset.map(|(progress, _)| progress);
                 self.reset.set_if_not_eq(reset);
                 self.identity_replaced.set_if_not_eq(replaced);
+                // As far as this device knows: no identity of the account was
+                // taken in from the homeserver's answers.
+                let missing = matches!(self.own_master_key().await, Ok(None));
+                self.identity_missing.set_if_not_eq(missing);
                 self.reset_unfinished
                     .set_if_not_eq(progress == Some(ResetProgress::FinishRecovery));
             }
@@ -850,27 +894,28 @@ impl Active {
     /// of, see `crypto.cancelReset`.
     pub(super) async fn cancel_reset(&self, params: CancelResetParams) -> Result<()> {
         let _resetting = self.resetting.lock().await;
-        if self
-            .identity_reset()
-            .await?
-            .is_none_or(|reset| reset.id != params.reset_id)
-        {
+        let recorded = self.identity_reset().await?;
+        let Some(recorded) = recorded.filter(|reset| reset.id == params.reset_id) else {
             self.refresh_reset_progress().await;
             return Err(BackendError::new(
                 ErrorCode::NotFound,
                 "this reset was cancelled or replaced meanwhile, in another window",
             ));
-        }
+        };
         if self.reset_follow_up().await?.is_some() {
             return Err(BackendError::bad_request(
                 "this device holds the new identity; set up its recovery instead",
             ));
         }
-        self.client
-            .encryption()
-            .cancel_identity_attempt()
-            .await
-            .context("cancelling the reset")?;
+        // Only the reset's own attempt is closed: one anything else began
+        // stays open. A record not tied to an attempt closes none.
+        if recorded.tagged {
+            self.client
+                .encryption()
+                .close_identity_attempt_tagged(recorded.id, Ended::Cancelled)
+                .await
+                .context("cancelling the reset")?;
+        }
         self.record_identity_reset(None).await?;
         self.staged_reset_key.lock().unwrap().take();
         self.refresh_reset_progress().await;
@@ -897,13 +942,25 @@ impl Active {
     /// new key (`crypto.keepRecoveryKey`, see `Active::acknowledge_reset`);
     /// the reset stays recorded until then. Without recovery to keep, it is
     /// set up at once and the reset forgotten.
+    ///
+    /// It acts on the reset's own identity, `reset.new`, which
+    /// `reset_follow_up` or the reset itself proved: this device is signed,
+    /// and recovery made, only while that identity is the one in use, and
+    /// the new recovery holds that identity's keys or nothing.
     async fn finish_identity_reset(
         &self,
         mut reset: IdentityReset,
         passphrase: Option<String>,
     ) -> Result<RecoveryKey> {
+        let Some(master) = reset.new.clone() else {
+            return Err(BackendError::internal("the reset's identity is not known"));
+        };
+        // Recorded first, so that what follows, after a restart too, goes by
+        // the identity proven now.
+        self.record_identity_reset(Some(&reset)).await?;
         self.reset_unfinished.set(true);
         let had_recovery = async {
+            self.still_in_use(&master).await?;
             self.sign_this_device().await?;
             self.client
                 .encryption()
@@ -924,7 +981,7 @@ impl Active {
                 .client
                 .encryption()
                 .recovery()
-                .stage_key_after_reset(passphrase.as_deref())
+                .stage_key_after_reset_for(&master, passphrase.as_deref())
                 .await
                 .map_err(|error| failed(recovery_error(error)))?;
             reset.staged = Some(staged.key_id.clone());
@@ -937,18 +994,51 @@ impl Active {
             self.refresh_reset_progress().await;
             return Ok(key);
         }
+        self.still_in_use(&master).await.map_err(failed)?;
+        // The new recovery holds the reset's own identity's keys, or nothing
+        // is published (`for_identity`). Once it is published, its key is the
+        // account's: the user is shown it, whatever fails after.
         let recovery_key = self
-            .recovery_for_new_identity(passphrase, &mut reset)
+            .recovery_for_new_identity(passphrase, &mut reset, &master)
             .await
             .map_err(failed)?;
-        self.record_identity_reset(None).await?;
+        if let Err(error) = self.record_identity_reset(None).await {
+            tracing::warn!(error = %error.message, "could not forget a finished reset");
+        }
         self.reset_unfinished.set(false);
         self.refresh_reset_progress().await;
         Ok(recovery_key)
     }
 
+    /// Fails unless the identity with the master key `master` is the one in
+    /// use, with every key of it.
+    async fn still_in_use(&self, master: &str) -> Result<()> {
+        let complete = self
+            .client
+            .encryption()
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.is_complete());
+        if complete && self.own_master_key().await?.as_deref() == Some(master) {
+            return Ok(());
+        }
+        Err(BackendError::new(
+            ErrorCode::Conflict,
+            "your identity was changed meanwhile; verify this device to go on",
+        ))
+    }
+
     /// The recorded reset whose new recovery key is the one of `change`, and
     /// waits for the user to keep it.
+    /// Whether the recorded reset made the recovery key of `change`, whether
+    /// or not it still holds its identity.
+    pub(super) async fn staged_for_reset(&self, change: &str) -> Result<bool> {
+        Ok(self
+            .identity_reset()
+            .await?
+            .is_some_and(|reset| reset.staged.as_deref() == Some(change)))
+    }
+
     pub(super) async fn reset_waiting_for(&self, change: &str) -> Result<Option<IdentityReset>> {
         Ok(self
             .reset_follow_up()
@@ -1015,13 +1105,9 @@ impl Active {
         {
             tracing::warn!(error = %error.message, "could not delete the old key backup");
         }
-        // The reset's own identity: the one in use, which `reset_follow_up`
-        // found to be the reset's when it did not record it yet.
-        let master = match &reset.new {
-            Some(new) => Some(new.clone()),
-            None => self.own_master_key().await?,
-        };
-        if let Some(master) = master
+        // The reset's own identity, as `reset_follow_up` proved it: never
+        // whatever is in use by now.
+        if let Some(master) = reset.new.clone()
             && let Err(error) = self
                 .client
                 .encryption()
@@ -1130,7 +1216,7 @@ impl Active {
             return self.finish_identity_reset(reset, params.passphrase).await;
         }
         if self.backup_turned_off().await? {
-            return self.recovery_without_backup(params.passphrase).await;
+            return self.recovery_without_backup(params.passphrase, None).await;
         }
         let recovery = self.client.encryption().recovery();
         let enable = recovery.enable();
@@ -1198,6 +1284,12 @@ impl Active {
                          Settings before starting another.",
                     ));
                 }
+                // A first setup is for an account the homeserver serves no
+                // identity of, as it answers now: one that has an identity
+                // is reset only from the reset's own warning.
+                // Tied to its own upload attempt by its ID, which the SDK
+                // records with the attempt before the keys go out, and by
+                // the number of attempts before it.
                 let attempts_before = self
                     .client
                     .encryption()
@@ -1208,13 +1300,15 @@ impl Active {
                 let mut reset = IdentityReset {
                     replaced: self.own_master_key().await?,
                     old_backup: self.latest_backup_version().await?,
-                    attempts_before: Some(attempts_before),
                     id: new_reset_id(),
+                    tagged: true,
+                    attempts_before: Some(attempts_before),
                     ..IdentityReset::default()
                 };
                 self.record_identity_reset(Some(&reset)).await?;
                 self.refresh_reset_progress().await;
-                if let Err(error) = self.replace_identity(asker).await {
+                let first_setup = params.first_setup == Some(true);
+                if let Err(error) = self.replace_identity(asker, reset.id, first_setup).await {
                     // Nothing to finish once the homeserver refused the new
                     // identity, the user gave up on its questions, or no
                     // upload went out. After a failure without its answer,
@@ -1228,7 +1322,27 @@ impl Active {
                     self.reset_changed.notify_one();
                     return Err(error);
                 }
-                reset.new = self.own_master_key().await?;
+                // The identity in use now is the reset's only if it is the one
+                // its own attempt carried: another one is never taken for it.
+                let archive = self
+                    .client
+                    .encryption()
+                    .identity_archive_state()
+                    .await
+                    .context("reading the identity archive")?;
+                let Some(new) = self
+                    .own_master_key()
+                    .await?
+                    .filter(|current| reset.owns(&archive, current))
+                else {
+                    self.refresh_reset_progress().await;
+                    return Err(BackendError::new(
+                        ErrorCode::Conflict,
+                        "your identity was changed on another device meanwhile; verify this \
+                         device to go on",
+                    ));
+                };
+                reset.new = Some(new);
                 self.record_identity_reset(Some(&reset)).await?;
                 reset
             }
@@ -1273,18 +1387,41 @@ impl Active {
         }))
     }
 
-    /// Has the homeserver take a new identity, whose keys this device holds.
-    async fn replace_identity(&self, asker: &Asker) -> Result<()> {
+    /// Has the homeserver take a new identity, whose keys this device holds,
+    /// as the upload attempt named `tag` in the SDK's archive.
+    ///
+    /// With `first_setup`, the account's first identity: the SDK asks the
+    /// homeserver in the turn the keys are then made in, and refuses if it
+    /// serves any key of the account or cannot say; it never replaces one.
+    async fn replace_identity(&self, asker: &Asker, tag: u64, first_setup: bool) -> Result<()> {
         let encryption = self.client.encryption();
         // A device that has just started may still be setting its encryption
         // up, which would race with the reset.
         encryption.wait_for_e2ee_initialization_tasks().await;
         let before = self.master_key_on_homeserver().await;
 
-        let handle = encryption
-            .reset_cross_signing()
-            .await
-            .context("making the new identity")?;
+        let handle = if first_setup {
+            match encryption
+                .set_up_cross_signing_tagged(tag)
+                .await
+                .context("asking for the account's identity")?
+            {
+                Some(handle) => handle,
+                None => {
+                    return Err(BackendError::new(
+                        ErrorCode::Conflict,
+                        "Your account has device verification already, or your homeserver \
+                         could not say: verify this device with another one or with your \
+                         Recovery Key, or reset device verification.",
+                    ));
+                }
+            }
+        } else {
+            encryption
+                .reset_cross_signing_tagged(tag)
+                .await
+                .context("making the new identity")?
+        };
         let failed = match handle {
             Some(handle) => match self.confirm_reset(&handle, asker).await {
                 Ok(()) => None,
@@ -1416,11 +1553,13 @@ impl Active {
         &self,
         passphrase: Option<String>,
         reset: &mut IdentityReset,
+        master: &str,
     ) -> Result<RecoveryKey> {
         if self.backup_turned_off().await? {
-            return self.recovery_without_backup(passphrase).await;
+            return self.recovery_without_backup(passphrase, Some(master)).await;
         }
-        self.recovery_with_new_backup(passphrase, reset).await
+        self.recovery_with_new_backup(passphrase, reset, master)
+            .await
     }
 
     /// Records the key backup as turned off in its unstable form too, which
@@ -1440,10 +1579,18 @@ impl Active {
     /// Recovery that holds the identity's keys only. The SDK counts it as
     /// complete only while it reads the backup as turned off; the setting
     /// is written in its unstable form too, for clients that read only that.
-    async fn recovery_without_backup(&self, passphrase: Option<String>) -> Result<RecoveryKey> {
+    async fn recovery_without_backup(
+        &self,
+        passphrase: Option<String>,
+        identity: Option<&str>,
+    ) -> Result<RecoveryKey> {
         self.keep_backup_off().await?;
         let recovery = self.client.encryption().recovery();
         let reset = recovery.reset_key();
+        let reset = match identity {
+            Some(master) => reset.for_identity(master),
+            None => reset,
+        };
         let recovery_key = match passphrase.as_deref() {
             Some(passphrase) => reset.with_passphrase(passphrase).await,
             None => reset.await,
@@ -1462,16 +1609,21 @@ impl Active {
         &self,
         passphrase: Option<String>,
         reset: &mut IdentityReset,
+        master: &str,
     ) -> Result<RecoveryKey> {
         self.new_backup_for_reset(reset).await?;
         let recovery = self.client.encryption().recovery();
-        let enable = recovery.enable();
+        let enable = recovery.enable().for_identity(master);
         let recovery_key = match passphrase.as_deref() {
             Some(passphrase) => enable.with_passphrase(passphrase).await,
             None => enable.await,
         }
         .map_err(recovery_error)?;
-        self.delete_carried_backup(reset).await?;
+        // The key is the account's now: the old backup that stays is only
+        // clutter, never a reason to keep the key from the user.
+        if let Err(error) = self.delete_carried_backup(reset).await {
+            tracing::warn!(error = %error.message, "could not delete the old key backup");
+        }
         Ok(RecoveryKey {
             recovery_key,
             change: None,
@@ -1571,69 +1723,101 @@ mod tests {
 
     use super::{BackupMark, IdentityReset, new_reset_id, refused};
 
-    /// Resets started in the same millisecond, in two windows, have two IDs,
-    /// so a command for one never names the other; and the page reads each
-    /// exactly.
+    /// Resets started at once, in two windows, or after a clock was set
+    /// back, have two IDs, so a command for one never names the other; and
+    /// the page reads each exactly.
     #[test]
     fn no_two_resets_have_one_id() {
         let ids: Vec<u64> = (0..1000).map(|_| new_reset_id()).collect();
-        assert!(
-            ids.windows(2).all(|pair| pair[0] < pair[1]),
-            "each ID is new"
-        );
-        assert!(ids.iter().all(|id| *id < 1 << 53));
+        let distinct: std::collections::BTreeSet<u64> = ids.iter().copied().collect();
+        assert_eq!(distinct.len(), ids.len(), "each ID is new");
+        assert!(ids.iter().all(|id| *id != 0 && *id < 1 << 53));
     }
 
-    fn archive(generation: u64, attempt_master: Option<&str>) -> ArchiveState {
+    /// The archive with its latest attempt tagged `tag` and carrying the
+    /// master key `attempt_master`.
+    fn archive(tag: Option<u64>, attempt_master: Option<&str>) -> ArchiveState {
         ArchiveState {
             attempt: Some(AttemptState::Dispatched),
-            generation,
+            generation: 5,
             attempt_master: attempt_master.map(str::to_owned),
             replaced: false,
+            attempt_tag: tag,
         }
     }
 
-    /// Before a reset records its new identity, it owns only the identity
-    /// its own upload carried: not one recovered or imported since, which
-    /// differs from the replaced one all the same.
+    /// A reset owns only the identity its own upload carried, which the
+    /// archive names by the reset's ID: not one recovered or imported since,
+    /// nor a later attempt's, whatever was begun after a crash; and a record
+    /// not tied to its attempt owns none.
     #[test]
     fn a_reset_owns_only_the_identity_its_attempt_carried() {
         let reset = IdentityReset {
             replaced: Some("old".to_owned()),
-            attempts_before: Some(4),
+            id: 42,
+            tagged: true,
             ..IdentityReset::default()
         };
-        assert!(reset.owns(&archive(5, Some("new")), "new"));
+        assert!(reset.owns(&archive(Some(42), Some("new")), "new"));
         assert!(
-            !reset.owns(&archive(5, Some("new")), "recovered"),
+            !reset.owns(&archive(Some(42), Some("new")), "recovered"),
             "another identity than the attempt's"
         );
         assert!(
-            !reset.owns(&archive(4, Some("earlier")), "earlier"),
-            "an attempt from before the reset"
+            !reset.owns(&archive(None, Some("setup")), "setup"),
+            "an attempt something else began, such as a setup after a crash"
         );
-        assert!(!reset.owns(&archive(5, None), "new"), "no attempt master");
-        // A record from before the archive told the attempt's master key.
+        assert!(
+            !reset.owns(&archive(Some(43), Some("later")), "later"),
+            "a later reset's attempt"
+        );
+        assert!(
+            !reset.owns(&archive(Some(42), None), "new"),
+            "no attempt master"
+        );
+        // A record from before the archive tagged attempts: nothing ties it
+        // to an identity, so it owns none.
         let earlier = IdentityReset {
-            attempts_before: None,
+            tagged: false,
             ..reset.clone()
         };
-        assert!(earlier.owns(&archive(5, None), "new"));
-        assert!(!earlier.owns(&archive(5, None), "old"));
+        assert!(!earlier.owns(&archive(Some(42), Some("new")), "new"));
+        assert!(!earlier.owns(&archive(None, Some("another")), "another"));
     }
 
-    /// A reset none of whose keys went out has nothing to follow.
+    /// The tag alone does not make an attempt the reset's: one counted
+    /// before the reset was recorded is not its own, as when a clock set back
+    /// would repeat an ID (the ID is random now, the count stays beside it).
     #[test]
-    fn nothing_went_out_until_the_archive_counts_an_attempt() {
+    fn an_attempt_from_before_the_record_is_not_the_reset_s() {
         let reset = IdentityReset {
-            attempts_before: Some(4),
+            id: 42,
+            tagged: true,
+            attempts_before: Some(5),
             ..IdentityReset::default()
         };
-        assert!(reset.nothing_went_out(&archive(4, None)));
-        assert!(!reset.nothing_went_out(&archive(5, Some("new"))));
+        assert!(!reset.owns(&archive(Some(42), Some("earlier")), "earlier"));
+        let later = ArchiveState {
+            generation: 6,
+            ..archive(Some(42), Some("new"))
+        };
+        assert!(reset.owns(&later, "new"));
+    }
+
+    /// A reset none of whose keys went out has nothing to follow: the
+    /// archive's latest attempt is not its own.
+    #[test]
+    fn nothing_went_out_until_the_archive_has_the_reset_s_attempt() {
+        let reset = IdentityReset {
+            id: 42,
+            tagged: true,
+            ..IdentityReset::default()
+        };
+        assert!(reset.nothing_went_out(&archive(None, Some("setup"))));
+        assert!(!reset.nothing_went_out(&archive(Some(42), Some("new"))));
         assert!(
-            !IdentityReset::default().nothing_went_out(&archive(0, None)),
-            "a record that did not count the attempts may have sent one"
+            !IdentityReset::default().nothing_went_out(&archive(None, None)),
+            "a record not tied to its attempt may have sent one"
         );
     }
 

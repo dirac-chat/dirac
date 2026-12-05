@@ -151,6 +151,8 @@ export function DeviceVerification() {
   };
   // Each code the camera reads is handed over once, one at a time.
   const tried = useRef<string>(undefined);
+  // The code last handed over, which a failed answer to it is sent for again.
+  const lastScan = useRef<number[]>(undefined);
   const [scanned, setScanned] = useState<string>();
   const [scanState, scan] = useAsyncCallback<void, unknown, [string, number[]]>(
     useCallback(
@@ -167,6 +169,7 @@ export function DeviceVerification() {
       const key = `${flowId}:${data.join(',')}`;
       if (tried.current === key) return;
       tried.current = key;
+      lastScan.current = data;
       scan(flowId, data).catch(() => undefined);
     },
     [flowId, scan]
@@ -196,9 +199,11 @@ export function DeviceVerification() {
     );
   }
   const failed = actedHere && state.status === AsyncStatus.Error;
-  // A scanned code whose answer did not reach the other side ends the
-  // verification here; why is told.
+  // A scan that failed: a code that could not be used, or one whose answer
+  // did not reach the other side, which stays taken and can be answered
+  // again. A cancel after it still shows the dialog.
   const scanFailed = scanned === flowId && scanState.status === AsyncStatus.Error;
+  const answering = scanned === flowId && scanState.status === AsyncStatus.Loading;
   // Turned down or given up here: there is nothing to tell the user. Keys
   // that did not match are told, whichever side noticed, and so is an end
   // that came by itself here, such as taking too long, or a cancel that may
@@ -225,6 +230,14 @@ export function DeviceVerification() {
     else dismiss();
   };
   const cancel = () => run('cancel');
+  // The same answer goes again; the other side takes it once. The backend
+  // keeps the scanned code, so any view of the verification can ask.
+  const answerAgain = () => {
+    scan(flowId, lastScan.current ?? []).catch(() => undefined);
+  };
+  // Told by the backend, so that every tab showing the verification offers
+  // to send the answer again, not only the one that scanned.
+  const answerFailed = !answering && verification.answerFailed;
   // Until the other side's answer is in, the user can still stop; once the
   // result is being stored, the backend ends nothing.
   const cancelButton = (
@@ -434,10 +447,31 @@ export function DeviceVerification() {
           <Text size="T300">
             You scanned the code of <b>{other}</b>, and it is right.
           </Text>
-          {waiting(
-            otherUser
-              ? `Waiting for ${other} to confirm...`
-              : 'Waiting for your other device to confirm...'
+          {answerFailed ? (
+            <Box direction="Column" gap="200" data-testid="verification-answer-failure">
+              <Text size="T200" style={{ color: color.Critical.Main }}>
+                <b>
+                  {`Could not reach ${otherUser ? other : 'the other device'}. `}
+                  {answerFailed}
+                </b>
+              </Text>
+              <Button
+                variant="Primary"
+                onClick={answerAgain}
+                data-testid="verification-answer-again"
+              >
+                <Text size="B400">Try Again</Text>
+              </Button>
+            </Box>
+          ) : (
+            waiting(
+              // eslint-disable-next-line no-nested-ternary
+              answering
+                ? 'Sending your answer...'
+                : otherUser
+                ? `Waiting for ${other} to confirm...`
+                : 'Waiting for your other device to confirm...'
+            )
           )}
           {cancelButton}
         </>
@@ -563,15 +597,6 @@ export function DeviceVerification() {
                 ? `The verification was canceled by ${other}, or took too long.`
                 : 'The verification was canceled on the other device, or took too long.'}
             </Text>
-            {scanFailed && (
-              <Text size="T200" style={{ color: color.Critical.Main }}>
-                <b>
-                  The code was right, but the answer to it did not reach{' '}
-                  {otherUser ? other : 'the other device'}.{' '}
-                  {scanState.error instanceof Error && scanState.error.message}
-                </b>
-              </Text>
-            )}
             {verification.cancelReason && (
               <Text size="T200" priority="300">
                 {verification.cancelReason}

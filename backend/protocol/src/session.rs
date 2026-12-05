@@ -53,6 +53,10 @@ pub struct Session {
     /// reset can. A homeserver that failed to answer leaves it as it was.
     #[serde(default)]
     pub identity_damaged: bool,
+    /// True when the account has no identity as far as this device knows:
+    /// it was never set up, or its first setup did not go through. The user
+    /// can set it up (`crypto.resetIdentity` with `firstSetup`).
+    pub identity_missing: bool,
 }
 
 /// Where an identity reset stands, as the homeserver's answers show it.

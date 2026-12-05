@@ -52,6 +52,7 @@ const baseSession: Session = {
   verified: true,
   identityReplaced: false,
   identityDamaged: false,
+  identityMissing: false,
 };
 const session = backend.value('session', {}, baseSession);
 const verification = backend.value('verification', {}, null);
@@ -71,6 +72,7 @@ const hold = (method: string): Promise<never> => {
 };
 backend.handle('verification.accept', () => hold('verification.accept'));
 backend.handle('verification.cancel', () => hold('verification.cancel'));
+backend.handle('verification.scan', () => hold('verification.scan'));
 backend.handle('verification.request', () => hold('verification.request'));
 backend.handle('verification.requestUser', () => hold('verification.requestUser'));
 backend.handle('crypto.requestDeviceVerification', () => hold('crypto.requestDeviceVerification'));

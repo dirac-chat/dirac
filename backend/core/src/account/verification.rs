@@ -1184,6 +1184,7 @@ impl Verifications {
                 ended_elsewhere: None,
                 crossed: false,
                 asked_device: asked_device.map(|device| device.to_string()),
+                answer_failed: None,
             }));
         }
         if let Some(room_id) = request.room_id() {
@@ -1977,31 +1978,69 @@ impl Active {
             .ok_or_else(|| BackendError::bad_request("the verification cannot compare emoji now"))
     }
 
-    /// Takes the QR code the other side shows.
+    /// Takes the QR code the other side shows. Asked again once the code was
+    /// taken, as when the answer to it did not reach the other side, sends
+    /// that answer again, whatever `data` is: any view of the verification
+    /// can, as the failure is part of what the UIs are told
+    /// (`Verification::answer_failed`).
     pub(super) async fn scan_verification(&self, params: ScanVerificationParams) -> Result<()> {
         let handles = self.verifications.request(&params.flow_id)?;
-        let data = QrVerificationData::from_bytes(&params.data).map_err(|error| {
-            BackendError::bad_request(format!("not a verification code: {error}"))
-        })?;
-        // The request moves on to the scanned code, which `follow` reports on.
-        match handles.request.scan_qr_code(data).await {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => Err(BackendError::bad_request(
-                "the verification cannot scan a code now",
-            )),
-            Err(matrix_sdk::Error::QrCodeScanError(error)) => Err(BackendError::bad_request(
-                format!("not this verification's code: {error}"),
-            )),
-            Err(error) => {
-                // The code was taken here, but the other side was not told:
-                // it would wait for an answer that never comes. The
-                // verification ends rather than show the code as right.
-                if let Err(error) = handles.request.cancel().await {
-                    tracing::debug!(%error, "could not cancel a verification whose answer failed");
-                }
-                Err(error).context("answering the code")
-            }
+        let request = handles.request.clone();
+        // The code this device scanned for the flow, from the SDK: also
+        // before `follow` took it up.
+        let scanned = match handles.qr.clone() {
+            Some(qr) => Some(qr),
+            None => self
+                .client
+                .encryption()
+                .get_verification(request.other_user_id(), request.flow_id())
+                .await
+                .and_then(|verification| verification.qr()),
         }
+        .filter(|qr| matches!(qr.state(), QrVerificationState::Reciprocated));
+        let answered = if let Some(qr) = scanned {
+            // The same answer, which the other side takes once.
+            match qr.reciprocate_again().await {
+                Ok(true) => Ok(()),
+                Ok(false) => {
+                    return Err(BackendError::bad_request(
+                        "the verification cannot scan a code now",
+                    ));
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            let data = QrVerificationData::from_bytes(&params.data).map_err(|error| {
+                BackendError::bad_request(format!("not a verification code: {error}"))
+            })?;
+            // The request moves on to the scanned code, which `follow` reports
+            // on.
+            match request.scan_qr_code(data).await {
+                Ok(Some(_)) => Ok(()),
+                Ok(None) => {
+                    return Err(BackendError::bad_request(
+                        "the verification cannot scan a code now",
+                    ));
+                }
+                Err(matrix_sdk::Error::QrCodeScanError(error)) => {
+                    return Err(BackendError::bad_request(format!(
+                        "not this verification's code: {error}"
+                    )));
+                }
+                Err(error) => Err(error),
+            }
+        };
+        // The code was taken here. If the answer did not reach the other
+        // side, which waits for it, every view says so and can send it again
+        // (this command) or cancel. Nothing is trusted until the other side
+        // confirmed.
+        let failure = answered
+            .as_ref()
+            .err()
+            .map(|error| format!("answering the code: {error}"));
+        self.verifications
+            .update(&request, |v| v.answer_failed = failure.clone());
+        answered.context("answering the code")
     }
 
     /// The user says that both devices show the same, or that the other side
@@ -2146,6 +2185,7 @@ mod tests {
             ended_elsewhere: None,
             crossed: false,
             asked_device: None,
+            answer_failed: None,
         };
         let ready = |v: &mut Verification| {
             v.phase = VerificationPhase::Ready;
@@ -2276,6 +2316,7 @@ mod tests {
             ended_elsewhere: None,
             crossed: false,
             asked_device: None,
+            answer_failed: None,
         }
     }
 

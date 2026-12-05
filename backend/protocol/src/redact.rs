@@ -119,6 +119,7 @@ impl fmt::Debug for ResetIdentityParams {
         f.debug_struct("ResetIdentityParams")
             .field("passphrase", &hidden(&self.passphrase))
             .field("only_if_damaged", &self.only_if_damaged)
+            .field("first_setup", &self.first_setup)
             .finish()
     }
 }
@@ -362,6 +363,7 @@ mod tests {
                 ResetIdentityParams {
                     passphrase: Some(secret.into()),
                     only_if_damaged: false,
+                    first_setup: None,
                 }
             ),
             format!(

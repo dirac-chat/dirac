@@ -912,7 +912,17 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
 /// background, on the session `active` its login started and on no other:
 /// the task is that session's, and stops with it. An account that has an
 /// identity is left alone.
-fn set_up_identity(active: &Arc<Active>, auth: Option<AuthData>) {
+///
+/// The setup is the login's own, and goes out once: the first upload
+/// carries no password. Only when the homeserver answers that very upload
+/// with its question, offering the password stage, is `password` sent, once,
+/// as the answer, and only for that same attempt (see
+/// `Encryption::continue_cross_signing_setup`). Any other outcome (a refusal,
+/// a lost answer, a question the password does not answer) leaves the
+/// account as the homeserver has it: the start's query puts the keys in use
+/// if the homeserver took them, and otherwise the user sets the identity up
+/// from Settings or the sidebar.
+fn set_up_identity(active: &Arc<Active>, password: Option<(UserIdentifier, String)>) {
     let client = active.client.clone();
     let session = Arc::downgrade(active);
     active.keep(spawn(async move {
@@ -926,12 +936,39 @@ fn set_up_identity(active: &Arc<Active>, auth: Option<AuthData>) {
             return;
         };
         let _resetting = active.resetting.lock().await;
-        if let Err(error) = client
-            .encryption()
-            .bootstrap_cross_signing_if_needed(auth)
+        let encryption = client.encryption();
+        let error = match encryption.bootstrap_cross_signing_if_needed(None).await {
+            Ok(()) => return,
+            Err(error) => error,
+        };
+        let asks_password = error.as_uiaa_response().is_some_and(|info| {
+            info.flows
+                .iter()
+                .any(|flow| flow.stages.len() == 1 && flow.stages[0].as_str() == "m.login.password")
+        });
+        let (Some((identifier, password)), true) = (password, asks_password) else {
+            tracing::warn!(%error, "could not set up the account's identity");
+            return;
+        };
+        let session_id = error
+            .as_uiaa_response()
+            .and_then(|info| info.session.clone());
+        let attempt = match encryption.identity_archive_state().await {
+            Ok(state) => state.generation,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the identity archive");
+                return;
+            }
+        };
+        let mut answer = UiaaPassword::new(identifier, password);
+        answer.session = session_id;
+        match encryption
+            .continue_cross_signing_setup(attempt, AuthData::Password(answer))
             .await
         {
-            tracing::warn!(%error, "could not set up the account's identity");
+            Ok(true) => {}
+            Ok(false) => tracing::info!("the identity's setup ended before the password went"),
+            Err(error) => tracing::warn!(%error, "could not set up the account's identity"),
         }
     }));
 }
@@ -1017,7 +1054,10 @@ impl Inner {
                 with_subscriptions: false,
             })
             .with_encryption_settings(EncryptionSettings {
-                auto_enable_cross_signing: true,
+                // No identity is set up on its own at a start, as in v1.9.3:
+                // only a login's own setup (`set_up_identity`) or the user's
+                // does that.
+                auto_enable_cross_signing: false,
                 backup_download_strategy: BackupDownloadStrategy::AfterDecryptionFailure,
                 auto_enable_backups: true,
             })
@@ -1548,11 +1588,10 @@ impl Inner {
                 switched: true,
             });
         };
-        // The homeserver may want the password again for the identity.
+        // The homeserver may ask for the password again for the identity.
         let identifier =
             UserIdentifier::Matrix(MatrixUserIdentifier::new(logged_in.account.clone()));
-        let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
-        set_up_identity(&active, Some(auth));
+        set_up_identity(&active, Some((identifier, params.password)));
         Ok(Registered {
             account: logged_in.account,
             signed_in: true,
@@ -1612,8 +1651,7 @@ impl Inner {
         // The homeserver may want the password again for this; it is at hand,
         // and goes only to the session this login started.
         if let Some(active) = active {
-            let auth = AuthData::Password(UiaaPassword::new(identifier, params.password));
-            set_up_identity(&active, Some(auth));
+            set_up_identity(&active, Some((identifier, params.password)));
         }
         Ok(logged_in)
     }
@@ -2182,6 +2220,7 @@ impl Inner {
             reset: eyeball::SharedObservable::new(None),
             identity_replaced: eyeball::SharedObservable::new(false),
             identity_damaged: eyeball::SharedObservable::new(false),
+            identity_missing: eyeball::SharedObservable::new(false),
             staged_reset_key: Default::default(),
             reset_changed: Default::default(),
             resets_done: Default::default(),
