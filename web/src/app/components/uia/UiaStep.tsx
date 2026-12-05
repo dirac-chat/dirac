@@ -39,7 +39,13 @@ export const termsPolicies = (ask: Pick<UiaAsk, 'params'>): { name: string; url:
       ) as [string, { name?: unknown; url?: unknown }][];
       const [, chosen] = languages.find(([lang]) => lang === 'en') ?? languages[0] ?? [];
       if (!chosen || typeof chosen.url !== 'string') return [];
-      return [{ name: typeof chosen.name === 'string' ? chosen.name : id, url: chosen.url }];
+      try {
+        const url = new URL(chosen.url);
+        if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
+        return [{ name: typeof chosen.name === 'string' ? chosen.name : id, url: url.href }];
+      } catch {
+        return [];
+      }
     }
   );
 };

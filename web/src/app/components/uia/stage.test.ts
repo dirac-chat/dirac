@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { UiaAsk } from '../../../backend/protocol.gen';
 import { chooseStage, flowsForStages } from './stage';
+import { REGISTER_STAGES } from './useUia';
 
 const NATIVE = new Set(['m.login.password', 'm.login.dummy']);
 const REGISTER = new Set([
@@ -17,6 +18,17 @@ const ask = (flows: string[][], extra: Partial<UiaAsk> = {}): UiaAsk => ({
   params: {},
   fallback: {},
   ...extra,
+});
+
+test('registration CAPTCHAs use the homeserver verification page', () => {
+  const stage = 'm.login.recaptcha';
+  const page = 'https://hs.example/captcha';
+  assert.deepEqual(chooseStage(ask([[stage]], { fallback: { [stage]: page } }), REGISTER_STAGES), {
+    stage,
+    fallback: page,
+    step: 1,
+    steps: 1,
+  });
 });
 
 test('a flow the app can do itself comes first', () => {

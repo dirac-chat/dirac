@@ -87,6 +87,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- Received SVGs display as raster previews. Download the attachment to save the original SVG.
+- Registration CAPTCHAs open on the homeserver's verification page.
 - Video link previews run in isolated players, so preview metadata cannot access your Dirac account.
 - If your homeserver's answer to a reset of device verification is lost, the reset stays open instead of being given up: Dirac keeps checking and puts the new identity in use once your homeserver confirms it. While it checks, no second reset starts, and "Try Again" in Settings > Devices cancels the first reset before starting over. A reset your homeserver never confirms says so, instead of saying that your identity was changed on another device. Only the identity the reset made is offered to finish setting up recovery, not one you recovered or imported since.
 - Delete Message Backup no longer deletes a backup whose key Dirac cannot read: it says so, and leaves the backup for another Matrix app to delete. After you delete your message backup, this device makes no new one on its own, also after a restart, until another backup is on your server; then it uses that one. If Set Up Message Backup stops after making the backup, trying again saves the backup's key with your recovery instead of failing because a backup exists. The delete dialog no longer offers to delete a backup it could not read again, and no longer says that your Recovery Key unlocks the deleted backup.

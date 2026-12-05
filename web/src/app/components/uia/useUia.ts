@@ -9,11 +9,11 @@ import { ChosenStage, chooseStage } from './stage';
  */
 export const ACCOUNT_STAGES: ReadonlySet<string> = new Set(['m.login.password', 'm.login.dummy']);
 
-/** The stages of a registration the app has a form for. */
+/** Registration stages handled in the app. CAPTCHA uses the homeserver page
+ * so its provider scripts stay outside the app's origin. */
 export const REGISTER_STAGES: ReadonlySet<string> = new Set([
   'm.login.registration_token',
   'm.login.terms',
-  'm.login.recaptcha',
   'm.login.email.identity',
   'm.login.dummy',
 ]);
