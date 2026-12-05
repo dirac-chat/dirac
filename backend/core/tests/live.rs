@@ -12765,8 +12765,9 @@ fn decoded_path(path: &str) -> String {
         .replace("%24", "$")
 }
 
-/// The room ID in a client-server API path, if any.
-fn room_in_path(path: &str) -> Option<String> {
+/// The room ID in a client-server API path, if any, as it is spelled
+/// there.
+fn room_after_rooms(path: &str) -> Option<String> {
     let rest = path.split("/rooms/").nth(1)?;
     Some(rest.split('/').next()?.to_owned())
 }
@@ -12838,7 +12839,7 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
         let plan = plan.clone();
         Proxy::start(&homeserver, move |seen| {
             let path = decoded_path(seen.path);
-            let room = room_in_path(&path).unwrap_or_default();
+            let room = room_after_rooms(&path).unwrap_or_default();
             let mut kept = plan.lock().unwrap();
             if seen.method == "PUT" && path.contains("/send/") {
                 let event_type = path.split("/send/").nth(1).unwrap_or("").split('/').next();
