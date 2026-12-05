@@ -1,8 +1,10 @@
 // Drives the notifications of the real app against a real homeserver: a
 // direct message is announced with a sound, a room that is on screen stays
 // quiet, an ordinary room only announces what names the user, an invitation
-// is announced, two tabs announce an event once, and the tab's icon follows
-// the unread state. It needs what the `app` suite needs, and three accounts.
+// is announced, a message written before an invitation was accepted is
+// announced after it, two tabs announce an event once, and the tab's icon
+// follows the unread state. It needs what the `app` suite needs, and three
+// accounts.
 //
 // The browser's notifications and sounds are replaced by recorders, so the
 // suite sees what the app asks for without a notification service.
@@ -131,6 +133,40 @@ const run = async (context, page) => {
       sounds.some((src) => /invite/.test(src))
     );
   }, PATIENCE);
+
+  // A direct message written while the account was only invited is
+  // announced once the invitation is accepted, as one written after the
+  // join would be, and once. The app is not in front meanwhile, so the chat
+  // that opens on accepting does not quiet it.
+  const doorstep = await friend.createRoom({
+    name: 'Doorstep',
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [me.userId],
+  });
+  await page.getByTestId('inbox-tab').click();
+  await page.getByText('Doorstep', { exact: true }).waitFor(PATIENCE);
+  const knock = await friend.send(doorstep, 'anyone home?');
+  await page.evaluate(() => {
+    document.hasFocus = () => false;
+  });
+  await page
+    .locator('div', { has: page.getByText('Doorstep', { exact: true }) })
+    .filter({ has: page.getByRole('button', { name: 'Accept', exact: true }) })
+    .last()
+    .getByRole('button', { name: 'Accept', exact: true })
+    .click();
+  const knocks = async () =>
+    (await recorded(page)).notifications.filter((notification) => notification.tag === knock)
+      .length;
+  await eventually(async () => (await knocks()) > 0, PATIENCE);
+  await page.getByTestId('timeline').getByText('anyone home?').waitFor(PATIENCE);
+  await page.waitForTimeout(3000);
+  assert.equal(await knocks(), 1);
+  await page.evaluate(() => {
+    delete document.hasFocus;
+  });
+  await page.goto(`${base}/#/home/`);
 
   // In two tabs, an event is still announced once.
   const second = await context.newPage();
