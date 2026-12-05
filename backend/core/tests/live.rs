@@ -4984,6 +4984,247 @@ async fn a_stopped_queue_goes_on_without_sync() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A room key sent to a device while it is away is read when the device
+/// comes back, also when it has not searched the account's data for emoji
+/// usage yet. The device never makes a classic sync: one without `since`
+/// takes the room keys waiting for the device before the encryption sync
+/// reads them, and Continuwuity deletes them once it answered, so that the
+/// message stayed unreadable for good.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_key_sent_while_away_is_read_on_return() {
+    use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The sixteenth account is this test's alone: no other device of it
+    // can hand its device the key.
+    assert!(accounts.len() >= 16, "this test needs sixteen accounts");
+    let classic = |seen: &support::Seen<'_>| {
+        seen.method == "GET"
+            && seen.path.starts_with("/_matrix/client/")
+            && seen.path.trim_end_matches('/').ends_with("/sync")
+    };
+    // 1: the device's first run. Its room list's sync never answers, so it
+    // never finishes searching the account's data for emoji usage, as a
+    // device stopped early or upgraded does; a classic sync fails.
+    // 2: it comes back. Its encryption sync's first request is slow, as
+    // over a busy link, so that anything else that would read its room
+    // keys comes first.
+    let phase = Arc::new(AtomicU8::new(1));
+    let held = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (phase, held) = (phase.clone(), held.clone());
+        Proxy::start(&homeserver, move |seen| {
+            let sliding = seen.method == "POST" && seen.path.ends_with("/sync");
+            let connection = seen.body["conn_id"].as_str().unwrap_or_default();
+            match phase.load(Ordering::SeqCst) {
+                1 if sliding && connection == "room-list" => Verdict::Hang,
+                1 if classic(seen) => Verdict::Answer(
+                    503,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                ),
+                2 if sliding
+                    && connection == "encryption"
+                    && !held.swap(true, Ordering::SeqCst) =>
+                {
+                    Verdict::Hold(std::time::Duration::from_secs(5))
+                }
+                _ => Verdict::Forward,
+            }
+        })
+        .await
+    };
+    let sender_dir = data_dir("away-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender = Ui::connect(&sender_backend);
+    let alice = login(&mut sender, &homeserver, &accounts[6]).await;
+    let dir = data_dir("away-recipient");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let bob = login(&mut ui, &proxy.url, &accounts[15]).await;
+    let whoami = ui
+        .request::<p::RawRequest>(
+            Some(&bob),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v3/account/whoami".to_owned(),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    let device = r_str(&whoami, "device_id").to_owned();
+    assert!(!device.is_empty(), "{whoami}");
+
+    // Alice can encrypt for the device once its keys are on the homeserver.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let keys = sender
+            .request::<p::RawRequest>(
+                Some(&alice),
+                RawRequestParams {
+                    method: "POST".to_owned(),
+                    path: "/_matrix/client/v3/keys/query".to_owned(),
+                    query: None,
+                    body: Some(json!({ "device_keys": { bob.as_str(): [] } })),
+                },
+            )
+            .await;
+        if keys["device_keys"][bob.as_str()][device.as_str()].is_object() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the device's keys never reached the homeserver: {keys}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    let room_id = sender
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Away",
+                    "preset": "private_chat",
+                    "invite": [bob.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = sender.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    sender
+        .wait(rooms, "the encrypted room", |r| {
+            r.keyed
+                .get(&room_id)
+                .filter(|room| room["encrypted"] == true)
+                .map(|_| ())
+        })
+        .await;
+    // Joined without the sync, which does not answer.
+    ui.request::<p::RawRequest>(
+        Some(&bob),
+        RawRequestParams {
+            method: "POST".to_owned(),
+            path: format!("/_matrix/client/v3/join/{room_id}"),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await;
+    let members = sender
+        .subscribe::<p::Members>(
+            Some(&alice),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    membership(&mut sender, members, &bob, "joined").await;
+
+    // The device is away while Alice writes the room's first message, whose
+    // key waits for it on the homeserver.
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let timeline = sender
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    const BODY: &str = "written while you were away";
+    sender
+        .request::<p::TimelineSend>(
+            Some(&alice),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                content: json!({ "msgtype": "m.text", "body": BODY }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    sender
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == BODY && item["eventId"].is_string())
+                .map(|_| ())
+        })
+        .await;
+
+    // It comes back and reads the message.
+    phase.store(2, Ordering::SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to be restored", |r| {
+        r.keyed
+            .get(&bob)
+            .is_some_and(|s| s["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    // Listed once the room list's sync answers, which it never did before.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.wait(
+        timeline,
+        "the message written while the device was away to be read",
+        |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == BODY)
+                .then_some(())
+        },
+    )
+    .await;
+    // Its search of the account's data for emoji usage is done.
+    let recent = ui
+        .subscribe::<p::RecentEmojiStream>(Some(&bob), Empty {})
+        .await;
+    ui.wait(recent, "the recent emoji", |r| {
+        (!r.value.is_null()).then_some(())
+    })
+    .await;
+    assert!(
+        held.load(Ordering::SeqCst),
+        "the encryption sync was never held"
+    );
+    let classics: Vec<String> = proxy
+        .lines("GET ")
+        .into_iter()
+        .map(|(_, line)| line)
+        .filter(|line| {
+            let path = line
+                .trim_start_matches("GET ")
+                .split('?')
+                .next()
+                .unwrap_or_default();
+            path.starts_with("/_matrix/client/") && path.trim_end_matches('/').ends_with("/sync")
+        })
+        .collect();
+    assert_eq!(classics, Vec::<String>::new(), "classic sync requests");
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {

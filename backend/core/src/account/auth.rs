@@ -1422,8 +1422,13 @@ impl Inner {
                 false,
             )
             .await;
+        // A device that never searched the account's data for emoji usage
+        // starts the room list's sync afresh, whose first answer holds all
+        // of it, instead of asking for it with a sync of its own (`emoji`).
+        let snapshot = super::emoji::needs_snapshot(&client).await;
         let sync = SyncService::builder(client.clone())
             .with_offline_mode()
+            .with_share_pos(!snapshot)
             .build()
             .await
             .context("setting up sync")?;
@@ -1508,6 +1513,8 @@ impl Inner {
         for (txn_id, redacts) in queued.redactions {
             active.emoji.queued_redaction(&txn_id, &redacts);
         }
+        // Before sync starts, so that no journal it brings is missed.
+        let emoji = super::emoji::listen(&active, snapshot).await;
 
         self.update_summary(|s| {
             s.user_id = Some(user_id.to_string());
@@ -1604,7 +1611,7 @@ impl Inner {
         active.keep(spawn(super::warm::warm_task(active.clone())));
         // Subscribed to here, before the queue can send anything.
         let sends = client.send_queue().subscribe();
-        active.keep(spawn(super::emoji::run(active.clone(), sends)));
+        active.keep(spawn(super::emoji::run(active.clone(), sends, emoji)));
         active.keep(spawn(super::send_queue::keep_going(active.clone())));
         active.keep(spawn(super::send_queue::follow_sync(active.clone())));
         active.keep(spawn(super::send_queue::release(active.clone())));

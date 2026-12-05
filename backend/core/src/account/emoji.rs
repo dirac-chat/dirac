@@ -38,6 +38,15 @@
 //! They are read, never written, so that an account keeps the emoji it used
 //! before: the first kind once the backup key is here, the second once the
 //! user opens recovery.
+//!
+//! The journals come with the account's data that the room list's sync
+//! brings, and are read from what the SDK stored of it. A device whose
+//! stores never searched the account's data for them starts the room list's
+//! sync afresh, so that its first answer holds all of the account's data.
+//! Nothing here asks for a sync of its own: a classic sync takes from the
+//! homeserver what the encryption sync is to read, the room keys and
+//! verification requests sent to this device, and Continuwuity deletes them
+//! once it answered (`raw::is_classic_sync`).
 
 use std::{
     cmp::Ordering,
@@ -46,13 +55,13 @@ use std::{
     time::Duration,
 };
 
-use dirac_protocol::RawRequestParams;
 use dirac_protocol::timeline::{EmojiUse, ImportEmojiUsageParams, RecentEmoji};
 use eyeball::SharedObservable;
 use futures_util::StreamExt;
 use matrix_sdk::{
+    Client,
     encryption::secret_storage::SecretStore,
-    event_handler::RawEvent,
+    event_handler::{EventHandlerDropGuard, RawEvent},
     executor::spawn,
     ruma::{
         MilliSecondsSinceUnixEpoch,
@@ -66,6 +75,7 @@ use matrix_sdk::{
 use matrix_sdk_base::crypto::{
     secret_storage::AesHmacSha2EncryptedData, store::types::BackupDecryptionKey,
 };
+use matrix_sdk_ui::room_list_service::State as RoomListState;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, broadcast, mpsc};
@@ -1845,34 +1855,80 @@ impl Active {
             .take_journal(event_type, read, &own, now_ms());
     }
 
-    /// Reads the parts of journals known, and this device's first, as this
-    /// device's stores have the account's data. One that cannot be read
-    /// keeps what was last read of it.
-    async fn read_journals(&self) {
+    /// Reads every journal, of this version and of v1.9.3, as this device's
+    /// stores have the account's data. One that cannot be read keeps what was
+    /// last read of it. Says whether what this device keeps of v1.9.3's
+    /// journals changed.
+    async fn read_journals(&self) -> bool {
         let key = self.backup_key().await;
+        let found = match self.stored_journals().await {
+            Some(found) => found,
+            None => self.known_journals().await,
+        };
+        let mut legacy = false;
+        for (event_type, content) in found {
+            if journal_part(&event_type).is_some() {
+                self.journal_arrived(key.as_ref(), &event_type, &content);
+            } else {
+                legacy |= self
+                    .emoji
+                    .state
+                    .lock()
+                    .unwrap()
+                    .legacy_arrived(&event_type, content);
+            }
+        }
+        self.emoji.state.lock().unwrap().compact(now_ms());
+        legacy
+    }
+
+    /// The journals among all of the account's data that this device's
+    /// stores hold, also those of devices this one never heard of: the
+    /// account's data has them by type alone. `None` when the stores could
+    /// not be read.
+    async fn stored_journals(&self) -> Option<Vec<(String, Value)>> {
+        match self.client.state_store().get_account_data_events().await {
+            Ok(events) => Some(
+                events
+                    .iter()
+                    .filter_map(|raw| journal_event(raw.json().get()))
+                    .collect(),
+            ),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the account's data for emoji usage");
+                None
+            }
+        }
+    }
+
+    /// The parts of journals known, and this device's first, as this
+    /// device's stores have them: what is read when the stores cannot list
+    /// the account's data.
+    async fn known_journals(&self) -> Vec<(String, Value)> {
         let mut parts = self.emoji.state.lock().unwrap().journals.clone();
         let device = self.device();
         if !device.is_empty() {
             parts.insert(journal_type(&device, 0));
         }
-        for event_type in &parts {
-            let content = match self
+        let mut found = Vec::new();
+        for event_type in parts {
+            match self
                 .client
                 .account()
                 .account_data_raw(GlobalAccountDataEventType::from(event_type.as_str()))
                 .await
             {
-                Ok(raw) => raw.and_then(|raw| raw_value(&raw)),
+                Ok(raw) => {
+                    if let Some(content) = raw.and_then(|raw| raw_value(&raw)) {
+                        found.push((event_type, content));
+                    }
+                }
                 Err(error) => {
                     tracing::warn!(%error, "could not read a device's emoji usage");
-                    None
                 }
-            };
-            if let Some(content) = content {
-                self.journal_arrived(key.as_ref(), event_type, &content);
             }
         }
-        self.emoji.state.lock().unwrap().compact(now_ms());
+        found
     }
 
     /// Decrypts v1.9.3's journals that it encrypted with the backup key and
@@ -2058,60 +2114,115 @@ impl Active {
     }
 }
 
-/// Searches the account's data for journals: a sync request of its own,
-/// which asks for nothing else. `None` when the homeserver could not be
-/// asked.
-async fn discover(active: &Active) -> Option<Vec<(String, Value)>> {
-    // Not every homeserver takes a type with a wildcard: all of the
-    // account's data, which is small, and nothing else.
-    let filter = json!({
-        "presence": { "types": [] },
-        "room": { "rooms": [] },
-    });
-    let request = RawRequestParams {
-        method: "GET".to_owned(),
-        path: "/_matrix/client/v3/sync".to_owned(),
-        query: Some(vec![
-            ("filter".to_owned(), filter.to_string()),
-            ("timeout".to_owned(), "0".to_owned()),
-        ]),
-        body: None,
-    };
-    let response = match active.raw_request(request).await {
-        Ok(response) => response,
+/// The type and content of an account data event, as JSON, when it is a
+/// journal of this version or of v1.9.3.
+fn journal_event(json: &str) -> Option<(String, Value)> {
+    let mut event = serde_json::from_str::<Value>(json).ok()?;
+    let event_type = event.get("type")?.as_str()?.to_owned();
+    if journal_part(&event_type).is_none() && !event_type.starts_with(LEGACY) {
+        return None;
+    }
+    Some((event_type, event.get_mut("content")?.take()))
+}
+
+/// Whether this device's stores never searched the account's data for
+/// journals, or cannot say: the sign-in then starts the room list's sync
+/// afresh (`listen`).
+pub(super) async fn needs_snapshot(client: &Client) -> bool {
+    let stored = match client.state_store().get_custom_value(STORED).await {
+        Ok(stored) => stored,
         Err(error) => {
-            tracing::debug!(error = %error.message, "could not look for emoji usage");
-            return None;
+            tracing::warn!(%error, "could not read the emoji usage");
+            None
         }
     };
-    Some(
-        response
-            .pointer("/account_data/events")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|event| {
-                let event_type = event.get("type")?.as_str()?;
-                (journal_part(event_type).is_some() || event_type.starts_with(LEGACY))
-                    .then(|| Some((event_type.to_owned(), event.get("content")?.clone())))
-                    .flatten()
-            })
-            .collect(),
-    )
+    !stored
+        .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+        .is_some_and(|stored| stored.discovered)
 }
 
 /// What reaches the task from the account's data.
 enum Arrival {
     /// An event of a journal, with its content.
     Event(String, Value),
-    /// The account's data was searched: what was found, or `None` when the
-    /// search failed and is tried again later.
-    Discovered(Option<Vec<(String, Value)>>),
+    /// The room list's sync, started afresh, has taken in its first answer,
+    /// which holds all of the account's data: the SDK has stored every
+    /// journal, and its events came before this.
+    Snapshot,
+    /// That sync failed before its first answer: what this device has is
+    /// shown meanwhile.
+    Unreachable,
 }
+
+/// What an account listens to from the start of its sync on, for [`run`].
+pub(super) struct Listening {
+    arrivals: mpsc::UnboundedReceiver<Arrival>,
+    _handler: EventHandlerDropGuard,
+    /// Whether this device's stores kept the emoji usage.
+    warm: bool,
+}
+
+/// Reads what this device's stores keep and listens for journals in the
+/// account's data, before the account's sync starts, so that none it brings
+/// is missed. `snapshot` when the room list's sync starts afresh for it
+/// (`needs_snapshot`): its first answer then completes the search.
+pub(super) async fn listen(active: &Arc<Active>, snapshot: bool) -> Listening {
+    let warm = active.load_journal().await;
+    let (arrived, arrivals) = mpsc::unbounded_channel::<Arrival>();
+    let handler = arrived.clone();
+    let handle =
+        active
+            .client
+            .add_event_handler(move |_: AnyGlobalAccountDataEvent, raw: RawEvent| {
+                if let Some((event_type, content)) = journal_event(raw.get()) {
+                    let _ = handler.send(Arrival::Event(event_type, content));
+                }
+                async {}
+            });
+    let handler = active.client.event_handler_drop_guard(handle);
+    if snapshot {
+        // The room list's state moves on only once an answer was taken in,
+        // after the event handlers ran for it.
+        let mut states = active.sync.room_list_service().state();
+        active.keep(spawn(async move {
+            let mut unreachable = false;
+            loop {
+                match states.get() {
+                    RoomListState::SettingUp
+                    | RoomListState::Running
+                    | RoomListState::Recovering => {
+                        let _ = arrived.send(Arrival::Snapshot);
+                        return;
+                    }
+                    RoomListState::Error { .. } if !unreachable => {
+                        unreachable = true;
+                        if arrived.send(Arrival::Unreachable).is_err() {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                if states.next().await.is_none() {
+                    return;
+                }
+            }
+        }));
+    }
+    Listening {
+        arrivals,
+        _handler: handler,
+        warm,
+    }
+}
+
 /// Learns from the send queue and keeps the journals in step, for as long
 /// as the account is logged in. `updates` is subscribed to before anything
-/// is sent.
-pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<SendQueueUpdate>) {
+/// is sent, and `listening` before the account's sync starts.
+pub(super) async fn run(
+    active: Arc<Active>,
+    mut updates: broadcast::Receiver<SendQueueUpdate>,
+    listening: Listening,
+) {
     // The send queue's channel holds few updates, and a journal write takes
     // a while: they are taken off it at once, so that none is missed.
     let (forward, mut sends) = mpsc::unbounded_channel::<SendQueueUpdate>();
@@ -2130,58 +2241,16 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
             }
         }
     });
-    let warm = active.load_journal().await;
-
-    // Journals arriving from other devices.
-    let (arrived, mut arrivals) = mpsc::unbounded_channel::<Arrival>();
-    let handler = arrived.clone();
-    let handle =
-        active
-            .client
-            .add_event_handler(move |_: AnyGlobalAccountDataEvent, raw: RawEvent| {
-                let event = serde_json::from_str::<Value>(raw.get()).ok();
-                let arrival = event.and_then(|event| {
-                    let event_type = event.get("type")?.as_str()?.to_owned();
-                    if journal_part(&event_type).is_none() && !event_type.starts_with(LEGACY) {
-                        return None;
-                    }
-                    Some(Arrival::Event(event_type, event.get("content")?.clone()))
-                });
-                if let Some(arrival) = arrival {
-                    let _ = handler.send(arrival);
-                }
-                async {}
-            });
-    let _guard = active.client.event_handler_drop_guard(handle);
+    let Listening {
+        mut arrivals,
+        _handler,
+        warm,
+    } = listening;
     let mut backup = Box::pin(active.client.encryption().backups().state_stream());
 
-    active.read_journals().await;
-    active.read_legacy().await;
-    if !active.emoji.state.lock().unwrap().discovered {
-        // Apart from learning, which goes on meanwhile; tried again until the
-        // homeserver answers.
-        let active = Arc::downgrade(&active);
-        spawn(async move {
-            let mut failures = 0;
-            loop {
-                if arrived.is_closed() {
-                    return;
-                }
-                let found = match active.upgrade() {
-                    Some(active) => discover(&active).await,
-                    None => return,
-                };
-                let done = found.is_some();
-                if (done || failures == 0) && arrived.send(Arrival::Discovered(found)).is_err() {
-                    return;
-                }
-                if done {
-                    return;
-                }
-                failures += 1;
-                sleep(Duration::from_millis(retry_delay_ms(failures))).await;
-            }
-        });
+    let legacy = active.read_journals().await;
+    if active.read_legacy().await || legacy {
+        active.store_legacy().await;
     }
     if warm || active.emoji.state.lock().unwrap().discovered {
         active.emoji.state.lock().unwrap().loaded = true;
@@ -2247,17 +2316,13 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
             Some(arrival) = arrivals.recv() => {
                 // Several may arrive in one sync.
                 let mut events = Vec::new();
-                let mut discovered = false;
+                let mut snapshot = false;
+                let mut unreachable = false;
                 for arrival in std::iter::once(arrival).chain(std::iter::from_fn(|| arrivals.try_recv().ok())) {
                     match arrival {
                         Arrival::Event(event_type, content) => events.push((event_type, content)),
-                        Arrival::Discovered(found) => {
-                            discovered = true;
-                            if let Some(found) = found {
-                                events.extend(found);
-                                active.emoji.state.lock().unwrap().discovered = true;
-                            }
-                        }
+                        Arrival::Snapshot => snapshot = true,
+                        Arrival::Unreachable => unreachable = true,
                     }
                 }
                 let key = active.backup_key().await;
@@ -2269,15 +2334,24 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
                         legacy |= active.emoji.state.lock().unwrap().legacy_arrived(&event_type, content);
                     }
                 }
+                if snapshot {
+                    // Also what the SDK stored of the account's data before
+                    // this run listened.
+                    legacy |= active.read_journals().await;
+                }
                 if legacy {
                     active.read_legacy().await;
                     active.store_legacy().await;
                 }
-                if legacy || discovered {
+                if legacy || snapshot {
                     // Secret storage the user opened meanwhile reads them.
                     active.emoji.unlocked.notify_one();
                 }
-                if discovered {
+                if snapshot {
+                    // Kept with what was found, once that is stored below.
+                    active.emoji.state.lock().unwrap().discovered = true;
+                }
+                if snapshot || unreachable {
                     active.emoji.state.lock().unwrap().loaded = true;
                 }
                 active.emoji.publish();
@@ -2286,8 +2360,8 @@ pub(super) async fn run(active: Arc<Active>, mut updates: broadcast::Receiver<Se
             }
             Some(_) = backup.next() => {
                 // A backup key may have come or changed.
-                active.read_journals().await;
-                if active.read_legacy().await {
+                let legacy = active.read_journals().await;
+                if active.read_legacy().await || legacy {
                     active.store_legacy().await;
                 }
                 active.emoji.publish();
