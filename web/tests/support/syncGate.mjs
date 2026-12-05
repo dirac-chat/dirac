@@ -1,0 +1,160 @@
+// A proxy in front of the test homeserver that can fail the encryption sync
+// at one position for good, as Continuwuity's sliding sync does at times
+// after a join: every request at that position is answered with a server
+// error, and requests at any other position, or none, pass.
+
+import http from 'node:http';
+
+/** The sliding sync endpoint. */
+const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
+
+/**
+ * Starts the gate in front of `upstream`, on a free port of the loopback
+ * address. It serves no well-known file, so that accounts signed in through
+ * it stay on it. Meant for one account.
+ */
+export const syncGate = async (upstream) => {
+  /** Encryption sync requests on their way, with their position. */
+  const inFlight = new Set();
+  const gate = {
+    url: '',
+    /** The position the gate fails, once `stall` was called. */
+    stuckAt: /** @type {string | null | undefined} */ (undefined),
+    /** Requests it failed at that position. */
+    refused: 0,
+    /** Encryption sync requests without a position since `stall`. */
+    fresh: 0,
+    /**
+     * Fails the encryption sync at its current position from now on: the
+     * request on its way is answered with the error at once, and so is every
+     * later one at that position.
+     */
+    stall() {
+      const [first] = inFlight;
+      gate.stuckAt = first ? first.pos : gate.nextPos;
+      inFlight.forEach((entry) => entry.fail());
+    },
+    /** Lets every request through again. */
+    release() {
+      gate.stuckAt = undefined;
+    },
+    /** The position the last answer gave the encryption sync. */
+    nextPos: /** @type {string | null} */ (null),
+  };
+
+  const refuse = (outgoing) => {
+    gate.refused += 1;
+    outgoing.writeHead(500, {
+      'content-type': 'application/json',
+      'access-control-allow-origin': '*',
+    });
+    outgoing.end(JSON.stringify({ errcode: 'M_UNKNOWN', error: 'Internal server error' }));
+  };
+
+  const server = http.createServer((incoming, outgoing) => {
+    const target = new URL(incoming.url, upstream);
+    if (target.pathname.startsWith('/.well-known/')) {
+      outgoing.writeHead(404, { 'access-control-allow-origin': '*' });
+      outgoing.end();
+      return;
+    }
+    // Everything but the sliding sync passes as it comes, uploads and their
+    // abandonment included.
+    if (!(incoming.method === 'POST' && SYNC.test(target.pathname))) {
+      const request = http.request(
+        target,
+        { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
+        (response) => {
+          outgoing.writeHead(response.statusCode, response.headers);
+          response.pipe(outgoing);
+        }
+      );
+      request.on('error', () => outgoing.destroy());
+      outgoing.on('close', () => {
+        if (!outgoing.writableFinished) request.destroy();
+      });
+      incoming.pipe(request);
+      return;
+    }
+    const chunks = [];
+    incoming.on('data', (chunk) => chunks.push(chunk));
+    incoming.on('end', () => {
+      const body = Buffer.concat(chunks);
+      let encryption = false;
+      try {
+        encryption = JSON.parse(body.toString()).conn_id === 'encryption';
+      } catch {
+        encryption = false;
+      }
+      const pos = target.searchParams.get('pos');
+      if (encryption) {
+        if (gate.stuckAt && pos === null) gate.fresh += 1;
+        if (gate.stuckAt !== undefined && pos === gate.stuckAt) {
+          refuse(outgoing);
+          return;
+        }
+      }
+      const request = http.request(
+        target,
+        { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
+        (response) => {
+          if (outgoing.headersSent) return;
+          if (!encryption) {
+            outgoing.writeHead(response.statusCode, response.headers);
+            response.pipe(outgoing);
+            return;
+          }
+          // Keeps the position the answer gives, which the next request
+          // carries.
+          const answer = [];
+          response.on('data', (chunk) => answer.push(chunk));
+          response.on('end', () => {
+            if (outgoing.headersSent) return;
+            const text = Buffer.concat(answer);
+            if (response.statusCode === 200) {
+              try {
+                gate.nextPos = JSON.parse(text.toString()).pos ?? gate.nextPos;
+              } catch {
+                // Not an answer to keep a position from.
+              }
+            }
+            const headers = { ...response.headers, 'content-length': text.length };
+            delete headers['transfer-encoding'];
+            outgoing.writeHead(response.statusCode, headers);
+            outgoing.end(text);
+          });
+        }
+      );
+      request.on('error', () => outgoing.destroy());
+      outgoing.on('close', () => {
+        if (!outgoing.writableFinished) request.destroy();
+      });
+      if (encryption) {
+        const entry = {
+          pos,
+          fail: () => {
+            inFlight.delete(entry);
+            request.destroy();
+            if (!outgoing.headersSent) refuse(outgoing);
+          },
+        };
+        inFlight.add(entry);
+        outgoing.on('close', () => inFlight.delete(entry));
+      }
+      request.end(body);
+    });
+  });
+  await /** @type {Promise<void>} */ (
+    new Promise((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    })
+  );
+  gate.url = `http://127.0.0.1:${
+    /** @type {import('node:net').AddressInfo} */ (server.address()).port
+  }`;
+  gate.close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return gate;
+};
