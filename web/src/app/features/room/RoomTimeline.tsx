@@ -725,6 +725,7 @@ const TimelineRowView = memo(
     prev.collapse === next.collapse &&
     prev.highlight === next.highlight &&
     prev.edit === next.edit &&
+    prev.hiddenContentVisible === next.hiddenContentVisible &&
     prev.ctx === next.ctx
 );
 
