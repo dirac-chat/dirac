@@ -328,17 +328,11 @@ struct Marks {
     room_id: OwnedRoomId,
     user_id: OwnedUserId,
     name: Option<String>,
-    /// Who may notify the whole room.
-    power: Option<Arc<matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>>,
 }
 
 impl PartialEq for Marks {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.rules, &other.rules)
-            && self.name == other.name
-            // By what they say about notifying the room: power levels looked
-            // up again after a sync that carried them are mostly the same.
-            && super::matching::same_room_notifiers(self.power.as_deref(), other.power.as_deref())
+        Arc::ptr_eq(&self.rules, &other.rules) && self.name == other.name
     }
 }
 
@@ -355,8 +349,6 @@ impl Marks {
             display_name: self.name.as_deref(),
         };
         let traits = super::matching::traits(&event_type, content, None, &me, &self.rules)?;
-        let traits =
-            super::matching::from_sender(traits, item.sender().as_str(), self.power.as_deref());
         super::matching::matched(&self.rules, &self.room_id, &traits)
     }
 }
@@ -1051,7 +1043,6 @@ impl Active {
                 room_id: room.room_id().to_owned(),
                 user_id: self.user_id.clone(),
                 name: self.book.matcher.name(&room).await,
-                power: self.book.matcher.power(&room).await,
             }
         };
         let mut marks = marks_now().await;

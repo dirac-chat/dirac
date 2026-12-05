@@ -30,10 +30,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
     latest_events::LatestEventValue,
-    ruma::{
-        EventId, OwnedEventId, OwnedRoomId, RoomId, UserId,
-        events::{relation::RelationType, room::power_levels::RoomPowerLevels},
-    },
+    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, events::relation::RelationType},
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
 use serde::Deserialize;
@@ -341,8 +338,6 @@ pub(crate) struct Tally<'a> {
     /// The room is muted: it shows nothing but whether it is unread, so
     /// nothing is matched.
     muted: bool,
-    /// The room's power levels: who may notify the whole room.
-    power: Option<Arc<RoomPowerLevels>>,
 }
 
 /// What the edits of read messages added at the last count, by the message
@@ -374,7 +369,6 @@ impl<'a> Tally<'a> {
         room_id: &'a RoomId,
         matcher: &'a Matcher,
         muted: bool,
-        power: Option<Arc<RoomPowerLevels>>,
     ) -> Self {
         let mut hasher = DefaultHasher::new();
         (rules.generation, me.display_name).hash(&mut hasher);
@@ -386,7 +380,6 @@ impl<'a> Tally<'a> {
             matcher,
             key: hasher.finish(),
             muted,
-            power,
         }
     }
 
@@ -465,8 +458,6 @@ impl<'a> Tally<'a> {
             };
             matching::traits(&peek.kind, &content, None, &self.me, self.rules)
         });
-        let traits =
-            traits.map(|traits| matching::from_sender(traits, &peek.sender, self.power.as_deref()));
         Tallied::Counts(self.counts(traits.as_ref(), message))
     }
 
@@ -667,7 +658,6 @@ impl<'a> Tally<'a> {
             else {
                 continue;
             };
-            let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
             let traits = matching::retained(traits, replacement, &self.me, self.rules);
             let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
             unread |= effect.unread;
@@ -704,7 +694,6 @@ impl<'a> Tally<'a> {
                 self.rules,
             )
         })?;
-        let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
         Some(matching::retained(traits, &current, &self.me, self.rules))
     }
 }
@@ -1246,7 +1235,6 @@ pub(crate) async fn message_counts(
     rules: &Rules,
     kind: RoomKind,
     event_type: &str,
-    sender: &str,
     content: &serde_json::Value,
 ) -> Counts {
     let name = matcher.name(room).await;
@@ -1256,13 +1244,11 @@ pub(crate) async fn message_counts(
     };
     let room_id = room.room_id();
     let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
-    let power = matcher.power(room).await;
-    let tally = Tally::new(rules, kind, me, room_id, matcher, muted, power);
+    let tally = Tally::new(rules, kind, me, room_id, matcher, muted);
     if muted || !matching::unread_type(event_type) {
         return Counts::default();
     }
-    let traits = matching::traits(event_type, content, None, &tally.me, rules)
-        .map(|traits| matching::from_sender(traits, sender, tally.power.as_deref()));
+    let traits = matching::traits(event_type, content, None, &tally.me, rules);
     tally.counts(traits.as_ref(), true)
 }
 
@@ -1402,11 +1388,10 @@ pub(super) fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool
 }
 
 /// Forgets the account's display name in the rooms where a sync brought a
-/// member event of the account, and the power levels where it brought new
-/// ones, so that the rules read the new ones. A state event seen before
-/// changes nothing: a homeserver may send a room's state again with every
-/// update of the room, and the name and power levels would be read from the
-/// store for each of them.
+/// new member event of the account, so that the rules read the new one. A
+/// state event seen before changes nothing: a homeserver may send a room's
+/// state again with every update of the room, and the name would be read
+/// from the store for each of them.
 pub(super) fn forget_renamed(active: &Active, updates: &RoomUpdates) {
     forget_changed(&active.book.matcher, &active.user_id, updates);
 }
@@ -1436,25 +1421,16 @@ pub(super) fn forget_changed(matcher: &Matcher, own: &UserId, updates: &RoomUpda
             .events
             .iter()
             .map(|event| fields(event.raw().json()));
-        let (mut renamed, mut powered) = (false, false);
+        let mut renamed = false;
         for event in state.chain(timeline).flatten() {
             let renames = event.kind.as_deref() == Some("m.room.member")
                 && event.state_key.as_deref() == Some(own);
-            let powers = matches!(
-                event.kind.as_deref(),
-                Some("m.room.power_levels" | "m.room.create")
-            );
-            if (renames || powers) && matcher.first_seen(event.event_id) {
-                renamed |= renames;
-                // New power levels change who may notify the whole room.
-                powered |= powers;
+            if renames && matcher.first_seen(event.event_id) {
+                renamed = true;
             }
         }
         if renamed {
             matcher.forget_name(room_id);
-        }
-        if powered {
-            matcher.forget_power(room_id);
         }
     }
 }
@@ -2136,7 +2112,7 @@ mod tests {
             display_name: None,
         };
         let room_id = matrix_sdk::ruma::room_id!("!room:example.org");
-        let tally = Tally::new(&rules, GROUP, me, room_id, &matcher, false, None);
+        let tally = Tally::new(&rules, GROUP, me, room_id, &matcher, false);
         let revision = latest_revision(&peeked, &from_bundle);
         assert!(matches!(
             tally.event(&with_bundle, &peeked, revision),

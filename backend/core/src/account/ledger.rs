@@ -64,10 +64,7 @@ use matrix_sdk::{
     event_cache::{PaginationStatus, RoomEventCache},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        events::{
-            receipt::{ReceiptThread, ReceiptType},
-            room::power_levels::RoomPowerLevels,
-        },
+        events::receipt::{ReceiptThread, ReceiptType},
     },
     sync::RoomUpdates,
 };
@@ -78,7 +75,7 @@ use tokio::sync::{
 
 use super::{
     Active,
-    matching::{Matcher, Me, same_room_notifiers},
+    matching::{Matcher, Me},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, Tallied, Tally, Unknown,
         is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek, pushed,
@@ -96,16 +93,12 @@ use samples::{Sample, Samples, Slot, sliding_of};
 struct Basis {
     rules: Arc<Rules>,
     name: Option<String>,
-    power: Option<Arc<RoomPowerLevels>>,
     kind: RoomKind,
 }
 
 impl Basis {
     fn same(&self, other: &Basis) -> bool {
-        Arc::ptr_eq(&self.rules, &other.rules)
-            && self.name == other.name
-            && same_room_notifiers(self.power.as_deref(), other.power.as_deref())
-            && self.kind == other.kind
+        Arc::ptr_eq(&self.rules, &other.rules) && self.name == other.name && self.kind == other.kind
     }
 }
 
@@ -794,11 +787,9 @@ impl Book {
         };
         let room_id = room.room_id();
         let name = self.matcher.name(room).await;
-        let power = self.matcher.power(room).await;
         let basis = Basis {
             rules: rules.clone(),
             name: name.clone(),
-            power: power.clone(),
             kind,
         };
         if !memory.basis.as_ref().is_some_and(|b| b.same(&basis)) {
@@ -813,7 +804,7 @@ impl Book {
         };
         let user = room.own_user_id().as_str();
         let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
-        let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted, power);
+        let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted);
 
         let scan = scan(&cache, user).await;
         let sample = self.samples.get(&room_id.to_owned());

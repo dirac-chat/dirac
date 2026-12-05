@@ -279,8 +279,6 @@ async fn notice(active: &Active, room: &Room, event: &TimelineEvent) -> Option<N
         &me,
         &rules,
     )?;
-    let power = active.book.matcher.power(room).await;
-    let traits = matching::from_sender(traits, parsed.sender.as_str(), power.as_deref());
     let kind = RoomKind {
         direct: room.is_direct().await.unwrap_or(false),
         encrypted: room.encryption_state().is_encrypted(),
@@ -639,7 +637,6 @@ impl Active {
                     &rules,
                     kind,
                     event["type"].as_str().unwrap_or_default(),
-                    event["sender"].as_str().unwrap_or_default(),
                     &event["content"],
                 )
                 .await

@@ -2032,44 +2032,57 @@ async fn a_rejected_edit_in_a_batch_never_gives_the_kept_sender() {
 }
 
 /// A homeserver may send a room's state again with each update of the room:
-/// the account's name and the room's power levels are read from the store
-/// again only for a state event the matcher has not seen.
+/// the account's name is read from the store again only for a member event
+/// of the account the matcher has not seen.
 #[tokio::test]
-async fn state_sent_again_keeps_the_name_and_the_power_levels() {
+async fn state_sent_again_keeps_the_name() {
     let mut lab = Lab::new().await;
     let me = lab.client.user_id().unwrap().to_owned();
     let room_id = lab.room_id.clone();
     let book = lab.book.clone();
     let mut updates = lab.client.subscribe_to_all_room_updates();
     lab.count().await;
-    assert_eq!(book.matcher.knows(&room_id), (true, true));
+    assert!(book.matcher.knows(&room_id));
     let state = lab.joined_room(true);
     lab.apply(state.clone()).await;
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
-    assert_eq!(book.matcher.knows(&room_id), (false, false));
+    assert!(!book.matcher.knows(&room_id));
     lab.count().await;
-    assert_eq!(book.matcher.knows(&room_id), (true, true));
+    assert!(book.matcher.knows(&room_id));
     lab.apply(state).await;
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
-    assert_eq!(book.matcher.knows(&room_id), (true, true));
-    let power = json!({
-        "type": "m.room.power_levels", "state_key": "", "sender": FRIEND,
-        "event_id": "$power-2", "origin_server_ts": 9,
-        "content": { "users": { FRIEND: 100, OTHER: 50 } },
-    });
-    lab.apply(json!({
-        "state": { "events": [power] },
-        "timeline": { "events": [], "limited": false },
-    }))
-    .await;
-    unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
-    assert_eq!(book.matcher.knows(&room_id), (true, false));
-    lab.count().await;
+    assert!(book.matcher.knows(&room_id));
     let renamed = member(me.as_str(), "$my-rename", 10);
     lab.apply(json!({ "timeline": { "events": [renamed], "limited": false } }))
         .await;
     unread::forget_changed(&book.matcher, &me, &updates.recv().await.unwrap());
-    assert_eq!(book.matcher.knows(&room_id), (false, true));
+    assert!(!book.matcher.knows(&room_id));
+}
+
+/// `@room` from a sender without the power to notify the whole room is a
+/// mention all the same, as v1.9.3 counted it on the device: a red badge,
+/// not a dot. Only the homeserver's own counts go by who may notify.
+#[tokio::test]
+async fn at_room_from_anyone_is_a_mention() {
+    let mut lab = Lab::new().await;
+    // OTHER has the room's default power, under `notifications.room`.
+    let at_room = lab.message_from(
+        OTHER,
+        "$at-room",
+        json!({ "msgtype": "m.text", "body": "@room lunch is here" }),
+    );
+    let room_mention = lab.message_from(
+        OTHER,
+        "$room-mention",
+        json!({
+            "msgtype": "m.text",
+            "body": "and again",
+            "m.mentions": { "room": true },
+        }),
+    );
+    lab.sync(vec![at_room, room_mention], (2, 0)).await;
+    let counting = lab.count_all().await;
+    assert_eq!(counting.counts, counts(2, 2), "{:?}", counting.entries);
 }
 
 /// A count waits for a sync applied whole: while one is taken in (its room
