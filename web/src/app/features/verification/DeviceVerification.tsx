@@ -230,10 +230,14 @@ export function DeviceVerification() {
     else dismiss();
   };
   const cancel = () => run('cancel');
-  // The same answer goes again; the other side takes it once.
+  // The same answer goes again; the other side takes it once. The backend
+  // keeps the scanned code, so any view of the verification can ask.
   const answerAgain = () => {
-    if (lastScan.current) scan(flowId, lastScan.current).catch(() => undefined);
+    scan(flowId, lastScan.current ?? []).catch(() => undefined);
   };
+  // Told by the backend, so that every tab showing the verification offers
+  // to send the answer again, not only the one that scanned.
+  const answerFailed = !answering && verification.answerFailed;
   // Until the other side's answer is in, the user can still stop; once the
   // result is being stored, the backend ends nothing.
   const cancelButton = (
@@ -443,12 +447,12 @@ export function DeviceVerification() {
           <Text size="T300">
             You scanned the code of <b>{other}</b>, and it is right.
           </Text>
-          {scanFailed ? (
+          {answerFailed ? (
             <Box direction="Column" gap="200" data-testid="verification-answer-failure">
               <Text size="T200" style={{ color: color.Critical.Main }}>
                 <b>
                   {`Could not reach ${otherUser ? other : 'the other device'}. `}
-                  {scanState.error instanceof Error && scanState.error.message}
+                  {answerFailed}
                 </b>
               </Text>
               <Button

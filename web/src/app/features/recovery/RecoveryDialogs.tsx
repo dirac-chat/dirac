@@ -1142,37 +1142,19 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
   );
 }
 
-type UnverifiedNoticeProps = {
-  onClose: () => void;
-};
-/** For a device that is not verified on an account without recovery. */
-export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
-  return (
-    <RecoveryDialog title="Unverified Device" onClose={onClose}>
-      <Text size="T300">
-        This device is not verified, and your account has no recovery key to verify it with.
-        Encrypted messages from before this login cannot be read here.
-      </Text>
-      <Text size="T300">
-        Verify it with a device of yours that is verified already: both show a few emoji, and you
-        say whether they are the same.
-      </Text>
-      <UseAnotherDevice onAsked={onClose} />
-      <Button onClick={onClose} variant="Secondary" fill="Soft">
-        <Text size="B400">Close</Text>
-      </Button>
-    </RecoveryDialog>
-  );
-}
-
 type ResetIdentityProps = {
   onClose: () => void;
+  /**
+   * The account's first identity: no warning about replacing one, and the
+   * backend refuses if the homeserver serves an identity after all.
+   */
+  firstSetup?: boolean;
 };
 /**
  * Gives the account a new identity, with new recovery, for someone who has
  * lost the recovery key and every device to verify with.
  */
-export function ResetIdentity({ onClose }: ResetIdentityProps) {
+export function ResetIdentity({ onClose, firstSetup = false }: ResetIdentityProps) {
   const command = useCommand();
   const account = useAccount();
   const progress = useStreamValue('session', {}, account)?.resetProgress;
@@ -1180,7 +1162,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
   // Set when this dialog hands over to the one that finishes the reset: the
   // dialog that goes then is not closed by the user.
   const handingOver = useRef(false);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmed, setConfirmed] = useState(firstSetup);
   const { question, run } = useUia();
   // Resolves to the new recovery key, or to nothing when the user gave up
   // on what the homeserver asked.
@@ -1189,17 +1171,21 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
       async (passphrase) => {
         const chosen = chosenPassphrase(passphrase);
         const result = await run((onAsk) =>
-          command('crypto.resetIdentity', { passphrase: chosen }, { onAsk })
+          command(
+            'crypto.resetIdentity',
+            firstSetup ? { passphrase: chosen, firstSetup } : { passphrase: chosen },
+            { onAsk }
+          )
         );
         // Giving up leaves the account as it was, and closes the dialog.
         if (!result) onClose();
         return result;
       },
-      [command, run, onClose]
+      [command, run, onClose, firstSetup]
     )
   );
   const loading = state.status === AsyncStatus.Loading;
-  const title = 'Reset Device Verification';
+  const title = firstSetup ? 'Set Up Device Verification' : 'Reset Device Verification';
   // Closed while the homeserver was still working on it. The reset goes on,
   // and the dialog comes back to show the new key, or why there is none.
   const [dismissed, setDismissed] = useState(false);
@@ -1233,7 +1219,7 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
         phase="key"
         recoveryKey={state.data}
         onClose={onClose}
-        reset
+        reset={!firstSetup}
         retry="The new key is not in place yet; try again."
       />
     );
@@ -1346,6 +1332,56 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
         )}
         {failureText}
       </Box>
+    </RecoveryDialog>
+  );
+}
+
+type UnverifiedNoticeProps = {
+  onClose: () => void;
+};
+/**
+ * For a device that is not verified on an account without recovery. An
+ * account with no identity at all, as when its first setup did not go
+ * through, is offered to set it up here, as v1.9.3's Enable did.
+ */
+export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
+  const account = useAccount();
+  const missing = useStreamValue('session', {}, account)?.identityMissing === true;
+  const [settingUp, setSettingUp] = useState(false);
+  if (settingUp) return <ResetIdentity onClose={onClose} firstSetup />;
+  if (missing) {
+    return (
+      <RecoveryDialog title="Set Up Device Verification" onClose={onClose} testId="first-setup">
+        <Text size="T300">
+          Your account has no device verification yet, so this device cannot be verified and
+          your encrypted messages cannot be recovered on new devices.
+        </Text>
+        <Text size="T300">
+          Set it up now: you get a <b>Recovery Key</b> to verify your other devices with.
+        </Text>
+        <Button variant="Primary" onClick={() => setSettingUp(true)} data-testid="first-setup-start">
+          <Text size="B400">Set Up</Text>
+        </Button>
+        <Button onClick={onClose} variant="Secondary" fill="Soft">
+          <Text size="B400">Close</Text>
+        </Button>
+      </RecoveryDialog>
+    );
+  }
+  return (
+    <RecoveryDialog title="Unverified Device" onClose={onClose}>
+      <Text size="T300">
+        This device is not verified, and your account has no recovery key to verify it with.
+        Encrypted messages from before this login cannot be read here.
+      </Text>
+      <Text size="T300">
+        Verify it with a device of yours that is verified already: both show a few emoji, and you
+        say whether they are the same.
+      </Text>
+      <UseAnotherDevice onAsked={onClose} />
+      <Button onClick={onClose} variant="Secondary" fill="Soft">
+        <Text size="B400">Close</Text>
+      </Button>
     </RecoveryDialog>
   );
 }

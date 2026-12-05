@@ -7,6 +7,8 @@
 //   or once the session was signed out and in again, neither shows its
 //   failure nor is tried again on the new one;
 // - asking again a device asked alone asks it, and no other;
+// - the failed answer to a scanned code is offered again in any view of the
+//   verification, from what the backend tells;
 // - a cancel that ended the verification here but did not reach the other
 //   side says so and can be sent again; one that ended by taking too long
 //   is shown, not hidden;
@@ -133,6 +135,26 @@ try {
     [{ deviceId: 'ASKEDDEVICE', replaces: 'flow-c' }]
   );
   assert.deepEqual(await callsOf(verify, 'verification.request'), []);
+
+  // --- A scanned code whose answer did not reach the other side, as the
+  // backend tells every view of the verification: a view that did not scan
+  // the code offers Try Again too, which sends the answer again for the flow.
+  const elsewhere = await open('verification');
+  await show(
+    elsewhere,
+    shown({ flowId: 'flow-q', phase: 'confirmed', scanned: 'theirs', answerFailed: 'no answer' })
+  );
+  await elsewhere
+    .getByTestId('verification-answer-failure')
+    .getByText('Could not reach the other device')
+    .waitFor(PATIENCE);
+  await elsewhere.getByTestId('verification-answer-again').click();
+  await waitingFor(elsewhere, 'verification.scan');
+  await answer(elsewhere, 'verification.scan', null);
+  assert.deepEqual(
+    (await callsOf(elsewhere, 'verification.scan')).map((params) => params.flowId),
+    ['flow-q']
+  );
 
   // --- A cancel that ended the verification here and did not reach the
   // other side.
