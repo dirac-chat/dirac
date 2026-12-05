@@ -79,6 +79,9 @@ backend.handle('timeline.edit', () => {
 });
 // Cancel while a save runs asks the backend to stop that save.
 backend.handle('timeline.cancelEdit', async () => null);
+// The room composer gets an encrypted room ready for a message as the user
+// writes; this room is not one the mock backend prepares.
+backend.handle('room.prepareToEncrypt', async () => false);
 
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
