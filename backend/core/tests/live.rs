@@ -12739,14 +12739,31 @@ async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
         return;
     };
     let uploads = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    // While set, the homeserver's answers to key queries say that it could
+    // not answer for its own server: no answer that the account has no
+    // identity.
+    let unsure = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let proxy = {
-        let uploads = uploads.clone();
+        let (uploads, unsure) = (uploads.clone(), unsure.clone());
         Proxy::start(&homeserver, move |seen| {
             if seen.method == "POST"
                 && seen.path.ends_with("/keys/device_signing/upload")
                 && uploads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
             {
                 Verdict::Answer(502, json!({}))
+            } else if seen.method == "POST"
+                && seen.path.ends_with("/keys/query")
+                && unsure.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                Verdict::Edit(Box::new(|status, mut body| {
+                    let server = body["device_keys"]
+                        .as_object()
+                        .and_then(|users| users.keys().next().cloned())
+                        .and_then(|user| user.split_once(':').map(|(_, s)| s.to_owned()))
+                        .unwrap_or_default();
+                    body["failures"] = json!({ server: { "error": "unreachable" } });
+                    (status, body)
+                }))
             } else {
                 Verdict::Forward
             }
@@ -12812,6 +12829,23 @@ async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
     ui.pump(std::time::Duration::from_secs(5)).await;
     assert_eq!(uploaded(), 1, "nothing went out on its own after a restart");
 
+    // While the homeserver cannot say that the account has no identity, Set
+    // Up makes and sends nothing.
+    unsure.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = ui
+        .try_request::<p::CryptoResetIdentity>(
+            Some(&account),
+            ResetIdentityParams {
+                passphrase: None,
+                first_setup: Some(true),
+            },
+        )
+        .await
+        .expect_err("no first setup without a certain answer");
+    assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
+    assert_eq!(uploaded(), 1, "nothing went out for a setup refused");
+    unsure.store(false, std::sync::atomic::Ordering::SeqCst);
+
     let (key, _) = answer_passwords::<p::CryptoResetIdentity>(
         &mut ui,
         &account,
@@ -12846,6 +12880,80 @@ async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
         .expect_err("an account with an identity is not set up again");
     assert_eq!(refused.code, ErrorCode::Conflict, "{refused:?}");
     assert_eq!(uploaded(), after_setup);
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A new account's first identity goes out with its registration, the
+/// homeserver takes it, and only its answer is lost: the device asks the
+/// homeserver once the upload is over, finds the identity it sent, and puts
+/// it in use: it is verified, with nothing sent again and no Set Up asked
+/// of the user. Needs a registration token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_first_setup_taken_with_its_answer_lost_is_in_use() {
+    let Some((homeserver, _)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let Ok(token) = std::env::var("DIRAC_TEST_REGISTRATION_TOKEN") else {
+        eprintln!("skipped: no DIRAC_TEST_REGISTRATION_TOKEN");
+        return;
+    };
+    let uploads = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let proxy = {
+        let uploads = uploads.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "POST"
+                && seen.path.ends_with("/keys/device_signing/upload")
+                && uploads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+            {
+                // The homeserver takes it; a gateway loses its answer.
+                Verdict::Edit(Box::new(|_, _| (502, json!({}))))
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("first-setup-taken");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let pending = pending_on(&mut ui, &proxy.url).await;
+    let username = format!("taken{}", dirac_core::util::random_id().to_lowercase());
+    let registered = ui
+        .try_request_answering::<p::AuthRegister>(
+            Some(&pending),
+            RegisterParams {
+                server: proxy.url.clone(),
+                username,
+                password: "a password of the test".to_owned(),
+                device_name: None,
+            },
+            |_, ask| match next_stage(ask).as_str() {
+                "m.login.registration_token" => {
+                    json!({ "stage": "m.login.registration_token", "token": token })
+                }
+                "m.login.dummy" => json!({ "stage": "m.login.dummy" }),
+                other => panic!("asked for {other}"),
+            },
+        )
+        .await
+        .expect("registered");
+    let account = registered.account;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    ui.wait(session, "the device to be verified by its identity", |r| {
+        (r.value["verified"] == true && r.value["identityMissing"] == false).then_some(())
+    })
+    .await;
+    ui.pump(std::time::Duration::from_secs(3)).await;
+    assert_eq!(
+        uploads.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "nothing was sent again"
+    );
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
