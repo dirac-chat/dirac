@@ -5,8 +5,8 @@ import { PasswordInput } from '../password-input';
 import { inAppUnavailable, isTauriApp, openExternalUrl, pageInApp } from '../../utils/desktop';
 import { useLaunchProxy } from '../../hooks/useLaunchProxy';
 import { ProxyChoice } from '../ProxyChoice';
-import type { UiaAsk } from '../../../backend/protocol.gen';
 import type { UiaQuestion } from './useUia';
+import { TERMS_UNAVAILABLE, termsPolicies } from './terms';
 
 const STAGE_NAMES: Record<string, string> = {
   'm.login.sso': 'single sign-on',
@@ -25,29 +25,6 @@ const failureOf = (question: UiaQuestion): string | undefined => {
     return 'That is not your password.';
   }
   return error.message || error.errcode;
-};
-
-/** The policies of the terms stage, each with a link in English if it has one. */
-export const termsPolicies = (ask: Pick<UiaAsk, 'params'>): { name: string; url: string }[] => {
-  const policies = ask.params['m.login.terms']?.policies;
-  if (!policies || typeof policies !== 'object') return [];
-  return Object.entries(policies as Record<string, Record<string, unknown>>).flatMap(
-    ([id, policy]) => {
-      if (!policy || typeof policy !== 'object') return [];
-      const languages = Object.entries(policy).filter(
-        ([key, value]) => key !== 'version' && value && typeof value === 'object'
-      ) as [string, { name?: unknown; url?: unknown }][];
-      const [, chosen] = languages.find(([lang]) => lang === 'en') ?? languages[0] ?? [];
-      if (!chosen || typeof chosen.url !== 'string') return [];
-      try {
-        const url = new URL(chosen.url);
-        if (url.protocol !== 'https:' && url.protocol !== 'http:') return [];
-        return [{ name: typeof chosen.name === 'string' ? chosen.name : id, url: url.href }];
-      } catch {
-        return [];
-      }
-    }
-  );
 };
 
 function Failure({ text }: { text: string | undefined }) {
@@ -320,23 +297,27 @@ function DummyStep({ question, action }: { question: UiaQuestion; action: string
 }
 
 function TermsStep({ question }: { question: UiaQuestion }) {
-  const policies = termsPolicies(question.ask);
+  const { policies, complete } = termsPolicies(question.ask, navigator.language);
   return (
     <Box direction="Column" gap="400">
       <Text size="T300">The homeserver asks you to accept its terms.</Text>
       {policies.map((policy) => (
-        <Text key={policy.url} size="T300">
+        <Text key={policy.id} size="T300">
           <a href={policy.url} target="_blank" rel="noreferrer">
             {policy.name}
           </a>
         </Text>
       ))}
       <Failure text={failureOf(question)} />
-      <BusyButton
-        question={question}
-        label="Accept"
-        onClick={() => question.answer({ stage: 'm.login.terms' })}
-      />
+      {complete ? (
+        <BusyButton
+          question={question}
+          label="Accept"
+          onClick={() => question.answer({ stage: 'm.login.terms' })}
+        />
+      ) : (
+        <Failure text={TERMS_UNAVAILABLE} />
+      )}
     </Box>
   );
 }

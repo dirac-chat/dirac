@@ -5,6 +5,9 @@
 // reset stops at the homeserver's refusal to send one. See the README.
 
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { text } from 'node:stream/consumers';
 import { chromium, firefox, webkit } from 'playwright-core';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -105,11 +108,136 @@ const run = async (page) => {
   console.log('a password reset the homeserver cannot mail is refused with its reason');
 };
 
+// The rig's live servers do not offer a terms stage. Supply the registration
+// answers here while the real client and backend drive the form and challenge.
+const checkTerms = async () => {
+  const stage = 'm.login.terms';
+  const unreadable = { en: { url: 'ftp://example.org/policy' } };
+  const missing = /did not provide a valid link for every required policy/;
+  const readable = {
+    privacy: {
+      en: { name: 'Unusable English link', url: 'ftp://example.org/privacy' },
+      de: { name: 'Datenschutz', url: 'https://example.org/privacy-de' },
+    },
+    rules: {
+      en: { name: 'Rules', url: 'https://example.org/rules-en' },
+      fr: { name: 'Règles', url: 'https://example.org/rules-fr' },
+    },
+  };
+  const incomplete = { ...readable, required: unreadable };
+  const scenarios = [
+    { initial: incomplete, challenge: incomplete, consent: 'unavailable' },
+    { initial: readable, challenge: incomplete, consent: 'unavailable' },
+    {
+      initial: readable,
+      challenge: { ...readable, rules: { ...readable.rules, version: '2' } },
+      consent: 'again',
+    },
+    { initial: readable, challenge: readable, consent: 'same' },
+  ];
+  for (const { initial, challenge, consent } of scenarios) {
+    let answers = 0;
+    const homeserverFixture = createServer(async (request, response) => {
+      const path = request.url?.split('?')[0];
+      response.setHeader('Access-Control-Allow-Origin', new URL(base).origin);
+      response.setHeader('Access-Control-Allow-Headers', 'content-type');
+      response.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      response.setHeader('Content-Type', 'application/json');
+      if (request.method === 'OPTIONS') {
+        response.writeHead(204).end();
+        return;
+      }
+      const reply = (status, data) => response.writeHead(status).end(JSON.stringify(data));
+      if (path === '/_matrix/client/versions') {
+        reply(200, {
+          versions: ['v1.11'],
+          unstable_features: { 'org.matrix.simplified_msc3575': true },
+        });
+      } else if (path === '/_matrix/client/v3/login') {
+        reply(200, { flows: [{ type: 'm.login.password' }] });
+      } else if (path === '/_matrix/client/v3/register' && request.method === 'POST') {
+        const data = JSON.parse(await text(request));
+        if (data.auth?.type === stage) {
+          answers += 1;
+          reply(403, {
+            errcode: 'M_FORBIDDEN',
+            error: 'Registration ends after this test answer.',
+          });
+          return;
+        }
+        reply(401, {
+          session: 'terms-test',
+          flows: [{ stages: [stage] }],
+          params: { [stage]: { policies: data.username ? challenge : initial } },
+        });
+      } else {
+        reply(404, { errcode: 'M_UNRECOGNIZED' });
+      }
+    });
+    homeserverFixture.listen(0, '127.0.0.1');
+    await once(homeserverFixture, 'listening');
+    const address = homeserverFixture.address();
+    assert.ok(address && typeof address === 'object');
+    const fixtureUrl = encodeURIComponent(`http://127.0.0.1:${address.port}`);
+    const trial = await browser.newContext({ locale: 'fr-CA' });
+    try {
+      const termsPage = await trial.newPage();
+      termsPage.on('pageerror', (error) => errors.push(error.message));
+      await termsPage.goto(`${base}/#/register/${fixtureUrl}/`);
+      const form = termsPage
+        .locator('form')
+        .filter({ has: termsPage.locator('[name="usernameInput"]') });
+      const privacy = form.getByRole('link', { name: 'Datenschutz' });
+      await privacy.waitFor(PATIENCE);
+      assert.equal(await privacy.getAttribute('href'), 'https://example.org/privacy-de');
+      assert.equal(
+        await form.getByRole('link', { name: 'Règles' }).getAttribute('href'),
+        'https://example.org/rules-fr'
+      );
+      const checkbox = form.getByRole('checkbox', { name: "I accept the homeserver's terms" });
+      if (initial === incomplete) {
+        await form.getByText(missing).waitFor(PATIENCE);
+        assert.equal(await checkbox.count(), 0);
+      } else {
+        await checkbox.check();
+      }
+      await form.locator('[name="usernameInput"]').fill('termstest');
+      await form.locator('[name="passwordInput"]').fill('a password of the test');
+      await form.locator('[name="confirmPasswordInput"]').fill('a password of the test');
+      await form.getByRole('button', { name: 'Register', exact: true }).click();
+
+      const dialog = termsPage.getByTestId('register-stage');
+      if (consent === 'unavailable') {
+        await dialog.getByText(missing).waitFor(PATIENCE);
+        await dialog.getByRole('link', { name: 'Datenschutz' }).waitFor(PATIENCE);
+        assert.equal(await dialog.getByRole('button', { name: 'Accept', exact: true }).count(), 0);
+        assert.equal(answers, 0);
+      } else {
+        if (consent === 'again') {
+          const accept = dialog.getByRole('button', { name: 'Accept', exact: true });
+          await accept.waitFor(PATIENCE);
+          assert.equal(answers, 0);
+          await accept.click();
+        }
+        await termsPage
+          .getByText('Failed to register. The homeserver does not permit registration.')
+          .waitFor(PATIENCE);
+        assert.equal(answers, 1);
+      }
+    } finally {
+      homeserverFixture.close();
+      await trial.close();
+    }
+  }
+  console.log('terms consent requires every policy and applies only to the documents shown');
+};
+
 const context = await browser.newContext();
 const page = await context.newPage();
 page.on('pageerror', (error) => errors.push(error.message));
 try {
   await run(page);
+  await checkTerms();
   assert.deepEqual(errors, [], 'no errors on the page');
   console.log('register suite passed');
 } finally {
