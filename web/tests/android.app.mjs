@@ -2102,7 +2102,7 @@ const run = async () => {
       info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
     });
     const inline = await (async () => {
-      const item = page.getByTestId('timeline').locator(`[data-item-id="${sealedVideo.event_id}"]`);
+      const item = page.getByTestId('timeline').locator(`[data-message-id="${sealedVideo}"]`);
       const watch = item.getByRole('button', { name: 'Watch', exact: true });
       const video = item.locator('video');
       const tooLarge = item.getByText('Too large to play here', { exact: true });
@@ -2124,13 +2124,13 @@ const run = async () => {
       // proving that it can decode and play any of the attachment.
       const played = await page.waitForFunction(
         (id) => {
-          const item = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
+          const item = document.querySelector(`[data-message-id="${CSS.escape(id)}"]`);
           const player = item?.querySelector('video');
           return player && player.currentTime >= 0.25 && player.readyState >= 2 && !player.error
             ? player.duration
             : null;
         },
-        sealedVideo.event_id,
+        sealedVideo,
         patience
       );
       return `plays (${await played.jsonValue()} s)`;
