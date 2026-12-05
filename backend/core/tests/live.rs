@@ -9244,6 +9244,7 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     let vote_alone = || p::timeline::EventParams {
         room_id: room_id.clone(),
         event_id: vote.clone(),
+        fresh: false,
     };
     let refused = ui
         .try_request::<p::EventRaw>(Some(&frank), vote_alone())
