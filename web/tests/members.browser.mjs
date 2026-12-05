@@ -211,9 +211,9 @@ const run = async (page) => {
   // online for as long as the app syncs, longer than a homeserver keeps a
   // device it does not hear from, as Dirac 1.9 stayed online while it ran.
   // Nothing is changed meanwhile, so a status message stays as it is:
-  // Tuwunel takes the state from the sync, and elsewhere an empty read
-  // marker every 10 seconds keeps it, the account's presence read after
-  // each.
+  // Tuwunel takes the state from the sync, Continuwuity an empty read
+  // marker every two minutes, and Synapse keeps the device from a read
+  // marker every 20 seconds.
   const setHidden = (hidden) =>
     page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', {
@@ -243,24 +243,52 @@ const run = async (page) => {
     .then((answer) => (answer.ok ? answer.text() : ''))
     .then((text) => text.includes('Tuwunel'))
     .catch(() => false);
+  const myPresence = () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
+  // The account is online first (on Synapse in a browser the homeserver is
+  // found out by what it does, which takes a few seconds), then hidden.
+  await eventually(async () => (await myPresence()).presence === 'online', PATIENCE);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 5_000);
+  });
   await setHidden(true);
   await new Promise((resolve) => {
     setTimeout(resolve, 2_000);
   });
   const hiddenFrom = Date.now();
-  const myPresence = () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
   await new Promise((resolve) => {
     setTimeout(resolve, 45_000);
   });
   const seen = await myPresence();
-  assert.equal(seen.presence, 'online', `the account while hidden: ${JSON.stringify(seen)}`);
+  assert.equal(
+    seen.presence,
+    'online',
+    `the account while hidden: ${JSON.stringify(seen)}; own presence requests: ${JSON.stringify(
+      presenceRequests
+        .filter((r) => r.url.includes(encodeURIComponent(me.userId)) || r.url.includes(me.userId))
+        .map((r) => `${r.method} +${r.at - hiddenFrom}`)
+    )}`
+  );
   assert.equal(othersSince(hiddenFrom), 0, 'presence checks while hidden');
-  assert.equal(requestsSince(hiddenFrom, 'PUT'), 0, 'presence changed while hidden');
+  // At most the one change Synapse needs, once a session (it may come late:
+  // the homeserver is found out first); none on Tuwunel and Continuwuity.
+  const continuwuity = await fetch(`${homeserver}/_continuwuity/server_version`)
+    .then((answer) => answer.ok)
+    .catch(() => false);
+  assert.ok(
+    requestsSince(0, 'PUT', me.userId) <= (tuwunel || continuwuity ? 0 : 1),
+    `presence changed: ${requestsSince(0, 'PUT', me.userId)}`
+  );
+  // Hidden, the account's own presence costs about what Dirac 1.9's did:
+  // nothing more on Tuwunel, a read every two to five minutes elsewhere
+  // (every half minute on Synapse while this device is not known to be
+  // online, when another device of the account keeps it so).
   const ownReads = requestsSince(hiddenFrom, 'GET', me.userId);
   if (tuwunel) {
     assert.equal(ownReads, 0, 'own presence read on Tuwunel');
   } else {
-    assert.ok(ownReads >= 3 && ownReads <= 6, `own presence read once a beat: ${ownReads}`);
+    // Two a minute at most, and the read back of Synapse's one change if
+    // it falls in this time.
+    assert.ok(ownReads <= 4, `own presence read while hidden: ${ownReads}`);
   }
   await setHidden(false);
 

@@ -22,14 +22,24 @@ export const presenceOf = (state: PresenceState | undefined): Presence => {
 
 /**
  * What an answer about a user shows now: nothing for one the homeserver
- * gave none, and nothing for one that could not be asked again lately
- * (`stale`: the check failed, or the homeserver stopped answering), which
- * is no longer current.
+ * gave none, and otherwise the last answer, also when it could not be asked
+ * again lately (`stale`: a check failed, or the homeserver stopped
+ * answering), as Dirac 1.9 showed the last presence its sync brought until a
+ * newer one came.
  */
 export const currentPresence = (
   item: Pick<BackendPresence, 'presence' | 'stale'> | undefined
 ): Presence | undefined =>
-  item && item.presence !== 'unknown' && !item.stale ? presenceOf(item.presence) : undefined;
+  item && item.presence !== 'unknown' ? presenceOf(item.presence) : undefined;
+
+/**
+ * The presence a member list groups by: the current one, except while the
+ * list is held (the pointer is over it, or it scrolled a moment ago), when
+ * it is the one it last grouped by, so that no row moves to another group
+ * under the pointer. The badges show the current one all along.
+ */
+export const presenceForGrouping = <T>(current: T, held: boolean, lastGrouped: T | undefined): T =>
+  held && lastGrouped !== undefined ? lastGrouped : current;
 
 /**
  * Whether a profile shows a badge for this presence: as before, for

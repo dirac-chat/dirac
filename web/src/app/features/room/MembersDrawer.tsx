@@ -53,6 +53,7 @@ import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetail
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import { AvatarPresence, PresenceBadge } from '../../components/presence';
 import { Presence, useRoomPresence } from '../../hooks/useUserPresence';
+import { presenceForGrouping } from '../../hooks/presenceState';
 import {
   MEMBER_FILTERS,
   MEMBER_ORDERS,
@@ -65,6 +66,8 @@ const FILTER_NAMES = MEMBER_FILTERS.map((filter) => filter.name);
 const ORDER_NAMES = MEMBER_ORDERS.map((order) => order.name);
 const NO_POWER_LEVELS: IPowerLevels = {};
 const NOBODY: readonly string[] = [];
+/** How long after the last scroll the list keeps its groups. */
+const HOLD_AFTER_SCROLL = 1000;
 
 type MemberDrawerHeaderProps = {
   joinedCount: number;
@@ -221,12 +224,51 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
   // As before, members are grouped by presence only in the list of joined
   // members, where everyone not known to be online sits under "Offline".
   const [showPresence] = useSetting(settingsAtom, 'showPresence');
+  // While the pointer is over the list, or it scrolled a moment ago, rows
+  // keep their groups: a change of presence shows in the row's badge, and
+  // moves the row once the list is let go.
+  const [held, setHeld] = useState(false);
+  const pointerInside = useRef(false);
+  const scrolledAt = useRef(0);
+  const releaseTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const releaseSoon = useCallback(() => {
+    clearTimeout(releaseTimer.current);
+    releaseTimer.current = setTimeout(() => {
+      if (!pointerInside.current && Date.now() - scrolledAt.current >= HOLD_AFTER_SCROLL) {
+        setHeld(false);
+      }
+    }, HOLD_AFTER_SCROLL);
+  }, []);
+  useEffect(() => () => clearTimeout(releaseTimer.current), []);
+  const listHandlers = useMemo(
+    () => ({
+      onPointerEnter: () => {
+        pointerInside.current = true;
+        setHeld(true);
+      },
+      onPointerLeave: () => {
+        pointerInside.current = false;
+        releaseSoon();
+      },
+      onScroll: () => {
+        scrolledAt.current = Date.now();
+        setHeld(true);
+        releaseSoon();
+      },
+    }),
+    [releaseSoon]
+  );
+  const lastGrouped = useRef<ReadonlyMap<string, Presence> | undefined>(undefined);
+  const grouping = presenceForGrouping(presence, held, lastGrouped.current);
+  useEffect(() => {
+    lastGrouped.current = grouping;
+  }, [grouping]);
   const isOffline = useMemo(
     () =>
       showPresence && filter === MEMBER_FILTERS[0]
-        ? (userId: string) => (presence.get(userId) ?? Presence.Offline) === Presence.Offline
+        ? (userId: string) => (grouping.get(userId) ?? Presence.Offline) === Presence.Offline
         : undefined,
-    [showPresence, filter, presence]
+    [showPresence, filter, grouping]
   );
 
   const shownMembers = result ? result.items : sortedMembers;
@@ -285,7 +327,14 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
     >
       <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
       <Box className={css.MemberDrawerContentBase} grow="Yes">
-        <Scroll ref={scrollRef} variant="Background" size="300" visibility="Hover" hideTrack>
+        <Scroll
+          ref={scrollRef}
+          variant="Background"
+          size="300"
+          visibility="Hover"
+          hideTrack
+          {...listHandlers}
+        >
           <Box className={css.MemberDrawerContent} direction="Column" gap="200">
             <Box ref={scrollTopAnchorRef} className={css.DrawerGroup} direction="Column" gap="200">
               <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
