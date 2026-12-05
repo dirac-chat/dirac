@@ -1,7 +1,8 @@
 // Drives the member list and user profiles of the real app against a real
 // homeserver: the list under its power tags, search, a profile opened from
-// the list and from a message, a power change, presence, kicking, inviting,
-// banning and their undoing. It needs what the `app` suite needs, and three
+// the list and from a message, a power change, the founder's way to the
+// room's permissions, presence, kicking, inviting, banning and their undoing,
+// and the list's filters and orders. It needs what the `app` suite needs, and three
 // accounts, on a homeserver that keeps presence.
 
 import assert from 'node:assert/strict';
@@ -186,6 +187,43 @@ const run = async (page) => {
   // A member's profile opens beside the list: who they are, their power, and
   // the rooms shared with them.
   const profile = page.getByTestId('user-profile');
+
+  // The account created the room (of version 12, the homeservers' default):
+  // its own profile names it a founder, and that leads to the room's
+  // permissions, as before.
+  await row(me.userId).click();
+  await profile.getByRole('button', { name: 'Founder', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
+  const permissions = page.getByText('Permissions', { exact: true }).last();
+  await permissions.waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await permissions.waitFor({ state: 'detached', ...PATIENCE });
+  // Opened in a space, it keeps the space: the room's General settings then
+  // offer access to the space's members, as before.
+  const server = me.userId.split(':').slice(1).join(':');
+  const keep = await me.createRoom({
+    name: 'Keep',
+    preset: 'private_chat',
+    creation_content: { type: 'm.space' },
+    initial_state: [{ type: 'm.space.child', state_key: hall, content: { via: [server] } }],
+  });
+  await page.goto(`${base}/#/${encodeURIComponent(keep)}/${encodeURIComponent(hall)}/`);
+  await timeline.getByText('reporting for duty').waitFor(PATIENCE);
+  if ((await drawer.count()) === 0) await membersButton.click();
+  await row(me.userId).click(PATIENCE);
+  await profile.getByRole('button', { name: 'Founder', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
+  await permissions.waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'General', exact: true }).click();
+  await page.getByRole('button', { name: 'Invite Only', exact: true }).click(PATIENCE);
+  await page.getByText('Space Members', { exact: true }).first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await page.goto(`${base}/#/home/${encodeURIComponent(hall)}/`);
+  await timeline.getByText('reporting for duty').waitFor(PATIENCE);
+  if ((await drawer.count()) === 0) await membersButton.click();
+  await row(friend.userId).waitFor(PATIENCE);
   await row(friend.userId).click();
   await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
   await profile.getByText('2 Mutual Rooms').waitFor(PATIENCE);
@@ -317,14 +355,17 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached' });
 
-  // The list has them under those who left. From there they are banned, and
-  // unbanned again.
+  // The list has them under those who were kicked, not under those who
+  // left. From there they are banned, and unbanned again.
   const pickFilter = async (from, to) => {
     await drawer.getByRole('button', { name: from, exact: true }).click();
     await page.getByRole('button', { name: to, exact: true }).click();
   };
   await pickFilter('Joined', 'Left');
-  await row(friend.userId).click();
+  await drawer.getByText('No "Left" Members').waitFor(PATIENCE);
+  assert.equal(await row(friend.userId).count(), 0, 'a kicked member under Left');
+  await pickFilter('Left', 'Kicked');
+  await row(friend.userId).click(PATIENCE);
   await profile.getByRole('button', { name: 'Ban', exact: true }).click();
   await membershipIs(friend.userId, 'ban');
   await profile.getByText('Banned User').waitFor(PATIENCE);
@@ -342,7 +383,7 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Invite', exact: true }).last().click();
   await membershipIs(stranger.userId, 'invite');
   await page.keyboard.press('Escape');
-  await pickFilter('Left', 'Invited');
+  await pickFilter('Kicked', 'Invited');
   await row(stranger.userId).click(PATIENCE);
   await profile.getByText('Invited User').waitFor(PATIENCE);
   await profile.getByText('come and see').waitFor(PATIENCE);
@@ -350,6 +391,29 @@ const run = async (page) => {
   await membershipIs(stranger.userId, 'leave');
   await page.keyboard.press('Escape');
   await profile.waitFor({ state: 'detached' });
+
+  // Both are among those someone else removed now, and the list orders them
+  // by when that was: the invitation was taken back after the unban.
+  await pickFilter('Invited', 'Kicked');
+  await row(stranger.userId).waitFor(PATIENCE);
+  await row(friend.userId).waitFor(PATIENCE);
+  const listed = () =>
+    drawer
+      .locator('[data-user-id]')
+      .evaluateAll((rows) => rows.map((element) => element.getAttribute('data-user-id')));
+  await pickFilter('A to Z', 'Newest');
+  await eventually(
+    async () => JSON.stringify(await listed()) === JSON.stringify([stranger.userId, friend.userId]),
+    PATIENCE
+  );
+  await pickFilter('Newest', 'Oldest');
+  await eventually(
+    async () => JSON.stringify(await listed()) === JSON.stringify([friend.userId, stranger.userId]),
+    PATIENCE
+  );
+  // The order is kept as a setting: it goes back for the steps that follow.
+  await pickFilter('Oldest', 'A to Z');
+  await pickFilter('Kicked', 'Joined');
 
   // The composer's commands do the same from the keyboard: a command is
   // picked from the suggestions, and what follows are its arguments.

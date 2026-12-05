@@ -145,40 +145,45 @@ fn power_level(level: UserPowerLevel) -> Option<i64> {
     }
 }
 
-/// Whether a membership the timeline just showed is missing from the stored
-/// member list.
+/// Whether a member event the timeline just showed is missing from the
+/// stored member list: the last one of a user that is not the one stored,
+/// a change of name or picture included, where the membership stays.
 async fn members_behind(room: &Room, events: &[TimelineEvent]) -> bool {
-    #[derive(serde::Deserialize)]
-    struct Content {
-        membership: MembershipState,
-    }
-    #[derive(serde::Deserialize)]
-    struct MemberEvent {
-        #[serde(rename = "type")]
-        event_type: String,
-        state_key: OwnedUserId,
-        content: Content,
-    }
-
-    for event in events {
-        // Anything that is not a membership fails to parse as one.
-        let Ok(event) = serde_json::from_str::<MemberEvent>(event.raw().json().get()) else {
-            continue;
-        };
-        if event.event_type != "m.room.member" {
-            continue;
-        }
-        let stored = room
-            .get_member_no_sync(&event.state_key)
-            .await
-            .ok()
-            .flatten()
-            .map(|member| member.membership().clone());
-        if stored.as_ref() != Some(&event.content.membership) {
+    for (user_id, shown) in last_member_events(events) {
+        let stored = room.get_member_no_sync(&user_id).await.ok().flatten();
+        let stored = stored.as_ref().and_then(|member| member.event().event_id());
+        if stored != Some(&*shown) {
             return true;
         }
     }
     false
+}
+
+/// The last member event of each user among `events`, in timeline order: an
+/// earlier one in the same batch is no longer the user's state.
+fn last_member_events(
+    events: &[TimelineEvent],
+) -> std::collections::HashMap<OwnedUserId, matrix_sdk::ruma::OwnedEventId> {
+    #[derive(serde::Deserialize)]
+    struct MemberEvent {
+        #[serde(rename = "type")]
+        event_type: String,
+        event_id: matrix_sdk::ruma::OwnedEventId,
+        state_key: OwnedUserId,
+    }
+
+    let mut last = std::collections::HashMap::new();
+    for event in events {
+        // Anything that is not a state event with a user as its key fails
+        // to parse as one.
+        let Ok(event) = serde_json::from_str::<MemberEvent>(event.raw().json().get()) else {
+            continue;
+        };
+        if event.event_type == "m.room.member" {
+            last.insert(event.state_key, event.event_id);
+        }
+    }
+    last
 }
 
 fn member(member: &RoomMember) -> Member {
@@ -197,7 +202,15 @@ fn member(member: &RoomMember) -> Member {
         power_level: power_level(member.power_level()),
         name_ambiguous: member.name_ambiguous(),
         ignored: member.is_ignored(),
+        changed_by: changed_by(member.event()),
+        membership_ts: member.event().origin_server_ts().map(|ts| u64::from(ts.0)),
     }
+}
+
+/// Who sent a membership event, when it is not the member it is about.
+fn changed_by(event: &matrix_sdk_base::deserialized_responses::MemberEvent) -> Option<String> {
+    let sender = event.sender();
+    (sender != event.user_id()).then(|| sender.to_string())
 }
 
 fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {
@@ -1914,8 +1927,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Echoes, RowRule, redact_state, route_unknown, row_shown, shown_in_timeline,
-        turns_encryption_on,
+        Echoes, RowRule, last_member_events, redact_state, route_unknown, row_shown,
+        shown_in_timeline, turns_encryption_on,
     };
 
     /// Developer Tools lists account data from what the running sync stored:
@@ -1984,6 +1997,58 @@ mod tests {
             server.server().received_requests().await.unwrap().len(),
             requests,
             "listing asked the homeserver nothing"
+        );
+    }
+
+    /// A change of name keeps the membership but replaces the member event:
+    /// the event the list must hold is the last of the user in the batch, and
+    /// a membership alone does not tell it apart from the one stored.
+    #[test]
+    fn the_last_member_event_of_each_user_is_the_one_the_list_must_hold() {
+        use matrix_sdk::{deserialized_responses::TimelineEvent, ruma::serde::Raw};
+        let member = |id: &str, user: &str, name: &str| {
+            TimelineEvent::from_plaintext(
+                Raw::from_json_string(
+                    json!({
+                        "type": "m.room.member",
+                        "event_id": id,
+                        "sender": user,
+                        "state_key": user,
+                        "origin_server_ts": 1,
+                        "content": { "membership": "join", "displayname": name },
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            )
+        };
+        let message = TimelineEvent::from_plaintext(
+            Raw::from_json_string(
+                json!({
+                    "type": "m.room.message",
+                    "event_id": "$said",
+                    "sender": "@alex:example.org",
+                    "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": "x" },
+                })
+                .to_string(),
+            )
+            .unwrap(),
+        );
+        let last = last_member_events(&[
+            member("$first", "@alex:example.org", "Alex"),
+            message,
+            member("$renamed", "@alex:example.org", "Alexandra"),
+            member("$sam", "@sam:example.org", "Sam"),
+        ]);
+        assert_eq!(last.len(), 2);
+        assert_eq!(
+            last[&*matrix_sdk::ruma::user_id!("@alex:example.org")],
+            "$renamed"
+        );
+        assert_eq!(
+            last[&*matrix_sdk::ruma::user_id!("@sam:example.org")],
+            "$sam"
         );
     }
 

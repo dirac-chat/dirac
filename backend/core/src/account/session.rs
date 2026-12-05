@@ -7,6 +7,7 @@ use std::{
 };
 
 use dirac_protocol::{
+    BackendError, ErrorCode,
     accounts::UnreadTotals,
     session::{RecoveryState, Session, SyncState},
 };
@@ -25,7 +26,7 @@ use matrix_sdk_ui::{
     room_list_service::{RoomListLoadingState, State as RoomListState},
     sync_service::State,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use super::{
     Active, Inner, ledger,
@@ -183,6 +184,71 @@ impl Active {
     }
 }
 
+/// The asks for the account's own profile (`profile.refresh`), and what came
+/// of the fetches that answer them. A fetch answers every ask made before it
+/// started, the backend's own fetches of the profile included: an ask made
+/// while one is under way waits for the next.
+pub(crate) struct ProfileAsks {
+    /// How many asks were made.
+    asked: watch::Sender<u64>,
+    /// How many asks the last fetch answered, and whether it got the profile.
+    answered: watch::Sender<(u64, bool)>,
+    /// How many times the profile shown changed other than by a fetch: the
+    /// user changed it here, or a sync said it changed.
+    revision: std::sync::atomic::AtomicU64,
+}
+
+impl Default for ProfileAsks {
+    fn default() -> Self {
+        Self {
+            asked: watch::channel(0).0,
+            answered: watch::channel((0, false)).0,
+            revision: Default::default(),
+        }
+    }
+}
+
+impl ProfileAsks {
+    /// The profile shown changed other than by a fetch: a fetch under way
+    /// does not replace it.
+    pub(super) fn changed(&self) {
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Active {
+    /// `profile.refresh`: asks the homeserver for the account's name and
+    /// picture, which the account's summary then shows, and answers once a
+    /// fetch that started after the ask is through.
+    pub(super) async fn refresh_profile(&self) -> Result<()> {
+        let asks = &self.profile_asks;
+        let mut answered = asks.answered.subscribe();
+        let mut ask = 0;
+        asks.asked.send_modify(|asked| {
+            *asked += 1;
+            ask = *asked;
+        });
+        let got = answered
+            .wait_for(|(covered, _)| *covered >= ask)
+            .await
+            .map(|answer| answer.1)
+            .map_err(|_| BackendError::new(ErrorCode::Cancelled, "the account stopped"))?;
+        if got {
+            Ok(())
+        } else {
+            Err(BackendError::new(
+                ErrorCode::Network,
+                "could not read the account's profile from the homeserver",
+            ))
+        }
+    }
+}
+
 /// What a room's member event says of the account: its name and picture.
 type Said = (Option<String>, Option<String>);
 
@@ -239,7 +305,10 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
     // shown until then.
     let profile_inner = inner.clone();
     let profile_client = active.client.clone();
+    let profile_active = active.clone();
     let profile = async move {
+        let asks = &profile_active.profile_asks;
+        let mut asked = asks.asked.subscribe();
         // Listened to before the fetch, so that no change is missed.
         let changes = profile_client.subscribe_to_own_profile().ok();
         // A change of the profile, made here or on another device, reaches
@@ -273,38 +342,71 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                 s.avatar_url = avatar_url.map(|u| u.to_string());
             });
         };
-        let fetch = || async {
-            match profile_client.account().fetch_user_profile().await {
-                Ok(profile) => {
-                    show(
-                        profile.get_static::<DisplayName>().ok().flatten(),
-                        profile.get_static::<AvatarUrl>().ok().flatten(),
-                    );
-                    true
-                }
-                Err(error) => {
-                    tracing::debug!(%error, "could not fetch the account's profile");
-                    false
-                }
-            }
-        };
-        let mut refresh = ProfileRefresh::default();
-        let mut retry = refresh.fetched(fetch().await);
-        // Then every change the syncs bring. The first value of the profile
-        // stream is the stored one, which the fetch has replaced.
+        // Every change the syncs bring. The first value of the profile stream
+        // is the stored one, which the first fetch replaces.
         let changes = futures_util::stream::iter(changes)
             .flatten()
             .skip(1)
             .map(Some)
             .chain(futures_util::stream::pending());
         futures_util::pin_mut!(changes);
+        // A fetch. A change the syncs bring meanwhile is shown at once, and
+        // what the fetch got only if nothing changed the profile while it was
+        // under way (that change, or the user's own): an answer that left the
+        // homeserver before it is older.
+        macro_rules! fetch {
+            () => {{
+                // The asks made by now are answered by this fetch.
+                let covered = *asks.asked.borrow();
+                let revision = asks.revision();
+                let account = profile_client.account();
+                let get = account.fetch_user_profile();
+                futures_util::pin_mut!(get);
+                let got = loop {
+                    tokio::select! {
+                        got = &mut get => break got,
+                        Some(Some(profile)) = changes.next() => {
+                            asks.changed();
+                            show(
+                                profile.get_static::<DisplayName>().ok().flatten(),
+                                profile.get_static::<AvatarUrl>().ok().flatten(),
+                            );
+                        }
+                    }
+                };
+                let got = match got {
+                    Ok(profile) => {
+                        if asks.revision() == revision {
+                            show(
+                                profile.get_static::<DisplayName>().ok().flatten(),
+                                profile.get_static::<AvatarUrl>().ok().flatten(),
+                            );
+                        } else {
+                            tracing::debug!("the profile changed while it was fetched");
+                        }
+                        true
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error, "could not fetch the account's profile");
+                        false
+                    }
+                };
+                asks.answered.send_replace((covered, got));
+                got
+            }};
+        }
+        let mut refresh = ProfileRefresh::default();
+        let mut retry = refresh.fetched(fetch!());
         loop {
             let wait = retry;
             tokio::select! {
-                Some(Some(profile)) = changes.next() => show(
-                    profile.get_static::<DisplayName>().ok().flatten(),
-                    profile.get_static::<AvatarUrl>().ok().flatten(),
-                ),
+                Some(Some(profile)) = changes.next() => {
+                    asks.changed();
+                    show(
+                        profile.get_static::<DisplayName>().ok().flatten(),
+                        profile.get_static::<AvatarUrl>().ok().flatten(),
+                    );
+                }
                 Some(first) = member_changes.recv() => {
                     // One change comes as a burst, one event per room: one
                     // fetch covers it. It asks when a room's member event
@@ -318,7 +420,15 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     let burst = std::iter::once(first)
                         .chain(std::iter::from_fn(|| member_changes.try_recv().ok()));
                     if refresh.burst(burst, &shown) {
-                        retry = refresh.fetched(fetch().await);
+                        retry = refresh.fetched(fetch!());
+                    }
+                }
+                // Asked for (`profile.refresh`), unless a fetch that started
+                // since answered it already.
+                Ok(()) = asked.changed() => {
+                    let wanted = *asked.borrow_and_update();
+                    if wanted > asks.answered.borrow().0 {
+                        retry = refresh.fetched(fetch!());
                     }
                 }
                 // A fetch that failed is tried again, a few times.
@@ -327,7 +437,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                         Some(delay) => sleep(delay).await,
                         None => std::future::pending().await,
                     }
-                } => retry = refresh.fetched(fetch().await),
+                } => retry = refresh.fetched(fetch!()),
                 else => return,
             }
         }
@@ -456,6 +566,67 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fetch of the profile that was under way when the user changed the
+    /// name here does not put the older name back.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fetch_under_way_does_not_undo_a_name_changed_here() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use serde_json::json;
+
+        let slow = Arc::new(AtomicBool::new(false));
+        let held = slow.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |r| {
+            if !r.path.starts_with("/_matrix/client/v3/profile/") {
+                return None;
+            }
+            match r.method.as_str() {
+                "GET" => {
+                    if held.load(Ordering::SeqCst) {
+                        // Under way while the name changes.
+                        std::thread::sleep(Duration::from_millis(1500));
+                    }
+                    Some((200, json!({ "displayname": "Ann" })))
+                }
+                "PUT" => Some((200, json!({}))),
+                _ => None,
+            }
+        })
+        .await;
+        let shown = || account.inner.summary.get().display_name;
+        // The start's own fetch shows Ann.
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while shown().as_deref() != Some("Ann") {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the start's fetch");
+        slow.store(true, Ordering::SeqCst);
+        let asking = {
+            let active = active.clone();
+            tokio::spawn(async move { active.refresh_profile().await })
+        };
+        sleep(Duration::from_millis(300)).await;
+        // The user's change, as `profile.setDisplayName` makes it.
+        let name = active
+            .set_display_name(dirac_protocol::profile::SetDisplayNameParams {
+                display_name: "Bea".to_owned(),
+            })
+            .await
+            .expect("the name changed");
+        account.inner.update_summary(|s| s.display_name = name);
+        assert_eq!(shown().as_deref(), Some("Bea"));
+
+        asking.await.unwrap().expect("the profile was read");
+        assert_eq!(shown().as_deref(), Some("Bea"), "the older name came back");
+
+        drop(active);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn said(name: &str) -> Said {
         (Some(name.to_owned()), None)

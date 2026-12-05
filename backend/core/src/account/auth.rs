@@ -751,6 +751,10 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         delete_own_stores(host, slot, own)
             .await
             .context("deleting the account's stores")?;
+        // A clear of the cache left unfinished has nothing left to finish.
+        host.remove(&super::cache::clearing_key(slot))
+            .await
+            .context("deleting the account's stores")?;
     }
     if cleanup.ends == Ends::Removed {
         host.remove(&stranded_key(slot))
@@ -992,6 +996,12 @@ impl Inner {
                 "these stores were opened before in this run of the app; start it again to use them",
             ));
         }
+        self.client_on(homeserver, &location, exclusive).await
+    }
+
+    /// The client on the stores at `location`, built as their only user when
+    /// `exclusive`.
+    async fn client_on(&self, homeserver: &str, location: &str, exclusive: bool) -> Result<Client> {
         let builder = Client::builder()
             .homeserver_url(homeserver)
             // The backend requires simplified sliding sync; asking for it
@@ -1031,9 +1041,9 @@ impl Inner {
             crate::transport::configure(builder, self.host.proxy())?
         };
         #[cfg(not(target_family = "wasm"))]
-        let builder = builder.sqlite_store(&location, None);
+        let builder = builder.sqlite_store(location, None);
         #[cfg(target_family = "wasm")]
-        let builder = builder.indexeddb_store(&location, None);
+        let builder = builder.indexeddb_store(location, None);
         builder
             .build()
             .await
@@ -1146,11 +1156,10 @@ impl Inner {
         }
         if let Err(error) = result {
             tracing::error!(slot = %self.slot, %error, "could not restore the session");
-            self.update_summary(|s| {
-                s.phase = AccountPhase::Failed;
-                s.attention = Some(Attention::LoggedOut);
-            });
-            self.phase.send_replace(Phase::Failed(error.message));
+            // A clear of the cache that is to finish keeps its session: it is
+            // shown as such, for the user to try again.
+            let clearing = self.clear_unfinished().await;
+            self.start_failed(&error, clearing);
         }
     }
 
@@ -1227,8 +1236,8 @@ impl Inner {
                 sign_in
             }
         };
-        let StoredAuth::Matrix(session) = stored.auth;
         // Shown while the stores open, which can take a moment.
+        let StoredAuth::Matrix(session) = &stored.auth;
         self.update_summary(|s| {
             s.account = session.meta.user_id.to_string();
             s.user_id = Some(session.meta.user_id.to_string());
@@ -1236,6 +1245,14 @@ impl Inner {
             s.homeserver = Some(stored.homeserver.clone());
             s.sign_in = Some(sign_in.clone());
         });
+        if self.clear_unfinished().await {
+            // A clear of the cache stopped past its point of no return: it is
+            // finished before the account starts.
+            let location = self.host.store_location(&self.slot, stored.stores());
+            let exclusive = self.host.opens_stores_alone() && first_client_on(&location);
+            return self.start_cleared(stored, exclusive).await;
+        }
+        let StoredAuth::Matrix(session) = stored.auth;
         let client = self
             .build_client(&stored.homeserver, Stores::named(stored.stores.as_deref()))
             .await?;
@@ -2196,6 +2213,7 @@ impl Inner {
             ),
             emoji: Default::default(),
             own_typing: Default::default(),
+            profile_asks: Default::default(),
             tasks: Default::default(),
         });
 
@@ -2602,6 +2620,274 @@ impl Inner {
             self.claims.finish_cleanup(&self.slot, cleanup).await?;
         }
         Ok(ended && live.unwrap_or(true))
+    }
+
+    /// Clears the account's cache (`account.clearCache`; see `cache`): stops
+    /// the account and waits until nothing but the clear holds its client,
+    /// stores the session as it then stands and marks the clear as under way,
+    /// then drops what the stores keep that the homeserver gives again, checks
+    /// it went, and starts the account on them to sync from nothing. Answers
+    /// once the account runs again.
+    ///
+    /// Before the mark, a step that fails leaves everything as it was, and
+    /// the account running. After it, a clear that fails leaves the account
+    /// failed with `Attention::ClearUnfinished`, its session, keys and queue
+    /// kept: asking again, or the next start, finishes it.
+    pub(super) async fn clear_cache(self: &Arc<Self>) -> Result<()> {
+        let _turn = self.lifecycle.lock().await;
+        if let Some(error) = self.closing.borrow().error() {
+            return Err(error);
+        }
+        let phase = self.phase.borrow().clone();
+        match phase {
+            Phase::Active(active) => self.clear_running(active).await,
+            Phase::Failed(_) if self.clear_unfinished().await => {
+                let stored = self.stored_session().await?;
+                self.update_summary(|s| {
+                    s.phase = AccountPhase::Restoring;
+                    s.attention = None;
+                });
+                self.phase.send_replace(Phase::Starting);
+                // A client of the attempt that failed may not be gone yet.
+                let finished = self.start_cleared(stored, false).await;
+                self.after_clear(finished)
+            }
+            _ => Err(BackendError::not_found("not logged in")),
+        }
+    }
+
+    /// Whether a clear of the account's cache is to finish.
+    async fn clear_unfinished(&self) -> bool {
+        matches!(
+            self.host
+                .load(&super::cache::clearing_key(&self.slot))
+                .await,
+            Ok(Some(_))
+        )
+    }
+
+    async fn stored_session(&self) -> Result<StoredSession> {
+        let stored = self
+            .host
+            .load(&self.session_key())
+            .await
+            .context("reading the stored session")?
+            .ok_or_else(|| BackendError::internal("no stored session"))?;
+        serde_json::from_str::<StoredSession>(&stored)
+            .map_err(|e| BackendError::internal(format!("reading the stored session: {e}")))
+    }
+
+    async fn clear_running(self: &Arc<Self>, active: Arc<Active>) -> Result<()> {
+        if active.ended.get() {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "the session has ended: sign in again",
+            ));
+        }
+        let stored = self.stored_session().await?;
+        // The same sign-in goes on, on the cleared stores.
+        let sign_in = active.sign_in.clone();
+        // Refused while nothing has stopped yet.
+        if self.uploads.lock().unwrap().any() {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "a file is still being uploaded: clear the cache once it is sent",
+            ));
+        }
+        // What is dropped comes back from the homeserver only: none of it
+        // goes while the homeserver cannot be reached.
+        if let Err(error) = active
+            .client
+            .send(matrix_sdk::ruma::api::client::account::whoami::v3::Request::new())
+            .with_request_config(
+                RequestConfig::default()
+                    .disable_retry()
+                    .timeout(super::cache::REACH_PATIENCE),
+            )
+            .await
+            && !matches!(error, matrix_sdk::HttpError::Api(_))
+        {
+            tracing::warn!(%error, "not clearing the cache: the homeserver cannot be reached");
+            return Err(BackendError::new(
+                ErrorCode::Network,
+                "the homeserver cannot be reached: nothing was cleared",
+            ));
+        }
+
+        // Stopping. Shown as starting again from here on: streams end, and
+        // commands that come wait for the account to run again.
+        self.update_summary(|s| s.phase = AccountPhase::Restoring);
+        active.end_calls(super::LEAVE_PATIENCE).await;
+        if !super::stop_sync(&active.sync).await {
+            // It may still be writing where it stands: nothing is cleared
+            // under it.
+            self.update_summary(|s| s.phase = AccountPhase::Ready);
+            return Err(BackendError::new(
+                ErrorCode::Timeout,
+                "the sync did not stop in time: nothing was cleared",
+            ));
+        }
+        // What is queued stays for the next client; nothing more goes out
+        // with this one.
+        active.client.send_queue().set_enabled(false).await;
+        self.phase.send_replace(Phase::Starting);
+        // Commands under way on this client finish, their writes with them;
+        // those that wait on someone are stopped after a while.
+        self.finish_commands(super::cache::COMMANDS_PATIENCE).await;
+        active.stop_tasks_and_writes().await;
+        active.search.close().await;
+        let client = active.client.clone();
+        drop(active);
+
+        // Once nothing but the clear holds the client, no request refreshes
+        // the session's tokens, and nothing writes to the stores.
+        let mut marked = false;
+        let mut client = client;
+        let outcome = loop {
+            if !super::cache::alone(&client).await {
+                break Err((client, "the account was busy: nothing was cleared"));
+            }
+            let Some(session) = client.matrix_auth().session() else {
+                break Err((client, "the account has no session to keep"));
+            };
+            let kept = StoredSession {
+                homeserver: stored.homeserver.clone(),
+                auth: StoredAuth::Matrix(session),
+                stores: stored.stores.clone(),
+                sign_in: Some(sign_in.clone()),
+                staged: false,
+            };
+            let Ok(json) = serde_json::to_string(&kept) else {
+                break Err((client, "could not store the session: nothing was cleared"));
+            };
+            if self.host.save(&self.session_key(), &json).await.is_err() {
+                break Err((client, "could not store the session: nothing was cleared"));
+            }
+            // The point of no return.
+            if !marked {
+                if self
+                    .host
+                    .save(&super::cache::clearing_key(&self.slot), "1")
+                    .await
+                    .is_err()
+                {
+                    break Err((client, "could not start the clear: nothing was cleared"));
+                }
+                marked = true;
+            }
+            let weak = client.downgrade();
+            drop(client);
+            match weak.get() {
+                // Something took it up again meanwhile: once alone again, its
+                // session is stored again.
+                Some(again) => client = again,
+                None => break Ok(kept),
+            }
+        };
+        let kept = match outcome {
+            Ok(kept) => kept,
+            Err((client, why)) => {
+                tracing::warn!(why, "not clearing the cache");
+                let mut still_marked = false;
+                if marked
+                    && let Err(error) = self
+                        .host
+                        .remove(&super::cache::clearing_key(&self.slot))
+                        .await
+                {
+                    // The next start clears it, from the stores as they are.
+                    tracing::warn!(%error, "could not take back the start of the clear");
+                    still_marked = true;
+                }
+                // Nothing was dropped: the account goes on, on the same client.
+                return match self
+                    .activate(client, sign_in.clone(), stored.stores.clone(), false)
+                    .await
+                {
+                    Ok(_) => Err(BackendError::new(ErrorCode::Conflict, why)),
+                    Err(error) => {
+                        self.start_failed(&error, still_marked);
+                        Err(error)
+                    }
+                };
+            }
+        };
+        let finished = self
+            .start_cleared(kept, self.host.opens_stores_alone())
+            .await;
+        self.after_clear(finished)
+    }
+
+    /// Shows how a clear past its point of no return went.
+    fn after_clear(&self, finished: Result<()>) -> Result<()> {
+        match finished {
+            Ok(()) => Ok(()),
+            Err(error) if self.closing() => {
+                // Shut down meanwhile: the next start finishes the clear.
+                tracing::info!(%error, "the clear of the cache stopped for the shutdown");
+                self.phase.send_replace(Phase::NoSession);
+                Err(shut_down())
+            }
+            Err(error) => {
+                self.start_failed(&error, true);
+                Err(error)
+            }
+        }
+    }
+
+    /// Shows an account that could not start again: with a clear of its
+    /// cache to finish, as such, never as a session that ended.
+    fn start_failed(&self, error: &BackendError, clearing: bool) {
+        tracing::error!(slot = %self.slot, %error, "could not start the account again");
+        self.update_summary(|s| {
+            s.phase = AccountPhase::Failed;
+            s.attention = Some(if clearing {
+                Attention::ClearUnfinished
+            } else {
+                Attention::LoggedOut
+            });
+        });
+        self.phase
+            .send_replace(Phase::Failed(error.message.clone()));
+    }
+
+    /// The rest of a clear past its point of no return, on stores that
+    /// nothing else uses: opens them with a new client, drops what goes,
+    /// restores `stored` on it, drops where the sync stood, checks, starts
+    /// the account on it, and takes the mark back. Run again on stores it
+    /// went through already, it finds nothing more to drop.
+    async fn start_cleared(self: &Arc<Self>, stored: StoredSession, exclusive: bool) -> Result<()> {
+        let location = self.host.store_location(&self.slot, stored.stores());
+        let client = self
+            .client_on(&stored.homeserver, &location, exclusive)
+            .await?;
+        let dropped = super::cache::drop_rooms(&client).await?;
+        let sign_in = stored
+            .sign_in
+            .clone()
+            .ok_or_else(|| BackendError::internal("the stored session has no sign-in"))?;
+        let StoredAuth::Matrix(session) = stored.auth;
+        client
+            .restore_session(session)
+            .await
+            .context("restoring the session")?;
+        super::cache::drop_positions(&client).await?;
+        super::cache::check(&client, &dropped.kept).await?;
+        tracing::info!(
+            rooms = dropped.rooms,
+            kept = dropped.kept.len(),
+            "cleared the account's cache"
+        );
+        self.activate(client, sign_in, stored.stores, false).await?;
+        if let Err(error) = self
+            .host
+            .remove(&super::cache::clearing_key(&self.slot))
+            .await
+        {
+            // The next start clears again what came since: no loss.
+            tracing::warn!(%error, "could not record that the clear is done");
+        }
+        Ok(())
     }
 
     /// Ends the session and deletes everything the account stored, for its
@@ -3102,8 +3388,18 @@ pub(super) mod tests {
     pub(in crate::account) async fn signed_in(
         answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
     ) -> (AccountBackend, Arc<Active>, std::path::PathBuf, fake::Log) {
+        signed_in_asking(|_| None, answer).await
+    }
+
+    /// [`signed_in`], with `first` asked before anything else, the login
+    /// included.
+    pub(in crate::account) async fn signed_in_asking(
+        first: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+        answer: impl Fn(&fake::Received) -> Option<(u16, serde_json::Value)> + Send + Sync + 'static,
+    ) -> (AccountBackend, Arc<Active>, std::path::PathBuf, fake::Log) {
         let (url, log) = fake::homeserver_logged(move |received| {
-            fake::basics(received)
+            first(received)
+                .or_else(|| fake::basics(received))
                 .or_else(|| {
                     (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
                         || {

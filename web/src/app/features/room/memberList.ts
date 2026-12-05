@@ -8,12 +8,15 @@ export type MemberFilter = {
   matches: (member: Member) => boolean;
 };
 
-// The backend does not say who ended a membership, so members who left and
-// members who were kicked are listed together.
+// A member who left by someone else's hand was kicked (or had an invitation
+// withdrawn, or was unbanned), as before.
+const removed = (member: Member) => member.changedBy !== undefined;
+
 export const MEMBER_FILTERS: MemberFilter[] = [
   { name: 'Joined', matches: (member) => member.membership === 'joined' },
   { name: 'Invited', matches: (member) => member.membership === 'invited' },
-  { name: 'Left', matches: (member) => member.membership === 'left' },
+  { name: 'Left', matches: (member) => member.membership === 'left' && !removed(member) },
+  { name: 'Kicked', matches: (member) => member.membership === 'left' && removed(member) },
   { name: 'Banned', matches: (member) => member.membership === 'banned' },
 ];
 
@@ -30,9 +33,17 @@ const byName = (a: Member, b: Member) => {
   return nameA < nameB ? -1 : 1;
 };
 
+// By when the membership was set, as before; one whose time is not known
+// counts as the oldest.
+const since = (member: Member) => member.membershipTs ?? 0;
+const byNewest = (a: Member, b: Member) => since(b) - since(a) || byName(a, b);
+const byOldest = (a: Member, b: Member) => since(a) - since(b) || byName(a, b);
+
 export const MEMBER_ORDERS: MemberOrder[] = [
   { name: 'A to Z', compare: byName },
   { name: 'Z to A', compare: (a, b) => byName(b, a) },
+  { name: 'Newest', compare: byNewest },
+  { name: 'Oldest', compare: byOldest },
 ];
 
 /** A heading of the member list: a power tag and how many members carry it. */

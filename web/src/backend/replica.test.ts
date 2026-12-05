@@ -316,6 +316,43 @@ test("a sign-in's streams are its own, and go with it alone", () => {
   assert.notEqual(replica.store('session', {}, '@a:b', 'first'), first);
 });
 
+test('streams the backend ended for good open again when their account runs again', () => {
+  const { transport, replica } = setup();
+  const subs = () => transport.sent.filter((up) => up.t === 'sub').length;
+  const session = replica.store('session', {}, '@a:b', undefined);
+  const other = replica.store('session', {}, '@c:d', undefined);
+  replica.retain(session);
+  replica.retain(other);
+  // The account stops (its cache is cleared): its streams end, for good.
+  transport.onMessage({
+    t: 'end',
+    sub: (transport.sent.filter((up) => up.t === 'sub')[0] as Extract<Up, { t: 'sub' }>).id,
+    error: { code: 'cancelled', message: 'the account stopped' },
+  });
+  replica.flush();
+  assert.equal(session.status, 'ended');
+  assert.equal(subs(), 2, 'a stream ended for good was asked for again on its own');
+
+  replica.reopen('@a:b');
+  assert.equal(subs(), 3);
+  const again = transport.last('sub');
+  assert.equal(again.account, '@a:b');
+  transport.onMessage({
+    t: 'snap',
+    sub: again.id,
+    seq: 0,
+    data: { deviceId: 'D' },
+  } as unknown as Down);
+  replica.flush();
+  assert.equal(session.status, 'ready');
+  // What is open is left as it is.
+  replica.reopen('@a:b');
+  replica.reopen('@c:d');
+  assert.equal(subs(), 3);
+  replica.release(session);
+  replica.release(other);
+});
+
 test('parameter keys ignore property order and undefined values', () => {
   assert.equal(
     stableKey({ b: 1, a: [1, { d: 2, c: 3 }] }),

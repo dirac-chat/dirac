@@ -292,6 +292,13 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
 export function Profile() {
   const userId = useAccount();
   const summary = useStreamItem('accounts', {}, undefined, userId);
+  const command = useCommand();
+  // The homeserver is asked as the page opens, as before: one that does not
+  // tell the sync of a change made on another device, to an account in no
+  // room that would, is heard from this way.
+  useEffect(() => {
+    command('profile.refresh', {}).catch(() => undefined);
+  }, [command]);
   const profile: UserProfile = {
     displayName: summary?.displayName,
     avatarUrl: summary?.avatarUrl,

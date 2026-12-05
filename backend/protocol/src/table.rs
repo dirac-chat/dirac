@@ -419,6 +419,20 @@ commands! {
     /// store, never asked of the homeserver. Fails `not_found` for a room the
     /// account is not in.
     "account.listData" => AccountListData(ListAccountDataParams) -> Vec<AccountDataEntry>, Account;
+    /// Clears the account's cache, as Clear Cache & Reload does: stops the
+    /// account, drops what its stores keep that the homeserver gives again
+    /// (where the sync stands, the rooms and their state, the event cache)
+    /// and starts it again to sync from nothing, keeping the session, the
+    /// device's keys and identity, the send queue with its files, the media
+    /// cache, and what the backend keeps of its own. The account's streams
+    /// end meanwhile and commands wait; answers once it runs again.
+    ///
+    /// Refused, with nothing cleared and the account running, while a file
+    /// is being uploaded (`conflict`), when the homeserver cannot be reached
+    /// (`network`), or when the account could not be stopped. A clear that
+    /// fails once it has started leaves the account `failed` with the
+    /// `clearUnfinished` attention; asking again finishes it.
+    "account.clearCache" => AccountClearCache(Empty) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
     /// becomes verified and can read the encrypted history. The `session`
     /// stream reports the outcome. Fails `not_found` for the key of an
@@ -596,6 +610,12 @@ commands! {
     "profile.setDisplayName" => ProfileSetDisplayName(SetDisplayNameParams) -> (), Account;
     /// Changes the account's picture to an uploaded one, or removes it.
     "profile.setAvatar" => ProfileSetAvatar(SetAvatarParams) -> (), Account;
+    /// Asks the homeserver for the account's own name and picture now, for
+    /// a homeserver that does not tell the sync of a change and an account
+    /// in no room that would: the `accounts` stream carries what it says.
+    /// A fetch the backend has under way answers it if it started after the
+    /// ask; fails `network` when the homeserver could not be read.
+    "profile.refresh" => ProfileRefresh(Empty) -> (), Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
     /// Stops showing what these users send, invites included.

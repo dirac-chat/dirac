@@ -4497,6 +4497,7 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let account = accounts
         .get(15)
         .expect("this test needs a dedicated sixteenth account");
+    let _sixteenth = SIXTEENTH.lock().await;
     let here_dir = data_dir("profile-here");
     let there_dir = data_dir("profile-there");
     let here_backend = start(&here_dir).await;
@@ -4565,6 +4566,84 @@ async fn the_profile_follows_a_change_made_elsewhere() {
         let summary = r.keyed.get(&me)?;
         (summary["avatarUrl"] == picture.url.as_str() && summary["displayName"] == name.as_str())
             .then_some(())
+    })
+    .await;
+
+    drop(here);
+    drop(there);
+    here_backend.shutdown().await;
+    there_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&here_dir);
+    let _ = std::fs::remove_dir_all(&there_dir);
+}
+
+/// The tests that use the sixteenth account, whose profile they change.
+static SIXTEENTH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The account's own profile is read when asked (`profile.refresh`, as the
+/// Account settings ask when they open): in no room, a change made on
+/// another device reaches this one only so, on a homeserver that does not
+/// tell the sync of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_roomless_account_reads_its_profile_when_asked() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(15)
+        .expect("this test needs a dedicated sixteenth account");
+    let _sixteenth = SIXTEENTH.lock().await;
+    let here_dir = data_dir("roomless-here");
+    let there_dir = data_dir("roomless-there");
+    let here_backend = start(&here_dir).await;
+    let there_backend = start(&there_dir).await;
+    let mut there = Ui::connect(&there_backend);
+    let me = login(&mut there, &homeserver, account).await;
+
+    // In no room: those earlier runs left it in are left and forgotten.
+    let raw = |method: &str, path: String| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(json!({})),
+    };
+    let joined = there
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                body: None,
+                ..raw("GET", "/_matrix/client/v3/joined_rooms".to_owned())
+            },
+        )
+        .await;
+    for room_id in joined["joined_rooms"].as_array().into_iter().flatten() {
+        let room_id = room_id.as_str().expect("a room ID");
+        for step in ["leave", "forget"] {
+            there
+                .request::<p::RawRequest>(
+                    Some(&me),
+                    raw("POST", format!("/_matrix/client/v3/rooms/{room_id}/{step}")),
+                )
+                .await;
+        }
+    }
+
+    let mut here = Ui::connect(&here_backend);
+    assert_eq!(login(&mut here, &homeserver, account).await, me);
+    let summaries = here.subscribe::<p::Accounts>(None, Empty {}).await;
+    let name = format!("Roomless {}", dirac_core::util::random_id());
+    there
+        .request::<p::ProfileSetDisplayName>(
+            Some(&me),
+            SetDisplayNameParams {
+                display_name: name.clone(),
+            },
+        )
+        .await;
+    here.request::<p::ProfileRefresh>(Some(&me), Empty {}).await;
+    here.wait(summaries, "the name read when asked", |r| {
+        (r.keyed.get(&me)?["displayName"] == name.as_str()).then_some(())
     })
     .await;
 
@@ -5697,6 +5776,457 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
     let _ = std::fs::remove_dir_all(&sender_dir);
 }
 
+/// Clear Cache & Reload: the account drops what its stores keep that the
+/// homeserver gives again and syncs from nothing, on the same device. An
+/// encrypted room is still readable, what was written before as well as
+/// after, and a message that could not go out before the clear goes out
+/// after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Alice's messages go out through a proxy that can refuse them.
+    let sends_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let sends_fail = sends_fail.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if send && sends_fail.load(Ordering::SeqCst) {
+                Verdict::Answer(
+                    503,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-cache");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Strongroom",
+                    "invite": [bob.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let bob_rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(bob_rooms, "Bob's invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(bob_rooms, "Bob in the room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "joined" && room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let readable = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .any(|(item, text)| *text == body && item["eventId"].is_string())
+                .then_some(())
+        }
+    };
+    let bob_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&bob), send("before the clear"))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.wait(
+        timeline,
+        "Alice to read Bob's message",
+        readable("before the clear"),
+    )
+    .await;
+
+    // A message of Alice's cannot go out, and waits in her queue.
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&alice), send("waited out the clear"))
+        .await;
+    ui.wait(timeline, "Alice's message to fail for now", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, text)| {
+                *text == "waited out the clear"
+                    && item["sendState"]["t"] == "failed"
+                    && item["sendState"]["recoverable"] == true
+            })
+            .then_some(())
+    })
+    .await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    let device = ui.replica(session).value["deviceId"].clone();
+    assert!(device.is_string(), "{}", ui.replica(session).value);
+
+    // The clear answers once the account runs again. What showed of it
+    // before has ended.
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    for stream in [timeline, session] {
+        let ended = ui.replica(stream).ended.clone();
+        assert_eq!(
+            ended.map(|error| error.code),
+            Some(ErrorCode::Cancelled),
+            "a stream of the account before the clear"
+        );
+    }
+
+    // The same device, synced again from nothing.
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    ui.wait(session, "the first sync after the clear", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    assert_eq!(ui.replica(session).value["deviceId"], device);
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room again", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+
+    // What waited goes out once the homeserver takes it, encrypted for Bob.
+    sends_fail.store(false, Ordering::SeqCst);
+    ui.wait(
+        bob_timeline,
+        "Bob to read the message that waited",
+        readable("waited out the clear"),
+    )
+    .await;
+
+    // What Bob wrote before is read again from the homeserver, with the
+    // room key the device kept.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    if readable("before the clear")(ui.replica(timeline)).is_none() {
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        timeline,
+        "Alice to read the message from before the clear",
+        readable("before the clear"),
+    )
+    .await;
+    ui.wait(
+        timeline,
+        "Alice's message, sent",
+        readable("waited out the clear"),
+    )
+    .await;
+
+    // And what he writes now.
+    ui.request::<p::TimelineSend>(Some(&bob), send("after the clear"))
+        .await;
+    ui.wait(
+        timeline,
+        "Alice to read Bob's new message",
+        readable("after the clear"),
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Clear Cache & Reload stops at the right places: refused while the
+/// homeserver cannot be reached, with nothing cleared and the account
+/// running; a message on its way when the clear starts goes out once, and
+/// the clear waits for it; and a clear stopped part way, past the point where
+/// it could be undone (the backend shut down while it ran, and marked as a
+/// kill would leave it), is finished by the next start, the account running
+/// again with its room, and sending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    /// The host's stored values whose key starts with `prefix`, as files
+    /// (`DirHost` names each `values/<key, with _ for / and :>.json`).
+    fn values(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        fn walk(path: &Path, prefix: &str, found: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, prefix, found);
+                } else if path.parent().and_then(Path::file_name) == Some("values".as_ref())
+                    && entry.file_name().to_string_lossy().starts_with(prefix)
+                {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, prefix, &mut found);
+        found
+    }
+    /// Whether the host records a clear to finish.
+    fn clear_marked(dir: &Path) -> bool {
+        !values(dir, "clearing_").is_empty()
+    }
+    /// Marks a clear to finish, as the backend does at its point of no
+    /// return: a value beside the stored session.
+    fn mark_clear(dir: &Path) {
+        let sessions = values(dir, "session_");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let name =
+            sessions[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .replacen("session_", "clearing_", 1);
+        std::fs::write(sessions[0].with_file_name(name), "1").unwrap();
+    }
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const IN_FLIGHT: &str = "on its way during the clear";
+    let hang_whoami = Arc::new(AtomicBool::new(false));
+    let hold_send = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (hang_whoami, hold_send) = (hang_whoami.clone(), hold_send.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.ends_with("/account/whoami") && hang_whoami.load(Ordering::SeqCst) {
+                Verdict::Hang
+            } else if seen.method == "PUT"
+                && seen.path.contains("/send/")
+                && hold_send.load(Ordering::SeqCst)
+            {
+                Verdict::Hold(Duration::from_secs(3))
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-stops");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Courtyard" }),
+            },
+        )
+        .await
+        .room_id;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            let found: Vec<_> = messages(&r.list)
+                .into_iter()
+                .filter(|(_, text)| *text == body)
+                .collect();
+            (found.len() == 1 && found[0].0["eventId"].is_string()).then_some(())
+        }
+    };
+    let the_room = |r: &support::Replica| r.keyed.get(&room_id).map(|_| ());
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("before the clear"))
+        .await;
+    ui.wait(timeline, "the first message sent", sent("before the clear"))
+        .await;
+
+    // The homeserver does not answer: nothing is cleared, the account runs
+    // on, and what it showed goes on.
+    hang_whoami.store(true, Ordering::SeqCst);
+    let refused = ui
+        .try_request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await
+        .expect_err("a clear the homeserver could not be asked about");
+    assert_eq!(refused.code, ErrorCode::Network, "{refused:?}");
+    hang_whoami.store(false, Ordering::SeqCst);
+    assert!(ui.replica(timeline).ended.is_none(), "the timeline ended");
+    ui.request::<p::TimelineSend>(Some(&alice), send("after the refusal"))
+        .await;
+    ui.wait(
+        timeline,
+        "a message after the refusal",
+        sent("after the refusal"),
+    )
+    .await;
+
+    // A message on its way when the clear starts: the clear waits for it,
+    // and it goes out once.
+    let sends = |proxy: &Proxy| proxy.count("/send/");
+    let before = sends(&proxy);
+    hold_send.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&alice), send(IN_FLIGHT))
+        .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while sends(&proxy) == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the message on its way");
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    hold_send.store(false, Ordering::SeqCst);
+    // The room comes back with the first sync after the clear.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room after the clear", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    if sent(IN_FLIGHT)(ui.replica(timeline)).is_none() {
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        timeline,
+        "the message that was on its way, once",
+        sent(IN_FLIGHT),
+    )
+    .await;
+    assert_eq!(
+        sends(&proxy),
+        before + 1,
+        "the message went out more than once"
+    );
+
+    // Shut down while a clear runs, and left as a kill past the point of no
+    // return leaves it: marked as a clear to finish, whatever it got to.
+    // The next start finishes the clear before the account runs.
+    let clear = async {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(20),
+            ui.try_request::<p::AccountClearCache>(Some(&alice), Empty {}),
+        )
+        .await;
+    };
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        backend.shutdown().await;
+    };
+    tokio::join!(clear, stop);
+    drop(ui);
+    drop(backend);
+    if !clear_marked(&dir) {
+        mark_clear(&dir);
+    }
+    assert!(clear_marked(&dir), "no clear to finish");
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account running again", |r| {
+        (r.keyed.get(&alice)?["phase"] == "ready").then_some(())
+    })
+    .await;
+    assert!(
+        ui.replica(accounts_sub).keyed[&alice]
+            .get("attention")
+            .is_none_or(Value::is_null),
+        "{}",
+        ui.replica(accounts_sub).keyed[&alice]
+    );
+    assert!(!clear_marked(&dir), "the clear is still to finish");
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room again", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("after the restart"))
+        .await;
+    ui.wait(
+        timeline,
+        "a message after the restart",
+        sent("after the restart"),
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {
@@ -6076,9 +6606,72 @@ async fn the_member_list_follows_moderation() {
         user_id: grace.clone(),
         reason: reason.map(str::to_owned),
     };
+    // Who set each membership, when it was not the member, and when it was
+    // set, for the list's Kicked filter and its date orders.
+    let joined_at = {
+        let list = ui.replica(members);
+        let grace_joined = &list.keyed[&grace];
+        assert!(grace_joined.get("changedBy").is_none(), "{grace_joined}");
+        assert!(list.keyed[&frank].get("changedBy").is_none());
+        grace_joined["membershipTs"]
+            .as_u64()
+            .expect("the time Grace joined")
+    };
+    // A new name keeps the membership and replaces the member event: the
+    // list follows it, and so does its time, also where the homeserver shows
+    // it in the timeline alone. Her name is put back after.
+    let renamed = format!("Grace {}", dirac_core::util::random_id());
+    let before = ui.replica(members).keyed[&grace]["displayName"].clone();
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&grace),
+        SetDisplayNameParams {
+            display_name: renamed.clone(),
+        },
+    )
+    .await;
+    let renamed_at = ui
+        .wait(members, "Grace's new name and its time", |r| {
+            let grace = r.keyed.get(&grace)?;
+            let at = grace["membershipTs"].as_u64()?;
+            (grace["displayName"] == renamed.as_str()
+                && grace["membership"] == "joined"
+                && at > joined_at)
+                .then_some(at)
+        })
+        .await;
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&grace),
+        SetDisplayNameParams {
+            display_name: before.as_str().map(str::to_owned).unwrap_or_else(|| {
+                grace
+                    .trim_start_matches('@')
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            }),
+        },
+    )
+    .await;
+    let joined_at = ui
+        .wait(members, "Grace's name back", |r| {
+            let grace = r.keyed.get(&grace)?;
+            let at = grace["membershipTs"].as_u64()?;
+            (grace["displayName"] != renamed.as_str() && at >= renamed_at).then_some(at)
+        })
+        .await;
     ui.request::<p::RoomKick>(Some(&frank), action(Some("left the gate open")))
         .await;
     membership(&mut ui, members, &grace, "left").await;
+    let kicked = ui.replica(members).keyed[&grace].clone();
+    assert_eq!(kicked["changedBy"], frank.as_str(), "{kicked}");
+    let kicked_at = kicked["membershipTs"]
+        .as_u64()
+        .expect("the time of the kick");
+    assert!(
+        kicked_at >= joined_at,
+        "kicked at {kicked_at}, joined at {joined_at}"
+    );
     ui.request::<p::RoomBan>(Some(&frank), action(None)).await;
     membership(&mut ui, members, &grace, "banned").await;
     ui.request::<p::RoomUnban>(Some(&frank), action(None)).await;
@@ -6102,6 +6695,25 @@ async fn the_member_list_follows_moderation() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["sender"], frank.as_str());
     assert_eq!(events[0]["content"]["reason"], "all is forgiven");
+    assert_eq!(
+        ui.replica(members).keyed[&grace]["changedBy"],
+        frank.as_str()
+    );
+
+    // Grace turns the invitation down herself: she left, nobody removed her.
+    ui.request::<p::RoomLeave>(
+        Some(&grace),
+        RoomParams {
+            room_id: room_id.clone(),
+        },
+    )
+    .await;
+    ui.wait(members, "Grace to have left by herself", |r| {
+        let grace = r.keyed.get(&grace)?;
+        (grace["membership"] == "left" && grace.get("changedBy").is_none()).then_some(())
+    })
+    .await;
+    assert!(ui.replica(members).keyed[&grace]["membershipTs"].as_u64() > Some(kicked_at));
 
     drop(ui);
     backend.shutdown().await;

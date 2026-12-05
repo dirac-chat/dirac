@@ -4,6 +4,7 @@
 
 mod auth;
 mod backup;
+mod cache;
 mod call;
 mod call_bridge;
 mod call_members;
@@ -296,6 +297,8 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
+    /// The asks for the account's own profile.
+    pub profile_asks: session::ProfileAsks,
     tasks: Tasks,
 }
 
@@ -557,6 +560,8 @@ fn ends_with_session(request: &Request) -> bool {
             | Request::AuthRegister(_)
             | Request::AuthResetPassword(_)
             | Request::AuthLogout(_)
+            // It ends the session's client itself, and starts the next.
+            | Request::AccountClearCache(_)
     )
 }
 
@@ -591,6 +596,11 @@ impl Uploads {
             return true;
         }
         false
+    }
+
+    /// Whether any upload is in flight.
+    fn any(&self) -> bool {
+        !self.by_name.is_empty()
     }
 
     /// Takes the handle of the upload under `name`, to stop it.
@@ -1165,6 +1175,52 @@ impl Inner {
         }
     }
 
+    /// Waits for the commands in flight that work on the session to finish,
+    /// for `patience` at most, then stops those still running: a clear of the
+    /// cache lets what they write reach the stores before it goes on. Those
+    /// that come meanwhile are not waited for: they wait for the account to
+    /// run again.
+    pub(super) async fn finish_commands(&self, patience: Duration) {
+        let running: std::collections::HashSet<u64> = self
+            .commands
+            .lock()
+            .unwrap()
+            .running
+            .keys()
+            .copied()
+            .collect();
+        let pending = || {
+            let commands = self.commands.lock().unwrap();
+            running
+                .iter()
+                .any(|number| commands.running.contains_key(number))
+        };
+        let finished = async {
+            while pending() {
+                matrix_sdk::sleep::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        if matrix_sdk::timeout::timeout(finished, patience)
+            .await
+            .is_err()
+        {
+            let stopped: Vec<_> = {
+                let mut commands = self.commands.lock().unwrap();
+                running
+                    .iter()
+                    .filter_map(|number| commands.running.remove(number))
+                    .collect()
+            };
+            tracing::warn!(
+                commands = stopped.len(),
+                "stopping the commands that did not finish in time"
+            );
+            for abort in stopped {
+                abort.abort();
+            }
+        }
+    }
+
     /// `media.upload`, or `timeline.sendAttachment` with `direct`. With a
     /// progress name, the connection that asked hears how far the upload got
     /// through `uploadProgress` events. `attempt` tells this attempt apart
@@ -1386,6 +1442,22 @@ impl Inner {
                 self.reset_password(p, asker).await?
             )),
             Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout(bound).await?)),
+            Request::ProfileRefresh(_) => op!(reply::<dirac_protocol::ProfileRefresh>(
+                self.bound(bound).await?.refresh_profile().await?
+            )),
+            Request::AccountClearCache(_) => op!({
+                // Only for the session the asker is bound to, let go at once,
+                // since the clear waits for its client to go. An account that
+                // failed has no session to be bound to: a clear left to finish
+                // is finished then (`clear_cache` refuses anything else).
+                let failed = matches!(*self.phase.borrow(), Phase::Failed(_));
+                match bound {
+                    Bound::Refused(_) if failed => {}
+                    _ => drop(self.bound(bound).await?),
+                }
+                Box::pin(self.clear_cache()).await?;
+                reply::<dirac_protocol::AccountClearCache>(())
+            }),
 
             Request::TimelinePaginate(p) => op!(reply::<TimelinePaginate>(
                 self.bound(bound).await?.paginate(p).await?

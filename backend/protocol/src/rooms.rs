@@ -258,6 +258,18 @@ pub struct Member {
     /// Another member has the same display name.
     pub name_ambiguous: bool,
     pub ignored: bool,
+    /// Who set the membership, when it was someone other than the member:
+    /// for a member who left, the one who removed them (a kick, as long as
+    /// the membership says left).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub changed_by: Option<String>,
+    /// When the membership was set: the time of its event on the homeserver,
+    /// in milliseconds. Absent where only an invitation's stripped state is
+    /// known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub membership_ts: Option<u64>,
 }
 
 /// One state event of a room. The `roomState` stream carries every event of

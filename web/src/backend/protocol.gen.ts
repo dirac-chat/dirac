@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 25;
+export const PROTOCOL_VERSION = 26;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -125,7 +125,7 @@ export type AttachmentThumbnail = { file: FileRef, mimeType: string, width: numb
 /**
  * Why an account wants the user's attention.
  */
-export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished";
+export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished" | "clearUnfinished";
 
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
@@ -1073,7 +1073,19 @@ powerLevel?: number,
 /**
  * Another member has the same display name.
  */
-nameAmbiguous: boolean, ignored: boolean, };
+nameAmbiguous: boolean, ignored: boolean,
+/**
+ * Who set the membership, when it was someone other than the member:
+ * for a member who left, the one who removed them (a kick, as long as
+ * the membership says left).
+ */
+changedBy?: string,
+/**
+ * When the membership was set: the time of its event on the homeserver,
+ * in milliseconds. Absent where only an invitation's stripped state is
+ * known.
+ */
+membershipTs?: number, };
 
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 
@@ -2868,6 +2880,7 @@ export interface Commands {
   'room.checkMembership': { params: RoomParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
   'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
+  'account.clearCache': { params: Empty; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
@@ -2898,6 +2911,7 @@ export interface Commands {
   'media.cancelUpload': { params: CancelUploadParams; result: null };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
+  'profile.refresh': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
@@ -3018,6 +3032,7 @@ export const COMMANDS = {
   'room.checkMembership': { scope: 'account' },
   'account.setData': { scope: 'account' },
   'account.listData': { scope: 'account' },
+  'account.clearCache': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
@@ -3048,6 +3063,7 @@ export const COMMANDS = {
   'media.cancelUpload': { scope: 'account' },
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
+  'profile.refresh': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
