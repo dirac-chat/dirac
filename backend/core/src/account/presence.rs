@@ -1239,8 +1239,24 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                         Ok(response) => Outcome::Known(known_of(response)),
                         Err(error) => outcome_of_error(error),
                     };
-                    tracing::debug!(%user, ?kind, ?outcome, "presence checked");
                     let presence = &checking.presence;
+                    // Continuwuity answers "not found" for an account no
+                    // client of which ever said anything about its presence
+                    // there: offline, as Synapse and Tuwunel answer for such
+                    // an account (an older client's sync, which carries
+                    // presence, gave every account one).
+                    let outcome = match outcome {
+                        Outcome::NotFound
+                            if presence.own.lock().unwrap().teller == Some(Teller::Marker) =>
+                        {
+                            Outcome::Known(Known {
+                                presence: PresenceState::Offline,
+                                ..nothing_known()
+                            })
+                        }
+                        other => other,
+                    };
+                    tracing::debug!(%user, ?kind, ?outcome, "presence checked");
                     let changed = {
                         let mut schedule = presence.schedule.lock().unwrap();
                         let changed = schedule.answered(&user, outcome, Instant::now());
