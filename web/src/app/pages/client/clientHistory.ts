@@ -23,10 +23,18 @@ export const isStaleClientEntry = (): boolean => {
   return typeof prior === 'number' && prior !== readGeneration();
 };
 
-/** Marks the pages of the signed-in session until the last account signs out. */
+/** Marks a signed-in entry and establishes a router index when it has none. */
 export const markClientEntry = (): void => {
+  const state = window.history.state;
+  const previousIndex = state?.idx;
+  // A hash entered outside the router can leave its index missing or invalid.
+  // A room opened from this entry needs a valid index to go Back to it.
+  const idx =
+    typeof previousIndex === 'number' && Number.isInteger(previousIndex) && previousIndex >= 0
+      ? previousIndex
+      : 0;
   const current = readGeneration();
-  if (window.history.state?.[CLIENT_GENERATION] !== current) {
-    window.history.replaceState({ ...window.history.state, [CLIENT_GENERATION]: current }, '');
+  if (state?.[CLIENT_GENERATION] !== current || previousIndex !== idx) {
+    window.history.replaceState({ ...state, idx, [CLIENT_GENERATION]: current }, '');
   }
 };
