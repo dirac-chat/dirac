@@ -21,14 +21,9 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { FieldError } from '../FiledError';
 import { ConfirmPasswordMatch } from '../../../components/ConfirmPasswordMatch';
-import {
-  REGISTER_STAGES,
-  UiaQuestionOverlay,
-  UiaStep,
-  termsPolicies,
-  useUia,
-} from '../../../components/uia';
-import type { JsonValue, Registered, UiaAnswer } from '../../../../backend/protocol.gen';
+import { REGISTER_STAGES, UiaQuestionOverlay, UiaStep, useUia } from '../../../components/uia';
+import { TERMS_UNAVAILABLE, termsConsent, termsPolicies } from '../../../components/uia/terms';
+import type { JsonValue, Registered, UiaAnswer, UiaAsk } from '../../../../backend/protocol.gen';
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
 import { getLoginPath, withSearchParam } from '../../pathUtils';
 import { LoginPathSearchParams } from '../../paths';
@@ -64,7 +59,7 @@ type FormData = {
   password: string;
   token?: string;
   email?: string;
-  terms?: boolean;
+  acceptedTerms?: string;
 };
 
 /** The stages the form has answers for, whose flow goes first. */
@@ -72,7 +67,7 @@ const pickStages = (flows: string[][], formData: FormData): string[] => {
   const picked: string[] = [];
   if (formData.token) picked.push(TOKEN);
   if (formData.email) picked.push(EMAIL);
-  if (formData.terms) picked.push(TERMS);
+  if (formData.acceptedTerms) picked.push(TERMS);
   if (hasStage(flows, RECAPTCHA)) picked.push(RECAPTCHA);
   return picked;
 };
@@ -100,7 +95,10 @@ export function PasswordRegisterForm({
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
   const { question, run } = useUia(REGISTER_STAGES);
-  const policies = termsPolicies({ params });
+  const { language } = navigator;
+  const terms = termsPolicies({ params }, language);
+  const { policies } = terms;
+  const shownTerms = termsConsent(terms);
 
   const [registerState, register] = useAsyncCallback<
     Registered | undefined,
@@ -109,9 +107,15 @@ export function PasswordRegisterForm({
   >(
     useCallback(
       async (formData) => {
-        const given = (ask: { emailSentTo?: string }, stage: string): UiaAnswer | undefined => {
+        const given = (ask: UiaAsk, stage: string): UiaAnswer | undefined => {
           if (stage === TOKEN && formData.token) return { stage, token: formData.token };
-          if (stage === TERMS && formData.terms) return { stage };
+          if (
+            stage === TERMS &&
+            formData.acceptedTerms &&
+            formData.acceptedTerms === termsConsent(termsPolicies(ask, language))
+          ) {
+            return { stage };
+          }
           if (stage === EMAIL && formData.email && !ask.emailSentTo) {
             return { stage, sendTo: formData.email };
           }
@@ -146,7 +150,7 @@ export function PasswordRegisterForm({
           throw toRegisterFailure(error);
         }
       },
-      [run, backend, server, account, displayName, flows]
+      [run, backend, server, account, displayName, flows, language]
     )
   );
   const registerError =
@@ -196,7 +200,7 @@ export function PasswordRegisterForm({
       password,
       token: tokenInput?.value.trim() || undefined,
       email: emailInput?.value.trim() || undefined,
-      terms: termsInput?.checked,
+      acceptedTerms: termsInput?.checked ? shownTerms : undefined,
     }).catch(() => undefined);
   };
 
@@ -309,27 +313,35 @@ export function PasswordRegisterForm({
             />
           </Box>
         )}
-        {hasStage(flows, TERMS) && policies.length > 0 && (
-          <Box alignItems="Center" gap="200">
-            <Checkbox name="termsInput" size="300" variant="Primary" required />
-            <Text size="T300">
-              I accept server{' '}
-              {policies.length === 1 ? (
-                <a href={policies[0].url} target="_blank" rel="noreferrer">
-                  Terms and Conditions
-                </a>
-              ) : (
-                policies.map((policy, index) => (
-                  <Fragment key={policy.url}>
-                    {index > 0 && (index === policies.length - 1 ? ' and ' : ', ')}
-                    <a href={policy.url} target="_blank" rel="noreferrer">
-                      {policy.name}
-                    </a>
-                  </Fragment>
-                ))
-              )}
-              .
-            </Text>
+        {hasStage(flows, TERMS) && (
+          <Box direction="Column" gap="200">
+            {policies.length > 0 && (
+              <Box alignItems="Center" gap="200">
+                {terms.complete && (
+                  <Checkbox
+                    key={shownTerms}
+                    name="termsInput"
+                    aria-label="I accept the homeserver's terms"
+                    size="300"
+                    variant="Primary"
+                    required
+                  />
+                )}
+                <Text size="T300">
+                  {terms.complete ? 'I accept the homeserver’s ' : 'Available policies: '}
+                  {policies.map((policy, index) => (
+                    <Fragment key={policy.id}>
+                      {index > 0 && (index === policies.length - 1 ? ' and ' : ', ')}
+                      <a href={policy.url} target="_blank" rel="noreferrer">
+                        {policy.name}
+                      </a>
+                    </Fragment>
+                  ))}
+                  .
+                </Text>
+              </Box>
+            )}
+            {!terms.complete && <FieldError message={TERMS_UNAVAILABLE} />}
           </Box>
         )}
         {generalFailure && <FieldError message={generalFailure} />}

@@ -112,6 +112,8 @@ fn main() {
     let proxy = desktop::launch_proxy_for_native().map(|url| url.to_string());
     #[cfg(not(desktop))]
     let proxy = None;
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     let builder = builder.plugin(dirac_host_tauri::init(dirac_host_tauri::Options {
         proxy,
         ..Default::default()

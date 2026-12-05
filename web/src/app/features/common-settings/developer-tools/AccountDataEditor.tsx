@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box,
   Text,
@@ -14,23 +14,24 @@ import {
   Scroll,
   config,
 } from 'folds';
-import { MatrixError } from 'matrix-js-sdk';
-import { Cursor } from '../plugins/text-area';
-import { syntaxErrorPosition } from '../utils/dom';
-import { AsyncStatus, useAsyncCallback } from '../hooks/useAsyncCallback';
-import { Page, PageHeader } from './page';
-import { useAlive } from '../hooks/useAlive';
-import { SequenceCard } from './sequence-card';
-import { TextViewerContent } from './text-viewer';
-import { useTextAreaCodeEditor } from '../hooks/useTextAreaCodeEditor';
+
+import { Cursor } from '../../../plugins/text-area';
+import { syntaxErrorPosition } from '../../../utils/dom';
+import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { Page, PageHeader } from '../../../components/page';
+import { useAlive } from '../../../hooks/useAlive';
+import { SequenceCard } from '../../../components/sequence-card';
+import { TextViewerContent } from '../../../components/text-viewer';
+import { useTextAreaCodeEditor } from '../../../hooks/useTextAreaCodeEditor';
+import { EventContent, isEventContent } from './developerData';
 
 const EDITOR_INTENT_SPACE_COUNT = 2;
 
-export type AccountDataSubmitCallback = (type: string, content: object) => Promise<void>;
+export type AccountDataSubmitCallback = (type: string, content: EventContent) => Promise<void>;
 
 type AccountDataInfo = {
   type: string;
-  content: object;
+  content: EventContent;
 };
 
 type AccountDataEditProps = {
@@ -57,7 +58,7 @@ function AccountDataEdit({
     EDITOR_INTENT_SPACE_COUNT
   );
 
-  const [submitState, submit] = useAsyncCallback<void, MatrixError, [string, object]>(submitChange);
+  const [submitState, submit] = useAsyncCallback<void, Error, [string, EventContent]>(submitChange);
   const submitting = submitState.status === AsyncStatus.Loading;
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -72,31 +73,31 @@ function AccountDataEdit({
     const typeStr = typeInput.value.trim();
     const contentStr = contentTextArea.value.trim();
 
-    let parsedContent: object;
+    let parsedContent: unknown;
     try {
       parsedContent = JSON.parse(contentStr);
     } catch (e) {
       setJSONError(e as SyntaxError);
       return;
     }
+    if (!isEventContent(parsedContent)) {
+      setJSONError(new SyntaxError('Event content must be a JSON object.'));
+      return;
+    }
     setJSONError(undefined);
 
     if (
       !typeStr ||
-      parsedContent === null ||
       defaultContent === JSON.stringify(parsedContent, null, EDITOR_INTENT_SPACE_COUNT)
     ) {
       return;
     }
 
-    submit(typeStr, parsedContent).then(() => {
-      if (alive()) {
-        onSave({
-          type: typeStr,
-          content: parsedContent,
-        });
-      }
-    });
+    submit(typeStr, parsedContent)
+      .then(() => {
+        if (alive()) onSave({ type: typeStr, content: parsedContent });
+      })
+      .catch(() => undefined);
   };
 
   useEffect(() => {
@@ -243,40 +244,35 @@ function AccountDataView({ type, defaultContent, onEdit }: AccountDataViewProps)
 
 export type AccountDataEditorProps = {
   type?: string;
-  content?: object;
+  entries?: ReadonlyMap<string, EventContent>;
   submitChange: AccountDataSubmitCallback;
   requestClose: () => void;
 };
 
 export function AccountDataEditor({
   type,
-  content,
+  entries,
   submitChange,
   requestClose,
 }: AccountDataEditorProps) {
-  const [data, setData] = useState<AccountDataInfo>({
-    type: type ?? '',
-    content: content ?? {},
-  });
-
-  const [edit, setEdit] = useState(!type);
+  const [saved, setSaved] = useState<AccountDataInfo & { previous?: EventContent }>();
+  const [draft, setDraft] = useState<string | undefined>(() => (type ? undefined : '{}'));
+  const currentType = type ?? saved?.type ?? '';
+  const latest = entries?.get(currentType);
+  const currentContent = saved && latest === saved.previous ? saved.content : latest;
+  const contentJSONStr = JSON.stringify(currentContent ?? {}, null, EDITOR_INTENT_SPACE_COUNT);
 
   const closeEdit = useCallback(() => {
-    if (!type) {
-      requestClose();
-      return;
-    }
-    setEdit(false);
-  }, [type, requestClose]);
+    if (!currentType) requestClose();
+    else setDraft(undefined);
+  }, [currentType, requestClose]);
 
-  const handleSave = useCallback((info: AccountDataInfo) => {
-    setData(info);
-    setEdit(false);
-  }, []);
-
-  const contentJSONStr = useMemo(
-    () => JSON.stringify(data.content, null, EDITOR_INTENT_SPACE_COUNT),
-    [data.content]
+  const handleSave = useCallback(
+    (info: AccountDataInfo) => {
+      setSaved({ ...info, previous: entries?.get(info.type) });
+      setDraft(undefined);
+    },
+    [entries]
   );
 
   return (
@@ -301,19 +297,19 @@ export function AccountDataEditor({
         </Box>
       </PageHeader>
       <Box grow="Yes" direction="Column">
-        {edit ? (
+        {draft !== undefined ? (
           <AccountDataEdit
-            type={data.type}
-            defaultContent={contentJSONStr}
+            type={currentType}
+            defaultContent={draft}
             submitChange={submitChange}
             onCancel={closeEdit}
             onSave={handleSave}
           />
         ) : (
           <AccountDataView
-            type={data.type}
+            type={currentType}
             defaultContent={contentJSONStr}
-            onEdit={() => setEdit(true)}
+            onEdit={() => setDraft(contentJSONStr)}
           />
         )}
       </Box>

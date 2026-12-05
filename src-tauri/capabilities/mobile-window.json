@@ -1,6 +1,6 @@
 {
     "identifier": "mobile-window",
-    "description": "Capabilities for the Android app. The page has no file system access and opens no dialog: the share target copies shared files into the app's cache, and the backend takes them from there by ID; the backend saves files itself, where the user picks in the system's Save dialog, which it opens. It has no native HTTP client of its own: every request to a homeserver goes through the backend, which keeps the app's connection rules.",
+    "description": "Capabilities for the Android app. The page has no file system access and opens no dialog: the share target copies shared files into the app's cache, and the backend takes them from there by ID; the backend saves files itself, where the user picks in the system's Save dialog, which it opens. It has no native HTTP client of its own: every request to a homeserver goes through the backend, which keeps the app's connection rules. It may copy the access token of the account whose Developer Tools page it shows with the switch on to the system clipboard; the token never reaches the page. That grant stays with this window because the app has no other: Element Call runs in a frame of the same page and origin, which no capability tells apart.",
     "platforms": [
         "android"
     ],
@@ -10,6 +10,7 @@
     "permissions": [
         "core:default",
         "dirac-host-tauri:default",
+        "dirac-host-tauri:developer-tools",
         "opener:allow-open-url",
         "opener:allow-default-urls",
         "sharetarget:default",

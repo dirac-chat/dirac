@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 26;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -31,6 +31,11 @@ export type AcceptVerificationParams = { flowId: string,
  * Whether the UI can scan a QR code with a camera.
  */
 canScan: boolean, };
+
+/**
+ * One account data event: its type and its content.
+ */
+export type AccountDataEntry = { type: string, content: JsonValue, };
 
 export type AccountDataParams = {
 /**
@@ -120,7 +125,7 @@ export type AttachmentThumbnail = { file: FileRef, mimeType: string, width: numb
 /**
  * Why an account wants the user's attention.
  */
-export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished";
+export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished" | "clearUnfinished";
 
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
@@ -548,7 +553,13 @@ sendState?: SendState, body: EventBody,
  */
 reactions: Array<ReactionGroup>, receipts: Array<Receipt>, inReplyTo?: InReplyTo, threadRoot?: string, threadSummary?: ThreadSummary, shield?: Shield, };
 
-export type EventParams = { roomId: string, eventId: string, };
+export type EventParams = { roomId: string, eventId: string,
+/**
+ * `event.item` only: read the event from the homeserver as it is now
+ * (its latest edit and a redaction applied), not from this device's
+ * copies, which may predate them.
+ */
+fresh?: boolean, };
 
 /**
  * An event reduced to what a preview needs.
@@ -749,6 +760,13 @@ intent?: CallIntent,
  */
 expiresTs: number, };
 
+export type IndexGap = { id: number, token: string | null, stopEvent: string, stopTs: number, };
+
+/**
+ * The room's current history position and retry state.
+ */
+export type IndexProgress = { headEvent: string | null, headTs: number | null, backToken: string | null, failures: number, retryAt: number | null, pendingGaps: number, nextGap: IndexGap | null, };
+
 /**
  * The state of the index, for the `searchIndex` stream.
  */
@@ -814,7 +832,7 @@ error?: string,
  * keys. They come back only if the room's index is deleted and its
  * history fetched again.
  */
-missing: number, };
+missing: number, progress: IndexProgress, };
 
 /**
  * What an invite did besides inviting.
@@ -886,6 +904,17 @@ export type KeywordMatch = "wholeWord" | "substring";
  * The level of ordinary messages by the kind of room.
  */
 export type LevelDefaults = { dm: MessageLevel, encryptedDm: MessageLevel, room: MessageLevel, encryptedRoom: MessageLevel, };
+
+/**
+ * `account.listData` and the `accountDataEvents` stream: the account data
+ * this device holds, of the account or of one room or space.
+ */
+export type ListAccountDataParams = {
+/**
+ * A room's or a space's account data when set, the account's global
+ * account data otherwise.
+ */
+roomId?: string, };
 
 export type ListNotificationsParams = {
 /**
@@ -1004,7 +1033,12 @@ private: boolean,
  * its threads hold: what marking a whole list of rooms read does. A
  * single room is marked read with its threads too.
  */
-mainOnly: boolean, };
+mainOnly: boolean,
+/**
+ * Leave the room's manual unread mark as it is, as the Inbox's Mark as
+ * Read does; otherwise marking the room read clears it.
+ */
+keepMarkedUnread?: boolean, };
 
 /**
  * A kind of message that names the user.
@@ -1039,7 +1073,19 @@ powerLevel?: number,
 /**
  * Another member has the same display name.
  */
-nameAmbiguous: boolean, ignored: boolean, };
+nameAmbiguous: boolean, ignored: boolean,
+/**
+ * Who set the membership, when it was someone other than the member:
+ * for a member who left, the one who removed them (a kick, as long as
+ * the membership says left).
+ */
+changedBy?: string,
+/**
+ * When the membership was set: the time of its event on the homeserver,
+ * in milliseconds. Absent where only an invitation's stripped state is
+ * known.
+ */
+membershipTs?: number, };
 
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 
@@ -1162,7 +1208,11 @@ export type MessageHit = { hit?: SearchHit, stamp: SearchStamp, };
  */
 export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignore";
 
-export type MessageParams = { roomId: string, eventId: string, };
+export type MessageParams = { roomId: string, eventId: string,
+/**
+ * The filters to check against this row for Developer Tools.
+ */
+debugFilter?: SearchFilter, };
 
 /**
  * Mutes a room for the account, or unmutes it.
@@ -1953,7 +2003,21 @@ editedBy?: string,
  * The reactions to it most given, three at most, and every one the
  * search asked for.
  */
-reactions: Array<ReactionCount>, };
+reactions: Array<ReactionCount>,
+/**
+ * Present on a diagnostic read of one result.
+ */
+debug?: SearchMatchDebug, };
+
+export type SearchMatchDebug = { rowId: number, searchText: string,
+/**
+ * The normalized text supplied to the contentless FTS index.
+ */
+ftsSearchText: string, ftsQuery: string | null,
+/**
+ * Whether this row matches the supplied filters in the index now.
+ */
+matched: boolean, };
 
 /**
  * The order of the results.
@@ -2093,6 +2157,11 @@ txnId?: string,
  * restart before then loses the file.
  */
 direct?: string, };
+
+/**
+ * A raw event whose composer waits for the homeserver.
+ */
+export type SendConfirmedParams = { roomId: string, eventType: string, content: JsonValue, };
 
 export type SendParams = { roomId: string, focus: Focus,
 /**
@@ -2490,10 +2559,22 @@ markedUnread: boolean,
  */
 dot: boolean,
 /**
+ * `dot` without the manual unread mark: the room holds something
+ * unread. What the Inbox's Mark as Read goes by.
+ */
+activity: boolean,
+/**
  * Changes whenever the messages this device counts as unread in the
  * room change, or how they read: a list of them is fetched again then.
  */
-listed: number, };
+listed: number,
+/**
+ * What this says is not this run's count of the room yet: it is the
+ * room's record from the last run, or what the SDK counted before the
+ * room was counted. It shows, but nothing reads the room on its say
+ * (a room opened marks itself read only once this is false).
+ */
+provisional: boolean, };
 
 /**
  * This device's notification settings: what an event does, by what it is
@@ -2747,6 +2828,7 @@ export interface Commands {
   'auth.logout': { params: Empty; result: Removed };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
+  'timeline.sendConfirmed': { params: SendConfirmedParams; result: EventIdResult };
   'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
   'timeline.edit': { params: EditParams; result: Edited };
   'timeline.cancelEdit': { params: CancelEditParams; result: null };
@@ -2797,6 +2879,8 @@ export interface Commands {
   'search.setIndexing': { params: SetIndexingParams; result: null };
   'room.checkMembership': { params: RoomParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'account.listData': { params: ListAccountDataParams; result: Array<AccountDataEntry> };
+  'account.clearCache': { params: Empty; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
@@ -2827,6 +2911,7 @@ export interface Commands {
   'media.cancelUpload': { params: CancelUploadParams; result: null };
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
+  'profile.refresh': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
@@ -2866,6 +2951,7 @@ export interface Streams {
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
+  'accountDataEvents': { params: ListAccountDataParams; shape: 'keyed'; item: AccountDataEntry; snapshot: Array<AccountDataEntry>; op: KeyedOp<AccountDataEntry> };
   'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
   'ownPresence': { params: Empty; shape: 'value'; item: OwnPresence; snapshot: OwnPresence; op: never };
   'call': { params: CallParams; shape: 'value'; item: CallUpdate; snapshot: CallUpdate; op: never };
@@ -2894,6 +2980,7 @@ export const COMMANDS = {
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
   'timeline.send': { scope: 'account' },
+  'timeline.sendConfirmed': { scope: 'account' },
   'timeline.sendAttachment': { scope: 'account' },
   'timeline.edit': { scope: 'account' },
   'timeline.cancelEdit': { scope: 'account' },
@@ -2944,6 +3031,8 @@ export const COMMANDS = {
   'search.setIndexing': { scope: 'account' },
   'room.checkMembership': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'account.listData': { scope: 'account' },
+  'account.clearCache': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },
@@ -2974,6 +3063,7 @@ export const COMMANDS = {
   'media.cancelUpload': { scope: 'account' },
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
+  'profile.refresh': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },
@@ -3007,6 +3097,7 @@ export const STREAMS = {
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
+  'accountDataEvents': { scope: 'account', shape: 'keyed', key: 'type' },
   'presence': { scope: 'account', shape: 'keyed', key: 'userId' },
   'ownPresence': { scope: 'account', shape: 'value' },
   'call': { scope: 'account', shape: 'value' },

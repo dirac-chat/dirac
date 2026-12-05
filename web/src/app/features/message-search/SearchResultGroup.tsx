@@ -15,6 +15,7 @@ import {
   config,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
+import { useQuery } from '@tanstack/react-query';
 import {
   drawerAwareAllowOutsideClick,
   drawerAwareClickOutsideDeactivates,
@@ -31,6 +32,7 @@ import {
 import { getMxIdLocalPart, isRoomAlias } from '../../utils/matrix';
 import {
   AvatarBase,
+  EmbeddedReply,
   ImageContent,
   MSticker,
   ModernLayout,
@@ -65,7 +67,7 @@ import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { RoomSummary } from '../../../backend/protocol.gen';
+import { RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
 
@@ -76,8 +78,11 @@ type SearchResultGroupProps = {
   direct: boolean;
   highlights: string[];
   searchTerm?: string;
+  debugFilter?: SearchFilter;
   items: ResultItem[];
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
+  headerAction?: ReactNode;
+  showReplyContext?: boolean;
   legacyUsernameColor?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;
@@ -166,13 +171,57 @@ function AttachmentPlaceholder({ label, name }: { label: string; name?: string }
   );
 }
 
+function ResultReply({
+  roomId,
+  eventId,
+  threadRootId,
+  onOpen,
+  senderColor,
+}: {
+  roomId: string;
+  eventId: string;
+  threadRootId?: string;
+  onOpen: SearchResultGroupProps['onOpen'];
+  senderColor: (userId: string) => string | undefined;
+}) {
+  const account = useAccount();
+  const command = useCommand();
+  const { data: parent, isPending } = useQuery({
+    queryKey: ['result-reply', account, roomId, eventId],
+    // As the homeserver has it now: a copy held here may predate an edit or
+    // a deletion, as v1.9.3 fetched the quoted message.
+    queryFn: () => command('event.item', { roomId, eventId, fresh: true }),
+  });
+
+  return (
+    <EmbeddedReply
+      roomId={roomId}
+      reply={{
+        eventId,
+        event: parent
+          ? { t: 'ready', event: { ...parent, local: false, failed: false } }
+          : { t: isPending ? 'loading' : 'unavailable' },
+      }}
+      threadRootId={threadRootId}
+      senderColor={senderColor}
+      onClick={(event) => {
+        const target = event.currentTarget.getAttribute('data-event-id');
+        if (target) onOpen(roomId, target);
+      }}
+    />
+  );
+}
+
 export function SearchResultGroup({
   room,
   direct,
   highlights,
   searchTerm,
+  debugFilter,
   items,
   onOpen,
+  headerAction,
+  showReplyContext,
   legacyUsernameColor,
   hour24Clock,
   dateFormatString,
@@ -367,15 +416,19 @@ export function SearchResultGroup({
     let indexed: SearchHit | null | undefined;
     try {
       indexed = heldHit(
-        await command('search.message', { roomId, eventId: event.event_id }),
+        await command('search.message', {
+          roomId,
+          eventId: event.event_id,
+          debugFilter: debugSelection.item.indexed ? debugFilter : undefined,
+        }),
         indexStateRef.current
       );
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
-    copyToClipboard(debugCopy(debugSelection, indexed, highlights, searchTerm));
+    copyToClipboard(debugCopy(debugSelection, indexed, highlights, searchTerm, debugFilter));
     closeDebugMenu();
-  }, [command, closeDebugMenu, debugSelection, highlights, indexStateRef, searchTerm]);
+  }, [command, closeDebugMenu, debugFilter, debugSelection, highlights, indexStateRef, searchTerm]);
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
@@ -400,6 +453,7 @@ export function SearchResultGroup({
             {room.name}
           </Text>
         </Box>
+        {headerAction && <Box shrink="No">{headerAction}</Box>}
       </Header>
       <Box direction="Column" gap="100">
         {items.map((item) => {
@@ -422,6 +476,13 @@ export function SearchResultGroup({
             relation?.rel_type === 'm.thread'
               ? relation.event_id
               : (startsThread && event.event_id) || undefined;
+          const replyId = relation?.['m.in_reply_to']?.event_id;
+          const threadRootId = relation?.rel_type === 'm.thread' ? openThreadRootId : undefined;
+          const showReply =
+            showReplyContext &&
+            typeof replyId === 'string' &&
+            replyId.length > 0 &&
+            !(threadRootId && relation.is_falling_back === true);
 
           const look = senderLook(event.sender);
           return (
@@ -500,6 +561,15 @@ export function SearchResultGroup({
                     </Chip>
                   </Box>
                 </Box>
+                {showReply && (
+                  <ResultReply
+                    roomId={room.roomId}
+                    eventId={replyId}
+                    threadRootId={threadRootId}
+                    onOpen={onOpen}
+                    senderColor={(sender) => senderLook(sender).color}
+                  />
+                )}
                 {renderBody(event, displayName)}
                 {item.indexed && item.indexed.reactions.length > 0 && (
                   <SearchResultReactions reactions={item.indexed.reactions} />

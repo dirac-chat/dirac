@@ -256,6 +256,8 @@ commands! {
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
+    /// Queues a raw event and waits for the send queue's outcome for it.
+    "timeline.sendConfirmed" => TimelineSendConfirmed(SendConfirmedParams) -> EventIdResult, Account;
     /// Queues an attachment. Its local echo shows the upload's progress;
     /// `timeline.cancel` stops the upload, `timeline.retry` tries a failed
     /// one again. What is still queued when the app closes goes out at the
@@ -412,6 +414,25 @@ commands! {
     "room.checkMembership" => RoomCheckMembership(RoomParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+    /// Every account data event this device holds, of the account or of one
+    /// room or space, as the running sync stored it: read from the device's
+    /// store, never asked of the homeserver. Fails `not_found` for a room the
+    /// account is not in.
+    "account.listData" => AccountListData(ListAccountDataParams) -> Vec<AccountDataEntry>, Account;
+    /// Clears the account's cache, as Clear Cache & Reload does: stops the
+    /// account, drops what its stores keep that the homeserver gives again
+    /// (where the sync stands, the rooms and their state, the event cache)
+    /// and starts it again to sync from nothing, keeping the session, the
+    /// device's keys and identity, the send queue with its files, the media
+    /// cache, and what the backend keeps of its own. The account's streams
+    /// end meanwhile and commands wait; answers once it runs again.
+    ///
+    /// Refused, with nothing cleared and the account running, while a file
+    /// is being uploaded (`conflict`), when the homeserver cannot be reached
+    /// (`network`), or when the account could not be stopped. A clear that
+    /// fails once it has started leaves the account `failed` with the
+    /// `clearUnfinished` attention; asking again finishes it.
+    "account.clearCache" => AccountClearCache(Empty) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
     /// becomes verified and can read the encrypted history. The `session`
     /// stream reports the outcome. Fails `not_found` for the key of an
@@ -589,6 +610,12 @@ commands! {
     "profile.setDisplayName" => ProfileSetDisplayName(SetDisplayNameParams) -> (), Account;
     /// Changes the account's picture to an uploaded one, or removes it.
     "profile.setAvatar" => ProfileSetAvatar(SetAvatarParams) -> (), Account;
+    /// Asks the homeserver for the account's own name and picture now, for
+    /// a homeserver that does not tell the sync of a change and an account
+    /// in no room that would: the `accounts` stream carries what it says.
+    /// A fetch the backend has under way answers it if it started after the
+    /// ask; fails `network` when the homeserver could not be read.
+    "profile.refresh" => ProfileRefresh(Empty) -> (), Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
     /// Stops showing what these users send, invites included.
@@ -663,6 +690,11 @@ streams! {
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+    /// Every account data event of the account, or of one room or space, by
+    /// type: what `account.listData` reads, again whenever the sync brings a
+    /// change. A value `account.setData` wrote on this device shows as soon
+    /// as the homeserver took it, until the sync brings that type again.
+    "accountDataEvents" => AccountDataEvents(ListAccountDataParams) -> Shape::Keyed { key: "type" }, AccountDataEntry, Account;
     /// The presence of users shown on screen; see `PresenceParams`. While no
     /// subscription is open, the backend asks the homeserver nothing.
     "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;

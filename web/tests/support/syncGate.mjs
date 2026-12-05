@@ -11,9 +11,13 @@ const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
 /**
  * Starts the gate in front of `upstream`, on a free port of the loopback
  * address. It serves no well-known file, so that accounts signed in through
- * it stay on it. Meant for one account.
+ * it stay on it. Meant for one account. An optional `refuseRequest` can
+ * answer a particular request with a 503 and the message it returns.
+ *
+ * @param {string} upstream
+ * @param {{ refuseRequest?: (method: string | undefined, url: URL) => string | undefined }} [options]
  */
-export const syncGate = async (upstream) => {
+export const syncGate = async (upstream, { refuseRequest } = {}) => {
   /** Encryption sync requests on their way, with their position. */
   const inFlight = new Set();
   const gate = {
@@ -56,6 +60,17 @@ export const syncGate = async (upstream) => {
     if (target.pathname.startsWith('/.well-known/')) {
       outgoing.writeHead(404, { 'access-control-allow-origin': '*' });
       outgoing.end();
+      return;
+    }
+    const refusal =
+      incoming.method === 'OPTIONS' ? undefined : refuseRequest?.(incoming.method, target);
+    if (refusal) {
+      outgoing.writeHead(503, {
+        'content-type': 'application/json',
+        'access-control-allow-origin': '*',
+      });
+      outgoing.end(JSON.stringify({ errcode: 'M_UNKNOWN', error: refusal }));
+      incoming.resume();
       return;
     }
     // Everything but the sliding sync passes as it comes, uploads and their

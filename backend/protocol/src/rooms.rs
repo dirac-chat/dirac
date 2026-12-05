@@ -166,9 +166,18 @@ pub struct Unread {
     /// something unread by the rules, or the newest message of the room's
     /// own timeline unread. False in a muted room.
     pub dot: bool,
+    /// `dot` without the manual unread mark: the room holds something
+    /// unread. What the Inbox's Mark as Read goes by.
+    pub activity: bool,
     /// Changes whenever the messages this device counts as unread in the
     /// room change, or how they read: a list of them is fetched again then.
     pub listed: u32,
+    /// What this says is not this run's count of the room yet: it is the
+    /// room's record from the last run, or what the SDK counted before the
+    /// room was counted. It shows, but nothing reads the room on its say
+    /// (a room opened marks itself read only once this is false).
+    #[serde(default)]
+    pub provisional: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -249,6 +258,18 @@ pub struct Member {
     /// Another member has the same display name.
     pub name_ambiguous: bool,
     pub ignored: bool,
+    /// Who set the membership, when it was someone other than the member:
+    /// for a member who left, the one who removed them (a kick, as long as
+    /// the membership says left).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub changed_by: Option<String>,
+    /// When the membership was set: the time of its event on the homeserver,
+    /// in milliseconds. Absent where only an invitation's stripped state is
+    /// known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub membership_ts: Option<u64>,
 }
 
 /// One state event of a room. The `roomState` stream carries every event of
@@ -324,6 +345,11 @@ pub struct MarkRoomReadParams {
     /// single room is marked read with its threads too.
     #[serde(default)]
     pub main_only: bool,
+    /// Leave the room's manual unread mark as it is, as the Inbox's Mark as
+    /// Read does; otherwise marking the room read clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_marked_unread: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
@@ -349,6 +375,27 @@ pub struct AccountDataParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub after_sync: Option<bool>,
+}
+
+/// `account.listData` and the `accountDataEvents` stream: the account data
+/// this device holds, of the account or of one room or space.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListAccountDataParams {
+    /// A room's or a space's account data when set, the account's global
+    /// account data otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub room_id: Option<String>,
+}
+
+/// One account data event: its type and its content.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountDataEntry {
+    #[serde(rename = "type")]
+    pub event_type: String,
+    pub content: Json,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

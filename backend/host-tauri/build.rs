@@ -3,6 +3,8 @@ const COMMANDS: &[&str] = &[
     "send",
     "stage",
     "reserve_file",
+    "show_developer_tools",
+    "copy_access_token",
     "begin_download",
     "download",
     "save",

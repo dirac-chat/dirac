@@ -813,11 +813,11 @@ const run = async () => {
   const listUrl = page.url();
   await page.getByTestId('find-rooms-tab').click(PATIENCE);
   const findRooms = page.getByPlaceholder('Search in Room, DM, and Space names');
-  await findRooms.waitFor(PATIENCE);
-  // The dialog focuses the search field. Dismiss the keyboard first if it
-  // opened, then send Back to the dialog itself.
-  await findRooms.blur();
-  if (await keyboardShown()) await phone.shell('input keyevent 4');
+  // Tap the search field and wait for the IME to open. The first Back
+  // dismisses the keyboard, and the next Back dismisses Find Rooms.
+  await findRooms.click(PATIENCE);
+  await eventually(keyboardShown, { timeout: 15_000 });
+  await phone.shell('input keyevent 4');
   await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
   await findRooms.waitFor(PATIENCE);
   await phone.shell('input keyevent 4');
@@ -1785,6 +1785,37 @@ const run = async () => {
   const keysSaved = await savedOnDevice('dirac-keys', null, keysBefore, PATIENCE);
   assert.match(await readOnDevice(keysSaved.path), /^-----BEGIN MEGOLM SESSION DATA-----/);
   await toRoomList();
+
+  // Clear Cache & Reload on the About page: the backend drops its caches in
+  // the app's process and syncs again on the same device, while the page
+  // shows the splash over what it had open, and is not reloaded. The room
+  // list comes back, and its room opens on its history.
+  const devices = async () =>
+    (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
+  const devicesBeforeClear = await devices();
+  await page.getByTestId('account-tab').click(PATIENCE);
+  await page.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+  await page.evaluate('window.diracKept = true');
+  const clearButton = page.getByRole('button', { name: 'Clear Cache', exact: true });
+  await clearButton.click(PATIENCE);
+  // Done once the account runs again: no splash, no error, no reload.
+  await page.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
+  // The whole settings close once the clear is done, as on wide screens, with
+  // none of their history entries left for Back to spend.
+  await clearButton.waitFor({ state: 'detached', ...PATIENCE });
+  await page
+    .getByRole('button', { name: 'About', exact: true })
+    .waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await page.getByTestId('clear-cache-error').count(), 0, 'the clear failed');
+  assert.equal(await page.evaluate('window.diracKept'), true, 'the page reloaded');
+  assert.doesNotMatch(
+    await page.evaluate('JSON.stringify(window.history.state)'),
+    /__diracModalHistoryToken/,
+    'a settings history entry is left'
+  );
+  await toRoomList();
+  await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
+  assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
 

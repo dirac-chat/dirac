@@ -4,6 +4,7 @@
 
 mod auth;
 mod backup;
+mod cache;
 mod call;
 mod call_bridge;
 mod call_members;
@@ -27,6 +28,7 @@ mod media;
 mod membership;
 mod mentions;
 mod notifications;
+mod placement;
 mod presence;
 pub use presence::set_in_background;
 mod profile;
@@ -58,26 +60,26 @@ use std::{
 };
 
 use dirac_protocol::{
-    AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
-    AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError, CallDecline,
-    CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan, CryptoBackupInfo,
-    CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup, CryptoDropRecoveryKey,
-    CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys, CryptoKeepRecoveryKey, CryptoRecover,
-    CryptoRequestDeviceVerification, CryptoResetIdentity, CryptoRestoreBackup, CryptoSetUpBackup,
-    CryptoStagedRecoveryKey, DevicesDelete, DevicesRename, EmojiImportUsage, ErrorCode,
-    EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload, MediaUpload,
-    NotificationsList, NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules,
-    NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
-    RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget,
-    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
-    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    AccountListData, AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken,
+    AuthLogout, AuthRegister, AuthRegisterFlows, AuthResetPassword, AuthSsoUrl, BackendError,
+    CallDecline, CallFromWidget, CallTransports, Command, CryptoBackupDeletionPlan,
+    CryptoBackupInfo, CryptoCancelReset, CryptoChangeRecoveryKey, CryptoDeleteBackup,
+    CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
+    CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification, CryptoResetIdentity,
+    CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey, DevicesDelete, DevicesRename,
+    EmojiImportUsage, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
+    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
+    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt,
+    RoomFinishEncryption, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick,
+    RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded,
+    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
+    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
+    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -229,6 +231,10 @@ pub(crate) struct Active {
     pub devices_changed: tokio::sync::broadcast::Sender<()>,
     /// The state events this device set, as the homeserver will send them.
     pub state_sent: tokio::sync::broadcast::Sender<(OwnedRoomId, serde_json::Value)>,
+    /// The account data this device wrote and the homeserver took: room
+    /// (none for global), type and content.
+    pub account_data_written:
+        tokio::sync::broadcast::Sender<(Option<OwnedRoomId>, String, serde_json::Value)>,
     /// State the sync does not carry, as the homeserver last said, with when.
     pub state_cache: Mutex<StateCache>,
     pub verifications: Arc<verification::Verifications>,
@@ -295,6 +301,8 @@ pub(crate) struct Active {
     pub own_typing: typing::OwnTyping,
     /// The joins whose room was read, and the events announced.
     pub joins: joined::Joins,
+    /// The asks for the account's own profile.
+    pub profile_asks: session::ProfileAsks,
     tasks: Tasks,
 }
 
@@ -556,6 +564,8 @@ fn ends_with_session(request: &Request) -> bool {
             | Request::AuthRegister(_)
             | Request::AuthResetPassword(_)
             | Request::AuthLogout(_)
+            // It ends the session's client itself, and starts the next.
+            | Request::AccountClearCache(_)
     )
 }
 
@@ -590,6 +600,11 @@ impl Uploads {
             return true;
         }
         false
+    }
+
+    /// Whether any upload is in flight.
+    fn any(&self) -> bool {
+        !self.by_name.is_empty()
     }
 
     /// Takes the handle of the upload under `name`, to stop it.
@@ -1046,6 +1061,25 @@ impl AccountBackend {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn copy_access_token(
+        &self,
+        write_clipboard: impl FnOnce(String) -> Result<()>,
+    ) -> Result<()> {
+        let phase = self.inner.phase.borrow().clone();
+        let Phase::Active(active) = phase else {
+            return Err(BackendError::not_found("not logged in"));
+        };
+        if self.inner.closing() {
+            return Err(BackendError::not_found("not logged in"));
+        }
+        let token = active
+            .client
+            .access_token()
+            .ok_or_else(|| BackendError::not_found("no access token"))?;
+        write_clipboard(token)
+    }
+
     /// Whether the account is logged in, or may be once the session it
     /// stored is restored.
     pub fn may_be_logged_in(&self) -> bool {
@@ -1142,6 +1176,52 @@ impl Inner {
             .collect();
         for abort in commands {
             abort.abort();
+        }
+    }
+
+    /// Waits for the commands in flight that work on the session to finish,
+    /// for `patience` at most, then stops those still running: a clear of the
+    /// cache lets what they write reach the stores before it goes on. Those
+    /// that come meanwhile are not waited for: they wait for the account to
+    /// run again.
+    pub(super) async fn finish_commands(&self, patience: Duration) {
+        let running: std::collections::HashSet<u64> = self
+            .commands
+            .lock()
+            .unwrap()
+            .running
+            .keys()
+            .copied()
+            .collect();
+        let pending = || {
+            let commands = self.commands.lock().unwrap();
+            running
+                .iter()
+                .any(|number| commands.running.contains_key(number))
+        };
+        let finished = async {
+            while pending() {
+                matrix_sdk::sleep::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        if matrix_sdk::timeout::timeout(finished, patience)
+            .await
+            .is_err()
+        {
+            let stopped: Vec<_> = {
+                let mut commands = self.commands.lock().unwrap();
+                running
+                    .iter()
+                    .filter_map(|number| commands.running.remove(number))
+                    .collect()
+            };
+            tracing::warn!(
+                commands = stopped.len(),
+                "stopping the commands that did not finish in time"
+            );
+            for abort in stopped {
+                abort.abort();
+            }
         }
     }
 
@@ -1366,6 +1446,22 @@ impl Inner {
                 self.reset_password(p, asker).await?
             )),
             Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout(bound).await?)),
+            Request::ProfileRefresh(_) => op!(reply::<dirac_protocol::ProfileRefresh>(
+                self.bound(bound).await?.refresh_profile().await?
+            )),
+            Request::AccountClearCache(_) => op!({
+                // Only for the session the asker is bound to, let go at once,
+                // since the clear waits for its client to go. An account that
+                // failed has no session to be bound to: a clear left to finish
+                // is finished then (`clear_cache` refuses anything else).
+                let failed = matches!(*self.phase.borrow(), Phase::Failed(_));
+                match bound {
+                    Bound::Refused(_) if failed => {}
+                    _ => drop(self.bound(bound).await?),
+                }
+                Box::pin(self.clear_cache()).await?;
+                reply::<dirac_protocol::AccountClearCache>(())
+            }),
 
             Request::TimelinePaginate(p) => op!(reply::<TimelinePaginate>(
                 self.bound(bound).await?.paginate(p).await?
@@ -1375,6 +1471,9 @@ impl Inner {
                     self.bound(bound).await?.send(p).await?
                 ))
             }
+            Request::TimelineSendConfirmed(p) => op!(reply::<TimelineSendConfirmed>(
+                self.bound(bound).await?.send_confirmed(p).await?
+            )),
             Request::TimelineSendAttachment(p) => op!({
                 let take = |id: &str| {
                     let host = self.host.clone();
@@ -1558,6 +1657,9 @@ impl Inner {
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
                 self.bound(bound).await?.set_account_data(p).await?
             )),
+            Request::AccountListData(p) => op!(reply::<AccountListData>(
+                self.bound(bound).await?.list_account_data(p).await?
+            )),
             Request::CryptoRecover(p) => op!(reply::<CryptoRecover>(
                 self.bound(bound).await?.recover(p).await?
             )),
@@ -1680,7 +1782,7 @@ impl Inner {
                 self.bound(bound).await?.homeserver_features().await?
             )),
             Request::RawRequest(p) => op!(reply::<RawRequest>(
-                self.bound(bound).await?.raw_request(p).await?
+                self.bound(bound).await?.page_raw_request(p).await?
             )),
             Request::CallFromWidget(p) => op!(reply::<CallFromWidget>(
                 self.bound(bound)
@@ -1736,6 +1838,9 @@ impl Inner {
             }
             Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),
             Subscribe::AccountData(p) => work(move || active.account_data_stream(p, emitter)),
+            Subscribe::AccountDataEvents(p) => {
+                work(move || active.account_data_events_stream(p, emitter))
+            }
             Subscribe::PresenceStream(p) => work(move || active.presence_stream(p, emitter)),
             Subscribe::OwnPresenceStream(_) => work(move || active.own_presence_stream(emitter)),
             Subscribe::Call(p) => work(move || active.call_stream(p, emitter)),

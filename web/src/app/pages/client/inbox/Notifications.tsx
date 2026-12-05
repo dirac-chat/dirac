@@ -1,20 +1,9 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import {
-  Box,
-  Button,
-  Chip,
-  Icon,
-  IconButton,
-  Icons,
-  Scroll,
-  Spinner,
-  Text,
-  config,
-  toRem,
-} from 'folds';
+import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -22,16 +11,28 @@ import { useSetMobileNavOpen } from '../../../state/mobileNav';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
-import { useRooms } from '../../../hooks/useRooms';
+import { roomUnread } from '../../../state/rooms';
+import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
+import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
+import { ScrollTopContainer } from '../../../components/scroll-top-container';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
 import { SearchResultGroup } from '../../../features/message-search/SearchResultGroup';
 import { ResultItem } from '../../../features/message-search/useMessageSearch';
 import { SearchEvent } from '../../../features/message-search/searchIndex';
 import { BackendError } from '../../../../backend/client';
-import { useAccount, useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
 import { ListedNotification } from '../../../../backend/protocol.gen';
-import { markReadSince, mergeNotifications, notifiedSource, sourceKey } from './mergeNotifications';
+import {
+  StillUnreadAnswer,
+  listedSince,
+  markReadSince,
+  mergeNotifications,
+  notifiedSource,
+  readOrUnchecked,
+  sourceKey,
+} from './mergeNotifications';
+import { nextNotificationCursor } from './pagination';
 
 const PAGE_SIZE = 30;
 
@@ -86,12 +87,23 @@ const groupByRoom = (notifications: ListedNotification[]): NotificationGroup[] =
 export function Notifications() {
   const account = useAccount();
   const command = useCommand();
-  const rooms = useRooms();
+  const roomSnapshots = useStreamItems('rooms', {}, account);
+  const rooms = useMemo(
+    () =>
+      new Map(
+        roomSnapshots
+          .filter((room) => room.membership === 'joined' && !room.unread.muted)
+          .map((room) => [room.roomId, room])
+      ),
+    [roomSnapshots]
+  );
   const mDirects = useAtomValue(mDirectAtom);
   const { navigateRoom } = useRoomNavigate();
+  const markAsRead = useMarkAsRead();
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -106,57 +118,65 @@ export function Notifications() {
       return next;
     });
 
-  const { data, status, error, fetchNextPage, hasNextPage, isFetchingNextPage, refetch } =
-    useInfiniteQuery({
-      queryKey: ['inbox-notifications', account, onlyHighlights],
-      queryFn: ({ pageParam }) =>
-        command('notifications.list', {
-          from: pageParam || undefined,
-          limit: PAGE_SIZE,
-          onlyHighlights,
-        }),
-      initialPageParam: '',
-      getNextPageParam: (lastPage) => lastPage.nextToken,
-    });
+  const {
+    data,
+    status,
+    error,
+    fetchNextPage,
+    hasNextPage,
+    isFetching,
+    isFetchingNextPage,
+    isFetchNextPageError,
+    refetch,
+  } = useInfiniteQuery({
+    queryKey: ['inbox-notifications', account, onlyHighlights],
+    queryFn: ({ pageParam }) =>
+      command('notifications.list', {
+        from: pageParam || undefined,
+        limit: PAGE_SIZE,
+        onlyHighlights,
+      }),
+    initialPageParam: '',
+    getNextPageParam: (lastPage, _pages, _lastPageParam, pageParams) =>
+      nextNotificationCursor(lastPage.nextToken, pageParams),
+  });
 
-  // Fetched again whenever the messages a room counts change, or how they
-  // read, under one key: earlier lists are not kept.
+  // The ledger publishes this revision when receipts or the rows they
+  // cover change. Use it for both queries so a fetch started before a sync
+  // cannot leave an older result in use, including on local-only servers.
   const listed = useMemo(
-    () =>
-      rooms
-        .all()
-        .filter((room) => room.unread.notifications > 0 || room.unread.dot)
-        .map((room) => `${room.roomId}:${room.unread.listed}`)
-        .join(' '),
+    () => Array.from(rooms.values(), (room) => `${room.roomId}:${room.unread.listed}`).join(' '),
     [rooms]
   );
-  const local = useQuery({
-    queryKey: ['inbox-local-notifications', account],
-    queryFn: () => command('notifications.local', {}),
+  // Each room's `listed` now, and as it was when each answer was asked for:
+  // the answer shown while the next one is on its way keeps only the rows of
+  // rooms that have not changed since.
+  const listedNow = useMemo(
+    () => new Map(Array.from(rooms.values(), (room) => [room.roomId, room.unread.listed])),
+    [rooms]
+  );
+  const listedNowRef = useRef(listedNow);
+  listedNowRef.current = listedNow;
+  const { data: local, refetch: refetchLocal } = useQuery({
+    queryKey: ['inbox-local-notifications', account, listed],
+    queryFn: async () => {
+      const listedAt = listedNowRef.current;
+      const rows = await command('notifications.local', {});
+      return { rows, listedAt };
+    },
+    placeholderData: keepPreviousData,
+    gcTime: 0,
   });
-  const { refetch: refetchLocal } = local;
-  const firstListed = useRef(listed);
-  useEffect(() => {
-    if (firstListed.current === listed) return;
-    firstListed.current = listed;
-    refetchLocal();
-  }, [listed, refetchLocal]);
 
   const server = useMemo(
     () =>
       (data?.pages ?? [])
         .flatMap((page) => page.notifications)
-        .filter(
-          (notification) =>
-            // Messages only: an invitation, say, is a notification too, and
-            // the invites have a page of their own.
-            !isStateEvent(notification) &&
-            rooms.get(notification.roomId) !== undefined &&
-            // The backend applies this device's mutes.
-            rooms.get(notification.roomId)?.unread.muted !== true
-        ),
+        // Invitations and other state events have their own UI.
+        .filter((notification) => !isStateEvent(notification) && rooms.has(notification.roomId)),
     [data, rooms]
   );
+
   // Whether each of the homeserver's unread rows is still unread, as the
   // rooms' counts have it: asked again whenever a count changes (`listed`),
   // without fetching the homeserver's list again.
@@ -169,27 +189,59 @@ export function Notifications() {
     [server]
   );
   const askedKey = asked.map(sourceKey).join(' ');
-  const stillUnread = useQuery({
+  const { data: stillUnread, refetch: refetchStillUnread } = useQuery({
     queryKey: ['inbox-still-unread', account, listed, askedKey],
-    queryFn: async () => {
+    queryFn: async (): Promise<StillUnreadAnswer> => {
+      const listedAt = listedNowRef.current;
       const unread = await command('notifications.stillUnread', { messages: asked });
-      return new Set(asked.filter((_, index) => unread[index] === false).map(sourceKey));
+      return {
+        asked: new Set(asked.map(sourceKey)),
+        readNow: new Set(asked.filter((_, index) => unread[index] === false).map(sourceKey)),
+        listedAt,
+      };
     },
     enabled: asked.length > 0,
     placeholderData: keepPreviousData,
+    gcTime: 0,
   });
 
   const groups = useMemo(() => {
-    const readNow = stillUnread.data ?? new Set<string>();
-    const own = (local.data ?? []).filter(
-      (notification) =>
-        rooms.get(notification.roomId) !== undefined &&
-        rooms.get(notification.roomId)?.unread.muted !== true
-    );
+    // A homeserver row shows only once checked against its room as it is
+    // now, and a row of this device's own only while its room is as it was
+    // listed: one read or redacted since never shows in between.
+    const readNow = readOrUnchecked(server, stillUnread, listedNow);
+    const listedLocal = local ? listedSince(local.rows, local.listedAt, listedNow) : [];
+    const own = listedLocal.filter((notification) => rooms.has(notification.roomId));
     return groupByRoom(mergeNotifications(markReadSince(server, readNow), own, onlyHighlights));
-  }, [server, stillUnread.data, local.data, rooms, onlyHighlights]);
+  }, [server, stillUnread, local, rooms, onlyHighlights, listedNow]);
+
+  const virtualizer = useVirtualizer({
+    count: groups.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 40,
+    overscan: 4,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const pages = data?.pages;
+  const nextCursor = hasNextPage && pages ? pages[pages.length - 1].nextToken : undefined;
+  const lastGroupInRange =
+    groups.length === 0 || virtualItems[virtualItems.length - 1]?.index === groups.length - 1;
+  useEffect(() => {
+    if (lastGroupInRange && nextCursor && !isFetching && !isFetchNextPageError) {
+      fetchNextPage({ cancelRefetch: false });
+    }
+  }, [lastGroupInRange, nextCursor, isFetching, isFetchNextPageError, fetchNextPage]);
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
+
+  const markGroupRead = async (roomId: string) => {
+    // The room's own timeline, and a manual unread mark stays: as v1.9.3.
+    const failed = await markAsRead([roomId], { keepMarkedUnread: true });
+    if (failed.length > 0) return;
+    if (!unsupported) refetch();
+    refetchLocal();
+    if (asked.length > 0) refetchStillUnread();
+  };
 
   return (
     <Page>
@@ -212,7 +264,8 @@ export function Notifications() {
             <IconButton
               onClick={() => {
                 refetch();
-                local.refetch();
+                refetchLocal();
+                if (asked.length > 0) refetchStillUnread();
               }}
               aria-label="Refresh"
             >
@@ -222,11 +275,23 @@ export function Notifications() {
         </Box>
       </PageHeader>
       <Box style={{ position: 'relative' }} grow="Yes">
+        <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
+          <IconButton
+            onClick={() => scrollRef.current?.scrollTo({ top: 0 })}
+            variant="SurfaceVariant"
+            radii="Pill"
+            outlined
+            size="300"
+            aria-label="Scroll to Top"
+          >
+            <Icon src={Icons.ChevronTop} size="300" />
+          </IconButton>
+        </ScrollTopContainer>
         <Scroll ref={scrollRef} hideTrack visibility="Hover">
           <PageContent>
             <PageContentCenter>
               <Box direction="Column" gap="700" data-testid="inbox-notifications">
-                <Box direction="Column" gap="100">
+                <Box ref={scrollTopAnchorRef} direction="Column" gap="100">
                   <Text size="L400">Filter</Text>
                   <Box gap="200">
                     <Chip
@@ -277,7 +342,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {status !== 'pending' && groups.length === 0 && status !== 'error' && (
+                {status === 'success' && !hasNextPage && groups.length === 0 && (
                   <Box
                     className={ContainerColor({ variant: 'SurfaceVariant' })}
                     style={{ padding: config.space.S400, borderRadius: config.radii.R400 }}
@@ -295,40 +360,56 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {groups.map((group) => {
-                  const room = rooms.get(group.roomId);
-                  if (!room) return null;
-                  const first = group.items[0]?.event.event_id ?? 'empty';
-                  return (
-                    <SearchResultGroup
-                      key={`${group.roomId}:${first}`}
-                      room={room}
-                      direct={mDirects.has(group.roomId)}
-                      highlights={[]}
-                      items={group.items}
-                      onOpen={(roomId, eventId, threadRootId) =>
-                        navigateRoom(roomId, eventId, undefined, threadRootId)
-                      }
-                      legacyUsernameColor={legacyUsernameColor || mDirects.has(group.roomId)}
-                      hour24Clock={hour24Clock}
-                      dateFormatString={dateFormatString}
-                    />
-                  );
-                })}
+                {groups.length > 0 && (
+                  <div style={{ position: 'relative', height: virtualizer.getTotalSize() }}>
+                    {virtualItems.map((virtualItem) => {
+                      const group = groups[virtualItem.index];
+                      const room = rooms.get(group.roomId);
+                      if (!room) return null;
+                      const first = group.items[0]?.event.event_id ?? 'empty';
+                      return (
+                        <VirtualTile
+                          key={virtualItem.key}
+                          virtualItem={virtualItem}
+                          ref={virtualizer.measureElement}
+                          style={{ paddingBottom: config.space.S700 }}
+                        >
+                          <SearchResultGroup
+                            key={`${group.roomId}:${first}`}
+                            room={room}
+                            direct={mDirects.has(group.roomId)}
+                            highlights={[]}
+                            items={group.items}
+                            headerAction={
+                              roomUnread(room) &&
+                              room.unread.activity && (
+                                <Chip
+                                  variant="Primary"
+                                  radii="Pill"
+                                  onClick={() => markGroupRead(group.roomId)}
+                                  before={<Icon size="100" src={Icons.CheckTwice} />}
+                                >
+                                  <Text size="T200">Mark as Read</Text>
+                                </Chip>
+                              )
+                            }
+                            showReplyContext
+                            onOpen={(roomId, eventId, threadRootId) =>
+                              navigateRoom(roomId, eventId, undefined, threadRootId)
+                            }
+                            legacyUsernameColor={legacyUsernameColor || mDirects.has(group.roomId)}
+                            hour24Clock={hour24Clock}
+                            dateFormatString={dateFormatString}
+                          />
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {hasNextPage && (
-                  <Box justifyContent="Center">
-                    <Button
-                      variant="Secondary"
-                      fill="Soft"
-                      size="300"
-                      radii="300"
-                      disabled={isFetchingNextPage}
-                      before={isFetchingNextPage && <Spinner size="100" variant="Secondary" />}
-                      onClick={() => fetchNextPage()}
-                    >
-                      <Text size="B300">Load More</Text>
-                    </Button>
+                  <Box justifyContent="Center" style={{ minHeight: toRem(24) }}>
+                    {isFetchingNextPage && <Spinner size="300" variant="Secondary" />}
                   </Box>
                 )}
               </Box>

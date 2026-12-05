@@ -331,6 +331,18 @@
           "markdownDescription": "Denies the connect command without any pre-configured scope."
         },
         {
+          "description": "Enables the copy_access_token command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-copy-access-token",
+          "markdownDescription": "Enables the copy_access_token command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the copy_access_token command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-copy-access-token",
+          "markdownDescription": "Denies the copy_access_token command without any pre-configured scope."
+        },
+        {
           "description": "Enables the download command without any pre-configured scope.",
           "type": "string",
           "const": "allow-download",
@@ -379,6 +391,18 @@
           "markdownDescription": "Denies the send command without any pre-configured scope."
         },
         {
+          "description": "Enables the show_developer_tools command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-show-developer-tools",
+          "markdownDescription": "Enables the show_developer_tools command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the show_developer_tools command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-show-developer-tools",
+          "markdownDescription": "Denies the show_developer_tools command without any pre-configured scope."
+        },
+        {
           "description": "Enables the stage command without any pre-configured scope.",
           "type": "string",
           "const": "allow-stage",
@@ -407,6 +431,12 @@
           "type": "string",
           "const": "default",
           "markdownDescription": "Lets the window run the backend: talk to it, hand it files, among them the files shared to the app, and save files where the user picks or in the download folder.\n#### This default permission set includes:\n\n- `allow-connect`\n- `allow-send`\n- `allow-stage`\n- `allow-reserve-file`\n- `allow-begin-download`\n- `allow-download`\n- `allow-save`\n- `allow-cancel-save`\n- `allow-stage-share`"
+        },
+        {
+          "description": "Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose.\n#### This permission set includes:\n\n- `allow-show-developer-tools`\n- `allow-copy-access-token`",
+          "type": "string",
+          "const": "developer-tools",
+          "markdownDescription": "Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose.\n#### This permission set includes:\n\n- `allow-show-developer-tools`\n- `allow-copy-access-token`"
         }
       ]
     }

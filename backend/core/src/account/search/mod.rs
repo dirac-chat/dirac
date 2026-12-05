@@ -3577,6 +3577,7 @@ mod tests {
                 .search_message(MessageParams {
                     room_id: HALL.to_owned(),
                     event_id: "$said".to_owned(),
+                    debug_filter: None,
                 })
                 .await
                 .unwrap()
@@ -3590,6 +3591,7 @@ mod tests {
                     .run(Op::Message(MessageParams {
                         room_id: HALL.to_owned(),
                         event_id: "$said".to_owned(),
+                        debug_filter: None,
                     }))
                     .await,
                 Ok(Reply::Hit(Some(_)))
@@ -3723,6 +3725,7 @@ mod tests {
                     .run(Op::Message(MessageParams {
                         room_id: HALL.to_owned(),
                         event_id: "$secret".to_owned(),
+                        debug_filter: None,
                     }))
                     .await,
                 Ok(Reply::Hit(Some(_)))
@@ -4542,6 +4545,7 @@ mod tests {
             .run(Op::Message(MessageParams {
                 room_id: HALL.to_owned(),
                 event_id: "$said".to_owned(),
+                debug_filter: None,
             }))
             .await;
         assert!(matches!(left, Ok(Reply::Hit(None))), "{left:?}");
@@ -4620,6 +4624,7 @@ mod tests {
             active.search_message(MessageParams {
                 room_id: HALL.to_owned(),
                 event_id: "$said".to_owned(),
+                debug_filter: None,
             })
         };
         // Checked, it is shown with the edit's text.
@@ -4985,6 +4990,7 @@ mod tests {
             .event_raw(EventParams {
                 room_id: HALL.to_owned(),
                 event_id: "$single".to_owned(),
+                fresh: false,
             })
             .await
             .unwrap();
@@ -5429,6 +5435,7 @@ mod tests {
             waiting_for_keys: 0,
             error: None,
             missing: 0,
+            progress: Default::default(),
         };
         let state = || IndexState {
             enabled: true,

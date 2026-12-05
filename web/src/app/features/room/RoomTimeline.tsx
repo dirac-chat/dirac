@@ -428,6 +428,44 @@ const renderMessageBody = (
   );
 };
 
+/** The backend's failed-to-parse row keeps the type; its raw JSON may still carry a state key. */
+function FailedEventDeveloperInfo({
+  roomId,
+  eventId,
+  eventType,
+  showId,
+}: {
+  roomId: string;
+  eventId?: string;
+  eventType: string;
+  showId: boolean;
+}) {
+  const command = useCommand();
+  const [key, setKey] = useState<{ eventId: string; stateKey: string }>();
+  useEffect(() => {
+    if (!eventId) return undefined;
+    let active = true;
+    command('event.raw', { roomId, eventId })
+      .then((event) => {
+        if (active && typeof event?.state_key === 'string') {
+          setKey({ eventId, stateKey: event.state_key });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [command, eventId, roomId]);
+
+  return (
+    <EventDeveloperInfo
+      eventId={showId ? eventId : undefined}
+      eventType={eventType}
+      stateKey={key?.eventId === eventId ? key?.stateKey : undefined}
+    />
+  );
+}
+
 /** What a row that is not a message says: an icon, a sentence, maybe details. */
 const describeEvent = (
   item: EventItem,
@@ -439,6 +477,7 @@ const describeEvent = (
   details?: ReactNode;
   type: string;
   stateKey?: string;
+  rawType?: boolean;
 } | null => {
   const { body } = item;
   if (body.t === 'membership') {
@@ -476,6 +515,7 @@ const describeEvent = (
       ),
       type: body.eventType,
       stateKey: body.stateKey,
+      rawType: true,
     };
   }
   if (body.t === 'callInvite' || body.t === 'rtcNotification') {
@@ -502,6 +542,7 @@ const describeEvent = (
       </>
     ),
     type,
+    rawType: true,
   };
 };
 
@@ -699,12 +740,21 @@ function TimelineRowInner({
               ) : (
                 described.details
               ))}
-            {ctx.showDeveloperTools && (
-              <EventDeveloperInfo
+            {item.body.t === 'failedToParse' ? (
+              <FailedEventDeveloperInfo
+                roomId={ctx.roomId}
                 eventId={item.eventId}
                 eventType={described.type}
-                stateKey={described.stateKey}
+                showId={ctx.showDeveloperTools}
               />
+            ) : (
+              (ctx.showDeveloperTools || described.rawType) && (
+                <EventDeveloperInfo
+                  eventId={ctx.showDeveloperTools ? item.eventId : undefined}
+                  eventType={described.type}
+                  stateKey={described.stateKey}
+                />
+              )
             )}
           </Box>
         }
@@ -1221,6 +1271,12 @@ export function RoomTimeline({
   const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;
+  // The room's count is still its record from the last run, or what the
+  // SDK counted before the room was: it shows, but the room is not marked
+  // read on its say until this run has counted it.
+  const { provisional } = room.unread;
+  const provisionalRef = useRef(provisional);
+  provisionalRef.current = provisional;
 
   // Where reading stopped, when the room opens with unread messages and that
   // place is more than a screen above what is shown: the user is offered to
@@ -1249,6 +1305,10 @@ export function RoomTimeline({
   }, []);
   useEffect(() => {
     if (focus.t !== 'live' || status !== 'ready' || unreadLookedRef.current) return undefined;
+    // Decided on this run's count only: a count kept from before, or one
+    // not made yet, may say nothing is unread, and a look made on it would
+    // let the room be marked read once the real count comes.
+    if (provisional) return undefined;
     // A room loads more than it starts with as it opens: the look comes once
     // the loading has settled.
     const timer = window.setTimeout(() => {
@@ -1259,7 +1319,7 @@ export function RoomTimeline({
       if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
-  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear]);
+  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear, provisional]);
   const dismissUnreadTarget = useCallback(() => {
     if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
     setUnreadTarget(undefined);
@@ -1294,6 +1354,7 @@ export function RoomTimeline({
       return;
     }
     if (unreadTargetRef.current) return;
+    if (provisionalRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
     if (markedRef.current === undefined && !hasUnreadRef.current) {
@@ -1313,7 +1374,16 @@ export function RoomTimeline({
     // nothing. A thread is read at once.
     const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
     return () => window.clearTimeout(timer);
-  }, [status, inThread, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
+  }, [
+    status,
+    inThread,
+    tryMarkAsRead,
+    following,
+    hasUnread,
+    provisional,
+    unreadTarget,
+    unreadLooked,
+  ]);
 
   const handleMarkAsRead = () => {
     dismissUnreadTarget();

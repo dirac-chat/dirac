@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { matrixProxy } from './support/matrixProxy.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -21,7 +22,6 @@ const browser = engines[browserName]
   ? await engines[browserName].launch({ headless: true })
   : await chromium.launch({ channel: browserName, headless: true });
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 // The card of one room, by its name: lists and dialogs can show other rooms'
 // cards, each with its own Join and View buttons.
@@ -34,6 +34,42 @@ const card = (scope, name) => {
 
 const errors = [];
 const consoleLines = [];
+const summaries = new Map();
+const featuredRooms = [];
+const summaryRequests = [];
+const proxy = await matrixProxy(homeserver, (method, url) => {
+  const match = url.pathname.match(
+    /^\/_matrix\/client\/(?:v1\/room_summary\/([^/]+)|unstable\/im\.nheko\.summary\/(?:summary\/([^/]+)|rooms\/([^/]+)\/summary))$/
+  );
+  if (!url.pathname.includes('summary') || method !== 'GET') return undefined;
+  if (!match) {
+    summaryRequests.push('unmatched summary path');
+    return undefined;
+  }
+  const route = match.findIndex((id, index) => index > 0 && id !== undefined);
+  const fixture = summaries.get(decodeURIComponent(match[route]));
+  summaryRequests.push({ route, fixture: fixture?.body.name });
+  if (!fixture) return undefined;
+  fixture.requests.push({ route, via: url.searchParams.getAll('via') });
+  if (route === 1 && fixture.denied) {
+    return { status: 403, body: { errcode: 'M_FORBIDDEN', error: 'Preview denied' } };
+  }
+  if (route < fixture.firstSupportedRoute) {
+    return { status: 404, body: { errcode: 'M_UNRECOGNIZED', error: 'Unknown endpoint' } };
+  }
+  return { body: fixture.body };
+});
+
+const mockSummary = (address, roomId, name, topic, firstSupportedRoute, denied = false) => {
+  const requests = [];
+  summaries.set(address, {
+    firstSupportedRoute,
+    denied,
+    requests,
+    body: { room_id: roomId, name, topic, num_joined_members: 1, join_rule: 'public' },
+  });
+  return requests;
+};
 
 const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
@@ -42,7 +78,13 @@ const run = async (page) => {
   const title = page.getByTestId('room-title');
   const row = (roomId) => page.locator(`[data-room-id="${roomId}"]`);
 
-  await page.goto(loginUrl);
+  const featured = await friend.createRoom({ name: 'Featured harbor', preset: 'public_chat' });
+  const denied = await friend.createRoom({ name: 'Restricted preview', preset: 'private_chat' });
+  const featuredRoutes = mockSummary(featured, featured, 'Featured harbor', 'Sail from here', 2);
+  const deniedRoutes = mockSummary(denied, denied, 'Restricted preview', 'Private topic', 2, true);
+  featuredRooms.push(featured, denied);
+
+  await page.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -58,18 +100,25 @@ const run = async (page) => {
 
   // A public room is joined by its address: the address shows what the room
   // is before anything is joined.
-  const alias = `open-house-${Date.now()}`;
   const openHouse = await friend.createRoom({
     name: 'Open house',
     topic: 'Come in',
     preset: 'public_chat',
-    room_alias_name: alias,
   });
   await friend.send(openHouse, 'welcome');
+  const previewRoutes = mockSummary(openHouse, openHouse, 'Open house', 'Legacy preview topic', 3);
+  const via = [friend.server, 'another.example'];
+  const viaQuery = new URLSearchParams(via.map((server) => ['via', server])).toString();
   await page.getByRole('button', { name: 'Join with Address' }).click();
-  await page.locator('input[name="addressInput"]').fill(`#${alias}:${friend.server}`);
+  await page
+    .locator('input[name="addressInput"]')
+    .fill(`https://matrix.to/#/${openHouse}?${viaQuery}`);
   await page.getByRole('button', { name: 'Open', exact: true }).click();
-  await page.getByRole('heading', { name: 'Open house' }).waitFor(PATIENCE);
+  await card(page, 'Open house').getByText('Legacy preview topic').waitFor(PATIENCE);
+  assert.deepEqual(
+    previewRoutes,
+    [1, 2, 3].map((route) => ({ route, via }))
+  );
   await card(page, 'Open house').getByRole('button', { name: 'Join', exact: true }).click();
   await title.getByText('Open house', { exact: true }).waitFor(PATIENCE);
   await page.getByTestId('timeline').getByText('welcome').waitFor(PATIENCE);
@@ -183,6 +232,17 @@ const run = async (page) => {
     await page.getByText('No communities found!').waitFor(PATIENCE);
   }
 
+  await page.getByTestId('explore-tab').click();
+  await page.getByRole('link', { name: 'Featured', exact: true }).click();
+  await card(page, 'Featured harbor').getByText('Sail from here').waitFor(PATIENCE);
+  await eventually(() => deniedRoutes.length > 0, PATIENCE);
+  assert.deepEqual(
+    featuredRoutes,
+    [1, 2].map((route) => ({ route, via: [] }))
+  );
+  assert.ok(deniedRoutes.every(({ route }) => route === 1));
+  assert.equal(await page.getByText('Private topic', { exact: true }).count(), 0);
+
   // A room open on screen that the account is kicked from closes into its
   // card at once and leaves the list, as when the sync says so, also on a
   // homeserver whose sync never does (Continuwuity): the room's own check
@@ -239,9 +299,10 @@ try {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [proxy.url],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
+        featuredCommunities: { rooms: featuredRooms, spaces: [] },
       },
     })
   );
@@ -259,6 +320,7 @@ try {
     console.error(['URL', page.url()].join(': '));
     console.error(['PAGE', text.slice(0, 1500)].join(': '));
     console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['SUMMARY REQUESTS', JSON.stringify(summaryRequests)].join(': '));
     console.error(['CONSOLE', ...lines].join(' | '));
     if (process.env.ROOM_TEST_SCREENSHOT) {
       await page.screenshot({ path: process.env.ROOM_TEST_SCREENSHOT }).catch(() => undefined);
@@ -270,6 +332,7 @@ try {
       browser: browserName,
       create: true,
       join: true,
+      legacyPreviews: true,
       invites: true,
       direct: true,
       lobby: true,
@@ -279,4 +342,5 @@ try {
   await context.close();
 } finally {
   await browser.close();
+  proxy.close();
 }

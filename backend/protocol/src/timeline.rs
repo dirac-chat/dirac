@@ -534,6 +534,16 @@ pub struct SendParams {
     pub txn_id: Option<String>,
 }
 
+/// A raw event whose composer waits for the homeserver.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SendConfirmedParams {
+    pub room_id: String,
+    #[serde(rename = "eventType")]
+    pub event_type: String,
+    pub content: Json,
+}
+
 /// An attachment, queued like a message: it is in the timeline at once, and
 /// uploads and sends in the background, also after a restart.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -749,6 +759,12 @@ pub struct MarkReadParams {
 pub struct EventParams {
     pub room_id: String,
     pub event_id: String,
+    /// `event.item` only: read the event from the homeserver as it is now
+    /// (its latest edit and a redaction applied), not from this device's
+    /// copies, which may predate them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub fresh: bool,
 }
 
 /// A page of a room's history to look through for messages that mention the

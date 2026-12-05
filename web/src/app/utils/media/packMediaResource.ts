@@ -1,4 +1,5 @@
 /* eslint-disable no-param-reassign, no-use-before-define */
+import { receivedImage } from './receivedMedia';
 import type { MediaClient } from './mediaClient';
 import { loadPackMediaDisplay, packBlobAnimated, PackDisplayOptions } from './loadPackMediaDisplay';
 import { packClientScope, PackMediaLoadError } from './packMediaTransfer';
@@ -215,8 +216,10 @@ const publish = async (entry: Resource, blob: Blob, size: number, version: numbe
   const dimensions = packBlobDimensions(blob);
   const reducible =
     !animated && !!dimensions && Math.max(dimensions.width, dimensions.height) > size;
+  const display = await receivedImage(blob);
+  if (version !== entry.version) return;
   entry.blob = blob;
-  const src = URL.createObjectURL(blob);
+  const src = URL.createObjectURL(display);
   entry.urls.add(src);
   const decodedBytes = dimensions ? dimensions.width * dimensions.height * 4 : size * size * 4;
   // Offscreen consumers retain encoded bytes and a small poster, not an <img>

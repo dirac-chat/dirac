@@ -191,6 +191,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
                 room_id: room_id.clone(),
                 private: false,
                 main_only: false,
+                keep_marked_unread: false,
             },
         )
         .await;
@@ -278,6 +279,7 @@ async fn the_counts_stay_cheap_in_a_large_account() {
             room_id: room_id.clone(),
             private: false,
             main_only: false,
+            keep_marked_unread: false,
         },
     )
     .await;

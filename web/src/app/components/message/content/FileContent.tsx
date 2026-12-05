@@ -3,6 +3,7 @@ import { Box, Button, Icon, Icons, Spinner, Text, Tooltip, TooltipProvider, as }
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import { IFileInfo } from '../../../../types/matrix/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { receivedBlob } from '../../../utils/media/receivedMedia';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { bytesToSize } from '../../../utils/common';
 import {
@@ -166,7 +167,7 @@ export function ReadPdfFile({ body, mimeType, url, encInfo, renderViewer }: Read
         ? await downloadDecryptedMedia(mediaUrl, mimeType, encInfo, mx.getAccessToken())
         : await downloadMedia(mediaUrl, mx.getAccessToken());
       setPdfViewer(true);
-      return URL.createObjectURL(fileContent);
+      return URL.createObjectURL(receivedBlob(fileContent, 'download'));
     }, [mx, url, useAuthentication, mimeType, encInfo])
   );
 

@@ -61,14 +61,23 @@ test("a result's debug copy has the message as the index has it now", () => {
   const edited = {
     event: { ...event, content: { msgtype: 'm.text', body: 'as it reads now' } },
     reactions: [],
-  } as never;
+    debug: {
+      rowId: 1,
+      searchText: 'as it reads now',
+      ftsSearchText: 'as it reads now',
+      ftsQuery: '"secret"',
+      matched: false,
+    },
+  };
   const copied = debugCopy(selection, edited, ['secret'], 'secret');
   assert.ok(copied.includes('as it reads now'));
+  assert.deepEqual(JSON.parse(copied).indexMatch, edited.debug);
   assert.ok(!copied.includes('the original secret'), copied);
   // Gone from the index since: only its IDs.
   const gone = debugCopy(selection, null, ['secret'], 'secret');
   assert.ok(!gone.includes('the original secret'), gone);
   assert.equal(JSON.parse(gone).event.content, null);
+  assert.equal(JSON.parse(gone).indexMatch, null);
   // Unchanged: what the result showed goes with it.
   const same = debugCopy(selection, { event, reactions: [] } as never, ['secret'], 'secret');
   assert.equal(JSON.parse(same).result.context.before, 'the original secret');

@@ -156,7 +156,7 @@ export type MessageSearchParams = {
 export const SearchOrderOldest = 'oldest';
 
 /** The search page's filters as the backend's index takes them. */
-const indexFilter = (params: MessageSearchParams): SearchFilter => ({
+export const indexFilter = (params: MessageSearchParams): SearchFilter => ({
   rooms: params.rooms,
   terms: params.term ?? '',
   ...(params.senders?.length ? { senders: params.senders } : {}),

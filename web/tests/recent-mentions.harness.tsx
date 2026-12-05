@@ -115,6 +115,15 @@ const indexState = (): IndexState => ({
           history: 'fetching',
           waitingForKeys: 0,
           missing: 0,
+          progress: {
+            headEvent: null,
+            headTs: null,
+            backToken: null,
+            failures: 0,
+            retryAt: null,
+            pendingGaps: 0,
+            nextGap: null,
+          },
         },
       ]
     : [],

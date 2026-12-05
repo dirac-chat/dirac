@@ -13,12 +13,14 @@ use std::{
 use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
+    rooms::EventIdResult,
     timeline::{
         Cancelled, Change, Direction, EditParams, Edited, Embedded, EncryptionHold, EventBody,
         EventItem, EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams,
         PaginateParams, Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams,
-        ReactionGroup, ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams,
-        SendState, Sent, Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        ReactionGroup, ReactionSender, Receipt, RedactParams, SendAttachmentParams,
+        SendConfirmedParams, SendParams, SendState, Sent, Shield, ThreadSummary, TimelineItem,
+        TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -39,6 +41,7 @@ use matrix_sdk::{
         },
         serde::Raw,
     },
+    send_queue::{RoomSendQueueUpdate, SendHandle},
     store::{DependentQueuedRequestKind, QueuedRequestKind},
 };
 
@@ -360,7 +363,8 @@ struct Marks {
     room_id: OwnedRoomId,
     user_id: OwnedUserId,
     name: Option<String>,
-    /// Who may notify the whole room.
+    /// The room's power levels, for who may end a poll someone else made;
+    /// `None` while they are not known.
     power: Option<Arc<matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>>,
 }
 
@@ -368,9 +372,8 @@ impl PartialEq for Marks {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.rules, &other.rules)
             && self.name == other.name
-            // By what they say about notifying the room: power levels looked
-            // up again after a sync that carried them are mostly the same.
-            && super::matching::same_room_notifiers(self.power.as_deref(), other.power.as_deref())
+            // By what they say about ending polls: power levels looked up
+            // again after a sync that carried them are mostly the same.
             && same_poll_enders(self.power.as_deref(), other.power.as_deref())
     }
 }
@@ -417,8 +420,6 @@ impl Marks {
             display_name: self.name.as_deref(),
         };
         let traits = super::matching::traits(&event_type, content, None, &me, &self.rules)?;
-        let traits =
-            super::matching::from_sender(traits, item.sender().as_str(), self.power.as_deref());
         super::matching::matched(&self.rules, &self.room_id, &traits)
     }
 }
@@ -1681,6 +1682,10 @@ impl Active {
     }
 
     pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
+        self.queue_event(params).await.map(|(sent, _)| sent)
+    }
+
+    async fn queue_event(&self, params: SendParams) -> Result<(Sent, Option<SendHandle>)> {
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let event_type = params
             .event_type
@@ -1701,7 +1706,7 @@ impl Active {
             .await?
         {
             Admitted::Queue(chosen) => chosen,
-            Admitted::Already(txn_id) => return Ok(already(txn_id)),
+            Admitted::Already(txn_id) => return Ok((already(txn_id), None)),
         };
         let _queueing = self.queue_gate.queueing().await?;
         let mut content = params.content;
@@ -1723,10 +1728,81 @@ impl Active {
         self.timelines
             .keep_handle(timeline.room().room_id(), &handle);
         self.timelines.remember(&txn_id, content);
-        Ok(Sent {
-            txn_id,
-            already: false,
-        })
+        Ok((
+            Sent {
+                txn_id,
+                already: false,
+            },
+            Some(handle),
+        ))
+    }
+
+    pub(super) async fn send_confirmed(
+        &self,
+        params: SendConfirmedParams,
+    ) -> Result<EventIdResult> {
+        let room = self.room(&params.room_id)?;
+        // Listen before enqueueing. Reactions, replacements and some raw
+        // events have no standalone echo in a timeline.
+        let (_, mut updates) =
+            room.send_queue().subscribe().await.map_err(|error| {
+                BackendError::internal(format!("reading the send queue: {error}"))
+            })?;
+        let (_, handle) = self
+            .queue_event(SendParams {
+                room_id: params.room_id,
+                focus: Focus::Live,
+                content: params.content,
+                event_type: Some(params.event_type),
+                reply_to: None,
+                txn_id: None,
+            })
+            .await?;
+        let handle = handle.expect("a new transaction was queued");
+        let txn = handle.transaction_id();
+        loop {
+            match updates.recv().await {
+                Ok(RoomSendQueueUpdate::SentEvent {
+                    transaction_id,
+                    event_id,
+                }) if transaction_id.as_str() == txn.as_str() => {
+                    return Ok(EventIdResult {
+                        event_id: event_id.to_string(),
+                    });
+                }
+                Ok(RoomSendQueueUpdate::SendError {
+                    transaction_id,
+                    error,
+                    ..
+                }) if transaction_id.as_str() == txn.as_str() => {
+                    // Leave the draft with the composer, and remove this
+                    // failed attempt so retrying the draft sends it only once.
+                    match handle.abort_unless_being_sent().await {
+                        Ok(true) => return Err(BackendError::internal(error.to_string())),
+                        Ok(false) => continue,
+                        Err(cleanup) => {
+                            return Err(BackendError::internal(format!(
+                                "{error}. Could not remove the failed event from the queue: {cleanup}"
+                            )));
+                        }
+                    }
+                }
+                Ok(RoomSendQueueUpdate::CancelledLocalEvent { transaction_id })
+                    if transaction_id.as_str() == txn.as_str() =>
+                {
+                    return Err(BackendError::new(
+                        ErrorCode::Cancelled,
+                        "The queued event was canceled.",
+                    ));
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    return Err(BackendError::internal(
+                        "Could not confirm the queued event's outcome.",
+                    ));
+                }
+            }
+        }
     }
 
     /// Refuses a change to a poll that ended or that someone may have voted
@@ -2323,6 +2399,20 @@ impl Active {
                 copies.extend(raw_value(copy.raw()));
             }
             copies.push(bundled);
+        } else if fresh && !super::mentions::redacted(&raw) {
+            // A homeserver that bundles no edit with the event (Tuwunel) is
+            // asked for its newest edits.
+            let options = matrix_sdk::room::RelationsOptions {
+                dir: matrix_sdk::ruma::api::Direction::Backward,
+                limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
+                include_relations: matrix_sdk::room::IncludeRelations::RelationsOfType(
+                    RelationType::Replacement,
+                ),
+                ..Default::default()
+            };
+            if let Ok(page) = room.relations(id.to_owned(), options).await {
+                copies.extend(page.chunk.iter().filter_map(|edit| raw_value(edit.raw())));
+            }
         }
         // A copy fetched now may be the first to say it, or an edit of it,
         // was redacted.
@@ -2355,11 +2445,12 @@ impl Active {
         Ok((event, raw, shown, checked))
     }
 
-    /// One event as a timeline shows it, as it reads after its latest edit.
+    /// One event as a timeline shows it, as it reads after its latest edit;
+    /// `fresh`: as the homeserver has it now, without opening a timeline.
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, _, shown, _) = self.with_latest_edit(&room, &id, false).await?;
+        let (event, _, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await

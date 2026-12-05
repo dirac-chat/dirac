@@ -445,6 +445,28 @@ export class Replica {
   }
 
   /**
+   * Opens again the streams of `account` that are in use and not open: those
+   * the backend ended for good (`cancelled`) when the account stopped, now
+   * that it runs again, as after a clear of its cache. Their next snapshot
+   * replaces what they held. With `signIn`, only streams of that sign-in, or
+   * bound to none.
+   */
+  reopen(account: string, signIn?: string): void {
+    if (this.closed) return;
+    this.stores.forEach((store) => {
+      if (
+        store.account === account &&
+        (signIn === undefined || store.signIn === undefined || store.signIn === signIn) &&
+        !store.close &&
+        store.retry === undefined &&
+        (store.refs > 0 || store.lingering !== undefined)
+      ) {
+        this.open(store);
+      }
+    });
+  }
+
+  /**
    * Stops every stream for good, once the backend is gone: nothing is
    * opened or retried any more.
    */

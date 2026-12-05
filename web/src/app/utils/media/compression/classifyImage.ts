@@ -23,7 +23,7 @@ const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 
 type RawFormat = 'jpeg' | 'png' | 'gif' | 'webp' | 'bmp' | 'tiff' | 'avif' | 'heic' | 'unknown';
 
-const sniffFormat = (bytes: Uint8Array): RawFormat => {
+export const sniffImageFormat = (bytes: Uint8Array): RawFormat => {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return 'jpeg';
   }
@@ -159,7 +159,7 @@ export const classifyImageBytes = (
   size: number
 ): ImageClassification => {
   const inspection = inspectAnimatedImageBytes(bytes);
-  const format = sniffFormat(bytes);
+  const format = sniffImageFormat(bytes);
 
   const base: ImageClassification = {
     category: null,
@@ -205,10 +205,14 @@ export const classifyImageBytes = (
     base.payloadKeywords = payloadKeywords;
     if (inspection.animated) {
       base.excluded = true;
-      base.excludedReason = `Animated PNG carrying ${payloadKeywords.join(', ')} data (kept as-is to preserve it)`;
+      base.excludedReason = `Animated PNG carrying ${payloadKeywords.join(
+        ', '
+      )} data (kept as-is to preserve it)`;
       // eslint-disable-next-line no-console
       console.info(
-        `[image-compression] animated PNG excluded to preserve payload: ${payloadKeywords.join(', ')}`
+        `[image-compression] animated PNG excluded to preserve payload: ${payloadKeywords.join(
+          ', '
+        )}`
       );
       return base;
     }

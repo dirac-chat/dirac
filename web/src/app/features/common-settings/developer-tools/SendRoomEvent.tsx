@@ -1,5 +1,4 @@
 import React, { useCallback, useRef, useState, FormEventHandler, useEffect } from 'react';
-import { MatrixError } from 'matrix-js-sdk';
 import {
   Box,
   Chip,
@@ -15,8 +14,9 @@ import {
   Input,
 } from 'folds';
 import { Page, PageHeader } from '../../../components/page';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import { useRoom } from '../../../hooks/useRoom';
+import { useCommand } from '../../../../backend/hooks';
+import { useSendRoomState, useSettingsRoom } from '../settingsRoom';
+import { EventContent, isEventContent } from './developerData';
 import { useAlive } from '../../../hooks/useAlive';
 import { useTextAreaCodeEditor } from '../../../hooks/useTextAreaCodeEditor';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -28,11 +28,13 @@ const EDITOR_INTENT_SPACE_COUNT = 2;
 export type SendRoomEventProps = {
   type?: string;
   stateKey?: string;
+  onSent?: () => void;
   requestClose: () => void;
 };
-export function SendRoomEvent({ type, stateKey, requestClose }: SendRoomEventProps) {
-  const mx = useMatrixClient();
-  const room = useRoom();
+export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoomEventProps) {
+  const { roomId } = useSettingsRoom();
+  const command = useCommand();
+  const sendState = useSendRoomState();
   const alive = useAlive();
   const composeStateEvent = typeof stateKey === 'string';
 
@@ -44,18 +46,23 @@ export function SendRoomEvent({ type, stateKey, requestClose }: SendRoomEventPro
   );
 
   const [submitState, submit] = useAsyncCallback<
-    object,
-    MatrixError,
-    [string, string | undefined, object]
+    void,
+    Error,
+    [string, string | undefined, EventContent]
   >(
     useCallback(
-      (evtType, evtStateKey, evtContent) => {
-        if (typeof evtStateKey === 'string') {
-          return mx.sendStateEvent(room.roomId, evtType as any, evtContent, evtStateKey);
+      async (evtType, evtStateKey, content) => {
+        if (evtStateKey !== undefined) {
+          await sendState(evtType, content, evtStateKey);
+        } else {
+          await command('timeline.sendConfirmed', {
+            roomId,
+            eventType: evtType,
+            content,
+          });
         }
-        return mx.sendEvent(room.roomId, evtType as any, evtContent);
       },
-      [mx, room]
+      [command, roomId, sendState]
     )
   );
   const submitting = submitState.status === AsyncStatus.Loading;
@@ -74,24 +81,27 @@ export function SendRoomEvent({ type, stateKey, requestClose }: SendRoomEventPro
     const evtStateKey = stateKeyInput?.value;
     const contentStr = contentTextArea.value.trim();
 
-    let parsedContent: object;
+    let parsedContent: unknown;
     try {
       parsedContent = JSON.parse(contentStr);
     } catch (e) {
       setJSONError(e as SyntaxError);
       return;
     }
-    setJSONError(undefined);
-
-    if (parsedContent === null) {
+    if (!isEventContent(parsedContent)) {
+      setJSONError(new SyntaxError('Event content must be a JSON object.'));
       return;
     }
+    setJSONError(undefined);
 
-    submit(evtType, evtStateKey, parsedContent).then(() => {
-      if (alive()) {
-        requestClose();
-      }
-    });
+    submit(evtType, evtStateKey, parsedContent)
+      .then(() => {
+        if (alive()) {
+          onSent?.();
+          requestClose();
+        }
+      })
+      .catch(() => undefined);
   };
 
   useEffect(() => {
@@ -161,7 +171,7 @@ export function SendRoomEvent({ type, stateKey, requestClose }: SendRoomEventPro
             </Box>
 
             {submitState.status === AsyncStatus.Error && (
-              <Text size="T200" style={{ color: color.Critical.Main }}>
+              <Text role="alert" size="T200" style={{ color: color.Critical.Main }}>
                 <b>{submitState.error.message}</b>
               </Text>
             )}

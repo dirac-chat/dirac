@@ -1,7 +1,7 @@
 {
     "$schema": "../gen/schemas/desktop-schema.json",
     "identifier": "main-window",
-    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. Its page may fetch from other sites natively for one thing: a linked picture saved from a site, on the internet or the home network, whose CORS headers keep the page from reading it. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder.",
+    "description": "Allows the desktop app's main window to use core Tauri APIs, run the backend, and open safe external links in the system browser. Its page may fetch from other sites natively for one thing: a linked picture saved from a site, on the internet or the home network, whose CORS headers keep the page from reading it. The page has no file system access and opens no dialog: the backend saves files itself, where the user picks in the Save dialog it opens or in the download folder. It may copy the access token of the account whose Developer Tools page it shows with the switch on to the system clipboard; the token never reaches the page. That grant stays with this window because the app has no other: Element Call runs in a frame of the same page and origin, which no capability tells apart.",
     "platforms": [
         "linux",
         "macOS",
@@ -13,6 +13,7 @@
     "permissions": [
         "core:default",
         "dirac-host-tauri:default",
+        "dirac-host-tauri:developer-tools",
         "opener:allow-open-url",
         "opener:allow-default-urls",
         {

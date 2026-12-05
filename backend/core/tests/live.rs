@@ -32,9 +32,9 @@ use dirac_core::protocol::{
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
-        JoinParams, MarkRoomReadParams, MemberActionParams, MemberParams, RoomParams,
-        RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams, UserParams,
-        WarmParams,
+        JoinParams, ListAccountDataParams, MarkRoomReadParams, MemberActionParams, MemberParams,
+        RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams,
+        UserParams, WarmParams,
     },
     timeline::{
         CancelEditParams, Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams,
@@ -1798,6 +1798,7 @@ async fn spaces_list_their_children() {
             room_id: room_id.clone(),
             private: false,
             main_only: false,
+            keep_marked_unread: false,
         },
     )
     .await;
@@ -4496,6 +4497,7 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let account = accounts
         .get(15)
         .expect("this test needs a dedicated sixteenth account");
+    let _sixteenth = SIXTEENTH.lock().await;
     let here_dir = data_dir("profile-here");
     let there_dir = data_dir("profile-there");
     let here_backend = start(&here_dir).await;
@@ -4564,6 +4566,84 @@ async fn the_profile_follows_a_change_made_elsewhere() {
         let summary = r.keyed.get(&me)?;
         (summary["avatarUrl"] == picture.url.as_str() && summary["displayName"] == name.as_str())
             .then_some(())
+    })
+    .await;
+
+    drop(here);
+    drop(there);
+    here_backend.shutdown().await;
+    there_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&here_dir);
+    let _ = std::fs::remove_dir_all(&there_dir);
+}
+
+/// The tests that use the sixteenth account, whose profile they change.
+static SIXTEENTH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The account's own profile is read when asked (`profile.refresh`, as the
+/// Account settings ask when they open): in no room, a change made on
+/// another device reaches this one only so, on a homeserver that does not
+/// tell the sync of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_roomless_account_reads_its_profile_when_asked() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(15)
+        .expect("this test needs a dedicated sixteenth account");
+    let _sixteenth = SIXTEENTH.lock().await;
+    let here_dir = data_dir("roomless-here");
+    let there_dir = data_dir("roomless-there");
+    let here_backend = start(&here_dir).await;
+    let there_backend = start(&there_dir).await;
+    let mut there = Ui::connect(&there_backend);
+    let me = login(&mut there, &homeserver, account).await;
+
+    // In no room: those earlier runs left it in are left and forgotten.
+    let raw = |method: &str, path: String| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(json!({})),
+    };
+    let joined = there
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                body: None,
+                ..raw("GET", "/_matrix/client/v3/joined_rooms".to_owned())
+            },
+        )
+        .await;
+    for room_id in joined["joined_rooms"].as_array().into_iter().flatten() {
+        let room_id = room_id.as_str().expect("a room ID");
+        for step in ["leave", "forget"] {
+            there
+                .request::<p::RawRequest>(
+                    Some(&me),
+                    raw("POST", format!("/_matrix/client/v3/rooms/{room_id}/{step}")),
+                )
+                .await;
+        }
+    }
+
+    let mut here = Ui::connect(&here_backend);
+    assert_eq!(login(&mut here, &homeserver, account).await, me);
+    let summaries = here.subscribe::<p::Accounts>(None, Empty {}).await;
+    let name = format!("Roomless {}", dirac_core::util::random_id());
+    there
+        .request::<p::ProfileSetDisplayName>(
+            Some(&me),
+            SetDisplayNameParams {
+                display_name: name.clone(),
+            },
+        )
+        .await;
+    here.request::<p::ProfileRefresh>(Some(&me), Empty {}).await;
+    here.wait(summaries, "the name read when asked", |r| {
+        (r.keyed.get(&me)?["displayName"] == name.as_str()).then_some(())
     })
     .await;
 
@@ -5732,6 +5812,457 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
     let _ = std::fs::remove_dir_all(&sender_dir);
 }
 
+/// Clear Cache & Reload: the account drops what its stores keep that the
+/// homeserver gives again and syncs from nothing, on the same device. An
+/// encrypted room is still readable, what was written before as well as
+/// after, and a message that could not go out before the clear goes out
+/// after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Alice's messages go out through a proxy that can refuse them.
+    let sends_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let sends_fail = sends_fail.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if send && sends_fail.load(Ordering::SeqCst) {
+                Verdict::Answer(
+                    503,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-cache");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Strongroom",
+                    "invite": [bob.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let bob_rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(bob_rooms, "Bob's invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(bob_rooms, "Bob in the room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "joined" && room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let readable = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .any(|(item, text)| *text == body && item["eventId"].is_string())
+                .then_some(())
+        }
+    };
+    let bob_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&bob), send("before the clear"))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.wait(
+        timeline,
+        "Alice to read Bob's message",
+        readable("before the clear"),
+    )
+    .await;
+
+    // A message of Alice's cannot go out, and waits in her queue.
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&alice), send("waited out the clear"))
+        .await;
+    ui.wait(timeline, "Alice's message to fail for now", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, text)| {
+                *text == "waited out the clear"
+                    && item["sendState"]["t"] == "failed"
+                    && item["sendState"]["recoverable"] == true
+            })
+            .then_some(())
+    })
+    .await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    let device = ui.replica(session).value["deviceId"].clone();
+    assert!(device.is_string(), "{}", ui.replica(session).value);
+
+    // The clear answers once the account runs again. What showed of it
+    // before has ended.
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    for stream in [timeline, session] {
+        let ended = ui.replica(stream).ended.clone();
+        assert_eq!(
+            ended.map(|error| error.code),
+            Some(ErrorCode::Cancelled),
+            "a stream of the account before the clear"
+        );
+    }
+
+    // The same device, synced again from nothing.
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    ui.wait(session, "the first sync after the clear", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    assert_eq!(ui.replica(session).value["deviceId"], device);
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room again", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+
+    // What waited goes out once the homeserver takes it, encrypted for Bob.
+    sends_fail.store(false, Ordering::SeqCst);
+    ui.wait(
+        bob_timeline,
+        "Bob to read the message that waited",
+        readable("waited out the clear"),
+    )
+    .await;
+
+    // What Bob wrote before is read again from the homeserver, with the
+    // room key the device kept.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    if readable("before the clear")(ui.replica(timeline)).is_none() {
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        timeline,
+        "Alice to read the message from before the clear",
+        readable("before the clear"),
+    )
+    .await;
+    ui.wait(
+        timeline,
+        "Alice's message, sent",
+        readable("waited out the clear"),
+    )
+    .await;
+
+    // And what he writes now.
+    ui.request::<p::TimelineSend>(Some(&bob), send("after the clear"))
+        .await;
+    ui.wait(
+        timeline,
+        "Alice to read Bob's new message",
+        readable("after the clear"),
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Clear Cache & Reload stops at the right places: refused while the
+/// homeserver cannot be reached, with nothing cleared and the account
+/// running; a message on its way when the clear starts goes out once, and
+/// the clear waits for it; and a clear stopped part way, past the point where
+/// it could be undone (the backend shut down while it ran, and marked as a
+/// kill would leave it), is finished by the next start, the account running
+/// again with its room, and sending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    /// The host's stored values whose key starts with `prefix`, as files
+    /// (`DirHost` names each `values/<key, with _ for / and :>.json`).
+    fn values(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        fn walk(path: &Path, prefix: &str, found: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, prefix, found);
+                } else if path.parent().and_then(Path::file_name) == Some("values".as_ref())
+                    && entry.file_name().to_string_lossy().starts_with(prefix)
+                {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, prefix, &mut found);
+        found
+    }
+    /// Whether the host records a clear to finish.
+    fn clear_marked(dir: &Path) -> bool {
+        !values(dir, "clearing_").is_empty()
+    }
+    /// Marks a clear to finish, as the backend does at its point of no
+    /// return: a value beside the stored session.
+    fn mark_clear(dir: &Path) {
+        let sessions = values(dir, "session_");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let name =
+            sessions[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .replacen("session_", "clearing_", 1);
+        std::fs::write(sessions[0].with_file_name(name), "1").unwrap();
+    }
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const IN_FLIGHT: &str = "on its way during the clear";
+    let hang_whoami = Arc::new(AtomicBool::new(false));
+    let hold_send = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (hang_whoami, hold_send) = (hang_whoami.clone(), hold_send.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.ends_with("/account/whoami") && hang_whoami.load(Ordering::SeqCst) {
+                Verdict::Hang
+            } else if seen.method == "PUT"
+                && seen.path.contains("/send/")
+                && hold_send.load(Ordering::SeqCst)
+            {
+                Verdict::Hold(Duration::from_secs(3))
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-stops");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Courtyard" }),
+            },
+        )
+        .await
+        .room_id;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            let found: Vec<_> = messages(&r.list)
+                .into_iter()
+                .filter(|(_, text)| *text == body)
+                .collect();
+            (found.len() == 1 && found[0].0["eventId"].is_string()).then_some(())
+        }
+    };
+    let the_room = |r: &support::Replica| r.keyed.get(&room_id).map(|_| ());
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("before the clear"))
+        .await;
+    ui.wait(timeline, "the first message sent", sent("before the clear"))
+        .await;
+
+    // The homeserver does not answer: nothing is cleared, the account runs
+    // on, and what it showed goes on.
+    hang_whoami.store(true, Ordering::SeqCst);
+    let refused = ui
+        .try_request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await
+        .expect_err("a clear the homeserver could not be asked about");
+    assert_eq!(refused.code, ErrorCode::Network, "{refused:?}");
+    hang_whoami.store(false, Ordering::SeqCst);
+    assert!(ui.replica(timeline).ended.is_none(), "the timeline ended");
+    ui.request::<p::TimelineSend>(Some(&alice), send("after the refusal"))
+        .await;
+    ui.wait(
+        timeline,
+        "a message after the refusal",
+        sent("after the refusal"),
+    )
+    .await;
+
+    // A message on its way when the clear starts: the clear waits for it,
+    // and it goes out once.
+    let sends = |proxy: &Proxy| proxy.count("/send/");
+    let before = sends(&proxy);
+    hold_send.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&alice), send(IN_FLIGHT))
+        .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while sends(&proxy) == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the message on its way");
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    hold_send.store(false, Ordering::SeqCst);
+    // The room comes back with the first sync after the clear.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room after the clear", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    if sent(IN_FLIGHT)(ui.replica(timeline)).is_none() {
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        timeline,
+        "the message that was on its way, once",
+        sent(IN_FLIGHT),
+    )
+    .await;
+    assert_eq!(
+        sends(&proxy),
+        before + 1,
+        "the message went out more than once"
+    );
+
+    // Shut down while a clear runs, and left as a kill past the point of no
+    // return leaves it: marked as a clear to finish, whatever it got to.
+    // The next start finishes the clear before the account runs.
+    let clear = async {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(20),
+            ui.try_request::<p::AccountClearCache>(Some(&alice), Empty {}),
+        )
+        .await;
+    };
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        backend.shutdown().await;
+    };
+    tokio::join!(clear, stop);
+    drop(ui);
+    drop(backend);
+    if !clear_marked(&dir) {
+        mark_clear(&dir);
+    }
+    assert!(clear_marked(&dir), "no clear to finish");
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account running again", |r| {
+        (r.keyed.get(&alice)?["phase"] == "ready").then_some(())
+    })
+    .await;
+    assert!(
+        ui.replica(accounts_sub).keyed[&alice]
+            .get("attention")
+            .is_none_or(Value::is_null),
+        "{}",
+        ui.replica(accounts_sub).keyed[&alice]
+    );
+    assert!(!clear_marked(&dir), "the clear is still to finish");
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room again", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("after the restart"))
+        .await;
+    ui.wait(
+        timeline,
+        "a message after the restart",
+        sent("after the restart"),
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {
@@ -6370,9 +6901,72 @@ async fn the_member_list_follows_moderation() {
         user_id: grace.clone(),
         reason: reason.map(str::to_owned),
     };
+    // Who set each membership, when it was not the member, and when it was
+    // set, for the list's Kicked filter and its date orders.
+    let joined_at = {
+        let list = ui.replica(members);
+        let grace_joined = &list.keyed[&grace];
+        assert!(grace_joined.get("changedBy").is_none(), "{grace_joined}");
+        assert!(list.keyed[&frank].get("changedBy").is_none());
+        grace_joined["membershipTs"]
+            .as_u64()
+            .expect("the time Grace joined")
+    };
+    // A new name keeps the membership and replaces the member event: the
+    // list follows it, and so does its time, also where the homeserver shows
+    // it in the timeline alone. Her name is put back after.
+    let renamed = format!("Grace {}", dirac_core::util::random_id());
+    let before = ui.replica(members).keyed[&grace]["displayName"].clone();
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&grace),
+        SetDisplayNameParams {
+            display_name: renamed.clone(),
+        },
+    )
+    .await;
+    let renamed_at = ui
+        .wait(members, "Grace's new name and its time", |r| {
+            let grace = r.keyed.get(&grace)?;
+            let at = grace["membershipTs"].as_u64()?;
+            (grace["displayName"] == renamed.as_str()
+                && grace["membership"] == "joined"
+                && at > joined_at)
+                .then_some(at)
+        })
+        .await;
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&grace),
+        SetDisplayNameParams {
+            display_name: before.as_str().map(str::to_owned).unwrap_or_else(|| {
+                grace
+                    .trim_start_matches('@')
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            }),
+        },
+    )
+    .await;
+    let joined_at = ui
+        .wait(members, "Grace's name back", |r| {
+            let grace = r.keyed.get(&grace)?;
+            let at = grace["membershipTs"].as_u64()?;
+            (grace["displayName"] != renamed.as_str() && at >= renamed_at).then_some(at)
+        })
+        .await;
     ui.request::<p::RoomKick>(Some(&frank), action(Some("left the gate open")))
         .await;
     membership(&mut ui, members, &grace, "left").await;
+    let kicked = ui.replica(members).keyed[&grace].clone();
+    assert_eq!(kicked["changedBy"], frank.as_str(), "{kicked}");
+    let kicked_at = kicked["membershipTs"]
+        .as_u64()
+        .expect("the time of the kick");
+    assert!(
+        kicked_at >= joined_at,
+        "kicked at {kicked_at}, joined at {joined_at}"
+    );
     ui.request::<p::RoomBan>(Some(&frank), action(None)).await;
     membership(&mut ui, members, &grace, "banned").await;
     ui.request::<p::RoomUnban>(Some(&frank), action(None)).await;
@@ -6396,6 +6990,25 @@ async fn the_member_list_follows_moderation() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["sender"], frank.as_str());
     assert_eq!(events[0]["content"]["reason"], "all is forgiven");
+    assert_eq!(
+        ui.replica(members).keyed[&grace]["changedBy"],
+        frank.as_str()
+    );
+
+    // Grace turns the invitation down herself: she left, nobody removed her.
+    ui.request::<p::RoomLeave>(
+        Some(&grace),
+        RoomParams {
+            room_id: room_id.clone(),
+        },
+    )
+    .await;
+    ui.wait(members, "Grace to have left by herself", |r| {
+        let grace = r.keyed.get(&grace)?;
+        (grace["membership"] == "left" && grace.get("changedBy").is_none()).then_some(())
+    })
+    .await;
+    assert!(ui.replica(members).keyed[&grace]["membershipTs"].as_u64() > Some(kicked_at));
 
     drop(ui);
     backend.shutdown().await;
@@ -9075,6 +9688,7 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     let vote_alone = || p::timeline::EventParams {
         room_id: room_id.clone(),
         event_id: vote.clone(),
+        fresh: false,
     };
     let refused = ui
         .try_request::<p::EventRaw>(Some(&frank), vote_alone())
@@ -10373,6 +10987,7 @@ async fn a_time_finds_the_first_event_sent_from_then() {
     let item_of = |event_id: &str| p::timeline::EventParams {
         room_id: room_id.clone(),
         event_id: event_id.to_owned(),
+        fresh: false,
     };
     let body_of = |item: &p::timeline::EventItem| match &item.body {
         p::timeline::EventBody::Message { content, .. } => {
@@ -13063,6 +13678,607 @@ fn unread_of(r: &support::Replica, room_id: &str) -> Option<(u64, u64, u64, bool
     ))
 }
 
+/// A room's unread count and messages outlast a restart: the device keeps
+/// what each room showed. It dies after the read of the room was stored by
+/// the SDK but before the record of it was written, and starts again with
+/// the homeserver out of reach: the room shows the 8 it showed, with its
+/// mentions, at once and for as long as no sync comes in. Back online, it
+/// counts again from what it holds and shows the room read.
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_counts_outlast_a_restart_offline() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_dir = data_dir("kept-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let offline = offline.clone();
+        move |_| {
+            if offline.load(std::sync::atomic::Ordering::SeqCst) {
+                Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("kept");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Kept count", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // Six messages and two mentions.
+    let mut last = String::new();
+    for index in 0..8 {
+        let mut content = json!({ "msgtype": "m.text", "body": format!("kept {index}") });
+        if index >= 6 {
+            content["m.mentions"] = json!({ "user_ids": [me] });
+        }
+        let sent = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/kept-{index}"
+                    ),
+                    query: None,
+                    body: Some(content),
+                },
+            )
+            .await;
+        last = sent["event_id"].as_str().unwrap().to_owned();
+    }
+    let kept = ui
+        .wait(rooms, "the eight messages to count", |r| {
+            unread_of(r, &room_id).filter(|unread| unread.0 == 8 && unread.2 == 2)
+        })
+        .await;
+    // Long enough for the record to be written.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+    // Read on this device: the SDK stores the receipt, and the writer is
+    // held right before the record of the room read.
+    let held = dirac_core::test_hooks::hold_unread_record(
+        &matrix_sdk::ruma::RoomId::parse(&room_id).unwrap(),
+    );
+    let _: Value = ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/read_markers"),
+                query: None,
+                body: Some(json!({ "m.fully_read": last, "m.read": last })),
+            },
+        )
+        .await;
+    ui.wait(rooms, "the room to be read", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    tokio::time::timeout(PATIENCE, held.reached)
+        .await
+        .expect("the writer reaches the record")
+        .expect("the hold is there");
+    // The device ends there; the writer never goes on.
+    let never = held.go_on;
+    drop(ui);
+    tokio::time::timeout(PATIENCE, backend.shutdown())
+        .await
+        .expect("the backend shuts down");
+    drop(backend);
+
+    offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the kept count after the restart", |r| {
+        (unread_of(r, &room_id)? == kept).then_some(())
+    })
+    .await;
+    // It stays while the homeserver is out of reach.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        ui.pump(left).await;
+        assert_eq!(unread_of(ui.replica(rooms), &room_id), Some(kept));
+    }
+
+    offline.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(rooms, "the room read once back online", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    drop(never);
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
+/// A room's record restored while the homeserver's syncs fail: a mention
+/// the device read since and one redacted since, both stored by the SDK
+/// before the device died and both in the record, are not unread on the
+/// homeserver's list as the record would have them, and neither is in the
+/// device's own list; the homeserver's list brings back no row with the
+/// redacted text (finding 2 of the record's fix round).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_dir = data_dir("stale-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+
+    let syncs_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let syncs_down = syncs_down.clone();
+        move |seen| {
+            if syncs_down.load(std::sync::atomic::Ordering::SeqCst) && seen.path.ends_with("/sync")
+            {
+                Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("stale");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Stale page", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    let raw = async |ui: &mut Ui, account: &str, method: &str, path: String, body: Value| {
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body: Some(body),
+            },
+        )
+        .await
+    };
+    let mut mentions = Vec::new();
+    for (index, body) in ["the read one", "the secret one"].iter().enumerate() {
+        let sent = raw(
+            &mut there,
+            &friend,
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/stale-{index}"),
+            json!({ "msgtype": "m.text", "body": body, "m.mentions": { "user_ids": [me] } }),
+        )
+        .await;
+        mentions.push(sent["event_id"].as_str().unwrap().to_owned());
+    }
+    let (read, secret) = (mentions[0].clone(), mentions[1].clone());
+    let kept = ui
+        .wait(rooms, "the two mentions to count", |r| {
+            unread_of(r, &room_id).filter(|unread| unread.0 == 2 && unread.2 == 2)
+        })
+        .await;
+    // Long enough for the record to be written.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+    // The SDK stores a receipt for the first and the redaction of the
+    // second; the writer is held right before the record of it.
+    let held = dirac_core::test_hooks::hold_unread_record(
+        &matrix_sdk::ruma::RoomId::parse(&room_id).unwrap(),
+    );
+    let _: Value = raw(
+        &mut ui,
+        &me,
+        "POST",
+        format!("/_matrix/client/v3/rooms/{room_id}/receipt/m.read/{read}"),
+        json!({}),
+    )
+    .await;
+    let _: Value = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{secret}/stale-redact"),
+        json!({ "reason": "no longer" }),
+    )
+    .await;
+    ui.wait(rooms, "the room read and the mention redacted", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    tokio::time::timeout(PATIENCE, held.reached)
+        .await
+        .expect("the writer reaches the record")
+        .expect("the hold is there");
+    let never = held.go_on;
+    drop(ui);
+    tokio::time::timeout(PATIENCE, backend.shutdown())
+        .await
+        .expect("the backend shuts down");
+    drop(backend);
+
+    // Started again while its syncs fail: the record stands.
+    syncs_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the kept count after the restart", |r| {
+        (unread_of(r, &room_id)? == kept).then_some(())
+    })
+    .await;
+    assert_eq!(
+        ui.replica(rooms).keyed[&room_id]["unread"]["provisional"],
+        true
+    );
+    // Rows of a page of the homeserver's list fetched before, asked again.
+    let message = |event_id: &str| p::notifications::NotifiedMessage {
+        room_id: room_id.clone(),
+        event_id: event_id.to_owned(),
+        thread_root_id: None,
+    };
+    let still = ui
+        .request::<p::NotificationsStillUnread>(
+            Some(&me),
+            p::notifications::StillUnreadParams {
+                messages: vec![message(&read), message(&secret)],
+            },
+        )
+        .await;
+    assert_eq!(still, vec![false, false], "read since, and redacted since");
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local.iter().all(|row| row.room_id != room_id),
+        "no row of the record: {local:?}"
+    );
+    // A page fetched now: no row with the redacted text, and the read one
+    // not unread.
+    match ui
+        .try_request::<p::NotificationsList>(
+            Some(&me),
+            ListNotificationsParams {
+                from: None,
+                limit: 50,
+                only_highlights: false,
+            },
+        )
+        .await
+    {
+        Ok(page) => {
+            for row in page
+                .notifications
+                .iter()
+                .filter(|row| row.room_id == room_id)
+            {
+                assert_ne!(row.event["content"]["body"], "the secret one", "{row:?}");
+                if row.event["event_id"] == read.as_str() {
+                    assert!(row.read, "{row:?}");
+                }
+            }
+        }
+        Err(error) => assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}"),
+    }
+
+    syncs_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(rooms, "the room read once syncing again", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    drop(never);
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
+/// Every redaction taken out of a JSON answer, wherever it is listed.
+fn without_redactions(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            items.retain(|item| item["type"] != "m.room.redaction");
+            items.iter_mut().for_each(without_redactions);
+        }
+        Value::Object(map) => map.values_mut().for_each(without_redactions),
+        _ => {}
+    }
+}
+
+/// A mention redacted elsewhere whose redaction no sync brings (a window
+/// that skips it): the homeserver's list gives the mention redacted, its
+/// content stripped and without the optional mark, and from then on the
+/// device shows no copy of it, in its own list or as unread on the
+/// homeserver's (sequence 2.1 of the record's second fix round). The test
+/// homeservers leave a redacted message out of their list (Synapse,
+/// Tuwunel) or keep none (Continuwuity): the proxy lists it as a homeserver
+/// that keeps it would.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redaction_no_sync_brought_hides_the_devices_copy() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_dir = data_dir("unsynced-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let listed: Arc<std::sync::Mutex<Option<Value>>> = Arc::default();
+    let proxy = Proxy::start(&homeserver, {
+        let listed = listed.clone();
+        move |seen| {
+            if seen.path.ends_with("/sync") {
+                Verdict::Edit(Box::new(|status, mut body| {
+                    without_redactions(&mut body);
+                    (status, body)
+                }))
+            } else if seen.path.ends_with("/notifications") {
+                let row = listed.lock().unwrap().clone();
+                Verdict::Edit(Box::new(move |status, mut body| {
+                    let Some(row) = row else {
+                        return (status, body);
+                    };
+                    if status != 200 {
+                        return (200, json!({ "notifications": [row] }));
+                    }
+                    let id = &row["event"]["event_id"];
+                    let rows = body["notifications"].as_array_mut().unwrap();
+                    rows.retain(|item| &item["event"]["event_id"] != id);
+                    rows.insert(0, row);
+                    (status, body)
+                }))
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("unsynced");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Unsynced", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let raw = async |ui: &mut Ui, account: &str, method: &str, path: String, body: Value| {
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body: Some(body),
+            },
+        )
+        .await
+    };
+    let sent = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unsynced-0"),
+        json!({ "msgtype": "m.text", "body": "the secret one", "m.mentions": { "user_ids": [me] } }),
+    )
+    .await;
+    let secret = sent["event_id"].as_str().unwrap().to_owned();
+    ui.wait(rooms, "the mention to count", |r| {
+        unread_of(r, &room_id).filter(|unread| unread.2 == 1)
+    })
+    .await;
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local
+            .iter()
+            .any(|row| row.event["event_id"] == secret.as_str())
+    );
+    let _: Value = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{secret}/unsynced-redact"),
+        json!({ "reason": "no longer" }),
+    )
+    .await;
+    // Something after it, so that a sync comes; its redaction is left out.
+    let _: Value = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unsynced-1"),
+        json!({ "msgtype": "m.text", "body": "and then" }),
+    )
+    .await;
+    ui.wait(rooms, "the next message", |r| {
+        unread_of(r, &room_id).filter(|unread| unread.0 == 2)
+    })
+    .await;
+    // The device still holds the mention as it was.
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local
+            .iter()
+            .any(|row| row.event["event_id"] == secret.as_str())
+    );
+    *listed.lock().unwrap() = Some(json!({
+        "room_id": room_id,
+        "read": false,
+        "ts": 1,
+        "actions": ["notify", { "set_tweak": "highlight" }],
+        "event": {
+            "type": "m.room.message", "event_id": secret, "sender": friend,
+            "origin_server_ts": 1, "room_id": room_id, "content": {},
+        },
+    }));
+    let page = ui
+        .try_request::<p::NotificationsList>(
+            Some(&me),
+            ListNotificationsParams {
+                from: None,
+                limit: 50,
+                only_highlights: false,
+            },
+        )
+        .await;
+    let page = page.expect("the list");
+    let rows: Vec<_> = page
+        .notifications
+        .iter()
+        .filter(|row| row.event["event_id"] == secret.as_str())
+        .collect();
+    assert!(!rows.is_empty(), "the redacted mention listed: {page:?}");
+    for row in &rows {
+        assert!(row.read, "{row:?}");
+        assert_ne!(row.event["content"]["body"], "the secret one", "{row:?}");
+    }
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local
+            .iter()
+            .all(|row| row.event["event_id"] != secret.as_str()),
+        "the device's copy after the list gave it redacted: {local:?}"
+    );
+    let still = ui
+        .request::<p::NotificationsStillUnread>(
+            Some(&me),
+            p::notifications::StillUnreadParams {
+                messages: vec![p::notifications::NotifiedMessage {
+                    room_id: room_id.clone(),
+                    event_id: secret.clone(),
+                    thread_root_id: None,
+                }],
+            },
+        )
+        .await;
+    // The room's count may still have it where the homeserver's own count
+    // stands for what is not held (Continuwuity's does not drop a redacted
+    // mention), as v1.9.3 showed it: a count, never its text.
+    assert_eq!(still, vec![false]);
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unread_counts_follow_the_rules() {
     // More than a sync brings back, and more than a recent room is paged
@@ -13269,6 +14485,7 @@ async fn unread_counts_follow_the_rules() {
         room_id: room_id.to_owned(),
         private: false,
         main_only: false,
+        keep_marked_unread: false,
     };
     ui.request::<p::RoomMarkRead>(Some(&me), read(&yard)).await;
     ui.wait(rooms, "the room to be read", |r| {
@@ -13875,6 +15092,385 @@ async fn messages_that_name_the_user_follow_the_device_settings() {
     );
 }
 
+/// Sends an event from another account's device through the homeserver's
+/// own API; gives its event ID.
+async fn put_event(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    event_type: &str,
+    txn: &str,
+    content: Value,
+) -> String {
+    let event = ui
+        .request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn}"),
+                query: None,
+                body: Some(content),
+            },
+        )
+        .await;
+    event["event_id"].as_str().expect("sent").to_owned()
+}
+
+/// Two accounts on two devices in a new room: the friend's, which creates
+/// it, and the account's, which joins it.
+async fn friend_and_me(
+    name: &str,
+    homeserver: &str,
+    accounts: &[TestAccount],
+) -> (
+    Backend,
+    Ui,
+    String,
+    Backend,
+    Ui,
+    String,
+    u32,
+    String,
+    std::path::PathBuf,
+) {
+    let friend_backend = start(&data_dir(&format!("{name}-friend"))).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, homeserver, &accounts[13]).await;
+    let dir = data_dir(name);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, homeserver, &accounts[12]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": name, "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    (
+        friend_backend,
+        there,
+        friend,
+        backend,
+        ui,
+        me,
+        rooms,
+        room_id,
+        dir,
+    )
+}
+
+// The Inbox's Mark as Read for a room marks its own timeline read, as
+// v1.9.3 did: a reaction to a newer thread reply is the thread's, so the
+// markers stay in the room's own timeline and the reply stays unread. And
+// it leaves a manual unread mark set elsewhere as it is, which the room's
+// own Mark as Read clears.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_inbox_marks_the_room_read_in_its_own_timeline_and_keeps_the_mark() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 14, "this test needs fourteen accounts");
+    let (friend_backend, mut there, friend, backend, mut ui, me, rooms, room_id, _dir) =
+        friend_and_me("inbox-read", &homeserver, &accounts).await;
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    let root = put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "r1",
+        text("root"),
+    )
+    .await;
+    let later = put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "r2",
+        text("later, in the room"),
+    )
+    .await;
+    let reply = put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "r3",
+        json!({
+            "msgtype": "m.text",
+            "body": "in the thread",
+            "m.mentions": { "user_ids": [me] },
+            "m.relates_to": {
+                "rel_type": "m.thread",
+                "event_id": root,
+                "is_falling_back": true,
+                "m.in_reply_to": { "event_id": root },
+            },
+        }),
+    )
+    .await;
+    let reaction = put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.reaction",
+        "r4",
+        json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": reply, "key": "👍" } }),
+    )
+    .await;
+    // Marked unread on another device; it reaches this one after the
+    // reaction did.
+    let mark_path =
+        format!("/_matrix/client/v3/user/{me}/rooms/{room_id}/account_data/m.marked_unread");
+    ui.request::<p::RawRequest>(
+        Some(&me),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: mark_path.clone(),
+            query: None,
+            body: Some(json!({ "unread": true })),
+        },
+    )
+    .await;
+    // The thread reply counted and the mark arrived: the device holds the
+    // messages, and the reaction, which came before the mark, a moment
+    // after.
+    ui.wait(rooms, "the reply and the mark to arrive", |r| {
+        let unread = &r.keyed.get(&room_id)?["unread"];
+        (unread["markedUnread"] == true && unread["mentions"].as_u64()? >= 1).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let read = |main_only: bool, keep_marked_unread: bool| MarkRoomReadParams {
+        room_id: room_id.clone(),
+        private: false,
+        main_only,
+        keep_marked_unread,
+    };
+    ui.request::<p::RoomMarkRead>(Some(&me), read(true, true))
+        .await;
+    let fully_read_path =
+        format!("/_matrix/client/v3/user/{me}/rooms/{room_id}/account_data/m.fully_read");
+    let marker = raw_get(&mut ui, &me, fully_read_path.clone()).await;
+    assert_eq!(
+        marker["event_id"].as_str(),
+        Some(later.as_str()),
+        "the marker is on the room's own latest event, not on {reaction} or {reply}: {marker}"
+    );
+    assert_eq!(
+        raw_get(&mut ui, &me, mark_path.clone()).await["unread"],
+        true,
+        "the manual mark stays"
+    );
+    // The thread reply is still unread, and so the room is.
+    ui.wait(rooms, "the thread reply still unread", |r| {
+        let unread = &r.keyed.get(&room_id)?["unread"];
+        (unread["markedUnread"] == true && unread["activity"] == true).then_some(())
+    })
+    .await;
+
+    // Everything read, the mark kept: the room shows unread for the mark
+    // alone, and holds nothing unread.
+    ui.request::<p::RoomMarkRead>(Some(&me), read(false, true))
+        .await;
+    let marker = raw_get(&mut ui, &me, fully_read_path.clone()).await;
+    assert_eq!(
+        marker["event_id"].as_str(),
+        Some(reaction.as_str()),
+        "{marker}"
+    );
+    ui.wait(rooms, "only the mark left", |r| {
+        let unread = &r.keyed.get(&room_id)?["unread"];
+        (unread["markedUnread"] == true && unread["dot"] == true && unread["activity"] == false)
+            .then_some(())
+    })
+    .await;
+
+    // The room's own Mark as Read clears it.
+    ui.request::<p::RoomMarkRead>(Some(&me), read(false, false))
+        .await;
+    assert_eq!(
+        raw_get(&mut ui, &me, mark_path).await["unread"],
+        false,
+        "the room's own Mark as Read clears the mark"
+    );
+    ui.wait(rooms, "the room read", |r| {
+        let unread = &r.keyed.get(&room_id)?["unread"];
+        (unread["markedUnread"] == false && unread["dot"] == false).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+}
+
+// A quoted message looked up fresh reads as the homeserver has it now: an
+// edit and a deletion made while this device was off, beyond what its sync
+// brings back, apply, though the copies this device holds predate them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fresh_lookup_reads_the_message_as_it_is_now() {
+    // More than a sync brings back, and more than a recent room is paged
+    // back by itself after a gap.
+    const AWAY: u64 = 150;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 14, "this test needs fourteen accounts");
+    let (friend_backend, mut there, friend, backend, mut ui, me, _rooms, room_id, dir) =
+        friend_and_me("fresh-item", &homeserver, &accounts).await;
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    let quoted = put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "f1",
+        text("as first written"),
+    )
+    .await;
+    let deleted = put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "f2",
+        text("soon deleted"),
+    )
+    .await;
+    // This device holds both.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    ui.wait(timeline, "both messages", |r| {
+        let bodies: Vec<&str> = messages(&r.list)
+            .into_iter()
+            .map(|(_, body)| body)
+            .collect();
+        (bodies.contains(&"as first written") && bodies.contains(&"soon deleted")).then_some(())
+    })
+    .await;
+    ui.unsubscribe(timeline);
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+
+    put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "f3",
+        json!({
+            "msgtype": "m.text",
+            "body": "* as now written",
+            "m.new_content": { "msgtype": "m.text", "body": "as now written" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": quoted },
+        }),
+    )
+    .await;
+    there
+        .request::<p::RawRequest>(
+            Some(&friend),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/redact/{deleted}/f4"),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
+    for index in 0..AWAY {
+        put_event(
+            &mut there,
+            &friend,
+            &room_id,
+            "m.room.message",
+            &format!("away{index}"),
+            text(&format!("while away {index}")),
+        )
+        .await;
+    }
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let last = format!("while away {}", AWAY - 1);
+    ui.wait(rooms, "the newest message", |r| {
+        let room = r.keyed.get(&room_id)?;
+        room.to_string().contains(&last).then_some(())
+    })
+    .await;
+    let item_of = |event_id: &str, fresh: bool| p::timeline::EventParams {
+        room_id: room_id.clone(),
+        event_id: event_id.to_owned(),
+        fresh,
+    };
+    let body_of = |item: &p::timeline::EventItem| match &item.body {
+        p::timeline::EventBody::Message { content, .. } => {
+            content["body"].as_str().unwrap_or_default().to_owned()
+        }
+        p::timeline::EventBody::Redacted { .. } => "(deleted)".to_owned(),
+        other => format!("{other:?}"),
+    };
+    // What this device holds predates both: the case the fresh lookup is for.
+    let held = ui
+        .request::<p::EventItemGet>(Some(&me), item_of(&quoted, false))
+        .await;
+    assert_eq!(body_of(&held), "as first written", "the held copy is stale");
+    let held = ui
+        .request::<p::EventItemGet>(Some(&me), item_of(&deleted, false))
+        .await;
+    assert_eq!(body_of(&held), "soon deleted", "the held copy is stale");
+
+    let fresh = ui
+        .request::<p::EventItemGet>(Some(&me), item_of(&quoted, true))
+        .await;
+    assert_eq!(body_of(&fresh), "as now written");
+    assert!(fresh.edited);
+    let fresh = ui
+        .request::<p::EventItemGet>(Some(&me), item_of(&deleted, true))
+        .await;
+    assert_eq!(body_of(&fresh), "(deleted)");
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_room_is_muted_with_the_standard_push_rule() {
     let Some((homeserver, accounts)) = live() else {
@@ -14140,6 +15736,148 @@ async fn a_restart_announces_only_what_comes_after_it() {
         vec![json!("before the night"), json!("after the night")],
         "only what came while the device was up is announced"
     );
+}
+
+/// What comes while the connection is down is counted once it is back,
+/// and not announced: the first sync after the failed ones brings it all at
+/// once, as v1.9.3 had it. What comes after that is announced (finding 9 of
+/// the record's fix round).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_announces_nothing_of_what_came_while_down() {
+    const AWAY: usize = 3;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let writer_dir = data_dir("reconnect-writer");
+    let writer_backend = start(&writer_dir).await;
+    let mut there = Ui::connect(&writer_backend);
+    let writer = login(&mut there, &homeserver, &accounts[0]).await;
+
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let down = down.clone();
+        move |_| {
+            if down.load(std::sync::atomic::Ordering::SeqCst) {
+                Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("reconnect-reader");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[1]).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&writer),
+            CreateRoomParams {
+                request: json!({ "name": "Flaky line", "invite": [me.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let writer_rooms = there.subscribe::<p::Rooms>(Some(&writer), Empty {}).await;
+    there
+        .wait(writer_rooms, "the reader in the room", |r| {
+            (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+        })
+        .await;
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifySilent;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules)
+        .await;
+
+    let say = async |there: &mut Ui, body: String| -> String {
+        let txn = dirac_core::util::random_id();
+        let event = there
+            .request::<p::RawRequest>(
+                Some(&writer),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": body })),
+                },
+            )
+            .await;
+        event["event_id"].as_str().unwrap().to_owned()
+    };
+    let announced = std::cell::RefCell::new(Vec::<Value>::new());
+    let heard = |r: &support::Replica, event_id: &str| -> Option<()> {
+        let value = &r.value;
+        let mut announced = announced.borrow_mut();
+        if value["roomId"] == room_id.as_str() && !announced.contains(value) {
+            announced.push(value.clone());
+        }
+        announced
+            .iter()
+            .any(|n| n["eventId"] == event_id)
+            .then_some(())
+    };
+    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let before = say(&mut there, "before the outage".to_owned()).await;
+    ui.wait(notifications, "the message while connected", |r| {
+        heard(r, &before)
+    })
+    .await;
+
+    // The connection goes down until the sync has failed, and messages come
+    // meanwhile.
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the sync to lose the homeserver", |r| {
+        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+    })
+    .await;
+    for index in 0..AWAY {
+        say(&mut there, format!("during the outage {index}")).await;
+    }
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(rooms, "what came meanwhile to be counted", |r| {
+        (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
+    })
+    .await;
+    let after = say(&mut there, "after the outage".to_owned()).await;
+    ui.wait(notifications, "the message after the outage", |r| {
+        heard(r, &after)
+    })
+    .await;
+    let bodies: Vec<Value> = announced
+        .borrow()
+        .iter()
+        .map(|n| n["content"]["body"].clone())
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![json!("before the outage"), json!("after the outage")],
+        "nothing that came while the connection was down is announced"
+    );
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    writer_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&writer_dir);
 }
 
 /// Runs a command whose homeserver asks who is there, answering with these
@@ -18928,6 +20666,418 @@ fn urlencode(text: &str) -> String {
         .collect()
 }
 
+/// What Developer Tools reads and writes. The account's client goes through
+/// a proxy that refuses every classic sync, so nothing here can rest on one:
+/// such a sync of its own could take the device's to-device messages away
+/// from its running sync on some homeservers.
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_tools_read_and_write_matrix_events() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |seen| {
+        let path = seen.path.trim_end_matches('/');
+        if path.ends_with("/v3/sync") || path.ends_with("/r0/sync") {
+            Verdict::Answer(
+                403,
+                json!({ "errcode": "M_FORBIDDEN", "error": "no classic sync in this test" }),
+            )
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("developer-tools");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    let device_id = ui
+        .wait(session, "the current device ID", |r| {
+            r.value["deviceId"].as_str().map(str::to_owned)
+        })
+        .await;
+
+    // The host's writer receives the current device's credential. Only the
+    // homeserver sees its value; a failure never prints it.
+    let mut copied = None;
+    backend
+        .copy_access_token(&account, |token| {
+            copied = Some(token);
+            Ok(())
+        })
+        .unwrap();
+    let token = copied.take().expect("the clipboard writer was called");
+    let http = matrix_sdk::reqwest::Client::new();
+    let identity = http
+        .get(format!("{homeserver}/_matrix/client/v3/account/whoami"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let identity: Value = serde_json::from_slice(&identity).unwrap();
+    assert_eq!(identity["user_id"], account);
+    assert_eq!(identity["device_id"], device_id);
+
+    let mut wrong_account_called = false;
+    assert!(
+        backend
+            .copy_access_token("@missing:example.org", |_| {
+                wrong_account_called = true;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!wrong_account_called);
+
+    // The page's own sync, classic or sliding, is refused before it reaches
+    // the homeserver.
+    for (method, path) in [
+        ("GET", "/_matrix/client/v3/sync"),
+        ("GET", "/_matrix/client/v3/%73ync/"),
+        ("GET", "/_matrix/client/v3/joined_rooms/../sync"),
+        (
+            "POST",
+            "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
+        ),
+    ] {
+        let error = ui
+            .try_request::<p::RawRequest>(
+                Some(&account),
+                RawRequestParams {
+                    method: method.to_owned(),
+                    path: path.to_owned(),
+                    query: Some(vec![
+                        ("timeout".to_owned(), "0".to_owned()),
+                        ("dirac_devtools_probe".to_owned(), "1".to_owned()),
+                    ]),
+                    body: (method == "POST").then(|| json!({})),
+                },
+            )
+            .await
+            .expect_err("a sync of the page's own is refused");
+        assert_eq!(error.code, ErrorCode::BadRequest, "{path}");
+    }
+    assert_eq!(proxy.count("dirac_devtools_probe"), 0);
+
+    // A value another client of the account writes, straight to the
+    // homeserver: the device learns of it from its running sync alone.
+    let write_elsewhere = |path: String, content: Value| {
+        let http = http.clone();
+        let token = token.clone();
+        let homeserver = homeserver.clone();
+        async move {
+            http.put(format!("{homeserver}{path}"))
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(content.to_string())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+    };
+    let data_type = format!("com.example.devtools.{device_id}");
+    let content = json!({ "flag": true, "nested": { "label": "diagnostics" } });
+    let global = ui
+        .subscribe::<p::AccountDataEvents>(Some(&account), ListAccountDataParams { room_id: None })
+        .await;
+    ui.request::<p::AccountSetData>(
+        Some(&account),
+        SetAccountDataParams {
+            event_type: data_type.clone(),
+            content: content.clone(),
+            room_id: None,
+        },
+    )
+    .await;
+    ui.wait(global, "the global write", |r| {
+        (r.keyed.get(&data_type)?["content"] == content).then_some(())
+    })
+    .await;
+    listed(&mut ui, &account, None, &data_type, &content).await;
+    let elsewhere = json!({ "flag": "changed by another client" });
+    write_elsewhere(
+        format!("/_matrix/client/v3/user/{account}/account_data/{data_type}"),
+        elsewhere.clone(),
+    )
+    .await;
+    ui.wait(global, "the global change another client made", |r| {
+        (r.keyed.get(&data_type)?["content"] == elsewhere).then_some(())
+    })
+    .await;
+    listed(&mut ui, &account, None, &data_type, &elsewhere).await;
+
+    // A room the account is not in has nothing to list.
+    let error = ui
+        .try_request::<p::AccountListData>(
+            Some(&account),
+            ListAccountDataParams {
+                room_id: Some("!nowhere:example.org".to_owned()),
+            },
+        )
+        .await
+        .expect_err("an unknown room is refused");
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    let room_type = format!("{data_type}.room");
+    let room_content = json!({ "flag": false, "nested": { "label": "room diagnostics" } });
+    for is_space in [false, true] {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&account),
+                CreateRoomParams {
+                    request: if is_space {
+                        json!({ "preset": "private_chat", "creation_content": { "type": "m.space" } })
+                    } else {
+                        json!({ "preset": "private_chat" })
+                    },
+                },
+            )
+            .await
+            .room_id;
+        // Room Settings is reachable once the backend knows the joined room.
+        ui.wait(rooms, "the new room or space in the room list", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+        let scoped = ui
+            .subscribe::<p::AccountDataEvents>(
+                Some(&account),
+                ListAccountDataParams {
+                    room_id: Some(room_id.clone()),
+                },
+            )
+            .await;
+        ui.request::<p::AccountSetData>(
+            Some(&account),
+            SetAccountDataParams {
+                event_type: room_type.clone(),
+                content: room_content.clone(),
+                room_id: Some(room_id.clone()),
+            },
+        )
+        .await;
+        ui.wait(scoped, "the room write", |r| {
+            (r.keyed.get(&room_type)?["content"] == room_content).then_some(())
+        })
+        .await;
+        listed(&mut ui, &account, Some(&room_id), &room_type, &room_content).await;
+        let elsewhere = json!({ "flag": "room changed by another client", "space": is_space });
+        write_elsewhere(
+            format!(
+                "/_matrix/client/v3/user/{account}/rooms/{}/account_data/{room_type}",
+                urlencode(&room_id)
+            ),
+            elsewhere.clone(),
+        )
+        .await;
+        ui.wait(scoped, "the room change another client made", |r| {
+            (r.keyed.get(&room_type)?["content"] == elsewhere).then_some(())
+        })
+        .await;
+        listed(&mut ui, &account, Some(&room_id), &room_type, &elsewhere).await;
+        // Each scope lists its own.
+        assert!(!ui.replica(global).keyed.contains_key(&room_type));
+        assert!(!ui.replica(scoped).keyed.contains_key(&data_type));
+        ui.unsubscribe(scoped);
+
+        let sent = ui
+            .request::<p::RoomSetState>(
+                Some(&account),
+                SetStateParams {
+                    room_id: room_id.clone(),
+                    event_type: data_type.clone(),
+                    state_key: "example/key".to_owned(),
+                    content: content.clone(),
+                },
+            )
+            .await;
+        let events = ui
+            .request::<p::RawRequest>(
+                Some(&account),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/state"),
+                    query: None,
+                    body: None,
+                },
+            )
+            .await;
+        assert!(events.as_array().unwrap().iter().any(|event| {
+            event["type"] == data_type
+                && event["event_id"] == sent.event_id
+                && event["state_key"] == "example/key"
+                && event["content"] == content
+        }));
+    }
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Waits until `account.listData` reads this value from the device's store.
+async fn listed(
+    ui: &mut Ui,
+    account: &str,
+    room_id: Option<&str>,
+    event_type: &str,
+    content: &Value,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let entries = ui
+            .request::<p::AccountListData>(
+                Some(account),
+                ListAccountDataParams {
+                    room_id: room_id.map(str::to_owned),
+                },
+            )
+            .await;
+        if entries
+            .iter()
+            .any(|entry| entry.event_type == event_type && &entry.content == content)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{event_type} = {content} never reached the store for {room_id:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// Raw events sent from Developer Tools into an encrypted room go out as
+/// v1.9.3 sent them: a redaction as a redaction, and content that is already
+/// encrypted as it is, both through the room's send queue; anything else is
+/// encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_tools_send_raw_redactions_and_envelopes_as_given() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("developer-tools-raw");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&account),
+            CreateRoomParams {
+                request: json!({
+                    "preset": "private_chat",
+                    "room_version": "11",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the new room", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let raw = |event_type: &str, content: Value, txn_id: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content,
+        event_type: Some(event_type.to_owned()),
+        reply_to: None,
+        txn_id: Some(txn_id.to_owned()),
+    };
+    let stamp = dirac_core::util::random_id();
+
+    send_text_with_txn(
+        &mut ui,
+        &account,
+        &room_id,
+        "to be removed",
+        &format!("dt-target-{stamp}"),
+    )
+    .await;
+    let target = sent_event(&mut ui, &account, &room_id, &format!("dt-target-{stamp}")).await;
+    assert_eq!(r_str(&target, "type"), "m.room.encrypted");
+    let target_id = r_str(&target, "event_id").to_owned();
+
+    // A redaction: the homeserver sees one, in the clear, as the spec has it.
+    let reason = format!("removed from Developer Tools {stamp}");
+    let txn = format!("dt-redaction-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw(
+            "m.room.redaction",
+            json!({ "redacts": target_id, "reason": reason }),
+            &txn,
+        ),
+    )
+    .await;
+    let redaction = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&redaction, "type"), "m.room.redaction");
+    assert_eq!(redaction["content"]["redacts"], target_id);
+    assert_eq!(redaction["content"]["reason"], reason);
+
+    // Content that is already encrypted goes as it is, not in a second
+    // envelope.
+    let envelope = json!({
+        "algorithm": "m.megolm.v1.aes-sha2",
+        "ciphertext": format!("DevToolsCiphertext{stamp}"),
+        "device_id": "DEVTOOLSDEVICE",
+        "sender_key": "IlRMeOPX2e0MurIyfWEucYBRVOEEUMrOHqn8mLqMjA0",
+        "session_id": format!("devtools-session-{stamp}"),
+    });
+    let txn = format!("dt-envelope-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw("m.room.encrypted", envelope.clone(), &txn),
+    )
+    .await;
+    let sent = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&sent, "type"), "m.room.encrypted");
+    assert_eq!(sent["content"], envelope);
+
+    // Anything else is encrypted, a custom type too.
+    let txn = format!("dt-custom-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw(
+            "org.example.devtools",
+            json!({ "secret": format!("never in the clear {stamp}") }),
+            &txn,
+        ),
+    )
+    .await;
+    let sent = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&sent, "type"), "m.room.encrypted");
+    assert!(!sent["content"].to_string().contains("never in the clear"));
+    assert_eq!(sent["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+
+    ui.request::<p::RoomLeave>(Some(&account), RoomParams { room_id })
+        .await;
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Alice makes a direct chat and invites Bob; once the invitation has reached
 /// Bob, `before` writes to the room as Alice; then Bob joins from the
 /// invitation. Returns the room.
@@ -18975,7 +21125,7 @@ async fn join_after(
 
 /// Sends an event to the room as `sender`, straight to the homeserver, and
 /// returns its ID.
-async fn put_event(
+async fn send_now(
     ui: &mut Ui,
     sender: &str,
     room_id: &str,
@@ -18983,18 +21133,7 @@ async fn put_event(
     content: Value,
 ) -> String {
     let txn = dirac_core::util::random_id();
-    let sent = ui
-        .request::<p::RawRequest>(
-            Some(sender),
-            RawRequestParams {
-                method: "PUT".to_owned(),
-                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn}"),
-                query: None,
-                body: Some(content),
-            },
-        )
-        .await;
-    sent["event_id"].as_str().unwrap().to_owned()
+    put_event(ui, sender, room_id, event_type, &txn, content).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -19019,7 +21158,7 @@ async fn a_room_joined_from_its_invitation_holds_what_came_before() {
         "Before the join",
         async |ui: &mut Ui, room_id: &str| {
             for body in ["first before", "second before", "third before"] {
-                put_event(
+                send_now(
                     ui,
                     &alice,
                     room_id,
@@ -19028,7 +21167,7 @@ async fn a_room_joined_from_its_invitation_holds_what_came_before() {
                 )
                 .await;
             }
-            put_event(
+            send_now(
                 ui,
                 &alice,
                 room_id,
@@ -19116,7 +21255,7 @@ async fn a_message_just_before_a_join_notifies_once() {
         &bob,
         "Knock knock",
         async |ui: &mut Ui, room_id: &str| {
-            before = put_event(
+            before = send_now(
                 ui,
                 &alice,
                 room_id,
@@ -19167,7 +21306,7 @@ async fn a_message_just_before_a_join_notifies_once() {
             .then_some(())
     })
     .await;
-    let after = put_event(
+    let after = send_now(
         &mut ui,
         &alice,
         &room_id,
@@ -19223,7 +21362,7 @@ async fn ring_bob(ui: &mut Ui, alice: &str, device_id: &str, bob: &str, room_id:
     let now: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
         .get()
         .into();
-    put_event(
+    send_now(
         ui,
         alice,
         room_id,

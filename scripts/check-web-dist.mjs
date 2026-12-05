@@ -11,9 +11,13 @@
 // The directory defaults to web/dist.
 
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { frameScriptProblem } from '../web/element-call/frame-html.mjs';
+import { frameScriptProblem, scriptElements } from '../web/element-call/frame-html.mjs';
+import { effectiveHeaders } from '../web/deploymentHeaders.mjs';
+
+export { effectiveHeaders, parseHeaders } from '../web/deploymentHeaders.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -70,66 +74,12 @@ export function largest(files, count = 5, limit = FILE_LIMIT) {
   ].join('\n');
 }
 
-/**
- * The rules of a Cloudflare `_headers` file, in order: each a path pattern
- * and its lines, a header to set (`[name, value]`) or one to remove
- * (`[name]`, written `! Name`), in the order they are written.
- */
-export function parseHeaders(text) {
-  const rules = [];
-  for (const line of text.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed === '' || trimmed.startsWith('#')) continue;
-    if (!/^\s/.test(line)) {
-      rules.push({ pattern: trimmed, lines: [] });
-    } else if (rules.length > 0) {
-      const { lines } = rules[rules.length - 1];
-      if (trimmed.startsWith('!')) lines.push([trimmed.slice(1).trim().toLowerCase()]);
-      else {
-        const colon = trimmed.indexOf(':');
-        if (colon > 0)
-          lines.push([
-            trimmed.slice(0, colon).trim().toLowerCase(),
-            trimmed.slice(colon + 1).trim(),
-          ]);
-      }
-    }
-  }
-  return rules;
-}
-
-/** Whether a rule's pattern matches a path: a `*` matches any characters, a `:name` one segment. */
-const matches = (pattern, path) => {
-  const source = pattern
-    .split(/(\*|:[A-Za-z]\w*)/)
-    .map((part) => {
-      if (part === '*') return '.*';
-      if (/^:[A-Za-z]\w*$/.test(part)) return '[^/]+';
-      return part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    })
-    .join('');
-  return new RegExp(`^${source}$`).test(path);
-};
-
-/**
- * The headers Cloudflare sends with a path, by lowercase name: every rule
- * whose pattern matches applies, in file order; a header set twice is sent
- * once with both values joined by a comma, and `! Name` removes what the
- * rules before it set.
- */
-export function effectiveHeaders(text, path) {
-  const headers = new Map();
-  for (const rule of parseHeaders(text)) {
-    if (!matches(rule.pattern, path)) continue;
-    for (const [name, value] of rule.lines) {
-      if (value === undefined) headers.delete(name);
-      else headers.set(name, headers.has(name) ? `${headers.get(name)}, ${value}` : value);
-    }
-  }
-  return headers;
-}
-
 /** What the deployment's pages must be sent with, by path; the first entry that matches applies. */
+const APP_CSP =
+  "frame-ancestors 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-B+iDkjtToTdGUxd7UWZ2Ic1mDvZV7o0bsft1RAr3Rak=' 'sha256-nvZn5eML/K3WF6bAjJswiW3HZxWz/07zwN8qI7KGFUU='; worker-src 'self'; frame-src 'self' https://www.youtube-nocookie.com; object-src 'none'; base-uri 'self'";
+const CALL_CSP =
+  "frame-ancestors 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-pQY0fuQAnnVQH5nQfjo80rzGkQzeN3JeAtAJ+1KcD4k=' 'sha256-3042zLa3JXvrJe/2n8P/XpIKwqBdNTu7fwbLZUNrzZQ='; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'";
+
 export const REQUIRED_HEADERS = [
   {
     // Element Call, framed by the client from its own origin, by no one else.
@@ -141,7 +91,7 @@ export const REQUIRED_HEADERS = [
       '/public/element-call/assets/index.js',
     ],
     headers: [
-      ['Content-Security-Policy', "frame-ancestors 'self'"],
+      ['Content-Security-Policy', CALL_CSP],
       ['X-Frame-Options', 'SAMEORIGIN'],
       ['X-Content-Type-Options', 'nosniff'],
     ],
@@ -159,7 +109,7 @@ export const REQUIRED_HEADERS = [
       '/sw.js',
     ],
     headers: [
-      ['Content-Security-Policy', "frame-ancestors 'none'"],
+      ['Content-Security-Policy', APP_CSP],
       ['X-Frame-Options', 'DENY'],
       ['X-Content-Type-Options', 'nosniff'],
     ],
@@ -219,6 +169,25 @@ export function frameProblem(
   return problem ? `${problem}.` : undefined;
 }
 
+/** Check the inline script bytes delivered by the build, after HTML rewriting. */
+function scriptPolicyProblem(directory) {
+  for (const [file, policy] of [
+    ['index.html', APP_CSP],
+    ['public/element-call/index.html', CALL_CSP],
+  ]) {
+    const scriptPolicy = policy.split('; ').find((directive) => directive.startsWith('script-src '));
+    const sources = scriptPolicy.split(' ');
+    const scripts = scriptElements(readFileSync(join(directory, file), 'utf8'));
+    for (const { attributes, text } of scripts) {
+      if ('src' in attributes || !text.trim()) continue;
+      const digest = createHash('sha256').update(text.replace(/\r\n?/g, '\n')).digest('base64');
+      const hash = `'sha256-${digest}'`;
+      if (!sources.includes(hash)) return `${file} has an inline script without its CSP hash: ${hash}`;
+    }
+  }
+  return undefined;
+}
+
 export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   const files = existsSync(directory) ? filesBySize(directory) : [];
   if (files.length === 0)
@@ -232,6 +201,8 @@ export function checkWebDist(directory = join(repoRoot, 'web/dist')) {
   if (headersError) throw new Error(headersError);
   const frameError = frameProblem(directory);
   if (frameError) throw new Error(frameError);
+  const scriptError = scriptPolicyProblem(directory);
+  if (scriptError) throw new Error(scriptError);
   return largest(files);
 }
 

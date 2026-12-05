@@ -21,6 +21,7 @@ import { UserAvatar } from '../../components/user-avatar';
 import { nameInitials } from '../../utils/common';
 import { Desktop } from './desktop';
 import { About } from './about';
+import { DeveloperTools } from './developer-tools';
 import { Messages } from './messages';
 import { Notifications } from './notifications';
 import { Devices } from './devices/Devices';
@@ -33,8 +34,8 @@ import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
 import { isDesktopApp } from '../../utils/desktop';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
-// The developer page comes back as what it shows moves to the backend.
 export enum SettingsPages {
   GeneralPage,
   DesktopPage,
@@ -46,6 +47,7 @@ export enum SettingsPages {
   NotificationPage,
   DevicesPage,
   AboutPage,
+  DeveloperToolsPage,
 }
 
 type SettingsMenuItem = {
@@ -104,6 +106,11 @@ const useSettingsMenuItems = (includeDesktop: boolean): SettingsMenuItem[] =>
           page: SettingsPages.DevicesPage,
           name: 'Devices',
           icon: Icons.Monitor,
+        },
+        {
+          page: SettingsPages.DeveloperToolsPage,
+          name: 'Developer Tools',
+          icon: Icons.Terminal,
         },
         {
           page: SettingsPages.AboutPage,
@@ -254,7 +261,17 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
       {activePage === SettingsPages.DevicesPage && (
         <Devices requestClose={handlePageRequestClose} />
       )}
-      {activePage === SettingsPages.AboutPage && <About requestClose={handlePageRequestClose} />}
+      {activePage === SettingsPages.DeveloperToolsPage && (
+        <DeveloperTools requestClose={handlePageRequestClose} />
+      )}
+      {activePage === SettingsPages.AboutPage && (
+        <About
+          requestClose={handlePageRequestClose}
+          // From a page on a narrow screen: the settings' own history
+          // entries go first, so that Back has none of them left to spend.
+          closeSettings={() => navigateAfterModalHistory(requestClose)}
+        />
+      )}
     </SettingsPageRoot>
   );
 }

@@ -19,6 +19,7 @@ impl Active {
             .set_display_name(name)
             .await
             .context("changing the display name")?;
+        self.profile_asks.changed();
         Ok(name.map(str::to_owned))
     }
 
@@ -33,6 +34,7 @@ impl Active {
             .set_avatar_url(url.as_deref())
             .await
             .context("changing the avatar")?;
+        self.profile_asks.changed();
         Ok(url.map(|url| url.to_string()))
     }
 }

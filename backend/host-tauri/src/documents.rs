@@ -1,6 +1,6 @@
-//! Android's document providers, for the one thing the backend needs from
-//! them: writing the document the system's Save dialog returned, which only
-//! the provider behind its `content://` address opens.
+//! Android-only host operations. The document provider opens the Save dialog's
+//! `content://` address. The system clipboard can write text with its preview
+//! suppressed.
 
 use std::fs::File;
 
@@ -19,6 +19,11 @@ struct OpenPicked<'a> {
     uri: &'a str,
 }
 
+#[derive(Serialize)]
+struct CopySensitiveText<'a> {
+    text: &'a str,
+}
+
 #[derive(Deserialize)]
 struct Opened {
     fd: i32,
@@ -32,6 +37,13 @@ impl<R: Runtime> Documents<R> {
         api.register_android_plugin("chat.dirac.host", "DocumentsPlugin")
             .map(Self)
             .map_err(|e| e.to_string())
+    }
+
+    /// Writes a secret to Android's clipboard with its preview suppressed.
+    pub(crate) fn copy_sensitive_text(&self, text: &str) -> std::io::Result<()> {
+        self.0
+            .run_mobile_plugin("copySensitiveText", CopySensitiveText { text })
+            .map_err(std::io::Error::other)
     }
 
     /// Opens the document at `uri` for writing from its start, emptied.
