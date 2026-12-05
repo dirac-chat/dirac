@@ -1,0 +1,321 @@
+name: Desktop smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      mac_share:
+        description: macOS Share expectation
+        type: choice
+        options: [baseline, picker]
+        default: baseline
+
+permissions:
+  contents: read
+
+jobs:
+  prepare-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: ./.github/actions/backend-web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-smoke-wasm-${{ github.run_attempt }}
+          path: web/backend-pkg
+          if-no-files-found: error
+          retention-days: 1
+
+  fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Start disposable Synapse, peer and quick tunnel
+        timeout-minutes: 10
+        run: |
+          fixture="$RUNNER_TEMP/desktop-smoke-fixture"
+          mkdir -m 700 "$fixture"
+          curl --fail --silent --show-error --location \
+            https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-linux-amd64 \
+            --output "$fixture/cloudflared"
+          printf '%s  %s\n' 55a73f40dfac9bee4a3bde83d8e8ff9364ba35816c4921adca949dc4fb9ba3ef "$fixture/cloudflared" \
+            | sha256sum --check --status
+          chmod +x "$fixture/cloudflared"
+          (
+            node scripts/desktop-smoke/fixture.mjs "$fixture" "$fixture/cloudflared" &
+            child=$!
+            echo "$child" > "$fixture/pid"
+            code=0
+            wait "$child" || code=$?
+            echo "$code" > "$fixture/exit-code"
+          ) > "$fixture/log" 2>&1 &
+          for ((attempt=0; attempt<270; attempt++)); do
+            if [[ -s "$fixture/lease.json" ]]; then break; fi
+            if [[ -s "$fixture/exit-code" ]]; then cat "$fixture/log"; exit 1; fi
+            sleep 2
+          done
+          test -s "$fixture/lease.json"
+      - name: Publish the lease while the fixture is running
+        uses: actions/upload-artifact@v7
+        with:
+          name: desktop-smoke-lease-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-smoke-fixture/lease.json
+          if-no-files-found: error
+          retention-days: 1
+      - name: Keep the fixture alive for both jobs
+        timeout-minutes: 95
+        run: |
+          fixture="$RUNNER_TEMP/desktop-smoke-fixture"
+          while [[ ! -s "$fixture/exit-code" ]]; do sleep 5; done
+          cat "$fixture/log"
+          test "$(cat "$fixture/exit-code")" = 0
+      - name: Stop the tunnel and drop the fixture
+        if: always()
+        timeout-minutes: 2
+        run: |
+          fixture="$RUNNER_TEMP/desktop-smoke-fixture"
+          if [[ -s "$fixture/pid" && ! -s "$fixture/exit-code" ]]; then
+            kill -TERM "$(cat "$fixture/pid")" 2>/dev/null || true
+            for ((attempt=0; attempt<20; attempt++)); do
+              [[ -s "$fixture/exit-code" ]] && break
+              sleep 1
+            done
+          fi
+          rm -f "$fixture/lease.json"
+
+  desktop:
+    name: Desktop smoke (${{ matrix.platform }})
+    needs: prepare-web
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            os: windows-2025
+          - platform: macos
+            os: macos-15
+    env:
+      SMOKE_PLATFORM: ${{ matrix.platform }}
+      SMOKE_SHARE: ${{ inputs.mac_share }}
+    steps:
+      - name: Set smoke paths
+        shell: bash
+        run: |
+          echo "SMOKE_LEASE=$RUNNER_TEMP/desktop-smoke-lease/lease.json" >> "$GITHUB_ENV"
+          echo "SMOKE_RESULTS=$RUNNER_TEMP/desktop-smoke-result.json" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-smoke-wasm-${{ github.run_attempt }}
+          path: web/backend-pkg
+      - name: Build and install NSIS
+        if: runner.os == 'Windows'
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles nsis
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($installer.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $dir = Join-Path $env:RUNNER_TEMP 'Dirac-smoke'
+          $setup = Start-Process $installer[0].FullName -ArgumentList "/S /D=$dir" -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed' }
+          $app = Join-Path $dir 'Dirac.exe'
+          if (!(Test-Path -LiteralPath $app)) { throw 'Installed Dirac.exe is missing' }
+          "SMOKE_APP=$app" >> $env:GITHUB_ENV
+      - name: Build, mount and copy the universal Mac app
+        if: runner.os == 'macOS'
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json \
+            --target universal-apple-darwin --bundles app,dmg
+          set -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          test "$#" = 1 && test -f "$1"
+          mount="$RUNNER_TEMP/desktop-smoke-mount"
+          mkdir "$mount"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$1"
+          trap 'hdiutil detach "$mount"' EXIT
+          app="$RUNNER_TEMP/Dirac.app"
+          ditto "$mount/Dirac.app" "$app"
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Dirac"
+          codesign --verify --deep --strict "$app"
+          echo "SMOKE_APP=$app" >> "$GITHUB_ENV"
+      - name: Install the matching Windows WebView2 driver
+        if: runner.os == 'Windows'
+        run: |
+          cargo install tauri-driver --version 2.1.0 --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $user = Get-ItemPropertyValue "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id" -Name pv -ErrorAction SilentlyContinue
+          $machine = Get-ItemPropertyValue "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id" -Name pv -ErrorAction SilentlyContinue
+          $runtime = @($user, $machine) | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -ne '0.0.0.0' } | Select-Object -First 1
+          if (!$runtime) { throw 'WebView2 runtime version could not be found' }
+          $zip = Join-Path $env:RUNNER_TEMP 'msedgedriver.zip'
+          $destination = Join-Path $env:RUNNER_TEMP 'msedgedriver'
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$runtime/edgedriver_win64.zip" -OutFile $zip
+          Expand-Archive $zip $destination
+          $driver = Join-Path $destination 'msedgedriver.exe'
+          $driverVersion = & $driver --version
+          if ($LASTEXITCODE -ne 0 -or $driverVersion -notmatch [regex]::Escape($runtime)) { throw 'EdgeDriver version does not match WebView2' }
+          "WebView2 and EdgeDriver $runtime"
+          "SMOKE_EDGE_DRIVER=$driver" >> $env:GITHUB_ENV
+      - name: Install the macOS XCTest driver
+        if: runner.os == 'macOS'
+        run: |
+          tools="$RUNNER_TEMP/desktop-smoke-tools"
+          export APPIUM_HOME="$RUNNER_TEMP/desktop-smoke-appium"
+          npm install --prefix "$tools" --no-audit --no-fund appium@4.0.2
+          "$tools/node_modules/.bin/appium" driver install --source npm appium-mac2-driver@5.2.1
+          echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
+          echo "SMOKE_APPIUM=$tools/node_modules/.bin/appium" >> "$GITHUB_ENV"
+      - uses: actions/setup-go@v6
+        if: runner.os == 'macOS'
+        id: go
+        continue-on-error: true
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Download the loopback LiveKit server for tier 3 on Windows
+        if: runner.os == 'Windows'
+        continue-on-error: true
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'livekit.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'desktop-smoke-livekit'
+          Invoke-WebRequest 'https://github.com/livekit/livekit/releases/download/v1.13.11/livekit_1.13.11_windows_amd64.zip' -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '5d071ea43339f0140d24a66f0b2ff8a7bf6c4d0dceb19b30abca835670213667') { throw 'LiveKit download hash mismatch' }
+          Expand-Archive $zip $dir
+          $executable = @(Get-ChildItem $dir -Recurse -Filter 'livekit-server.exe')
+          if ($executable.Count -ne 1) { throw 'Expected one LiveKit executable' }
+          & $executable[0].FullName --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "SMOKE_LIVEKIT=$($executable[0].FullName)" >> $env:GITHUB_ENV
+      - name: Build the loopback LiveKit server for tier 3 on macOS
+        if: runner.os == 'macOS' && steps.go.outcome == 'success'
+        continue-on-error: true
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          source_dir="$RUNNER_TEMP/desktop-smoke-livekit-source"
+          mkdir "$source_dir"
+          curl --fail --silent --show-error --location \
+            https://codeload.github.com/livekit/livekit/tar.gz/refs/tags/v1.13.11 \
+            | tar -xz --strip-components=1 -C "$source_dir"
+          cd "$source_dir"
+          executable="$RUNNER_TEMP/desktop-smoke-livekit"
+          go build -mod=readonly -o "$executable" ./cmd/server
+          "$executable" --version
+          echo "SMOKE_LIVEKIT=$executable" >> "$GITHUB_ENV"
+      # Both jobs are already running. A dependency on the fixture would wait
+      # for its job to finish and tear down the tunnel before we can use it.
+      - uses: actions/download-artifact@v8
+        if: always()
+        id: lease
+        continue-on-error: true
+        with:
+          name: desktop-smoke-lease-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-smoke-lease
+      - name: Allow a slow fixture to finish starting
+        if: always() && steps.lease.outcome == 'failure'
+        shell: bash
+        run: sleep 30
+      - uses: actions/download-artifact@v8
+        if: always() && steps.lease.outcome == 'failure'
+        continue-on-error: true
+        with:
+          name: desktop-smoke-lease-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-smoke-lease
+      - name: Run the Windows desktop smoke
+        if: runner.os == 'Windows'
+        timeout-minutes: 10
+        env:
+          MSEDGEDRIVER_TELEMETRY_OPTOUT: '1'
+        run: |
+          $driver = Start-Process tauri-driver -ArgumentList "--port 4444 --native-driver `"$env:SMOKE_EDGE_DRIVER`"" -PassThru
+          try {
+            node scripts/desktop-smoke/smoke.mjs
+            exit $LASTEXITCODE
+          } finally {
+            Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue
+          }
+      - name: Run the macOS desktop smoke
+        if: runner.os == 'macOS'
+        timeout-minutes: 10
+        run: |
+          open "$SMOKE_APP"
+          "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
+            > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
+          driver=$!
+          trap 'kill "$driver" 2>/dev/null || true; pkill -x -u "$(id -u)" Dirac 2>/dev/null || true' EXIT
+          node scripts/desktop-smoke/smoke.mjs
+      - name: Record early failures and remove the fixture credentials
+        if: always()
+        shell: bash
+        run: |
+          SMOKE_RESULTS="${SMOKE_RESULTS:-$RUNNER_TEMP/desktop-smoke-result.json}"
+          if [[ ! -s "$SMOKE_RESULTS" ]]; then
+            printf '{"platform":"%s","tiers":{"1":{"result":"failed","checkpoint":"bundle or driver setup"},"2":{"result":"failed","checkpoint":"bundle or driver setup"},"3":{"result":"failed","checkpoint":"bundle or driver setup"}}}\n' \
+              "$SMOKE_PLATFORM" > "$SMOKE_RESULTS"
+          fi
+          # Tell the fixture even if installation or driver setup failed.
+          if [[ -s "${SMOKE_LEASE:-}" ]] && command -v node >/dev/null; then
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              const {url, lease} = JSON.parse(readFileSync(process.env.SMOKE_LEASE));
+              const target = new URL(url);
+              if (target.protocol === "https:" && target.hostname.endsWith(".trycloudflare.com")) {
+                await fetch(new URL(`/lease/${process.env.SMOKE_PLATFORM}/done`, target), {
+                  method: "POST", headers: {authorization: `Bearer ${lease}`},
+                  signal: AbortSignal.timeout(5_000),
+                }).catch(() => undefined);
+              }
+            ' 2>/dev/null || true
+          fi
+          rm -f "$RUNNER_TEMP/desktop-smoke-lease/lease.json" "$RUNNER_TEMP/desktop-smoke-livekit.yaml"
+          cat "$SMOKE_RESULTS"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: desktop-smoke-${{ matrix.platform }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/desktop-smoke-result.json
+          if-no-files-found: error
+          retention-days: 7
