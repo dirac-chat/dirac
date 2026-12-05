@@ -17826,3 +17826,144 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
     let _ = std::fs::remove_dir_all(&phone_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A device that signs in looks for verification requests behind a join of
+/// the account only if the join is recent enough for a request sent before
+/// it to be still open: a new device's first sync brings many old joins, and
+/// looking behind each one held back its room list and its first message.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_recent_joins_are_looked_behind() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let dir = data_dir("old-joins");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[2]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[3]).await;
+    let mut chats = Vec::new();
+    for name in ["Old chat", "New chat"] {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&alice),
+                CreateRoomParams {
+                    request: json!({ "name": name, "invite": [bob.clone()] }),
+                },
+            )
+            .await
+            .room_id;
+        let bob_rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+        ui.wait(bob_rooms, "the invitation", |r| {
+            r.keyed
+                .get(&room_id)
+                .filter(|room| room["membership"] == "invited")
+                .map(|_| ())
+        })
+        .await;
+        ui.unsubscribe(bob_rooms);
+        ui.request::<p::RoomJoin>(
+            Some(&bob),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+        chats.push(room_id);
+    }
+    let (old_chat, new_chat) = (chats[0].clone(), chats[1].clone());
+
+    // Bob's new device sees his join of the old chat stamped an hour ago.
+    let looked_behind = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let aged = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let proxy = {
+        let (looked_behind, aged) = (looked_behind.clone(), aged.clone());
+        let (old_chat, bob) = (old_chat.clone(), bob.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "GET"
+                && seen.path.ends_with("/messages")
+                && seen.query.contains("limit=20")
+                && !seen.query.contains("from=")
+            {
+                looked_behind.lock().unwrap().push(seen.path.to_owned());
+            }
+            // The room list's requests, which bring the rooms' latest events.
+            if seen.method == "POST"
+                && seen.path.ends_with("/sync")
+                && seen.body["lists"].is_object()
+            {
+                let (old_chat, bob, aged) = (old_chat.clone(), bob.clone(), aged.clone());
+                return Verdict::Edit(Box::new(move |status, mut body| {
+                    let an_hour_ago =
+                        u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
+                            - 3_600_000;
+                    if let Some(room) = body["rooms"].get_mut(&old_chat) {
+                        for list in ["timeline", "required_state"] {
+                            for event in room[list].as_array_mut().into_iter().flatten() {
+                                if event["type"] == "m.room.member" && event["state_key"] == bob {
+                                    event["origin_server_ts"] = json!(an_hour_ago);
+                                    aged.lock().unwrap().push(format!(
+                                        "{list} {}",
+                                        event["event_id"].as_str().unwrap_or_default()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let phone_dir = data_dir("old-joins-phone");
+    let phone_backend = start(&phone_dir).await;
+    let mut phone = Ui::connect(&phone_backend);
+    let bob_phone = login(&mut phone, &proxy.url, &accounts[3]).await;
+    let session = phone
+        .subscribe::<p::SessionStream>(Some(&bob_phone), Empty {})
+        .await;
+    phone
+        .wait(session, "the first sync", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+
+    // The new chat's join is looked behind, the old chat's is not.
+    let encoded = |room_id: &str| room_id.replace('!', "%21").replace(':', "%3A");
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !looked_behind
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.contains(&new_chat) || path.contains(&encoded(&new_chat)))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the new chat was not looked behind: {:?}",
+            looked_behind.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !looked_behind
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.contains(&old_chat) || path.contains(&encoded(&old_chat))),
+        "looked behind: {:?}, aged: {:?}",
+        looked_behind.lock().unwrap(),
+        aged.lock().unwrap()
+    );
+
+    drop(phone);
+    phone_backend.shutdown().await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&phone_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

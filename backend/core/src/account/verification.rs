@@ -125,6 +125,19 @@ fn expiry(sent: MilliSecondsSinceUnixEpoch) -> u64 {
     u64::from(sent.get()) + REQUEST_LIFETIME
 }
 
+/// How far ahead of this device another homeserver's clock may be: the
+/// specification has a request stamped further in the future ignored.
+const CLOCK_AHEAD: u64 = 5 * 60 * 1000;
+
+/// Whether a request sent before a join stamped `joined` may still be
+/// answered `at`: one sent before it can no longer be once the join is older
+/// than a request lives, give or take another homeserver's clock. The first
+/// sync of a new device brings many old joins, and looking behind each one
+/// held back the room list and the first message.
+fn may_follow_open_request(joined: MilliSecondsSinceUnixEpoch, at: u64) -> bool {
+    expiry(joined) + CLOCK_AHEAD > at
+}
+
 /// Keys remembered until a time, in milliseconds since the epoch, at most
 /// `REMEMBERED` of them: the oldest go first.
 struct Remembered<K>(HashMap<K, u64>);
@@ -780,6 +793,7 @@ impl Verifications {
                                 | MembershipChange::KnockAccepted
                         );
                     let new = joined
+                        && may_follow_open_request(event.origin_server_ts, now())
                         && this
                             .joins_looked_at
                             .lock()
@@ -2053,6 +2067,26 @@ mod tests {
             verified: false,
         };
         assert_eq!(after_refresh(vouches(false), Ok(gone.clone())), gone);
+    }
+
+    #[test]
+    fn only_a_recent_join_is_looked_behind() {
+        let at = 1_000_000_000_000_u64;
+        let joined = |ago: u64| {
+            MilliSecondsSinceUnixEpoch(matrix_sdk::ruma::UInt::try_from(at - ago).unwrap())
+        };
+        assert!(may_follow_open_request(joined(0), at));
+        assert!(may_follow_open_request(joined(REQUEST_LIFETIME), at));
+        // Another homeserver's clock may be ahead by as much.
+        assert!(may_follow_open_request(
+            joined(REQUEST_LIFETIME + CLOCK_AHEAD - 1),
+            at
+        ));
+        assert!(!may_follow_open_request(
+            joined(REQUEST_LIFETIME + CLOCK_AHEAD),
+            at
+        ));
+        assert!(!may_follow_open_request(joined(24 * 60 * 60 * 1000), at));
     }
 
     #[test]
