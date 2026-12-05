@@ -1315,6 +1315,7 @@ dependencies = [
 name = "dirac"
 version = "1.9.3"
 dependencies = [
+ "block2",
  "dirac-host-tauri",
  "dirs",
  "futures-util",

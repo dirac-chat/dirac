@@ -90,8 +90,11 @@ fn main() {
             desktop::sso_in_app,
             desktop::page_in_app,
             media_permission::capture_begin,
+            media_permission::capture_loaded,
             media_permission::capture_end,
             desktop::capture_answer,
+            #[cfg(all(feature = "capture-probe", target_os = "macos"))]
+            capture_probe::probe_note,
         ])
         .on_page_load(desktop::page_load)
         .on_menu_event(desktop::handle_menu_event)

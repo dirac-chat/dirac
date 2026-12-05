@@ -30,6 +30,10 @@
 //! the app's origin starts it while a call's entry is live
 //! (`webview2_capture`).
 //!
+//! On macOS WKWebView puts no screen capture to Tauri's handler: the shell
+//! keeps it to a call's frame itself (`wkwebview_capture`), and says when it
+//! takes a call's entry whether the frame may capture the screen.
+//!
 //! Elsewhere neither Tauri nor the webviews' handlers tell which frame of the
 //! page asks, so a request the page makes itself while a call's entry is live is
 //! given too; the call's frame is of the page's own origin. For the same
@@ -255,20 +259,51 @@ fn page_url<R: tauri::Runtime>(webview: &tauri::Webview<R>) -> Option<tauri::Url
     }
 }
 
+/// An entry the shell took, and what it means for the screen.
+#[derive(serde::Serialize)]
+pub struct Entry {
+    /// Its number, for `capture_end`.
+    grant: u64,
+    /// For a call: whether the shell lets its frame capture the screen, where
+    /// the shell decides that (macOS: `wkwebview_capture`); left out where the
+    /// webview's engine alone decides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    screen: Option<bool>,
+}
+
 /// Takes an entry for what starts to capture on the calling webview's page:
-/// `call` or `scan`. Answers once it is kept, with its number for
-/// `capture_end`.
+/// `call` or `scan`. Answers once it is kept, and once what lets the call's
+/// frame capture the screen is in place, with its number for `capture_end`.
 #[tauri::command]
-pub fn capture_begin<R: tauri::Runtime>(
+pub async fn capture_begin<R: tauri::Runtime>(
     webview: tauri::Webview<R>,
     purpose: String,
-) -> Result<u64, String> {
+) -> Result<Entry, String> {
     let kind = match purpose.as_str() {
         "call" => Kind::Call,
         "scan" => Kind::Scan,
         _ => return Err(format!("nothing captures for {purpose}")),
     };
-    Ok(grants().begin(webview.label(), kind))
+    let grant = grants().begin(webview.label(), kind);
+    #[cfg(target_os = "macos")]
+    let screen = match kind {
+        Kind::Call => Some(crate::desktop::call_frame_loading(&webview, grant).await),
+        Kind::Scan => None,
+    };
+    #[cfg(not(target_os = "macos"))]
+    let screen = None;
+    Ok(Entry { grant, screen })
+}
+
+/// The call frame the entry `grant` was taken for has loaded: documents the
+/// page makes from now on are not the call's (macOS: they get no
+/// `getDisplayMedia`, see `wkwebview_capture`). Elsewhere nothing changes.
+#[tauri::command]
+pub fn capture_loaded<R: tauri::Runtime>(webview: tauri::Webview<R>, grant: u64) {
+    #[cfg(target_os = "macos")]
+    crate::desktop::call_frame_settled(&webview, grant);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (webview, grant);
 }
 
 /// Gives an entry back: what it was for has gone. One that ended with its
@@ -276,6 +311,17 @@ pub fn capture_begin<R: tauri::Runtime>(
 #[tauri::command]
 pub fn capture_end<R: tauri::Runtime>(webview: tauri::Webview<R>, grant: u64) {
     grants().end(webview.label(), grant);
+    #[cfg(target_os = "macos")]
+    crate::desktop::call_frame_settled(&webview, grant);
+}
+
+/// Whether a call's entry is live on the webview's page.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn has_call(label: &str) -> bool {
+    grants()
+        .pages
+        .get(label)
+        .is_some_and(|page| page.entries.iter().any(|(_, kind)| *kind == Kind::Call))
 }
 
 /// The one origin of the app's own page: in a debug Android build the

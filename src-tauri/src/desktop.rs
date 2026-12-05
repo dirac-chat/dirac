@@ -178,6 +178,8 @@ pub fn set_calls_disabled(
         settings.calls_disabled = disabled;
     })
     .map_err(|err| err.to_string())?;
+    #[cfg(target_os = "macos")]
+    apply_screen_gate(&app, |_| {});
 
     emit_desktop_settings(&app, &settings).map_err(|err| err.to_string())?;
     Ok(DesktopSettingsPayload::from_settings(&settings, &state))
@@ -495,10 +497,121 @@ fn enable_media(window: &tauri::WebviewWindow) {
             fallback(false);
         }
     }
+    // WKWebView: screen capture off, and kept to a call's frame from then on
+    // (see `wkwebview_capture`), or off for good.
     #[cfg(target_os = "macos")]
-    screen_capture_off(window);
+    {
+        let attached = window.with_webview(|webview| {
+            // SAFETY: Wry's WKWebView of the main window, on the main thread,
+            // where `with_webview` runs.
+            if let Err(why) = unsafe { crate::wkwebview_capture::install(webview.inner()) } {
+                eprintln!("no screen sharing in calls: {why}");
+            }
+        });
+        if let Err(err) = attached {
+            eprintln!("no screen sharing in calls: {err}");
+        }
+    }
     #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let _ = window;
+}
+
+/// Whether calls are disabled in the desktop settings (or cannot be read).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn calls_disabled<R: tauri::Runtime>(manager: &impl Manager<R>) -> bool {
+    manager
+        .try_state::<DesktopState>()
+        .map(|state| {
+            state
+                .settings
+                .lock()
+                .map(|s| s.calls_disabled)
+                .unwrap_or(true)
+        })
+        .unwrap_or(true)
+}
+
+/// The main window's call entries whose frame has not loaded yet (macOS):
+/// while there is one, the documents its page makes get `getDisplayMedia`.
+#[cfg(target_os = "macos")]
+static CALL_FRAMES_LOADING: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+/// Brings WebKit's side of screen capture in the main window in line with
+/// its entries and the settings (see `wkwebview_capture`), then calls `done`
+/// with whether a call's frame may capture the screen now.
+#[cfg(target_os = "macos")]
+fn apply_screen_gate<R: tauri::Runtime>(
+    manager: &impl Manager<R>,
+    done: impl FnOnce(bool) + Send + 'static,
+) {
+    let open = crate::media_permission::has_call(MAIN_WINDOW_LABEL) && !calls_disabled(manager);
+    crate::wkwebview_capture::set_open(open);
+    let open = open && crate::wkwebview_capture::installed();
+    let loading = !CALL_FRAMES_LOADING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_empty();
+    let Some(main) = manager.get_webview_window(MAIN_WINDOW_LABEL) else {
+        done(false);
+        return;
+    };
+    let applied = main.with_webview(move |webview| {
+        if !crate::wkwebview_capture::installed() {
+            done(false);
+            return;
+        }
+        // SAFETY: Wry's WKWebView of the main window, on the main thread.
+        match unsafe {
+            crate::wkwebview_capture::set_screen_capture(webview.inner(), open && loading)
+        } {
+            Ok(()) => done(open),
+            Err(why) => {
+                eprintln!("screen capture could not follow the call: {why}");
+                crate::wkwebview_capture::set_open(false);
+                done(false);
+            }
+        }
+    });
+    if let Err(err) = applied {
+        eprintln!("screen capture could not follow the call: {err}");
+        crate::wkwebview_capture::set_open(false);
+    }
+}
+
+/// A call frame took the entry `grant` and is about to load (macOS): until
+/// it has, the main window's new documents get `getDisplayMedia`. Resolves,
+/// once that is so, to whether the frame may capture the screen.
+#[cfg(target_os = "macos")]
+pub async fn call_frame_loading<R: tauri::Runtime>(
+    webview: &tauri::Webview<R>,
+    grant: u64,
+) -> bool {
+    if webview.label() != MAIN_WINDOW_LABEL {
+        return false;
+    }
+    CALL_FRAMES_LOADING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push(grant);
+    let (done, applied) = tauri::async_runtime::channel::<bool>(1);
+    apply_screen_gate(webview, move |screen| {
+        let _ = done.try_send(screen);
+    });
+    let mut applied = applied;
+    applied.recv().await.unwrap_or(false)
+}
+
+/// The call frame of the entry `grant` loaded, or the entry ended (macOS).
+#[cfg(target_os = "macos")]
+pub fn call_frame_settled<R: tauri::Runtime>(webview: &tauri::Webview<R>, grant: u64) {
+    if webview.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+    CALL_FRAMES_LOADING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .retain(|loading| *loading != grant);
+    apply_screen_gate(webview, |_| {});
 }
 
 /// Turns screen capture off in a window's WKWebView (see
@@ -552,7 +665,31 @@ pub fn page_load<R: tauri::Runtime>(
 ) {
     if payload.event() == tauri::webview::PageLoadEvent::Started {
         crate::media_permission::page_started(webview.label());
+        #[cfg(target_os = "macos")]
+        page_gone(webview);
     }
+    // The page's own `navigator.mediaDevices` is made now, while screen
+    // capture is off, so that it never has `getDisplayMedia` (see
+    // `wkwebview_capture`).
+    #[cfg(target_os = "macos")]
+    if payload.event() == tauri::webview::PageLoadEvent::Finished
+        && webview.label() == MAIN_WINDOW_LABEL
+    {
+        let _ = webview.eval("void navigator.mediaDevices");
+    }
+}
+
+/// The main window's page went: so did its call frames (macOS).
+#[cfg(target_os = "macos")]
+fn page_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
+    if webview.label() != MAIN_WINDOW_LABEL {
+        return;
+    }
+    CALL_FRAMES_LOADING
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clear();
+    apply_screen_gate(webview, |_| {});
 }
 
 /// The main window's page is gone with its web content process (macOS): its
@@ -560,6 +697,7 @@ pub fn page_load<R: tauri::Runtime>(
 #[cfg(target_os = "macos")]
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
     crate::media_permission::page_started(webview.label());
+    page_gone(webview);
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,
