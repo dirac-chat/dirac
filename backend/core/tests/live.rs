@@ -53,7 +53,7 @@ use matrix_sdk::{
 };
 use serde_json::{Value, json};
 use support::{
-    HeldHost, PATIENCE, Proxy, Replica, TestAccount, Ui, Verdict, data_dir, live, start,
+    HeldHost, Hold, PATIENCE, Proxy, Replica, TestAccount, Ui, Verdict, data_dir, live, start,
     start_with_host,
 };
 
@@ -5605,6 +5605,11 @@ async fn a_removed_account_loses_the_room_it_has_open() {
     backend.shutdown().await;
 }
 
+/// Held for the whole of a test that signs Frank and Grace (accounts 5 and 6)
+/// in to make rooms and invite: two at once on Continuwuity left the vault's
+/// message unread on Frank's side now and then.
+static FRANK_AND_GRACE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_member_list_follows_moderation() {
     let Some((homeserver, accounts)) = live() else {
@@ -5612,6 +5617,7 @@ async fn the_member_list_follows_moderation() {
         return;
     };
     assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let _frank_and_grace = FRANK_AND_GRACE.lock().await;
     let dir = data_dir("moderation");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
@@ -5639,6 +5645,13 @@ async fn the_member_list_follows_moderation() {
             via: vec![],
         },
     )
+    .await;
+    ui.wait(grace_rooms, "Grace in the gatehouse", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "joined")
+            .map(|_| ())
+    })
     .await;
 
     // The room is known to its creator once a sync has brought it.
@@ -5789,20 +5802,23 @@ async fn the_member_list_follows_moderation() {
         }
     };
     if !listed.notifications.is_empty() || listed.next_token.is_some() {
-        let bodies: Vec<&str> = listed
+        // Only this test's two rooms: the accounts are shared with other
+        // tests, whose rooms may be listed too.
+        let ours: Vec<_> = listed
             .notifications
+            .iter()
+            .filter(|n| n.room_id == room_id || n.room_id == vault_id)
+            .collect();
+        let bodies: Vec<&str> = ours
             .iter()
             .filter_map(|n| n.event["content"]["body"].as_str())
             .collect();
         assert!(bodies.contains(&"anyone at the gate?"), "{bodies:?}");
         assert!(bodies.contains(&"the code is 4-2"), "{bodies:?}");
         assert!(
-            listed
-                .notifications
-                .iter()
+            ours.iter()
                 .all(|n| n.event["sender"] == grace.as_str() && n.sender_name.is_some()),
-            "{:?}",
-            listed.notifications
+            "{ours:?}"
         );
     }
 
@@ -5840,6 +5856,1259 @@ async fn the_member_list_follows_moderation() {
     assert_eq!(events[0]["sender"], frank.as_str());
     assert_eq!(events[0]["content"]["reason"], "all is forgiven");
 
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_joined_from_its_invitation_takes_a_message_at_once() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The accounts of `the_member_list_follows_moderation`, which leave no
+    // room either; not both at once.
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let _frank_and_grace = FRANK_AND_GRACE.lock().await;
+    let dir = data_dir("accept-and-send");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &homeserver, &accounts[6]).await;
+    let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    let frank_rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+
+    let create = |name: &str| CreateRoomParams {
+        request: json!({ "name": name, "invite": [grace.as_str()] }),
+    };
+    let join = |room_id: &str| JoinParams {
+        id_or_alias: room_id.to_owned(),
+        via: vec![],
+    };
+    let send = |room_id: &str, body: &str| SendParams {
+        room_id: room_id.to_owned(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let joined = |room_id: &str| {
+        let room_id = room_id.to_owned();
+        move |r: &support::Replica| {
+            r.keyed
+                .get(&room_id)
+                .filter(|room| room["membership"] == "joined")
+                .map(|_| ())
+        }
+    };
+
+    // Accepted the moment the invitation shows, and written to at once,
+    // several times over: a sync answer the homeserver put together before
+    // the join still carries the invitation, and must not take the room back
+    // from joined when it arrives after it.
+    for round in 0..3 {
+        let room_id = ui
+            .request::<p::RoomCreate>(Some(&frank), create(&format!("Porch {round}")))
+            .await
+            .room_id;
+        ui.wait(grace_rooms, "the invitation to the porch", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(Some(&grace), join(&room_id))
+            .await;
+        let timeline = ui
+            .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+            .await;
+        ui.request::<p::TimelineSend>(Some(&grace), send(&room_id, "on my way"))
+            .await;
+        ui.wait(grace_rooms, "Grace on the porch", joined(&room_id))
+            .await;
+        ui.unsubscribe(timeline);
+    }
+
+    // Joined before the invitation has come through the sync: the
+    // invitation, older than the join, may arrive after it, and must not
+    // turn the room back into one (on Continuwuity, which sends no join
+    // after it, that stuck).
+    let room_id = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Back door"))
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(Some(&grace), join(&room_id))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&room_id))
+        .await;
+    // Frank's message comes through Grace's sync after anything older, the
+    // invitation included; the room is joined then. He writes once a sync
+    // has brought the room to him.
+    ui.wait(frank_rooms, "the back door on Frank's side", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::TimelineSend>(Some(&frank), send(&room_id, "come in"))
+        .await;
+    ui.wait(timeline, "Frank's answer", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "come in")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        ui.replica(grace_rooms).keyed[&room_id]["membership"],
+        "joined"
+    );
+    ui.request::<p::TimelineSend>(Some(&grace), send(&room_id, "thanks"))
+        .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the proxy in front of Grace's homeserver does with her room-list
+/// sync answers in `the_homeserver_settles_a_membership_the_sync_contradicts`.
+#[derive(Default)]
+struct RoomListRule {
+    /// The room the rule looks for.
+    room: std::sync::Mutex<String>,
+    /// Grace's user ID.
+    user_id: std::sync::Mutex<String>,
+    /// Holds the next answer that carries the room's invitation (`true`) or
+    /// the room at all (`false`).
+    for_invitation: std::sync::atomic::AtomicBool,
+    /// Replaces the room in the next answer that carries it with the copy of
+    /// its invitation an earlier answer carried.
+    resend_invitation: std::sync::atomic::AtomicBool,
+    invitations: std::sync::Mutex<std::collections::HashMap<String, Value>>,
+    /// A room left out of every answer, so that only a question can tell
+    /// its membership.
+    hidden: std::sync::Mutex<Option<String>>,
+    /// Joins reach the homeserver, but their answers are lost on the way
+    /// back.
+    lose_joins: std::sync::atomic::AtomicBool,
+    /// Every request of Grace's is answered as by a homeserver that is down.
+    down: std::sync::atomic::AtomicBool,
+    /// What the answers held for a disputed membership carried of the
+    /// account's own membership: "invite_state", "required_state" or
+    /// "timeline".
+    evidence: std::sync::Mutex<Vec<&'static str>>,
+    /// Where each answer to a question about the room put it: "join",
+    /// "invite", "knock", "leave" or "none".
+    answers: std::sync::Mutex<Vec<String>>,
+    /// Puts the copy of the room's invitation an earlier answer carried into
+    /// the next answer, whatever it carries.
+    inject_invitation: std::sync::atomic::AtomicBool,
+    /// How many room-list requests Grace sent, and how many she had sent
+    /// when an answer took the injected invitation: the client sends the
+    /// next one once it applied that answer.
+    lists: std::sync::atomic::AtomicUsize,
+    injected_at: std::sync::atomic::AtomicUsize,
+}
+
+/// Where a room-list answer's entry for a room carries the account's own
+/// membership.
+fn own_membership_evidence(entry: &Value, user_id: &str) -> Vec<&'static str> {
+    let own = |events: &Value| {
+        events.as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event["type"] == "m.room.member" && event["state_key"] == user_id)
+        })
+    };
+    let mut found = Vec::new();
+    if entry.get("invite_state").is_some() {
+        found.push("invite_state");
+    }
+    if own(&entry["required_state"]) {
+        found.push("required_state");
+    }
+    if own(&entry["timeline"]) {
+        found.push("timeline");
+    }
+    found
+}
+
+/// Joins a room so that the sync answer that brings the join is put
+/// together before the join's answer reaches the client, whichever the
+/// homeserver would send first: the join's answer is held until the room-list
+/// answer carrying the room is, which stays held when this returns. Gives
+/// that answer.
+async fn join_crossed(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    joins: &Arc<Hold>,
+    syncs: &Arc<Hold>,
+) -> Value {
+    syncs.arm();
+    joins.arm();
+    let joining = ui.start::<p::RoomJoin>(
+        Some(account),
+        JoinParams {
+            id_or_alias: room_id.to_owned(),
+            via: vec![],
+        },
+    );
+    joins.caught().await;
+    let held = syncs.caught().await;
+    joins.release();
+    ui.answer::<p::RoomJoin>(joining)
+        .await
+        .expect("the join went through");
+    held
+}
+
+/// Has an unencrypted room's messages go into the account's search index.
+async fn pick_for_search(ui: &mut Ui, account: &str, room_id: &str) {
+    ui.request::<p::SearchPickRoom>(
+        Some(account),
+        p::search::PickRoomParams {
+            room_id: room_id.to_owned(),
+            picked: true,
+        },
+    )
+    .await;
+}
+
+/// Waits until the account's own member event stored for a room says
+/// `membership`.
+async fn own_member_is(ui: &mut Ui, account: &str, room_id: &str, membership: &'static str) {
+    let members = ui
+        .subscribe::<p::RoomState>(
+            Some(account),
+            RoomStateParams {
+                room_id: room_id.to_owned(),
+                event_type: "m.room.member".to_owned(),
+            },
+        )
+        .await;
+    let account = account.to_owned();
+    ui.wait(members, "the account's own member event", |r| {
+        r.keyed
+            .get(&account)
+            .filter(|event| event["content"]["membership"] == membership)
+            .map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(members);
+}
+
+/// The part of a room ID that shows in a request's query, however it is
+/// encoded: after the `!`, up to the server name if the ID has one (room
+/// version 12 IDs have none).
+fn localpart(room_id: &str) -> &str {
+    let id = room_id.strip_prefix('!').expect("a room ID");
+    id.split(':').next().unwrap_or(id)
+}
+
+/// Each case holds an answer, or a request, at the proxy in front of Grace's
+/// homeserver while she or Frank acts, and lets it go after: the order of
+/// events is the test's, never a matter of timing.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 7, "this test needs seven accounts");
+    let _frank_and_grace = FRANK_AND_GRACE.lock().await;
+    let syncs = Hold::new("syncs");
+    let quiet = Hold::new("quiet");
+    let joins = Hold::new("joins");
+    let leaves = Hold::new("leaves");
+    let asks = Hold::new("asks");
+    let answered = Arc::new(AtomicUsize::new(0));
+    let rule = Arc::new(RoomListRule::default());
+    let proxy = {
+        let (syncs, quiet, joins, leaves, asks) = (
+            syncs.clone(),
+            quiet.clone(),
+            joins.clone(),
+            leaves.clone(),
+            asks.clone(),
+        );
+        let (answered, rule) = (answered.clone(), rule.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if rule.down.load(SeqCst) {
+                return Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                );
+            }
+            if seen.method == "GET" && seen.path == "/_matrix/client/v3/sync" {
+                // The question about one room's membership. The search of
+                // the account's data for emoji journals is a sync request
+                // too, about no room, and may come before a case names one.
+                let asked_about = {
+                    let room = rule.room.lock().unwrap();
+                    (!room.is_empty() && seen.query.contains(localpart(&room)))
+                        .then(|| room.clone())
+                };
+                let (asks, answered, rule) = (asks.clone(), answered.clone(), rule.clone());
+                return Verdict::Later(Box::new(move |status, body| {
+                    Box::pin(async move {
+                        // A late answer about the room an earlier case looked
+                        // for is not one about the room this case looks for.
+                        let room = rule.room.lock().unwrap().clone();
+                        let about = asked_about.is_some_and(|asked| asked == room);
+                        if about {
+                            let place = ["join", "invite", "knock", "leave"]
+                                .into_iter()
+                                .find(|place| body["rooms"][place].get(&room).is_some())
+                                .unwrap_or("none");
+                            rule.answers
+                                .lock()
+                                .unwrap()
+                                .push(format!("{status} {place}"));
+                        }
+                        if about && asks.take() {
+                            asks.held(body.clone()).await;
+                        }
+                        answered.fetch_add(1, SeqCst);
+                        (status, body)
+                    })
+                }));
+            }
+            if seen.method == "POST" && seen.path.contains("/join") {
+                if rule.lose_joins.load(SeqCst) {
+                    return Verdict::Edit(Box::new(|_, _| {
+                        (
+                            400,
+                            json!({ "errcode": "M_UNKNOWN", "error": "lost on the way" }),
+                        )
+                    }));
+                }
+                return joins.answer(|_| true);
+            }
+            if seen.method == "POST" && seen.path.ends_with("/leave") {
+                return leaves.answer(|_| true);
+            }
+            if !(seen.method == "POST"
+                && seen.path.ends_with("simplified_msc3575/sync")
+                && seen.body["conn_id"] == "room-list")
+            {
+                return Verdict::Forward;
+            }
+            rule.lists.fetch_add(1, SeqCst);
+            // The same request sent again (the same connection, from the
+            // same position) while an answer to it is held takes that
+            // answer.
+            let request = format!(
+                "{} {}",
+                seen.body["conn_id"],
+                seen.query
+                    .split('&')
+                    .find(|part| part.starts_with("pos="))
+                    .unwrap_or("no position")
+            );
+            if let Some(verdict) = syncs.resent(&request) {
+                return verdict;
+            }
+            if quiet.take() {
+                let quiet = quiet.clone();
+                return Verdict::Wait(Box::pin(async move {
+                    quiet.held(Value::Null).await;
+                    Verdict::Forward
+                }));
+            }
+            let (syncs, rule) = (syncs.clone(), rule.clone());
+            Verdict::Later(Box::new(move |status, mut body| {
+                Box::pin(async move {
+                    if let Some(hidden) = rule.hidden.lock().unwrap().clone()
+                        && let Some(rooms) = body["rooms"].as_object_mut()
+                    {
+                        rooms.remove(&hidden);
+                    }
+                    if let Some(rooms) = body["rooms"].as_object() {
+                        let mut invitations = rule.invitations.lock().unwrap();
+                        for (room_id, entry) in rooms {
+                            if entry.get("invite_state").is_some() {
+                                invitations.insert(room_id.clone(), entry.clone());
+                            }
+                        }
+                    }
+                    let room = rule.room.lock().unwrap().clone();
+                    if rule.inject_invitation.swap(false, SeqCst) {
+                        let copy = rule.invitations.lock().unwrap().get(&room).cloned();
+                        body["rooms"][&room] = copy.expect("an invitation to inject");
+                        rule.injected_at.store(rule.lists.load(SeqCst), SeqCst);
+                    }
+                    let entry = body["rooms"].get(&room).cloned();
+                    if entry
+                        .as_ref()
+                        .is_some_and(|entry| entry.get("invite_state").is_none())
+                        && rule.resend_invitation.swap(false, SeqCst)
+                    {
+                        let copy = rule.invitations.lock().unwrap().get(&room).cloned();
+                        body["rooms"][&room] = copy.expect("an invitation to resend");
+                    }
+                    let wanted = match &entry {
+                        None => false,
+                        Some(entry) => {
+                            !rule.for_invitation.load(SeqCst) || entry.get("invite_state").is_some()
+                        }
+                    };
+                    if wanted && syncs.take() {
+                        let entry = &body["rooms"][&room];
+                        let user_id = rule.user_id.lock().unwrap().clone();
+                        rule.evidence
+                            .lock()
+                            .unwrap()
+                            .extend(own_membership_evidence(entry, &user_id));
+                        return syncs.hold_answer(Some(request), status, body).await;
+                    }
+                    (status, body)
+                })
+            }))
+        })
+        .await
+    };
+    let look_for = |room_id: &str, invitation: bool| {
+        *rule.room.lock().unwrap() = room_id.to_owned();
+        rule.for_invitation.store(invitation, SeqCst);
+    };
+
+    let dir = data_dir("membership-doubt");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let frank = login(&mut ui, &homeserver, &accounts[5]).await;
+    let grace = login(&mut ui, &proxy.url, &accounts[6]).await;
+    *rule.user_id.lock().unwrap() = grace.clone();
+    // An answer held for a case carries Grace's invitation to the room,
+    // whether the homeserver sent it or the rule put it in again; a resend
+    // the answer did not need is not left for a later one.
+    let carries_invitation = |held: &Value, room_id: &str| {
+        rule.resend_invitation.store(false, SeqCst);
+        let evidence = own_membership_evidence(&held["rooms"][room_id], &grace);
+        assert!(
+            evidence.contains(&"invite_state"),
+            "the held answer carries the invitation: {evidence:?}"
+        );
+    };
+    stored_index_choice(&mut ui, &grace, true).await;
+    let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    let frank_rooms = ui.subscribe::<p::Rooms>(Some(&frank), Empty {}).await;
+    let continuwuity =
+        matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|a| a.status().is_success());
+
+    let create = |name: &str, invite: bool| CreateRoomParams {
+        request: if invite {
+            json!({ "name": name, "invite": [grace.as_str()] })
+        } else {
+            json!({ "name": name })
+        },
+    };
+    let join = |room_id: &str| JoinParams {
+        id_or_alias: room_id.to_owned(),
+        via: vec![],
+    };
+    let send = |room_id: &str, body: &str| SendParams {
+        room_id: room_id.to_owned(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let grace_as = |room_id: &str| MemberActionParams {
+        room_id: room_id.to_owned(),
+        user_id: grace.clone(),
+        reason: None,
+    };
+    let shown_as = |room_id: &str, membership: &'static str| {
+        let room_id = room_id.to_owned();
+        move |r: &support::Replica| {
+            r.keyed
+                .get(&room_id)
+                .filter(|room| room["membership"] == membership)
+                .map(|_| ())
+        }
+    };
+    let asked =
+        |room_id: &str| proxy.count_all(&["GET /_matrix/client/v3/sync?", localpart(room_id)]);
+    let asked_in_all = || proxy.count("GET /_matrix/client/v3/sync?");
+
+    eprintln!("case 1");
+    // 1. The invitation's first delivery is held while Grace joins from the
+    // room's ID, and arrives after the join's answer. The room shows as
+    // joined while the homeserver is asked, and a message written then goes
+    // out.
+    let porch = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Porch", false))
+        .await
+        .room_id;
+    // Frank acts in each room once a sync has brought it to him.
+    ui.wait(frank_rooms, "the porch on Frank's side", |r| {
+        r.keyed.get(&porch).map(|_| ())
+    })
+    .await;
+    let frank_porch = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&porch))
+        .await;
+    look_for(&porch, true);
+    syncs.arm();
+    ui.request::<p::RoomInvite>(Some(&frank), grace_as(&porch))
+        .await;
+    carries_invitation(&syncs.caught().await, &porch);
+    ui.request::<p::RoomJoin>(Some(&grace), join(&porch)).await;
+    let before = asked(&porch);
+    asks.arm();
+    syncs.release();
+    asks.caught().await;
+    assert_eq!(asked(&porch), before + 1, "the porch was asked about once");
+    // The held answer brought the porch to Grace's list.
+    let shown = ui
+        .wait(grace_rooms, "the porch in Grace's list", |r| {
+            r.keyed.get(&porch).map(|room| room["membership"].clone())
+        })
+        .await;
+    assert_eq!(shown, "joined", "joined while the homeserver is asked");
+    // Picked for search: an unencrypted room's messages go in only so.
+    pick_for_search(&mut ui, &grace, &porch).await;
+    ui.request::<p::TimelineSend>(Some(&grace), send(&porch, "on my way"))
+        .await;
+    // It reaches Frank while the question is still held.
+    ui.wait(frank_porch, "Grace's message on the porch", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "on my way")
+            .then_some(())
+    })
+    .await;
+    asks.release();
+    ui.unsubscribe(frank_porch);
+    let porch_timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&porch))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&frank), send(&porch, "come in"))
+        .await;
+    ui.wait(porch_timeline, "Frank's answer on the porch", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "come in")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        ui.replica(grace_rooms).keyed[&porch]["membership"],
+        "joined"
+    );
+    // The porch stays in Grace's search, with what was said there.
+    let found = indexed_bodies(&mut ui, &grace, &porch, "come in").await;
+    assert!(
+        found.iter().any(|body| body == "on my way"),
+        "the porch's messages are searchable: {found:?}"
+    );
+    // The account's own member event stored for the porch is the join.
+    own_member_is(&mut ui, &grace, &porch, "join").await;
+
+    eprintln!("case 2");
+    // 2. The invitation was shown, and Grace joins; the sync answer after the
+    // join's answer carries the invitation again in place of the join, as
+    // one the homeserver put together before the join would.
+    let hall = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Hall", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the hall",
+        shown_as(&hall, "invited"),
+    )
+    .await;
+    ui.wait(frank_rooms, "the hall on Frank's side", |r| {
+        r.keyed.get(&hall).map(|_| ())
+    })
+    .await;
+    let frank_hall = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&hall))
+        .await;
+    look_for(&hall, false);
+    rule.resend_invitation.store(true, SeqCst);
+    let held = join_crossed(&mut ui, &grace, &hall, &joins, &syncs).await;
+    carries_invitation(&held, &hall);
+    // Grace opens the hall at once: the SDK gives up the request whose
+    // answer is held and sends it again at the same position, which takes
+    // that answer. It still crosses the join.
+    let hall_timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&hall))
+        .await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !syncs.was_resent() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the room-list request was not sent again"
+        );
+        ui.pump(std::time::Duration::from_millis(100)).await;
+    }
+    let before = asked(&hall);
+    asks.arm();
+    syncs.release();
+    asks.caught().await;
+    assert_eq!(asked(&hall), before + 1, "the hall was asked about once");
+    // The list shows the hall joined once an answer carried it; the one
+    // held, with the invitation, is the first.
+    ui.wait(grace_rooms, "the hall joined", shown_as(&hall, "joined"))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&grace), send(&hall, "here"))
+        .await;
+    ui.wait(frank_hall, "Grace's message in the hall", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "here")
+            .then_some(())
+    })
+    .await;
+    asks.release();
+    ui.unsubscribe(frank_hall);
+    ui.request::<p::TimelineSend>(Some(&frank), send(&hall, "welcome"))
+        .await;
+    ui.wait(hall_timeline, "Frank's welcome in the hall", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "welcome")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(ui.replica(grace_rooms).keyed[&hall]["membership"], "joined");
+    ui.unsubscribe(hall_timeline);
+
+    let message_arrives = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, said)| *said == body)
+                .then_some(())
+        }
+    };
+
+    eprintln!("case 1b");
+    // 1b. The other way round: the invitation's first delivery is let go
+    // before the answer to Grace's join, which then finds the room an
+    // invitation. No sync request reaches the homeserver until the join's
+    // answer is in, so that only the homeserver's answer to the question
+    // can say joined.
+    let gate = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Gate", false))
+        .await
+        .room_id;
+    ui.wait(frank_rooms, "the gate on Frank's side", |r| {
+        r.keyed.get(&gate).map(|_| ())
+    })
+    .await;
+    look_for(&gate, true);
+    syncs.arm();
+    ui.request::<p::RoomInvite>(Some(&frank), grace_as(&gate))
+        .await;
+    carries_invitation(&syncs.caught().await, &gate);
+    joins.arm();
+    let joining = ui.start::<p::RoomJoin>(Some(&grace), join(&gate));
+    joins.caught().await;
+    quiet.arm();
+    syncs.release();
+    ui.wait(
+        grace_rooms,
+        "the gate's invitation",
+        shown_as(&gate, "invited"),
+    )
+    .await;
+    quiet.caught().await;
+    let before = asked(&gate);
+    asks.arm();
+    joins.release();
+    ui.answer::<p::RoomJoin>(joining)
+        .await
+        .expect("the join went through");
+    // Joined as soon as the join is answered, and usable, while the
+    // homeserver is still asked.
+    ui.wait(
+        grace_rooms,
+        "the gate joined while asked",
+        shown_as(&gate, "joined"),
+    )
+    .await;
+    asks.caught().await;
+    quiet.release();
+    let frank_gate = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&gate))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&grace), send(&gate, "through the gate"))
+        .await;
+    ui.wait(
+        frank_gate,
+        "Grace's message at the gate",
+        message_arrives("through the gate"),
+    )
+    .await;
+    assert_eq!(asked(&gate), before + 1, "the gate was asked about once");
+    asks.release();
+    ui.unsubscribe(frank_gate);
+
+    eprintln!("case 1c");
+    // 1c. Grace declines an invitation, and the sync brings the invitation
+    // again before the decline's answer: the invitation is gone from her
+    // list as soon as the decline is answered, also while the homeserver is
+    // asked, and the room is forgotten as a decline asks.
+    let stoop = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Stoop", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the stoop",
+        shown_as(&stoop, "invited"),
+    )
+    .await;
+    look_for(&stoop, true);
+    leaves.arm();
+    let declining = ui.start::<p::RoomLeave>(
+        Some(&grace),
+        RoomParams {
+            room_id: stoop.clone(),
+        },
+    );
+    leaves.caught().await;
+    rule.inject_invitation.store(true, SeqCst);
+    ui.request::<p::TimelineSend>(Some(&frank), send(&porch, "anyone home"))
+        .await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while rule.inject_invitation.load(SeqCst)
+        || rule.lists.load(SeqCst) <= rule.injected_at.load(SeqCst)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no answer brought the stoop's invitation again"
+        );
+        ui.pump(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        ui.replica(grace_rooms).keyed[&stoop]["membership"],
+        "invited"
+    );
+    asks.arm();
+    leaves.release();
+    ui.answer::<p::RoomLeave>(declining)
+        .await
+        .expect("the decline went through");
+    ui.wait(grace_rooms, "the stoop's invitation gone", |r| {
+        r.keyed
+            .get(&stoop)
+            .is_none_or(|room| room["membership"] != "invited")
+            .then_some(())
+    })
+    .await;
+    asks.take();
+    asks.release();
+    // Forgotten, whether or not the homeserver was asked first.
+    ui.wait(grace_rooms, "the stoop forgotten", |r| {
+        (!r.keyed.contains_key(&stoop)).then_some(())
+    })
+    .await;
+
+    eprintln!("case 2b");
+    // 2b. The question's answer is held while Frank kicks Grace and invites
+    // her again: the newer invitation the sync brings stands, and the answer
+    // given before it is dropped and the room asked about again.
+    let shed = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Shed", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the shed",
+        shown_as(&shed, "invited"),
+    )
+    .await;
+    ui.wait(frank_rooms, "the shed on Frank's side", |r| {
+        r.keyed.get(&shed).map(|_| ())
+    })
+    .await;
+    look_for(&shed, false);
+    rule.resend_invitation.store(true, SeqCst);
+    syncs.arm();
+    let held = join_crossed(&mut ui, &grace, &shed, &joins, &syncs).await;
+    carries_invitation(&held, &shed);
+    let before = asked(&shed);
+    asks.arm();
+    syncs.release();
+    asks.caught().await;
+    ui.request::<p::RoomKick>(Some(&frank), grace_as(&shed))
+        .await;
+    ui.request::<p::RoomInvite>(Some(&frank), grace_as(&shed))
+        .await;
+    ui.wait(
+        grace_rooms,
+        "the shed's new invitation",
+        shown_as(&shed, "invited"),
+    )
+    .await;
+    asks.release();
+    let mut waited = 0;
+    while asked(&shed) < before + 2 {
+        assert!(waited < 120, "the shed was not asked about again");
+        ui.pump(std::time::Duration::from_millis(250)).await;
+        waited += 1;
+    }
+    ui.pump(std::time::Duration::from_secs(1)).await;
+    assert_eq!(
+        ui.replica(grace_rooms)
+            .keyed
+            .get(&shed)
+            .map(|room| room["membership"].clone()),
+        Some(json!("invited")),
+        "the answer given before the new invitation was dropped; answers: {:?}",
+        rule.answers.lock().unwrap()
+    );
+
+    eprintln!("case 4b");
+    // 4b. The sync brings Grace's join before the join's answer: the answer
+    // changes nothing, and nothing is asked.
+    let loft = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Loft", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the loft",
+        shown_as(&loft, "invited"),
+    )
+    .await;
+    ui.wait(frank_rooms, "the loft on Frank's side", |r| {
+        r.keyed.get(&loft).map(|_| ())
+    })
+    .await;
+    let before = asked(&loft);
+    joins.arm();
+    let joining = ui.start::<p::RoomJoin>(Some(&grace), join(&loft));
+    joins.caught().await;
+    ui.wait(
+        grace_rooms,
+        "the loft joined by the sync",
+        shown_as(&loft, "joined"),
+    )
+    .await;
+    joins.release();
+    ui.answer::<p::RoomJoin>(joining)
+        .await
+        .expect("the join went through");
+    let frank_loft = ui
+        .subscribe::<p::Timeline>(Some(&frank), live_timeline(&loft))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&grace), send(&loft, "up here"))
+        .await;
+    ui.wait(
+        frank_loft,
+        "Grace's message in the loft",
+        message_arrives("up here"),
+    )
+    .await;
+    ui.unsubscribe(frank_loft);
+    if continuwuity {
+        // Its sync answers after a join can still carry the invitation; such
+        // an answer crossing the join is asked about.
+        eprintln!(
+            "questions about the loft on Continuwuity: {}",
+            asked(&loft) - before
+        );
+    } else {
+        assert_eq!(asked(&loft), before, "nothing was asked about the loft");
+    }
+
+    eprintln!("case 5b");
+    // 5b. A kick after the sync has passed the join is news: shown at once,
+    // with nothing asked. Continuwuity's sync never tells of a kick.
+    let before = asked(&loft);
+    ui.request::<p::RoomKick>(Some(&frank), grace_as(&loft))
+        .await;
+    let loft_left = |r: &support::Replica| {
+        r.keyed
+            .get(&loft)
+            .is_none_or(|room| room["membership"] != "joined")
+    };
+    if continuwuity {
+        // A check comes at most once in 30 seconds for a room, and the loft
+        // may have been asked about just now.
+        eprintln!("Continuwuity: a kick is not synced; the loft is checked instead");
+        let mut checks = 0;
+        while !loft_left(ui.replica(grace_rooms)) {
+            assert!(checks < 3, "the loft was not left after {checks} checks");
+            ui.request::<p::RoomCheckMembership>(
+                Some(&grace),
+                RoomParams {
+                    room_id: loft.clone(),
+                },
+            )
+            .await;
+            checks += 1;
+            for _ in 0..32 {
+                if loft_left(ui.replica(grace_rooms)) {
+                    break;
+                }
+                ui.pump(std::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+    ui.wait(grace_rooms, "the loft left after the kick", |r| {
+        loft_left(r).then_some(())
+    })
+    .await;
+    if !continuwuity {
+        assert_eq!(asked(&loft), before, "nothing was asked about the kick");
+    }
+
+    eprintln!("case 3");
+    // 3. Kicked and invited again with the same invitation, while no sync
+    // request of Grace's has reached the homeserver: her next answer shows
+    // the invitation alone, never the kick, and it is shown.
+    look_for(&hall, false);
+    quiet.arm();
+    ui.request::<p::TimelineSend>(Some(&frank), send(&hall, "one moment"))
+        .await;
+    quiet.caught().await;
+    ui.request::<p::RoomKick>(Some(&frank), grace_as(&hall))
+        .await;
+    ui.request::<p::RoomInvite>(Some(&frank), grace_as(&hall))
+        .await;
+    quiet.release();
+    ui.wait(
+        grace_rooms,
+        "the hall's new invitation",
+        shown_as(&hall, "invited"),
+    )
+    .await;
+
+    eprintln!("case 4");
+    // 4. Kicked and invited again while the answer to Grace's join is held:
+    // the homeserver took the join, and the invitation after it is what
+    // stands.
+    let yard = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Yard", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the yard",
+        shown_as(&yard, "invited"),
+    )
+    .await;
+    ui.wait(frank_rooms, "the yard on Frank's side", |r| {
+        r.keyed.get(&yard).map(|_| ())
+    })
+    .await;
+    joins.arm();
+    let joining = ui.start::<p::RoomJoin>(Some(&grace), join(&yard));
+    joins.caught().await;
+    ui.request::<p::RoomKick>(Some(&frank), grace_as(&yard))
+        .await;
+    ui.request::<p::RoomInvite>(Some(&frank), grace_as(&yard))
+        .await;
+    joins.release();
+    ui.answer::<p::RoomJoin>(joining)
+        .await
+        .expect("the join went through");
+    ui.wait(
+        grace_rooms,
+        "the yard an invitation again",
+        shown_as(&yard, "invited"),
+    )
+    .await;
+
+    eprintln!("case 5");
+    // 5. The sync answer carrying Grace's join is held while she leaves
+    // again: it arrives after the leave's answer, and the room stays left.
+    // What else it brought of the room is kept: her join in the timeline.
+    let attic = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Attic", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the attic",
+        shown_as(&attic, "invited"),
+    )
+    .await;
+    look_for(&attic, false);
+    syncs.arm();
+    ui.request::<p::RoomJoin>(Some(&grace), join(&attic)).await;
+    let held = syncs.caught().await;
+    let own_join = |events: &Value| {
+        events.as_array().is_some_and(|events| {
+            events.iter().any(|e| {
+                e["type"] == "m.room.member"
+                    && e["state_key"] == grace.as_str()
+                    && e["content"]["membership"] == "join"
+            })
+        })
+    };
+    assert!(
+        own_join(&held["rooms"][&attic]["timeline"]),
+        "the held answer has Grace's join in its timeline"
+    );
+    ui.request::<p::RoomLeave>(
+        Some(&grace),
+        RoomParams {
+            room_id: attic.clone(),
+        },
+    )
+    .await;
+    let before = (asked_in_all(), answered.load(SeqCst), asked(&attic));
+    syncs.release();
+    // Two messages on the porch come through Grace's sync after the held
+    // answer, and after any question it raised was answered.
+    for ping in ["knock", "knock again"] {
+        ui.request::<p::TimelineSend>(Some(&frank), send(&porch, ping))
+            .await;
+        ui.wait(porch_timeline, "Frank's knock on the porch", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == ping)
+                .then_some(())
+        })
+        .await;
+        let mut waited = 0;
+        while answered.load(SeqCst) - before.1 < asked_in_all() - before.0 {
+            assert!(waited < 240, "a question was never answered");
+            ui.pump(std::time::Duration::from_millis(250)).await;
+            waited += 1;
+        }
+        assert!(
+            ui.replica(grace_rooms)
+                .keyed
+                .get(&attic)
+                .is_none_or(|room| room["membership"] != "joined"),
+            "the attic came back after the leave"
+        );
+    }
+    eprintln!(
+        "questions about the attic after its held answer: {}",
+        asked(&attic) - before.2
+    );
+    // What the held answer brought of the attic is there, though its
+    // membership was not taken in: Grace's join in the timeline, paged back
+    // to as the view does when it is not full: the sync after the held
+    // answer may skip part of the room's history, and leave the join behind
+    // that gap. The account's own member event
+    // stored is the leave, from the homeserver's answer.
+    let joined_item = |list: &[Value]| {
+        list.iter().any(|item| {
+            item["body"]["t"] == "membership"
+                && item["body"]["userId"] == grace.as_str()
+                && item["body"]["content"]["membership"] == "join"
+        })
+    };
+    let fetched = || proxy.count_all(&["/messages", localpart(&attic)]);
+    let fetched_before = fetched();
+    let attic_timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&attic))
+        .await;
+    if !joined_item(&ui.replica(attic_timeline).list) {
+        ui.request::<p::TimelinePaginate>(
+            Some(&grace),
+            PaginateParams {
+                room_id: attic.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        attic_timeline,
+        "Grace's join in the attic's timeline",
+        |r| joined_item(&r.list).then_some(()),
+    )
+    .await;
+    ui.unsubscribe(attic_timeline);
+    eprintln!(
+        "the attic's history fetched once open: {} times",
+        fetched() - fetched_before
+    );
+    // The stored own member is the homeserver's leave where the held answer
+    // disputed the membership, which it does with her join in its
+    // `required_state`. Continuwuity sends the join only in the timeline,
+    // which says nothing of the membership: nothing is disputed there, and
+    // nothing asked.
+    if own_join(&held["rooms"][&attic]["required_state"]) {
+        assert!(
+            asked(&attic) > before.2,
+            "the attic's disputed membership was asked about"
+        );
+        own_member_is(&mut ui, &grace, &attic, "leave").await;
+    } else {
+        eprintln!("the attic's held answer had Grace's join only in its timeline");
+        assert_eq!(
+            asked(&attic),
+            before.2,
+            "nothing was asked about the attic's timeline"
+        );
+    }
+
+    eprintln!("case 8");
+    // 8. Closed while the question about a room in doubt is held: started
+    // again, the room is still in doubt, asked about, and settled.
+    let porch2 = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Hallway", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the hallway",
+        shown_as(&porch2, "invited"),
+    )
+    .await;
+    look_for(&porch2, false);
+    rule.resend_invitation.store(true, SeqCst);
+    let held = join_crossed(&mut ui, &grace, &porch2, &joins, &syncs).await;
+    carries_invitation(&held, &porch2);
+    // From here on only a question tells the hallway's membership: a later
+    // sync answer showing the join would settle it as news.
+    *rule.hidden.lock().unwrap() = Some(porch2.clone());
+    asks.arm();
+    syncs.release();
+    asks.caught().await;
+    let before = asked(&porch2);
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    asks.release();
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    // Shown as the join left it all along; asked about once started again.
+    let mut waited = 0;
+    while asked(&porch2) == before {
+        assert!(
+            waited < 120,
+            "the hallway was not asked about after the restart"
+        );
+        ui.pump(std::time::Duration::from_millis(250)).await;
+        waited += 1;
+    }
+    ui.wait(
+        grace_rooms,
+        "the hallway joined after the restart",
+        shown_as(&porch2, "joined"),
+    )
+    .await;
+    *rule.hidden.lock().unwrap() = None;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&porch2))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&grace), send(&porch2, "back again"))
+        .await;
+    ui.wait(
+        timeline,
+        "Grace's message in the hallway",
+        message_arrives("back again"),
+    )
+    .await;
+    ui.unsubscribe(timeline);
+    // Only the homeserver's answer told of the join: its member event is
+    // what is stored, and the hallway is searchable.
+    own_member_is(&mut ui, &grace, &porch2, "join").await;
+    pick_for_search(&mut ui, &grace, &porch2).await;
+    let found = indexed_bodies(&mut ui, &grace, &porch2, "back again").await;
+    assert_eq!(found, ["back again"], "the hallway is searchable");
+
+    eprintln!("case 9");
+    // 9. A join whose answer was lost, in a store that still shows the
+    // invitation, and a sync that never tells; Dirac starts again while the
+    // homeserver cannot be reached. The invitation stays as stored until the
+    // homeserver is back, and is asked about then and shown joined.
+    let cellar = ui
+        .request::<p::RoomCreate>(Some(&frank), create("Cellar", true))
+        .await
+        .room_id;
+    ui.wait(
+        grace_rooms,
+        "the invitation to the cellar",
+        shown_as(&cellar, "invited"),
+    )
+    .await;
+    *rule.hidden.lock().unwrap() = Some(cellar.clone());
+    rule.lose_joins.store(true, SeqCst);
+    let lost = ui.start::<p::RoomJoin>(Some(&grace), join(&cellar));
+    ui.answer::<p::RoomJoin>(lost)
+        .await
+        .expect_err("the join's answer was lost");
+    rule.lose_joins.store(false, SeqCst);
+    assert_eq!(
+        ui.replica(grace_rooms).keyed[&cellar]["membership"],
+        "invited"
+    );
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    rule.down.store(true, SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let grace_rooms = ui.subscribe::<p::Rooms>(Some(&grace), Empty {}).await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&grace), Empty {})
+        .await;
+    ui.wait(session, "Grace's sync to lose the homeserver", |r| {
+        (r.value["sync"] == "offline").then_some(())
+    })
+    .await;
+    assert_eq!(
+        ui.replica(grace_rooms).keyed[&cellar]["membership"],
+        "invited",
+        "shown as stored while the homeserver is away"
+    );
+    let before = asked(&cellar);
+    rule.down.store(false, SeqCst);
+    ui.wait(session, "Grace's sync back", |r| {
+        (r.value["sync"] == "running").then_some(())
+    })
+    .await;
+    ui.unsubscribe(session);
+    ui.wait(
+        grace_rooms,
+        "the cellar joined once the homeserver is back",
+        shown_as(&cellar, "joined"),
+    )
+    .await;
+    assert!(asked(&cellar) > before, "the cellar was asked about");
+    *rule.hidden.lock().unwrap() = None;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&grace), live_timeline(&cellar))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&grace), send(&cellar, "down here"))
+        .await;
+    ui.wait(
+        timeline,
+        "Grace's message in the cellar",
+        message_arrives("down here"),
+    )
+    .await;
+    ui.unsubscribe(timeline);
+
+    let evidence = rule.evidence.lock().unwrap().clone();
+    eprintln!("own membership in the held answers: {evidence:?}");
+    assert!(
+        !evidence.is_empty(),
+        "no held answer carried the account's own membership"
+    );
+
+    for room_id in [&hall, &yard, &gate, &shed, &porch2, &cellar] {
+        let leaving = ui.start::<p::RoomLeave>(
+            Some(&grace),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        );
+        let _ = ui.answer::<p::RoomLeave>(leaving).await;
+    }
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);

@@ -216,6 +216,10 @@ pub(crate) struct Active {
     pub membership_actions: std::sync::Mutex<std::collections::HashMap<OwnedRoomId, u64>>,
     /// What the checks of the account's membership keep between them.
     pub membership_checks: std::sync::Mutex<reconcile::Checks>,
+    /// Held while a check records the homeserver's answer, through the last
+    /// write that follows it, and through a join, leave or forget: the
+    /// account stopping waits for those under way, and none starts after.
+    pub membership_writes: tokio::sync::RwLock<()>,
     /// True once the homeserver said this session is over for good (signed
     /// out elsewhere). The sync is stopped then, whatever state the SDK left
     /// it in.
@@ -296,6 +300,11 @@ impl Tasks {
         tasks.tracked.insert(id, task);
     }
 
+    /// Whether the account stopped its tasks.
+    pub(crate) fn is_stopped(&self) -> bool {
+        self.0.lock().unwrap().stopped
+    }
+
     pub(crate) fn stop(&self) {
         let mut tasks = self.0.lock().unwrap();
         tasks.stopped = true;
@@ -342,6 +351,27 @@ impl Active {
 
     fn stop_tasks(&self) {
         self.tasks.stop();
+    }
+
+    /// Stops the account's tasks, and waits for what is changing its
+    /// membership to finish: a check recording the homeserver's answer and
+    /// what follows it, a join, a leave or a forget. None started from
+    /// anywhere (a command too) writes to the account's stores after this,
+    /// so no next session opens them while one still does.
+    async fn stop_tasks_and_writes(&self) {
+        self.stop_tasks();
+        drop(self.membership_writes.write().await);
+    }
+
+    /// Held through a command that changes the account's membership of a
+    /// room (a join, a leave, a forget), so that the account stopping waits
+    /// for it. Refused once the account stopped.
+    pub(super) async fn membership_write(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>> {
+        let writing = self.membership_writes.read().await;
+        if self.tasks.is_stopped() {
+            return Err(auth::shut_down());
+        }
+        Ok(writing)
     }
 }
 
@@ -966,7 +996,7 @@ impl AccountBackend {
             // A call is left while the session still works.
             active.end_calls(LEAVE_PATIENCE).await;
             stop_sync(&active.sync).await;
-            active.stop_tasks();
+            active.stop_tasks_and_writes().await;
             active.search.close().await;
         }
         self.inner.phase.send_replace(Phase::NoSession);

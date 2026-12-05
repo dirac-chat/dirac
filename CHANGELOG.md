@@ -183,6 +183,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A copied link to a room without an address includes its routing servers, even when Copy Link is pressed right after the room opens. Both room menus say when those servers could not be found.
 - A thread reply sent to someone whose app has no threads answers the thread's last message also when that message cannot be decrypted, instead of an older one.
 - When the homeserver refuses to upgrade a room or space, the dialog stays open and screen readers announce the error.
+- Accepting an invitation and writing in the room right away no longer fails now and then with "cannot send" while the room briefly shows as an invitation again, and a room you just left no longer comes back as joined; both happened mostly when the homeserver was slow. When what the homeserver syncs disagrees with a join or leave you just made, the room shows what you did while Dirac asks the homeserver, then what the homeserver says, also if you close Dirac before the answer comes or start it while the homeserver cannot be reached. An invitation you declined, or one declined on another device, no longer stays in the list, and a new invitation that comes while you decline or forget the room is no longer lost. On Continuwuity, a room joined before its invitation had shown up no longer turns back into an invitation for good. Declining an invitation the homeserver refuses to let go now says so and keeps the invitation, instead of removing it on this device only.
 
 ## [v1.9.3] - 2026-10-02
 

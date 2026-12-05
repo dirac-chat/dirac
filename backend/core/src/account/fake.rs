@@ -50,7 +50,11 @@ pub(crate) async fn homeserver_logged(
                     .lock()
                     .unwrap()
                     .push(format!("{} {}", received.method, received.target));
-                let (status, body) = answer(&received);
+                // An answer may wait for the test (a request it holds): it
+                // waits off the runtime's threads, which go on meanwhile.
+                let (status, body) = tokio::task::spawn_blocking(move || answer(&received))
+                    .await
+                    .unwrap();
                 let body = body.to_string();
                 let response = format!(
                     "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\n\

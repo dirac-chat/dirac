@@ -133,7 +133,7 @@ pub(super) fn at_once() -> RequestConfig {
 }
 
 /// The account was shut down before it could start.
-fn shut_down() -> BackendError {
+pub(super) fn shut_down() -> BackendError {
     BackendError::new(ErrorCode::Cancelled, "the account was shut down")
 }
 
@@ -1466,6 +1466,7 @@ impl Inner {
             resets_done: Default::default(),
             membership_actions: Default::default(),
             membership_checks: Default::default(),
+            membership_writes: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
             queue_gate: Default::default(),
@@ -1600,6 +1601,7 @@ impl Inner {
             active.clone(),
         )));
         active.keep(spawn(super::reconcile::reconcile_task(active.clone())));
+        active.keep(spawn(super::reconcile::doubt_task(active.clone())));
         active.keep(spawn(super::reconcile::own_membership_task(active.clone())));
         active.keep(spawn(super::warm::warm_task(active.clone())));
         // Subscribed to here, before the queue can send anything.
@@ -1641,7 +1643,7 @@ impl Inner {
         });
         if closed {
             super::stop_sync(&active.sync).await;
-            active.stop_tasks();
+            active.stop_tasks_and_writes().await;
             active.search.close().await;
             return Err(shut_down());
         }
@@ -1767,7 +1769,7 @@ impl Inner {
                 // Tried again later, and taken as ended then.
                 tracing::warn!(%error, "could not record that the session ended");
             }
-            active.stop_tasks();
+            active.stop_tasks_and_writes().await;
             // Closed before its file goes with the stores.
             active.search.close().await;
             drop(active);
@@ -2303,6 +2305,32 @@ pub(super) mod tests {
             panic!("the account is not signed in");
         };
         (account, active, dir, log)
+    }
+
+    /// The account of [`signed_in`] started again on its data, as after a
+    /// restart of the app.
+    pub(in crate::account) async fn restarted(
+        account: AccountBackend,
+        dir: &std::path::Path,
+    ) -> (AccountBackend, Arc<Active>) {
+        account.shutdown().await;
+        drop(account);
+        let host = Arc::new(DirHost::new(dir, "Dirac test"));
+        // It restores its stored session on its own.
+        let account = AccountBackend::new(host, "slot", Arc::new(Recorded::default()));
+        let mut phase = account.inner.phase.subscribe();
+        let started = tokio::time::timeout(
+            WAIT,
+            phase.wait_for(|phase| !matches!(phase, Phase::Starting)),
+        )
+        .await
+        .expect("the account started again in time")
+        .expect("the account is there")
+        .clone();
+        let Phase::Active(active) = started else {
+            panic!("the account did not start again");
+        };
+        (account, active)
     }
 
     fn password(homeserver: &str) -> LoginPasswordParams {

@@ -1050,6 +1050,7 @@ impl Active {
     }
 
     pub(super) async fn join(&self, params: JoinParams) -> Result<RoomIdResult> {
+        let _writing = self.membership_write().await?;
         let target = OwnedRoomOrAliasId::try_from(params.id_or_alias.as_str())
             .map_err(|e| BackendError::bad_request(format!("room ID or alias: {e}")))?;
         let via: Vec<OwnedServerName> = params
@@ -1100,6 +1101,7 @@ impl Active {
     }
 
     pub(super) async fn leave(&self, params: RoomParams) -> Result<()> {
+        let _writing = self.membership_write().await?;
         let room = self.room(&params.room_id)?;
         self.note_membership_action(room.room_id());
         let left = room.leave().await;
@@ -1116,6 +1118,7 @@ impl Active {
     /// nothing was done and the caller tries again. One forget or join of a
     /// room at a time.
     pub(super) async fn forget(&self, params: RoomParams) -> Result<()> {
+        let _writing = self.membership_write().await?;
         let room_id = Active::room_id(&params.room_id)?;
         let lock = membership_lock(&self.user_id, &room_id);
         let _held = lock.lock().await;
@@ -1161,6 +1164,11 @@ impl Active {
         for room_id in self.search_forgets_waiting().await? {
             let Ok(room_id) = Active::room_id(&room_id) else {
                 continue;
+            };
+            // Taken before the room's lock, as a join and a forget do. Once
+            // the account stopped, the rest wait for the next start.
+            let Ok(_writing) = self.membership_write().await else {
+                return Ok(());
             };
             let lock = membership_lock(&self.user_id, &room_id);
             let _held = lock.lock().await;
