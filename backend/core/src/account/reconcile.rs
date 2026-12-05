@@ -83,6 +83,12 @@ const INTERVAL: Duration = Duration::from_secs(5 * 60);
 const NUDGE: Duration = Duration::from_millis(100);
 #[cfg(test)]
 const NUDGE: Duration = Duration::from_millis(50);
+/// How long after a pass that left rooms unsettled (`Pass::deferred`), or
+/// one asked for by the count that could not compare, the next pass starts.
+#[cfg(not(test))]
+const DEFERRED: Duration = Duration::from_secs(2);
+#[cfg(test)]
+const DEFERRED: Duration = Duration::from_millis(50);
 /// How long after a question about a room the next one may start, unless
 /// the room is in doubt.
 const APART: Duration = Duration::from_secs(30);
@@ -214,6 +220,13 @@ impl Checks {
         self.limited_until
             .is_some_and(|until| Instant::now() < until)
     }
+
+    /// How long the homeserver asked, from now, not to be asked.
+    fn limited_for(&self) -> Duration {
+        self.limited_until.map_or(Duration::ZERO, |until| {
+            until.saturating_duration_since(Instant::now())
+        })
+    }
 }
 
 /// What one pass did.
@@ -223,6 +236,14 @@ pub(crate) struct Pass {
     pub marked: usize,
     /// Rooms this device did not have as joined, back to joined.
     pub restored: usize,
+    /// Rooms that differ from the homeserver's list, or are in doubt, and
+    /// were not settled now: one of this client's own changes of the room
+    /// is on its way, the room is being asked about, or the question got no
+    /// answer. They are compared again soon (`after_pass`).
+    pub deferred: usize,
+    /// Nothing was compared: the account is offline, or the homeserver
+    /// asked not to be asked for now.
+    pub held_back: bool,
 }
 
 /// What a question about a room came to.
@@ -488,7 +509,10 @@ impl Active {
     /// even if it was asked about a moment ago when `urgent`.
     async fn compare_joined_rooms(&self, urgent: bool) -> Result<Pass> {
         if self.offline() || self.checks().is_limited() {
-            return Ok(Pass::default());
+            return Ok(Pass {
+                held_back: true,
+                ..Pass::default()
+            });
         }
         // This device's rooms first: a room joined after the homeserver
         // answered would otherwise look stale. Settling checks again, under
@@ -518,17 +542,23 @@ impl Active {
             // A join, leave or forget of this client's is on its way: its
             // answer settles the room, and the list may predate it.
             if self.membership_actions(room.room_id()) % 2 == 1 {
-                tracing::debug!(room = %room.room_id(), "leaving a room this client is changing to its answer");
+                tracing::debug!(room = %room.room_id(), "leaving a room this client is changing to its answer, for now");
+                pass.deferred += 1;
                 continue;
             }
             match self.settle(room, false, urgent).await {
                 Ok(Settled::Recorded(before, after)) if before == after => {}
                 Ok(Settled::Recorded(RoomState::Joined, _)) => pass.marked += 1,
                 Ok(Settled::Recorded(_, RoomState::Joined)) => pass.restored += 1,
-                Ok(_) => {}
+                Ok(Settled::Recorded(..)) => {}
+                // Being asked about, by the UI or a refused command, or the
+                // membership kept changing: compared again soon, as the
+                // answer under way may predate what made the room differ.
+                Ok(Settled::NotAsked | Settled::KeptChanging) => pass.deferred += 1,
                 Err(error) if ends_pass(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(room = %room.room_id(), %error.message, "could not settle the room's membership");
+                    pass.deferred += 1;
                 }
             }
         }
@@ -677,6 +707,34 @@ fn rooms_missing(active: &Active, count: Option<u32>, before: Option<u32>) -> bo
     usize::try_from(count).is_ok_and(|count| count < here)
 }
 
+/// When the next pass starts after one that ended with `pass`, and whether it
+/// asks urgently. Work a pass could not finish is never dropped: rooms it
+/// left unsettled (`Pass::deferred`), and an urgent pass that could not
+/// compare (`Pass::held_back`) or was ended by the homeserver, are compared
+/// again `DEFERRED` later, urgently, or once the homeserver's limit is over
+/// (`limited_for`). Otherwise the next pass is the ordinary one, `INTERVAL`
+/// on, or later if the homeserver asked for longer.
+fn after_pass(pass: &Result<Pass>, was_urgent: bool, limited_for: Duration) -> (Duration, bool) {
+    let soon = DEFERRED.max(limited_for);
+    match pass {
+        Ok(pass) if pass.deferred > 0 || (was_urgent && pass.held_back) => (soon, true),
+        Ok(_) => (INTERVAL, false),
+        Err(error) => {
+            let asked = error
+                .matrix
+                .as_ref()
+                .and_then(|m| m.retry_after_ms)
+                .unwrap_or(0);
+            let asked = Duration::from_millis(asked.into());
+            if was_urgent {
+                (soon.max(asked), true)
+            } else {
+                (INTERVAL.max(asked), false)
+            }
+        }
+    }
+}
+
 /// Compares this device's rooms with the homeserver's list of joined rooms
 /// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
 /// then every `INTERVAL`, and `NUDGE` after the room list's count of rooms
@@ -701,25 +759,24 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
         let wait = next.saturating_duration_since(Instant::now());
         tokio::select! {
             () = sleep(wait) => {
-                let pass = if std::mem::take(&mut urgent) {
+                let was_urgent = std::mem::take(&mut urgent);
+                let pass = if was_urgent {
                     active.compare_joined_rooms(true).await
                 } else {
                     active.reconcile_joined_rooms().await
                 };
-                let wait = match pass {
-                    Ok(pass) => {
-                        if pass != Pass::default() {
-                            tracing::info!(?pass, "compared joined rooms with the homeserver");
-                        }
-                        INTERVAL
+                match &pass {
+                    Ok(pass) if *pass != Pass::default() => {
+                        tracing::info!(?pass, "compared joined rooms with the homeserver");
                     }
+                    Ok(_) => {}
                     Err(error) => {
                         tracing::debug!(%error.message, "could not compare joined rooms with the homeserver");
-                        // The next interval, or the homeserver's delay if longer.
-                        let asked = error.matrix.and_then(|m| m.retry_after_ms).unwrap_or(0);
-                        INTERVAL.max(Duration::from_millis(asked.into()))
                     }
-                };
+                }
+                let limited_for = active.checks().limited_for();
+                let (wait, again) = after_pass(&pass, was_urgent, limited_for);
+                urgent = again;
                 next = Instant::now() + wait;
             }
             state = loading.next() => {
@@ -734,10 +791,9 @@ pub(super) async fn reconcile_task(active: Arc<Active>) {
                     tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
                     urgent = true;
                     // A homeserver that limited the last pass asked to be
-                    // left alone until then.
-                    if !active.checks().is_limited() {
-                        next = next.min(Instant::now() + NUDGE);
-                    }
+                    // left alone until then: the pass waits that long.
+                    let limited_for = active.checks().limited_for();
+                    next = next.min(Instant::now() + NUDGE.max(limited_for));
                 }
             }
         }
@@ -1298,14 +1354,21 @@ mod tests {
     fn marked(n: usize) -> Pass {
         Pass {
             marked: n,
-            restored: 0,
+            ..Pass::default()
         }
     }
 
     fn restored(n: usize) -> Pass {
         Pass {
-            marked: 0,
             restored: n,
+            ..Pass::default()
+        }
+    }
+
+    fn deferred(n: usize) -> Pass {
+        Pass {
+            deferred: n,
+            ..Pass::default()
         }
     }
 
@@ -1409,8 +1472,12 @@ mod tests {
         )
         .await;
         assert!(!f.active.check_room(&hall()).await.unwrap());
-        // An ordinary pass leaves the room asked about a moment ago alone.
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        // An ordinary pass leaves the room asked about a moment ago alone,
+        // for an urgent pass soon.
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            deferred(1)
+        );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         // The one the count asks for does not.
         assert_eq!(
@@ -1431,10 +1498,10 @@ mod tests {
         // leaves the room out: the leave's answer settles it.
         let f = account_in(&[HALL], |_| left(HALL, "leave", "$left"), |_| listing(&[])).await;
         f.active.note_membership_action(&hall());
-        assert_eq!(
-            f.active.compare_joined_rooms(true).await.unwrap(),
-            marked(0)
-        );
+        // Left for later, not dropped: compared again soon.
+        let pass = f.active.compare_joined_rooms(true).await;
+        assert_eq!(pass.as_ref().unwrap(), &deferred(1));
+        assert_eq!(after_pass(&pass, false, Duration::ZERO), (DEFERRED, true));
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(f.asked(), ["joined_rooms"]);
         // Once answered, a pass asks as ever.
@@ -1444,6 +1511,106 @@ mod tests {
             marked(1)
         );
         assert_eq!(f.asked(), ["joined_rooms", "joined_rooms", "ask hall"]);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fall_of_the_count_during_a_check_is_compared_again() {
+        // The room on screen is being checked, and the homeserver has
+        // answered "joined" but the answer is still on its way; then the
+        // account is kicked, the count falls, and the pass it asks for finds
+        // the room being asked about. The pass is not lost: once the check
+        // is over, the room is compared again and closed.
+        let kicked = Arc::new(AtomicBool::new(false));
+        let out = kicked.clone();
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
+        let hold_first = Arc::new(AtomicBool::new(true));
+        let f = account_with(
+            &[HALL],
+            move |_| {
+                if out.load(SeqCst) {
+                    nothing()
+                } else {
+                    joined(HALL, "$j")
+                }
+            },
+            |_| listing(&[]),
+            move |received| {
+                (received.path.contains("/state/m.room.member/") && hold_first.swap(false, SeqCst))
+                    .then(|| {
+                        held.hold();
+                        member_read(&joined(HALL, "$j"), HALL)
+                    })
+            },
+        )
+        .await;
+        let active = f.active.clone();
+        let check = tokio::spawn(async move { active.check_room(&hall()).await });
+        gate.reached().await;
+        kicked.store(true, SeqCst);
+        let pass = f.active.compare_joined_rooms(true).await;
+        assert_eq!(pass.as_ref().unwrap(), &deferred(1));
+        let (wait, urgent) = after_pass(&pass, true, Duration::ZERO);
+        assert_eq!((wait, urgent), (DEFERRED, true));
+        gate.open();
+        assert!(
+            !check.await.unwrap().unwrap(),
+            "the held answer said joined"
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        sleep(wait).await;
+        assert_eq!(
+            f.active.compare_joined_rooms(urgent).await.unwrap(),
+            marked(1)
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        f.end().await;
+    }
+
+    #[test]
+    fn work_a_pass_could_not_finish_is_never_dropped() {
+        let limit = || -> Result<Pass> {
+            let mut error = BackendError::internal("slow down");
+            error.matrix = Some(dirac_protocol::MatrixErrorInfo {
+                status: 429,
+                errcode: "M_LIMIT_EXCEEDED".to_owned(),
+                retry_after_ms: Some(9_000),
+            });
+            Err(error)
+        };
+        let held_back = || Pass {
+            held_back: true,
+            ..Pass::default()
+        };
+        let ms = Duration::from_millis;
+        for (pass, urgent, limited, expected) in [
+            (Ok(Pass::default()), true, ms(0), (INTERVAL, false)),
+            (Ok(marked(1)), true, ms(0), (INTERVAL, false)),
+            (Ok(deferred(1)), false, ms(0), (DEFERRED, true)),
+            (Ok(deferred(1)), true, ms(7_000), (ms(7_000), true)),
+            (Ok(held_back()), true, ms(0), (DEFERRED, true)),
+            (Ok(held_back()), false, ms(0), (INTERVAL, false)),
+            (limit(), true, ms(9_000), (ms(9_000), true)),
+            (limit(), false, ms(9_000), (INTERVAL, false)),
+        ] {
+            assert_eq!(
+                after_pass(&pass, urgent, limited),
+                expected,
+                "{pass:?} {urgent}"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pass_the_homeserver_limits_is_held_back_and_kept() {
+        let f = account_in(&[HALL], |_| nothing(), |_| listing(&[])).await;
+        f.active.checks().limited_until = Some(Instant::now() + Duration::from_secs(60));
+        let pass = f.active.compare_joined_rooms(true).await.unwrap();
+        assert!(pass.held_back);
+        assert!(f.asked().is_empty(), "{:?}", f.asked());
+        let (wait, urgent) = after_pass(&Ok(pass), true, f.active.checks().limited_for());
+        assert!(urgent && wait > Duration::from_secs(50), "{wait:?}");
         f.end().await;
     }
 
@@ -1472,7 +1639,11 @@ mod tests {
             |_| listing(&[]),
         )
         .await;
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        // Asked again soon.
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            deferred(1)
+        );
         assert_eq!(f.room(HALL).state(), RoomState::Joined);
         assert_eq!(f.asked(), ["joined_rooms", "ask hall"]);
         f.end().await;
@@ -1524,14 +1695,24 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_listed_room_comes_back_only_when_the_homeserver_says_joined() {
-        for (said, state) in [
-            (left(HALL, "leave", "$leave"), Some(RoomState::Left)),
-            (left(HALL, "ban", "$ban"), Some(RoomState::Banned)),
+        for (said, pass, state) in [
+            (
+                left(HALL, "leave", "$leave"),
+                marked(0),
+                Some(RoomState::Left),
+            ),
+            (
+                left(HALL, "ban", "$ban"),
+                marked(0),
+                Some(RoomState::Banned),
+            ),
             // Neither shown nor served: left, as Continuwuity says of a room
             // the account was kicked or banned from.
-            (nothing(), Some(RoomState::Left)),
+            (nothing(), marked(0), Some(RoomState::Left)),
+            // No answer: as it was, and asked again soon.
             (
                 (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
+                deferred(1),
                 Some(RoomState::Left),
             ),
         ] {
@@ -1540,7 +1721,7 @@ mod tests {
             left_here(&f, HALL).await;
             assert_eq!(
                 f.active.reconcile_joined_rooms().await.unwrap(),
-                marked(0),
+                pass,
                 "{shown}"
             );
             assert_eq!(
@@ -2699,9 +2880,12 @@ mod tests {
         gate.reached().await;
         apart().await;
         // The UI's check, a pass, another refusal and a doubt ask nothing
-        // meanwhile.
+        // meanwhile; the pass leaves the room for later.
         assert!(!f.active.check_room(&hall()).await.unwrap());
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            deferred(1)
+        );
         f.active.check_in_background(&hall());
         f.sync(HALL, invitation()).await;
         sleep(Duration::from_millis(100)).await;
@@ -2738,9 +2922,13 @@ mod tests {
             ask(&f.account, typing()).await;
             sleep(Duration::from_millis(50)).await;
         }
-        // Nor does the UI's check, nor a pass, ask so soon after.
+        // Nor does the UI's check, nor a pass, ask so soon after: the pass
+        // leaves the room to the next, urgent one.
         assert!(!f.active.check_room(&hall()).await.unwrap());
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            deferred(1)
+        );
         assert_eq!(asked(), ["ask hall", "joined_rooms"]);
         // A doubt does.
         f.sync(HALL, invitation()).await;
@@ -2852,7 +3040,13 @@ mod tests {
         // neither another room, nor a pass, nor a doubt is asked about.
         apart().await;
         assert!(!f.active.check_room(&yard).await.unwrap());
-        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(
+            f.active.reconcile_joined_rooms().await.unwrap(),
+            Pass {
+                held_back: true,
+                ..Pass::default()
+            }
+        );
         f.sync(YARD, invitation()).await;
         sleep(Duration::from_millis(100)).await;
         assert_eq!(f.asked(), ["ask hall"]);
