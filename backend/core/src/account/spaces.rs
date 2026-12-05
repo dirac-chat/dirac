@@ -182,16 +182,21 @@ impl Active {
     }
 }
 
+/// How many pages of history marking a room read fetches at most to find
+/// the room's own latest event, and how many events each.
+const MAIN_PAGES: usize = 5;
+const MAIN_PAGE: u16 = 20;
+
 /// Marks the room as read as v1.9.3 did: its read receipt (private or
 /// public) and its fully-read marker together on one event
 /// (`unread::read_target_of`; `threads`: the threads considered, none when
 /// only the room's own timeline is, as v1.9.3 marked a whole list of
-/// rooms), whatever the room's count says,
-/// with nothing fetched first. A receipt for the room as a whole on a
-/// thread reply reads the threads up to it too; threaded receipts are not
-/// sent, since Continuwuity keeps one receipt per user and would let the
-/// last of them replace this one. A room of which this device has no event
-/// at all is left as it is, as v1.9.3 left it.
+/// rooms), whatever the room's count says, with nothing fetched first
+/// unless no event of the room's own timeline is held. A receipt for the
+/// room as a whole on a thread reply reads the threads up to it too;
+/// threaded receipts are not sent, since Continuwuity keeps one receipt per
+/// user and would let the last of them replace this one. A room of which
+/// this device has no event at all is left as it is, as v1.9.3 left it.
 #[cfg(test)]
 pub(crate) async fn mark_read(
     room: &Room,
@@ -213,7 +218,23 @@ pub(crate) async fn mark_read_with(
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return Ok(());
     };
-    let Some(target) = unread::read_target_of(room, &cache, threads).await else {
+    // A room whose newest events held here are all of its threads, or
+    // relations of events not held (a reaction to an older thread reply),
+    // has its own latest event further back: fetched, a page at a time, as
+    // v1.9.3 held more of a room than a sliding sync brings.
+    let mut pages = 0;
+    let target = loop {
+        let (target, found_main) = unread::read_target_in(room, &cache, threads).await;
+        if found_main || pages == MAIN_PAGES {
+            break target;
+        }
+        pages += 1;
+        match cache.pagination().run_backwards_once(MAIN_PAGE).await {
+            Ok(outcome) if !outcome.reached_start || !outcome.events.is_empty() => {}
+            _ => break target,
+        }
+    };
+    let Some(target) = target else {
         return Ok(());
     };
     let receipts = Receipts::new().fully_read_marker(target.clone());

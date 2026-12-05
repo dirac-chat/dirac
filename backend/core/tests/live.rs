@@ -12664,11 +12664,15 @@ async fn the_inbox_marks_the_room_read_in_its_own_timeline_and_keeps_the_mark() 
         },
     )
     .await;
-    ui.wait(rooms, "the mark to arrive", |r| {
-        (r.keyed.get(&room_id)?["unread"]["markedUnread"] == true).then_some(())
+    // The thread reply counted and the mark arrived: the device holds the
+    // messages, and the reaction, which came before the mark, a moment
+    // after.
+    ui.wait(rooms, "the reply and the mark to arrive", |r| {
+        let unread = &r.keyed.get(&room_id)?["unread"];
+        (unread["markedUnread"] == true && unread["mentions"].as_u64()? >= 1).then_some(())
     })
     .await;
-    // The reaction is held by now: it came before the mark.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     let read = |main_only: bool, keep_marked_unread: bool| MarkRoomReadParams {
         room_id: room_id.clone(),
         private: false,

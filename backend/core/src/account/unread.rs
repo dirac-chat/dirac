@@ -1029,6 +1029,17 @@ pub(crate) async fn read_target_of(
     cache: &RoomEventCache,
     threads: Option<&[OwnedEventId]>,
 ) -> Option<OwnedEventId> {
+    read_target_in(room, cache, threads).await.0
+}
+
+/// `read_target_of`, and whether an event of the room's own timeline was
+/// among those held: where none was, the room's own latest event is older
+/// than all of them and may be fetched.
+pub(crate) async fn read_target_in(
+    room: &Room,
+    cache: &RoomEventCache,
+    threads: Option<&[OwnedEventId]>,
+) -> (Option<OwnedEventId>, bool) {
     // Every event held, newest first, with what places it.
     let mut held: Vec<(OwnedEventId, u64)> = Vec::new();
     let mut known: HashMap<OwnedEventId, super::placement::Links> = HashMap::new();
@@ -1084,13 +1095,14 @@ pub(crate) async fn read_target_of(
     }
     // Across timelines by time, as v1.9.3 did: the latest event of each
     // timeline is found in its own order above.
+    let found_main = main.is_some();
     let mut latest = main;
     for (_, event_id, ts) in tails {
         if latest.as_ref().is_none_or(|(_, newest_ts)| ts > *newest_ts) {
             latest = Some((event_id, ts));
         }
     }
-    latest.map(|(event_id, _)| event_id)
+    (latest.map(|(event_id, _)| event_id), found_main)
 }
 
 /// Where Jump to Unread goes when a room opens: the fully-read marker as the
