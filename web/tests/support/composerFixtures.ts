@@ -8,8 +8,32 @@ import {
   putJournalRecord,
 } from '../../src/app/state/outbox/journal';
 
+/**
+ * The key of the room's main draft that the composer uses: drafts are kept
+ * per sign-in too, and the composer's sign-in is the one whose key it made.
+ */
+const composerDraftKey = (account: string, roomId: string): string => {
+  const unsigned = draftKey(account, roomId);
+  const prefix = unsigned.slice(0, -'null]'.length);
+  const keys = [...roomIdToUploadItemsAtomFamily.getParams()].filter((key) =>
+    key.startsWith(prefix)
+  );
+  return keys.find((key) => key !== unsigned) ?? unsigned;
+};
+
+const signInOfKey = (key: string): string | undefined => {
+  const parts: unknown = JSON.parse(key.slice(key.indexOf(' [') + 1));
+  return Array.isArray(parts) && typeof parts[2] === 'string' ? parts[2] : undefined;
+};
+
 export const shareText = (account: string, roomId: string, text: string) =>
-  stageShareToRoom(getDefaultStore(), account, roomId, { files: [], text });
+  stageShareToRoom(
+    getDefaultStore(),
+    account,
+    roomId,
+    { files: [], text },
+    signInOfKey(composerDraftKey(account, roomId))
+  );
 
 export const setLosslessCompression = (mode: 'off' | 'ask' | 'auto') => {
   const store = getDefaultStore();
@@ -67,7 +91,9 @@ export const setHideActivity = (hideActivity: boolean) => {
 };
 
 export const stagedCompressionReleased = (account: string, roomId: string, filename: string) => {
-  const items = getDefaultStore().get(roomIdToUploadItemsAtomFamily(draftKey(account, roomId)));
+  const items = getDefaultStore().get(
+    roomIdToUploadItemsAtomFamily(composerDraftKey(account, roomId))
+  );
   const item = items.find(
     ({ originalFile }) => 'name' in originalFile && originalFile.name === filename
   );
