@@ -5,6 +5,7 @@ import { IHierarchyRoom } from 'matrix-js-sdk/lib/@types/spaces';
 import { useMatrixClient } from '../hooks/useMatrixClient';
 import { LocalRoomSummary, useLocalRoomSummary } from '../hooks/useLocalRoomSummary';
 import { AsyncState, AsyncStatus } from '../hooks/useAsyncCallback';
+import { BackendError } from '../../backend/client';
 import { useAccount, useCommand } from '../../backend/hooks';
 
 /** What a homeserver tells about a room to someone who is not in it. */
@@ -31,15 +32,32 @@ export function RoomSummaryLoader({ roomIdOrAlias, viaServers, children }: RoomS
   const account = useAccount();
   const via = viaServers?.join(' ') ?? '';
 
-  const fetchSummary = useCallback(
-    () =>
+  const fetchSummary = useCallback(async () => {
+    const room = encodeURIComponent(roomIdOrAlias);
+    const query = via
+      ? via.split(' ').map((server): [string, string] => ['via', server])
+      : undefined;
+    const get = (path: string) =>
       command('raw.request', {
         method: 'GET',
-        path: `/_matrix/client/v1/room_summary/${encodeURIComponent(roomIdOrAlias)}`,
-        query: via ? via.split(' ').map((server): [string, string] => ['via', server]) : undefined,
-      }) as Promise<IRoomSummary>,
-    [command, roomIdOrAlias, via]
-  );
+        path: `/_matrix/client${path}`,
+        query,
+      }) as Promise<IRoomSummary>;
+
+    try {
+      return await get(`/v1/room_summary/${room}`);
+    } catch (error) {
+      if (!(error instanceof BackendError && error.errcode === 'M_UNRECOGNIZED')) throw error;
+    }
+
+    const legacy = '/unstable/im.nheko.summary';
+    try {
+      return await get(`${legacy}/summary/${room}`);
+    } catch (error) {
+      if (!(error instanceof BackendError && error.errcode === 'M_UNRECOGNIZED')) throw error;
+      return get(`${legacy}/rooms/${room}/summary`);
+    }
+  }, [command, roomIdOrAlias, via]);
 
   const { data } = useQuery({
     queryKey: [account, roomIdOrAlias, via, `summary`],
