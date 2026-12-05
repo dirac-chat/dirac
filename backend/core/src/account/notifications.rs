@@ -81,7 +81,9 @@ struct Event {
 /// Takes each sync's rooms from the SDK in order with the sync itself, and
 /// hands on those of every sync after the first of the run: the first brings
 /// what happened while the app was closed, which the counts tell about, and
-/// announcing every event of it would not.
+/// announcing every event of it would not. So with the first sync after a
+/// request failed, which brings what happened while the connection was down
+/// (`session::announces`), as v1.9.3 had it.
 ///
 /// The SDK sends a sync's rooms on, then calls the handlers of the sync's
 /// events, and only then moves the room list on from its state before the
@@ -111,7 +113,7 @@ pub(super) fn live_updates(
     let newest = Arc::new(std::sync::Mutex::new(Newest::new()));
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
-        let live = super::session::has_synced(&states.get());
+        let live = super::session::announces(&states.get());
         take_sent(
             &mut updates.lock().unwrap(),
             live,

@@ -13149,6 +13149,148 @@ async fn a_restart_announces_only_what_comes_after_it() {
     );
 }
 
+/// What comes while the connection is down is counted once it is back,
+/// and not announced: the first sync after the failed ones brings it all at
+/// once, as v1.9.3 had it. What comes after that is announced (finding 9 of
+/// the record's fix round).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reconnect_announces_nothing_of_what_came_while_down() {
+    const AWAY: usize = 3;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let writer_dir = data_dir("reconnect-writer");
+    let writer_backend = start(&writer_dir).await;
+    let mut there = Ui::connect(&writer_backend);
+    let writer = login(&mut there, &homeserver, &accounts[0]).await;
+
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let down = down.clone();
+        move |_| {
+            if down.load(std::sync::atomic::Ordering::SeqCst) {
+                Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("reconnect-reader");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[1]).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&writer),
+            CreateRoomParams {
+                request: json!({ "name": "Flaky line", "invite": [me.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let writer_rooms = there.subscribe::<p::Rooms>(Some(&writer), Empty {}).await;
+    there
+        .wait(writer_rooms, "the reader in the room", |r| {
+            (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+        })
+        .await;
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifySilent;
+    ui.request::<p::NotificationsSetRules>(Some(&me), rules)
+        .await;
+
+    let say = async |there: &mut Ui, body: String| -> String {
+        let txn = dirac_core::util::random_id();
+        let event = there
+            .request::<p::RawRequest>(
+                Some(&writer),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": body })),
+                },
+            )
+            .await;
+        event["event_id"].as_str().unwrap().to_owned()
+    };
+    let announced = std::cell::RefCell::new(Vec::<Value>::new());
+    let heard = |r: &support::Replica, event_id: &str| -> Option<()> {
+        let value = &r.value;
+        let mut announced = announced.borrow_mut();
+        if value["roomId"] == room_id.as_str() && !announced.contains(value) {
+            announced.push(value.clone());
+        }
+        announced
+            .iter()
+            .any(|n| n["eventId"] == event_id)
+            .then_some(())
+    };
+    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let before = say(&mut there, "before the outage".to_owned()).await;
+    ui.wait(notifications, "the message while connected", |r| {
+        heard(r, &before)
+    })
+    .await;
+
+    // The connection goes down until the sync has failed, and messages come
+    // meanwhile.
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the sync to lose the homeserver", |r| {
+        matches!(r.value["sync"].as_str(), Some("error" | "offline")).then_some(())
+    })
+    .await;
+    for index in 0..AWAY {
+        say(&mut there, format!("during the outage {index}")).await;
+    }
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(rooms, "what came meanwhile to be counted", |r| {
+        (unread_of(r, &room_id)?.0 > AWAY as u64).then_some(())
+    })
+    .await;
+    let after = say(&mut there, "after the outage".to_owned()).await;
+    ui.wait(notifications, "the message after the outage", |r| {
+        heard(r, &after)
+    })
+    .await;
+    let bodies: Vec<Value> = announced
+        .borrow()
+        .iter()
+        .map(|n| n["content"]["body"].clone())
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![json!("before the outage"), json!("after the outage")],
+        "nothing that came while the connection was down is announced"
+    );
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    writer_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&writer_dir);
+}
+
 /// Runs a command whose homeserver asks who is there, answering with these
 /// passwords in turn and giving up once they run out. Returns the result or
 /// the error, each with every question asked.
