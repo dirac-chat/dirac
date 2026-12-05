@@ -262,7 +262,7 @@ function MessageNotifications() {
         showShellNotification(account, roomId, eventId).catch(notificationFailed);
         return;
       }
-      const body = `New message from ${senderName || userIdName(sender)}`;
+      const body = `New inbox notification from ${senderName || userIdName(sender)}`;
       const icon = avatarNotificationIcon(mediaClient, roomAvatar, true);
       const noti = new window.Notification(roomName, {
         icon: icon?.src,

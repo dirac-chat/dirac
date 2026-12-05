@@ -1,8 +1,9 @@
 // Drives the notifications of the real app against a real homeserver: a
 // direct message is announced with a sound, a room that is on screen stays
-// quiet, an ordinary room only announces what names the user, an invitation
-// is announced, two tabs announce an event once, and the tab's icon follows
-// the unread state. It needs what the `app` suite needs, and three accounts.
+// quiet, an ordinary room announces messages and polls that name the user,
+// an invitation is announced, two tabs announce an event once, and the tab's
+// icon follows the unread state. It needs what the `app` suite needs, and
+// three accounts.
 //
 // The browser's notifications and sounds are replaced by recorders, so the
 // suite sees what the app asks for without a notification service.
@@ -78,7 +79,7 @@ const run = async (context, page) => {
     const { notifications } = await recorded(page);
     return notifications.find((notification) => notification.tag === hello);
   }, PATIENCE);
-  assert.match(first.body, new RegExp(`^New message from .*${localpart(friend.userId)}`));
+  assert.match(first.body, new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`));
   assert.ok(!JSON.stringify(first).includes('are you there'));
   await eventually(async () =>
     (await recorded(page)).sounds.some((src) => /notification/.test(src))
@@ -113,6 +114,10 @@ const run = async (context, page) => {
     return notifications.find((notification) => notification.tag === naming);
   }, PATIENCE);
   assert.equal(mention.title, 'Lounge');
+  assert.match(
+    mention.body,
+    new RegExp(`^New inbox notification from .*${localpart(stranger.userId)}`)
+  );
   // And the icon now says that something names the user.
   await eventually(async () => /highlight/.test(await icon()), PATIENCE);
   assert.equal(
@@ -121,13 +126,40 @@ const run = async (context, page) => {
     0
   );
 
-  // An invitation is announced, with its own sound.
+  // A poll that names the user gets the same generic Inbox notification.
+  const question = 'Which finish?';
+  const poll = await stranger.sendEvent(lounge, 'org.matrix.msc3381.poll.start', {
+    'org.matrix.msc1767.text': question,
+    'org.matrix.msc3381.poll.start': {
+      question: { 'org.matrix.msc1767.text': question },
+      kind: 'org.matrix.msc3381.poll.disclosed',
+      max_selections: 1,
+      answers: [
+        { id: 'one', 'org.matrix.msc1767.text': 'Wax' },
+        { id: 'two', 'org.matrix.msc1767.text': 'Oil' },
+      ],
+    },
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  const pollNotification = await eventually(async () => {
+    const { notifications } = await recorded(page);
+    return notifications.find((notification) => notification.tag === poll);
+  }, PATIENCE);
+  assert.equal(pollNotification.title, 'Lounge');
+  assert.match(
+    pollNotification.body,
+    new RegExp(`^New inbox notification from .*${localpart(stranger.userId)}`)
+  );
+
+  // An invitation is announced, with its own wording and sound.
   const invitation = await stranger.createRoom({ name: 'Backroom', preset: 'private_chat' });
   await stranger.invite(invitation, me.userId);
   await eventually(async () => {
     const { notifications, sounds } = await recorded(page);
     return (
-      notifications.some((notification) => notification.title === 'Invitation') &&
+      notifications.some(
+        ({ title, body }) => title === 'Invitation' && body === 'You have 1 new invitation request.'
+      ) &&
       sounds.some((src) => /invite/.test(src))
     );
   }, PATIENCE);
@@ -225,7 +257,14 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, messages: true, invites: true, tabs: true, icon: true })
+    JSON.stringify({
+      browser: browserName,
+      messages: true,
+      poll: true,
+      invites: true,
+      tabs: true,
+      icon: true,
+    })
   );
   await context.close();
 } finally {

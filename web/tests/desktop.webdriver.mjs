@@ -1628,7 +1628,7 @@ const run = async () => {
       'm.mentions': { user_ids: [me.userId] },
     });
     const notification = await newNotification(before);
-    assert.equal(notification.body, `New message from ${friendName}`);
+    assert.equal(notification.body, `New inbox notification from ${friendName}`);
     assert.match(notification.appName, /^Dirac/);
     assert.ok(notification.actions.includes('default'), JSON.stringify(notification.actions));
     // Dirac plays its own sound, when the user wants one.

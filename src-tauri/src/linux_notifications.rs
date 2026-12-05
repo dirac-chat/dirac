@@ -5,7 +5,7 @@
 //! backend announced to the account, or the account's invitations. This side
 //! decides. It shows nothing while notifications are off, nothing for an
 //! event the backend did not announce, and it writes the text itself from
-//! what the backend says: the room's name, and "New message from" the
+//! what the backend says: the room's name, and "New inbox notification from" the
 //! sender, never anything from the message. Every notification goes over one
 //! connection to the session bus, each call with a deadline, off the UI
 //! thread. A room has one notification at most, which a newer one replaces,
@@ -184,7 +184,7 @@ pub(crate) fn message_body(notification: &Notification) -> String {
                 .unwrap_or_default()
                 .to_owned()
         });
-    format!("New message from {name}")
+    format!("New inbox notification from {name}")
 }
 
 pub(crate) fn invites_body(count: usize) -> String {
