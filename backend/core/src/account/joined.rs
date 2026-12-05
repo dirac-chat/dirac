@@ -5,9 +5,10 @@
 //! alone, and Continuwuity's answer to a sync that crosses this device's own
 //! join can leave even the join out: a verification request or a ring sent
 //! to the room shortly before then comes through no sync. So once per join
-//! the device reads the room's latest events into the event cache, as far as
-//! `LOOK_BACK` events before the join (`PAGES` reads at most), and hands on
-//! from those before this join only what it acts on:
+//! the device reads where the room ends on the homeserver, as far as
+//! `LOOK_BACK` events before this join (`PAGES` reads at most), fills the
+//! event cache from the join on when the sync left the join out, and hands
+//! on from the events before this join only what it acts on:
 //!
 //! - a verification request to the account, within its lifetime
 //!   (`Verifications::take_in_history`, which takes an encrypted one once its
@@ -41,9 +42,9 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::TimelineEvent,
-    event_cache::PaginationStatus,
     executor::spawn,
     reqwest::Method,
+    room::MessagesOptions,
     ruma::{EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, RoomId},
 };
 use serde_json::Value;
@@ -59,6 +60,9 @@ const PAGES: usize = 3;
 const CLOCKS_DIFFER_MS: u64 = 5 * 60 * 1000;
 /// How long a ring is kept at most, as `rings` keeps it.
 const RING_MS: u64 = 120_000;
+/// How long a read waits for a membership in doubt to be settled.
+const SETTLE: Duration = Duration::from_secs(30);
+const SETTLE_STEP: Duration = Duration::from_millis(250);
 /// How many joins read are remembered, the latest.
 const REMEMBERED: usize = 256;
 
@@ -109,6 +113,7 @@ fn now() -> u64 {
 impl Active {
     /// Reads, once per join, what the room held before it (see the module).
     pub(crate) fn read_after_join(self: &Arc<Self>, room_id: &RoomId, join: Join) {
+        tracing::debug!(me = %self.user_id, room = %room_id, ?join, "a join to read");
         if let Join::Seen(event_id) = &join
             && self.joins.was_read(event_id)
         {
@@ -121,6 +126,7 @@ impl Active {
         let actions = {
             let mut reading = self.joins.reading.lock().unwrap();
             if let Some(actions) = reading.get(room_id) {
+                tracing::debug!(me = %self.user_id, room = %room_id, "a read of the room is under way");
                 if matches!(join, Join::Local { .. }) {
                     actions.store(self.membership_actions(room_id), Ordering::SeqCst);
                 }
@@ -164,63 +170,108 @@ impl Active {
         let Some(room) = self.client.get_room(room_id) else {
             return Ok(());
         };
+        // A join answered while a sync put together before it still carries
+        // the invitation leaves the membership in doubt until the homeserver
+        // is asked: the read waits for that, a while.
+        let mut waited = Duration::ZERO;
+        while room.membership_doubt().is_some() && waited < SETTLE {
+            matrix_sdk::sleep::sleep(SETTLE_STEP).await;
+            waited += SETTLE_STEP;
+        }
         if !self.still_joined(&room, actions) {
-            return Ok(());
-        }
-        let Some((cache, _handles)) = crate::util::room_event_cache(&room).await else {
-            return Ok(());
-        };
-        let me = self.user_id.as_str();
-        let mut pages = 0;
-        let (join_id, before) = loop {
-            // What the device holds of the room, newest first: this join, and
-            // what came before it.
-            let mut found: Option<OwnedEventId> = None;
-            let mut before = Vec::new();
-            let _ = cache
-                .rfind_map_event_in_memory_by(|event| {
-                    if found.is_some() {
-                        before.push(event.clone());
-                        return (before.len() >= LOOK_BACK).then_some(());
-                    }
-                    if is_this_join(event, me, join) {
-                        found = event.event_id().map(ToOwned::to_owned);
-                    }
-                    None
-                })
-                .await
-                .context("reading what the room holds")?;
-            let start = matches!(
-                cache.pagination().status().get(),
-                PaginationStatus::Idle {
-                    hit_timeline_start: true
-                }
+            tracing::debug!(
+                me = %self.user_id,
+                room = %room_id,
+                state = ?room.state(),
+                doubt = room.membership_doubt().is_some(),
+                "the room is not joined as it was"
             );
-            let enough = found.is_some() && (before.len() >= LOOK_BACK || start);
-            if enough || pages == PAGES || (start && found.is_none()) {
-                break (found, before);
-            }
-            pages += 1;
-            cache
-                .pagination()
-                .run_backwards_once(LOOK_BACK as u16)
-                .await
-                .context("reading the room's latest events")?;
-        };
-        // Without this join among what was read, nothing read can be told to
-        // be from before it.
-        let Some(join_id) = join_id else {
-            return Ok(());
-        };
-        if !self.joins.claim(&join_id) || !self.still_joined(&room, actions) {
             return Ok(());
         }
+        let me = self.user_id.as_str();
+        // The room's latest events, where it ends now on the homeserver: the
+        // join is among them (for a join this device made, the newest own
+        // join there, whatever earlier join the device still holds), and
+        // what came before it, read further back when the page holds too
+        // little of it.
+        let mut options = MessagesOptions::backward();
+        options.limit = ((2 * LOOK_BACK) as u16).into();
+        let page = room
+            .messages(options)
+            .await
+            .context("reading the room's latest events")?;
+        let Some(at) = page
+            .chunk
+            .iter()
+            .position(|event| is_this_join(event, me, join))
+        else {
+            tracing::debug!(me = %self.user_id, room = %room_id, ?join, "the join is not where the room ends");
+            return Ok(());
+        };
+        let Some(join_id) = page.chunk[at].event_id().map(ToOwned::to_owned) else {
+            return Ok(());
+        };
+        // On the sync's record at once, before a sync that brings the room's
+        // latest events again (when the room is opened) is taken as news.
         self.joins
             .newest
             .lock()
             .unwrap()
             .entry(room_id.to_owned())
             .or_insert_with(|| join_id.clone());
+        // Newest first.
+        let mut before: Vec<TimelineEvent> = page
+            .chunk
+            .iter()
+            .skip(at + 1)
+            .take(LOOK_BACK)
+            .cloned()
+            .collect();
+        let mut from = page.end;
+        let mut pages = 1;
+        while before.len() < LOOK_BACK && pages < PAGES {
+            let Some(token) = from.take() else { break };
+            let mut options = MessagesOptions::backward().from(Some(token.as_str()));
+            options.limit = ((LOOK_BACK - before.len()) as u16).into();
+            let older = room
+                .messages(options)
+                .await
+                .context("reading the room's earlier events")?;
+            before.extend(older.chunk.into_iter().take(LOOK_BACK - before.len()));
+            from = older.end;
+            pages += 1;
+        }
+        // The device holds the room from the join on, as the sync would have
+        // brought it: Continuwuity's answer that crosses the join can leave
+        // the join out, and the room list and the timeline read the event
+        // cache.
+        if let Some((cache, _handles)) = crate::util::room_event_cache(&room).await {
+            let held = cache
+                .rfind_map_event_in_memory_by(|event| {
+                    (event.event_id() == Some(&*join_id)).then_some(())
+                })
+                .await
+                .context("reading what the room holds")?
+                .is_some();
+            if !held {
+                let _ = cache
+                    .pagination()
+                    .run_backwards_once(LOOK_BACK as u16)
+                    .await;
+            }
+        }
+        if !self.joins.claim(&join_id) || !self.still_joined(&room, actions) {
+            tracing::debug!(
+                me = %self.user_id,
+                room = %room_id,
+                %join_id,
+                state = ?room.state(),
+                doubt = room.membership_doubt().is_some(),
+                "the join was read already, or the room is no longer joined"
+            );
+            return Ok(());
+        }
+        tracing::debug!(me = %self.user_id, room = %room_id, %join_id, before = before.len(), "read before the join");
         // Oldest first.
         let events: Vec<TimelineEvent> = before.into_iter().rev().collect();
         let still = || self.still_joined(&room, actions);
@@ -304,7 +355,18 @@ impl Active {
         event: &TimelineEvent,
         actions: &AtomicU64,
     ) {
-        if self.call_still_going(room, event).await && self.still_joined(room, actions) {
+        let going = self.call_still_going(room, event).await;
+        let joined = self.still_joined(room, actions);
+        tracing::debug!(
+            me = %self.user_id,
+            room = %room.room_id(),
+            going,
+            joined,
+            targets = ?room.direct_targets(),
+            members = room.joined_members_count(),
+            "a ring from before the join"
+        );
+        if going && joined {
             super::rings::observe(self, room.room_id(), event.raw());
         }
     }

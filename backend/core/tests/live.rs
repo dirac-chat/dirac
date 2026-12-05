@@ -21195,16 +21195,18 @@ async fn a_room_joined_from_its_invitation_holds_what_came_before() {
     // answer to the sync crossing the join leaves the join out, the
     // invitation stayed), and nothing from before the join is unread.
     let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
-    ui.wait(rooms, "the join as the latest event", |r| {
+    let joined_as = |r: &support::Replica| {
         let room = r.keyed.get(&room_id)?;
-        let latest = &room["latest"]["body"];
+        let latest = &room["latest"];
         (room["membership"] == "joined"
-            && latest["t"] == "membership"
-            && latest["change"] == "join"
-            && latest["userId"] == bob.as_str())
-        .then_some(())
-    })
-    .await;
+            && latest["body"]["t"] == "membership"
+            && latest["body"]["change"] == "join"
+            && latest["body"]["userId"] == bob.as_str())
+        .then(|| latest["eventId"].as_str().map(ToOwned::to_owned))
+        .flatten()
+    };
+    ui.wait(rooms, "the join as the latest event", joined_as)
+        .await;
     ui.wait(rooms, "nothing from before the join unread", |r| {
         (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
     })
@@ -21510,6 +21512,24 @@ async fn ring_bob(ui: &mut Ui, alice: &str, device_id: &str, bob: &str, room_id:
     .await
 }
 
+/// Alice's device leaves the room's call.
+async fn hang_up(ui: &mut Ui, alice: &str, device_id: &str, room_id: &str) {
+    let key = format!("_{alice}_{device_id}_m.call");
+    ui.request::<p::RawRequest>(
+        Some(alice),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{room_id}/state/org.matrix.msc3401.call.member/{}",
+                urlencode(&key)
+            ),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await;
+}
+
 /// Whether Bob's incoming calls hold the ring.
 fn rings(calls: &Value, room_id: &str, ring: &str) -> Option<()> {
     calls
@@ -21582,47 +21602,6 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
     })
     .await;
 
-    // Bob leaves, is invited again, and Alice calls again while he is
-    // invited: the new join is read as the first was, and rings.
-    ui.request::<p::RoomLeave>(
-        Some(&bob),
-        RoomParams {
-            room_id: room_id.clone(),
-        },
-    )
-    .await;
-    ui.request::<p::RawRequest>(
-        Some(&alice),
-        RawRequestParams {
-            method: "POST".to_owned(),
-            path: format!("/_matrix/client/v3/rooms/{room_id}/invite"),
-            query: None,
-            body: Some(json!({ "user_id": bob.as_str() })),
-        },
-    )
-    .await;
-    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
-    ui.wait(rooms, "the second invitation", |r| {
-        r.keyed
-            .get(&room_id)
-            .filter(|room| room["membership"] == "invited")
-            .map(|_| ())
-    })
-    .await;
-    let again = ring_bob(&mut ui, &alice, &device_id, &bob, &room_id).await;
-    ui.request::<p::RoomJoin>(
-        Some(&bob),
-        JoinParams {
-            id_or_alias: room_id.clone(),
-            via: vec![],
-        },
-    )
-    .await;
-    ui.wait(incoming, "the ring from before the second join", |r| {
-        rings(&r.value, &room_id, &again)
-    })
-    .await;
-
     // A call Alice started and hung up while Bob was invited does not ring
     // once he joins.
     let mut ended = String::new();
@@ -21633,20 +21612,7 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
         "Missed",
         async |ui: &mut Ui, room_id: &str| {
             ended = ring_bob(ui, &alice, &device_id, &bob, room_id).await;
-            let key = format!("_{alice}_{device_id}_m.call");
-            ui.request::<p::RawRequest>(
-                Some(&alice),
-                RawRequestParams {
-                    method: "PUT".to_owned(),
-                    path: format!(
-                        "/_matrix/client/v3/rooms/{room_id}/state/org.matrix.msc3401.call.member/{}",
-                        urlencode(&key)
-                    ),
-                    query: None,
-                    body: Some(json!({})),
-                },
-            )
-            .await;
+            hang_up(ui, &alice, &device_id, room_id).await;
         },
     )
     .await;

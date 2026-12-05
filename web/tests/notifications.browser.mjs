@@ -197,6 +197,8 @@ const run = async (context, page) => {
   await page.getByTestId('timeline').getByText('ah, there you are').waitFor(PATIENCE);
   await page.goto(`${base}/#/home/${encodeURIComponent(lounge)}/`);
   await page.getByTestId('timeline').getByText('and this').waitFor(PATIENCE);
+  await page.goto(`${base}/#/home/${encodeURIComponent(doorstep)}/`);
+  await page.getByTestId('timeline').getByText('come in').waitFor(PATIENCE);
   await eventually(async () => !/unread|highlight/.test(await icon()), PATIENCE);
 
   // The settings have the notification page back, with its levels.

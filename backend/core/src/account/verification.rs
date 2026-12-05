@@ -916,7 +916,7 @@ impl Verifications {
         client: &Client,
         room: &Room,
         events: &[TimelineEvent],
-        still: &(dyn Fn() -> bool + Send + Sync),
+        still: &impl Fn() -> bool,
     ) {
         // Only a direct chat is read, see above.
         if room.active_members_count() > 2 {
