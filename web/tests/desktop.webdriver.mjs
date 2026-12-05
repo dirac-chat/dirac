@@ -30,7 +30,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { HIDE_SECRETS, captureFailure, sameSecret } from './support/secrets.mjs';
@@ -820,6 +821,97 @@ const run = async () => {
   if (process.env.XDG_CACHE_HOME && existsSync(cacheDir)) {
     assert.deepEqual(readdirSync(cacheDir), [], 'a download was left in the cache');
   }
+
+  // A picture a message links to on the user's own network (a home server,
+  // an office intranet), over plain http and without CORS, so the page cannot
+  // read it: the user's Save has the backend fetch it, the Save dialog first,
+  // as v1.9.3 saved it. The address is this machine's own on its private
+  // network (loopback where it has none). Only the card's metadata is a
+  // fixture.
+  const homePicture = png(48, [40, 160, 90]);
+  const homeSite = createServer((request, response) => {
+    response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': homePicture.length });
+    response.end(homePicture);
+  });
+  await new Promise((resolve) => {
+    homeSite.listen(0, '0.0.0.0', () => resolve(undefined));
+  });
+  const privateAddress =
+    Object.values(networkInterfaces())
+      .flat()
+      .find(
+        (entry) =>
+          entry &&
+          entry.family === 'IPv4' &&
+          !entry.internal &&
+          /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(entry.address)
+      )?.address ?? '127.0.0.1';
+  const homeUrl = `http://${privateAddress}:${
+    /** @type {import('node:net').AddressInfo} */ (homeSite.address()).port
+  }/garden.png`;
+  const homeCover = `data:image/png;base64,${png(16, [40, 160, 90]).toString('base64')}`;
+  const homeStatus = '991230077';
+  await js(
+    `const [id, cover, original] = arguments;
+     const pageFetch = window.fetch;
+     window.fetch = function fixture(input, ...rest) {
+       const url = new URL(input instanceof Request ? input.url : input, location.href);
+       if (url.hostname === 'api.fxtwitter.com' && url.pathname.includes('/status/' + id)) {
+         return Promise.resolve(Response.json({ tweet: {
+           text: 'garden-picture',
+           media: { photos: [{ url: original }], mosaic: { formats: { jpeg: cover } } },
+         } }));
+       }
+       return pageFetch.call(this, input, ...rest);
+     };`,
+    homeStatus,
+    homeCover,
+    homeUrl
+  );
+  await friend.send(talk, `https://x.com/diracfixture/status/${homeStatus}`);
+  const homeViewer = await eventually(
+    () =>
+      js(
+        `const icon = document.querySelector('button[aria-label="Download image"]');
+         if (icon) return icon;
+         // On a wide window, a chip beside the gallery toggle.
+         const toggle = Array.from(document.querySelectorAll('button')).find((b) =>
+           /^(Hide|Show) Gallery$/.test(b.innerText.trim())
+         );
+         for (let box = toggle?.parentElement; box; box = box.parentElement) {
+           const chip = Array.from(box.querySelectorAll('button')).find(
+             (b) => b.innerText.trim() === 'Download'
+           );
+           if (chip) return chip;
+         }
+         if (toggle) return null;
+         const cover = Array.from(document.querySelectorAll('[data-testid="timeline"] button > img'))
+           .filter((img) => img.getAttribute('src') === arguments[0]).pop();
+         if (cover) {
+           cover.scrollIntoView({ block: 'center' });
+           cover.closest('button').click();
+         }
+         const reveal = Array.from(document.querySelectorAll('[data-testid="timeline"] button'))
+           .filter((b) => b.innerText.trim() === 'View image').pop();
+         reveal?.click();
+         return null;`,
+        homeCover
+      ),
+    { ...PATIENCE, what: "the linked picture's Download control" }
+  );
+  await session.click(elementId(homeViewer));
+  const pickedGarden = join(saveDir, 'garden.png');
+  await answerSaveDialog(pickedGarden);
+  await eventually(() => existsSync(pickedGarden) && statSync(pickedGarden).size > 0, {
+    ...PATIENCE,
+    what: 'the picture from the home server',
+  });
+  assert.equal(sha256(readFileSync(pickedGarden)), sha256(homePicture), 'the linked picture');
+  console.log(
+    `linked picture saved from ${privateAddress === '127.0.0.1' ? 'loopback' : 'a private address'}`
+  );
+  homeSite.close();
+  await js(`document.querySelector('button[aria-label="Close image viewer"]')?.click();`);
 
   // The backend saves only what the page names, never where it says: a
   // name is one file name in the download folder, the download command
