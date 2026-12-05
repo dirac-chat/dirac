@@ -246,7 +246,7 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          CGO_ENABLED: '0'
+          CGO_ENABLED: '1'
         run: |
           source_dir="$RUNNER_TEMP/desktop-smoke-livekit-source"
           mkdir "$source_dir"
