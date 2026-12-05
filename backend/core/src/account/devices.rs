@@ -7,18 +7,14 @@ use futures_util::{
     StreamExt,
     stream::{self, select_all},
 };
-use matrix_sdk::{
-    authentication::oauth::error::OAuthDiscoveryError,
-    ruma::{
-        DeviceId, OwnedDeviceId,
-        api::client::{
-            device::delete_devices,
-            discovery::get_authorization_server_metadata::v1::{
-                AccountManagementActionData, AuthorizationServerMetadata, DeviceDeleteData,
-            },
-        },
+use matrix_sdk::ruma::{
+    OwnedDeviceId,
+    api::client::{
+        device::delete_devices,
+        discovery::get_authorization_server_metadata::{self, v1::AuthorizationServerMetadata},
     },
 };
+use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{Active, uia::Refusal};
@@ -104,33 +100,55 @@ impl Active {
 
     /// The pages of the account's identity provider for its devices and for
     /// removing each one asked for, from the homeserver's metadata, read
-    /// anew. None when the homeserver has none, or none that validates.
+    /// anew. None when the homeserver has none or none that validates, and
+    /// `unreachable` when it could not be asked.
     pub(super) async fn account_management(
         &self,
         params: AccountManagementParams,
     ) -> AccountManagement {
-        let metadata = match self.client.oauth().server_metadata().await {
-            Ok(metadata) => metadata,
-            Err(OAuthDiscoveryError::NotSupported) => return AccountManagement::default(),
+        let request = get_authorization_server_metadata::v1::Request::new();
+        // The page waits on this: a homeserver that cannot answer now is said
+        // so at once, rather than asked again and again.
+        let answer = self
+            .client
+            .send(request)
+            .with_request_config(super::auth::at_once())
+            .await;
+        let provider = match answer {
+            Ok(response) => serde_json::from_str::<Value>(response.metadata.json().get())
+                .ok()
+                .and_then(|metadata| provider(&metadata)),
             Err(error) => {
-                tracing::debug!(%error, "no account management metadata");
-                return AccountManagement::default();
+                let status = error
+                    .as_client_api_error()
+                    .map(|error| error.status_code.as_u16());
+                let refused =
+                    status.is_some_and(|status| (400..500).contains(&status) && status != 429);
+                if !refused && !error.is_endpoint_not_implemented() {
+                    tracing::debug!(%error, "could not ask for the account management metadata");
+                    return AccountManagement {
+                        unreachable: true,
+                        ..Default::default()
+                    };
+                }
+                None
             }
         };
-        let Some(devices) = management_url(&metadata, None) else {
+        let Some(provider) = provider else {
             return AccountManagement::default();
         };
         let remove = params
             .device_ids
             .into_iter()
-            .filter_map(|device_id| {
-                let url = management_url(&metadata, Some(<&DeviceId>::from(device_id.as_str())))?;
-                Some((device_id, url.into()))
+            .map(|device_id| {
+                let url = provider.url(Some(&device_id)).into();
+                (device_id, url)
             })
             .collect();
         AccountManagement {
-            devices: Some(devices.into()),
+            devices: Some(provider.url(None).into()),
             remove,
+            unreachable: false,
         }
     }
 
@@ -187,28 +205,131 @@ impl Active {
     }
 }
 
-/// The address of the identity provider's page for the account's devices,
-/// or for removing `device`: the account management address the metadata
-/// gives, or else the issuer's own, with the action the provider supports
-/// in its stable or unstable name. Only an `https` address of the issuer's
-/// origin is given.
-fn management_url(
-    metadata: &AuthorizationServerMetadata,
-    device: Option<&DeviceId>,
-) -> Option<url::Url> {
-    let mut metadata = metadata.clone();
-    let base = metadata
-        .account_management_uri
-        .get_or_insert_with(|| metadata.issuer.clone());
-    if base.scheme() != "https" || base.origin() != metadata.issuer.origin() {
-        tracing::warn!(%base, "the account management address is not the issuer's");
+/// The account management of the identity provider the homeserver names:
+/// the address of its pages and the actions it says they take.
+struct Provider {
+    base: url::Url,
+    actions: Vec<String>,
+}
+
+/// The provider of valid metadata. Valid is what v1.9.3 took (the fields a
+/// client needs for the authorization code grant: the endpoints, the
+/// registration endpoint, the `query` and `fragment` response modes, the
+/// `code` response type, both grant types, S256), with every address `https`
+/// as the SDK requires; the account management address, or else the issuer,
+/// must be an `https` page of the issuer's origin, without credentials.
+fn provider(metadata: &Value) -> Option<Provider> {
+    let fields = metadata.as_object()?;
+    let present = |name: &str| fields.get(name).is_some_and(Value::is_string);
+    let absent_or_string = |name: &str| fields.get(name).is_none_or(Value::is_string);
+    let strings = |name: &str| -> Option<Vec<String>> {
+        match fields.get(name) {
+            None => Some(Vec::new()),
+            Some(value) => value
+                .as_array()?
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect(),
+        }
+    };
+    let lists = |name: &str, item: &str| {
+        fields
+            .get(name)
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().any(|value| value == item))
+    };
+    let complete = [
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "revocation_endpoint",
+        "registration_endpoint",
+    ]
+    .into_iter()
+    .all(present)
+        && absent_or_string("account_management_uri")
+        && absent_or_string("device_authorization_endpoint")
+        && strings("prompt_values_supported").is_some()
+        && lists("response_modes_supported", "query")
+        && lists("response_modes_supported", "fragment")
+        && lists("response_types_supported", "code")
+        && lists("grant_types_supported", "authorization_code")
+        && lists("grant_types_supported", "refresh_token")
+        && lists("code_challenge_methods_supported", "S256");
+    let actions = strings("account_management_actions_supported")?;
+    if !complete {
+        tracing::debug!("the account management metadata is incomplete");
         return None;
     }
-    let action = match device {
-        Some(device) => AccountManagementActionData::DeviceDelete(DeviceDeleteData::new(device)),
-        None => AccountManagementActionData::DevicesList,
-    };
-    metadata.account_management_url_with_action(action)
+    let parsed: AuthorizationServerMetadata = serde_json::from_value(metadata.clone()).ok()?;
+    if parsed.validate_urls().is_err() {
+        tracing::debug!("the account management metadata has addresses that are not https");
+        return None;
+    }
+    let issuer = parsed.issuer;
+    let base = parsed
+        .account_management_uri
+        .unwrap_or_else(|| issuer.clone());
+    if base.scheme() != "https"
+        || base.origin() != issuer.origin()
+        || !base.username().is_empty()
+        || base.password().is_some()
+    {
+        tracing::warn!("the account management address is not an https page of the issuer");
+        return None;
+    }
+    Some(Provider { base, actions })
+}
+
+impl Provider {
+    /// The page that lists the account's devices, or that removes `device`,
+    /// with the action in the name the provider gives it: the stable name,
+    /// unless the provider lists only one of the older names. Any `action`
+    /// or `device_id` the address carries is replaced.
+    fn url(&self, device: Option<&str>) -> url::Url {
+        const DEVICES_LIST: [&str; 3] = [
+            "org.matrix.devices_list",
+            "org.matrix.sessions_list",
+            "sessions_list",
+        ];
+        const DEVICE_DELETE: [&str; 3] = [
+            "org.matrix.device_delete",
+            "org.matrix.session_end",
+            "session_end",
+        ];
+        let names = if device.is_some() {
+            DEVICE_DELETE
+        } else {
+            DEVICES_LIST
+        };
+        let listed = |name: &str| self.actions.iter().any(|action| action == name);
+        let action = if self.actions.is_empty() || listed(names[0]) {
+            names[0]
+        } else {
+            names[1..]
+                .iter()
+                .copied()
+                .find(|name| listed(name))
+                .unwrap_or(names[0])
+        };
+        let mut url = self.base.clone();
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(name, _)| name != "action" && name != "device_id")
+            .map(|(name, value)| (name.into_owned(), value.into_owned()))
+            .collect();
+        {
+            let mut query = url.query_pairs_mut();
+            query
+                .clear()
+                .extend_pairs(kept)
+                .append_pair("action", action);
+            if let Some(device) = device {
+                query.append_pair("device_id", device);
+            }
+        }
+        url
+    }
 }
 
 /// A broadcast receiver as a stream of its messages; a receiver that fell
@@ -224,17 +345,17 @@ fn changes(receiver: broadcast::Receiver<()>) -> impl futures_util::Stream<Item 
 
 #[cfg(test)]
 mod tests {
-    use matrix_sdk::ruma::device_id;
     use serde_json::{Value, json};
 
-    use super::*;
+    use super::provider;
 
-    fn metadata(changes: Value) -> AuthorizationServerMetadata {
+    fn metadata(changes: Value) -> Value {
         let mut value = json!({
             "issuer": "https://auth.example.org/",
             "authorization_endpoint": "https://auth.example.org/authorize",
             "token_endpoint": "https://auth.example.org/token",
             "revocation_endpoint": "https://auth.example.org/revoke",
+            "registration_endpoint": "https://auth.example.org/register",
             "response_types_supported": ["code"],
             "response_modes_supported": ["query", "fragment"],
             "grant_types_supported": ["authorization_code", "refresh_token"],
@@ -246,13 +367,17 @@ mod tests {
             ],
         });
         for (key, change) in changes.as_object().unwrap() {
-            value[key] = change.clone();
+            if change.is_null() {
+                value.as_object_mut().unwrap().remove(key);
+            } else {
+                value[key] = change.clone();
+            }
         }
-        serde_json::from_value(value).unwrap()
+        value
     }
 
-    fn url(metadata: &AuthorizationServerMetadata, device: Option<&DeviceId>) -> Option<String> {
-        management_url(metadata, device).map(String::from)
+    fn url(metadata: &Value, device: Option<&str>) -> Option<String> {
+        provider(metadata).map(|provider| provider.url(device).into())
     }
 
     #[test]
@@ -263,42 +388,77 @@ mod tests {
             Some("https://auth.example.org/account/?action=org.matrix.devices_list")
         );
         assert_eq!(
-            url(&stable, Some(device_id!("PHONE+1"))).as_deref(),
+            url(&stable, Some("PHONE+1")).as_deref(),
             Some(
                 "https://auth.example.org/account/?action=org.matrix.device_delete\
                  &device_id=PHONE%2B1"
             )
         );
-        // A provider that names only the unstable actions gets those.
-        let unstable = metadata(json!({
-            "account_management_actions_supported": ["org.matrix.sessions_list", "org.matrix.session_end"],
+        // An address that has a query of its own keeps it; an action or device
+        // of its own is replaced.
+        let query = metadata(json!({
+            "account_management_uri": "https://auth.example.org/account?lang=en&action=x&device_id=OTHER",
         }));
         assert_eq!(
-            url(&unstable, None).as_deref(),
-            Some("https://auth.example.org/account/?action=org.matrix.sessions_list")
+            url(&query, Some("PHONE")).as_deref(),
+            Some(
+                "https://auth.example.org/account?lang=en&action=org.matrix.device_delete\
+                 &device_id=PHONE"
+            )
         );
+    }
+
+    #[test]
+    fn a_provider_that_lists_only_older_names_gets_those() {
+        for (list, delete) in [
+            ("org.matrix.sessions_list", "org.matrix.session_end"),
+            ("sessions_list", "session_end"),
+        ] {
+            let older = metadata(json!({ "account_management_actions_supported": [list, delete] }));
+            assert_eq!(
+                url(&older, None),
+                Some(format!("https://auth.example.org/account/?action={list}"))
+            );
+            assert_eq!(
+                url(&older, Some("PHONE")),
+                Some(format!(
+                    "https://auth.example.org/account/?action={delete}&device_id=PHONE"
+                ))
+            );
+        }
+        // None listed: the stable names.
+        let none = metadata(json!({ "account_management_actions_supported": null }));
         assert_eq!(
-            url(&unstable, Some(device_id!("PHONE"))).as_deref(),
-            Some("https://auth.example.org/account/?action=org.matrix.session_end&device_id=PHONE")
-        );
-        // An address that has a query of its own keeps it.
-        let query = metadata(
-            json!({ "account_management_uri": "https://auth.example.org/account?lang=en" }),
-        );
-        assert_eq!(
-            url(&query, None).as_deref(),
-            Some("https://auth.example.org/account?lang=en&action=org.matrix.devices_list")
+            url(&none, None).as_deref(),
+            Some("https://auth.example.org/account/?action=org.matrix.devices_list")
         );
     }
 
     #[test]
     fn without_an_account_page_the_issuer_is_opened() {
-        let mut issuer = metadata(json!({}));
-        issuer.account_management_uri = None;
+        let issuer = metadata(json!({ "account_management_uri": null }));
         assert_eq!(
             url(&issuer, None).as_deref(),
             Some("https://auth.example.org/?action=org.matrix.devices_list")
         );
+    }
+
+    #[test]
+    fn metadata_v1_9_3_refused_offers_nothing() {
+        for missing in [
+            json!({ "registration_endpoint": null }),
+            json!({ "revocation_endpoint": null }),
+            json!({ "response_modes_supported": null }),
+            json!({ "response_modes_supported": ["query"] }),
+            json!({ "response_types_supported": ["token"] }),
+            json!({ "grant_types_supported": ["authorization_code"] }),
+            json!({ "code_challenge_methods_supported": ["plain"] }),
+            json!({ "account_management_uri": 7 }),
+            json!({ "account_management_actions_supported": "org.matrix.devices_list" }),
+            json!({ "prompt_values_supported": [1] }),
+        ] {
+            assert_eq!(url(&metadata(missing.clone()), None), None, "{missing}");
+        }
     }
 
     #[test]
@@ -307,11 +467,17 @@ mod tests {
             "http://auth.example.org/account/",
             "https://phish.example.net/account/",
             "https://auth.example.org:8443/account/",
+            "https://someone:secret@auth.example.org/account/",
             "javascript:alert(1)",
         ] {
             let other = metadata(json!({ "account_management_uri": elsewhere }));
             assert_eq!(url(&other, None), None, "{elsewhere}");
-            assert_eq!(url(&other, Some(device_id!("PHONE"))), None, "{elsewhere}");
+            assert_eq!(url(&other, Some("PHONE")), None, "{elsewhere}");
         }
+        let plain = metadata(json!({
+            "issuer": "http://auth.example.org/",
+            "account_management_uri": null,
+        }));
+        assert_eq!(url(&plain, None), None);
     }
 }

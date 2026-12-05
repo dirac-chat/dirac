@@ -105,14 +105,17 @@ backend.handle('crypto.backupInfo', () =>
     setupUnfinished: false,
   })
 );
-let management: AccountManagement = { remove: {} };
+let management: AccountManagement = { remove: {}, unreachable: false };
+let managementHeld = false;
 backend.handle('devices.accountManagement', ({ deviceIds }) =>
-  Promise.resolve({
-    devices: management.devices,
-    remove: Object.fromEntries(
-      Object.entries(management.remove).filter(([id]) => deviceIds.includes(id))
-    ),
-  })
+  managementHeld
+    ? hold('devices.accountManagement')
+    : Promise.resolve({
+        ...management,
+        remove: Object.fromEntries(
+          Object.entries(management.remove).filter(([id]) => deviceIds.includes(id))
+        ),
+      })
 );
 
 const api = {
@@ -145,6 +148,10 @@ const api = {
    */
   management(next: AccountManagement) {
     management = next;
+  },
+  /** Whether the answers about the identity provider wait for the suite. */
+  holdManagement(held: boolean) {
+    managementHeld = held;
   },
   /** Whether the page asked for a new reset. */
   resetAsked: false,

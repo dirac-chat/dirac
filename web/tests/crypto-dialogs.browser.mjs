@@ -293,6 +293,7 @@ try {
   await devices.evaluate(
     (account) =>
       window.cryptoDialogs.management({
+        unreachable: false,
         devices: `${account}?action=org.matrix.devices_list`,
         remove: {
           PHONE: `${account}?action=org.matrix.device_delete&device_id=PHONE`,
@@ -327,6 +328,32 @@ try {
   );
   assert.equal(await devices.getByTestId('sign-out-bar').count(), 0);
   assert.equal(await devices.getByText('Keep', { exact: true }).count(), 0);
+
+  // Opened again while the homeserver has not answered yet: nothing can be
+  // signed out, here or there.
+  await devices.evaluate(() => window.cryptoDialogs.holdManagement(true));
+  await devices.evaluate(() => window.cryptoDialogs.replaceSession());
+  await waitingFor(devices, 'devices.accountManagement');
+  const held = phone.getByTestId('sign-out-device');
+  await held.waitFor(PATIENCE);
+  assert.ok(await held.isDisabled(), 'Sign Out waits for the answer');
+  assert.equal(await devices.getByTestId('remove-at-provider').count(), 0);
+  assert.equal(await devices.getByTestId('device-dashboard').count(), 0);
+  await held.click({ force: true });
+  assert.equal(await devices.getByTestId('sign-out-bar').count(), 0);
+  // The homeserver could not be asked, and it named a provider before: the
+  // page says so and signs nothing out here.
+  await answer(devices, 'devices.accountManagement', { remove: {}, unreachable: true });
+  await devices.getByTestId('provider-unreachable').waitFor(PATIENCE);
+  assert.ok(await held.isDisabled(), 'Sign Out stays held');
+  // Try Again finds the provider.
+  await devices.evaluate(() => window.cryptoDialogs.holdManagement(false));
+  await devices
+    .getByTestId('provider-unreachable')
+    .getByRole('button', { name: 'Try Again' })
+    .click();
+  await phone.getByTestId('remove-at-provider').waitFor(PATIENCE);
+  assert.equal(await devices.getByTestId('provider-unreachable').count(), 0);
 
   for (const page of [
     verify,

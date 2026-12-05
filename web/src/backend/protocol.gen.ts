@@ -63,7 +63,12 @@ devices?: string,
 /**
  * The page that removes each device asked for, by device ID.
  */
-remove: { [key in string]: string }, };
+remove: { [key in string]: string },
+/**
+ * The homeserver could not be asked: whether it names a provider is not
+ * known.
+ */
+unreachable: boolean, };
 
 export type AccountManagementParams = {
 /**

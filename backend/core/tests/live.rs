@@ -2763,6 +2763,7 @@ async fn the_identity_provider_manages_the_devices() {
         .and_then(|metadata| {
             metadata["account_management_uri"]
                 .as_str()
+                .or(metadata["issuer"].as_str())
                 .map(str::to_owned)
         });
     eprintln!("account management published by the homeserver: {published:?}");
@@ -2785,6 +2786,21 @@ async fn the_identity_provider_manages_the_devices() {
     // None: nothing is offered.
     gate.answer_auth_metadata(Some((404, json!({ "errcode": "M_UNRECOGNIZED" }))));
     assert_eq!(pages(&mut ui).await, (None, None));
+    // A homeserver that cannot answer now is told apart from one that has
+    // no provider.
+    gate.answer_auth_metadata(Some((503, json!({ "errcode": "M_UNKNOWN" }))));
+    let unreachable = ui
+        .request::<p::DevicesAccountManagement>(
+            Some(&me),
+            p::devices::AccountManagementParams {
+                device_ids: vec!["PHONE".to_owned()],
+            },
+        )
+        .await;
+    assert!(
+        unreachable.unreachable && unreachable.devices.is_none(),
+        "{unreachable:?}"
+    );
 
     // A provider that is not served over https, or an account page that is
     // not the issuer's, is not opened.
@@ -2819,6 +2835,34 @@ async fn the_identity_provider_manages_the_devices() {
         gate.answer_auth_metadata(Some((200, metadata(issuer, account_page))));
         assert_eq!(pages(&mut ui).await, (None, None), "{account_page}");
     }
+
+    // Metadata without a registration endpoint, which v1.9.3 refused, offers
+    // nothing: devices are signed out in the app, as there.
+    let mut incomplete = metadata(
+        "https://auth.example.org/",
+        "https://auth.example.org/account/",
+    );
+    incomplete
+        .as_object_mut()
+        .unwrap()
+        .remove("registration_endpoint");
+    gate.answer_auth_metadata(Some((200, incomplete)));
+    assert_eq!(pages(&mut ui).await, (None, None));
+
+    // A provider that names only the older actions gets those.
+    let mut older = metadata(
+        "https://auth.example.org/",
+        "https://auth.example.org/account/",
+    );
+    older["account_management_actions_supported"] = json!(["sessions_list", "session_end"]);
+    gate.answer_auth_metadata(Some((200, older)));
+    assert_eq!(
+        pages(&mut ui).await,
+        (
+            Some("https://auth.example.org/account/?action=sessions_list".to_owned()),
+            Some("https://auth.example.org/account/?action=session_end&device_id=PHONE".to_owned()),
+        )
+    );
 
     // A valid one gives the page of the devices, and that of removing one.
     gate.answer_auth_metadata(Some((
@@ -15071,6 +15115,7 @@ impl UploadGate {
             if let Some((status, body)) = mocked {
                 let status = match status {
                     200 => "200 OK",
+                    503 => "503 Service Unavailable",
                     _ => "404 Not Found",
                 };
                 return answer(&mut client, status, &body).await;

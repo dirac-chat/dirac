@@ -64,4 +64,8 @@ pub struct AccountManagement {
     /// The page that removes each device asked for, by device ID.
     #[serde(default)]
     pub remove: std::collections::BTreeMap<String, String>,
+    /// The homeserver could not be asked: whether it names a provider is not
+    /// known.
+    #[serde(default)]
+    pub unreachable: bool,
 }

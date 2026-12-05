@@ -185,8 +185,17 @@ type DeviceTileProps = {
    * instead of picking the device.
    */
   removeUrl?: string;
+  /** Sign Out is shown but cannot be used yet, or now. */
+  signOutHeld?: boolean;
 };
-function DeviceTile({ device, picked, onPick, canVerify, removeUrl }: DeviceTileProps) {
+function DeviceTile({
+  device,
+  picked,
+  onPick,
+  canVerify,
+  removeUrl,
+  signOutHeld,
+}: DeviceTileProps) {
   const [details, setDetails] = useState(false);
   const [edit, setEdit] = useState(false);
   const closeEdit = useCallback(() => setEdit(false), []);
@@ -272,7 +281,9 @@ function DeviceTile({ device, picked, onPick, canVerify, removeUrl }: DeviceTile
                   variant={picked ? 'Critical' : 'Secondary'}
                   radii="Pill"
                   aria-pressed={picked}
-                  onClick={() => onPick(device.deviceId)}
+                  disabled={signOutHeld}
+                  onClick={signOutHeld ? undefined : () => onPick(device.deviceId)}
+                  data-testid="sign-out-device"
                 >
                   <Text size="B300">{picked ? 'Keep' : 'Sign Out'}</Text>
                 </Chip>
@@ -492,30 +503,60 @@ function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps)
   );
 }
 
+/** Accounts whose homeserver named an identity provider in this page. */
+const providerAccounts = new Set<string>();
+
+/**
+ * How the other devices are signed out: not known yet (`pending`), here
+ * (`local`), at the identity provider the homeserver names (`provider`), or
+ * not now (`unreachable`: the homeserver could not be asked, and it named a
+ * provider before; signing out here could take the wrong way).
+ */
+type SignOutWay = 'pending' | 'local' | 'provider' | 'unreachable';
+
 /**
  * The identity provider's pages for the account's devices, when the
- * homeserver names one: read again whenever the other devices change, so
- * that each has its removal page before it is clicked.
+ * homeserver names one: asked again whenever the other devices change, and
+ * only an answer for the current account and devices counts, so that each
+ * device has its removal page before anything signs it out.
  */
-function useAccountManagement(deviceIds: string[]): AccountManagement | undefined {
+function useAccountManagement(
+  account: string | undefined,
+  deviceIds: string[]
+): { way: SignOutWay; management?: AccountManagement; retry: () => void } {
   const command = useCommand();
-  const key = JSON.stringify(deviceIds);
-  const [management, setManagement] = useState<AccountManagement>();
+  const key = JSON.stringify([account, deviceIds]);
+  const [attempt, setAttempt] = useState(0);
+  const [answer, setAnswer] = useState<{ key: string; management: AccountManagement }>();
   useEffect(() => {
     let current = true;
-    command('devices.accountManagement', { deviceIds: JSON.parse(key) as string[] }).then(
-      (pages) => {
-        if (current) setManagement(pages);
+    const [, ids] = JSON.parse(key) as [string | undefined, string[]];
+    command('devices.accountManagement', { deviceIds: ids }).then(
+      (management) => {
+        if (current) setAnswer({ key, management });
       },
       () => {
-        if (current) setManagement(undefined);
+        if (current) setAnswer({ key, management: { remove: {}, unreachable: true } });
       }
     );
     return () => {
       current = false;
     };
-  }, [command, key]);
-  return management;
+  }, [command, key, attempt]);
+  const retry = useCallback(() => {
+    setAnswer(undefined);
+    setAttempt((count) => count + 1);
+  }, []);
+  if (answer?.key !== key) return { way: 'pending', retry };
+  const { management } = answer;
+  if (management.devices) {
+    if (account) providerAccounts.add(account);
+    return { way: 'provider', management, retry };
+  }
+  if (management.unreachable && account && providerAccounts.has(account)) {
+    return { way: 'unreachable', retry };
+  }
+  return { way: 'local', retry };
 }
 
 type DevicesProps = {
@@ -541,16 +582,21 @@ export function Devices({ requestClose }: DevicesProps) {
         .sort((a, b) => (b.lastSeenTs ?? 0) - (a.lastSeenTs ?? 0)),
     [devices]
   );
-  const management = useAccountManagement(
+  const {
+    way,
+    management,
+    retry: retryManagement,
+  } = useAccountManagement(
+    account,
     useMemo(() => others.map((device) => device.deviceId), [others])
   );
   const dashboard = management?.devices;
   // With the identity provider's pages, devices are removed there.
-  const removeUrls = dashboard ? management?.remove : undefined;
-  // A device that was signed out elsewhere drops out of what is picked.
-  const pickedIds = picked.filter(
-    (id) => !removeUrls?.[id] && others.some((device) => device.deviceId === id)
-  );
+  const removeUrls = way === 'provider' ? management?.remove : undefined;
+  // A device that was signed out elsewhere drops out of what is picked, and
+  // nothing is picked unless devices are signed out here.
+  const pickedIds =
+    way === 'local' ? picked.filter((id) => others.some((device) => device.deviceId === id)) : [];
 
   const togglePick = useCallback((deviceId: string) => {
     setPicked((ids) =>
@@ -698,8 +744,30 @@ export function Devices({ requestClose }: DevicesProps) {
                       onPick={togglePick}
                       canVerify={verified}
                       removeUrl={removeUrls?.[device.deviceId]}
+                      signOutHeld={way === 'pending' || way === 'unreachable'}
                     />
                   ))}
+                  {way === 'unreachable' && (
+                    <Box
+                      direction="Column"
+                      gap="200"
+                      alignItems="Start"
+                      data-testid="provider-unreachable"
+                    >
+                      <Text size="T200" style={{ color: color.Warning.Main }}>
+                        <b>Could not reach your homeserver to find where devices are signed out.</b>
+                      </Text>
+                      <Button
+                        size="300"
+                        variant="Secondary"
+                        fill="Soft"
+                        radii="300"
+                        onClick={retryManagement}
+                      >
+                        <Text size="B300">Try Again</Text>
+                      </Button>
+                    </Box>
+                  )}
                   {pickedIds.length > 0 && (
                     <SignOutBar deviceIds={pickedIds} onDone={clearPicked} onCancel={clearPicked} />
                   )}
