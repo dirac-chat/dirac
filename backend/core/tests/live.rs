@@ -17555,8 +17555,9 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
     })
     .await;
     assert!(
-        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&plain))
-            .await
+        !ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&plain))
+            .await,
+        "nothing prepared in a room not encrypted"
     );
     {
         let traffic = traffic.lock().unwrap();
