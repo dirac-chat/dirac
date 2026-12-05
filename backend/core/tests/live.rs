@@ -10517,6 +10517,9 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
         .await
     };
 
+    // Another client of the account, which makes rooms this backend learns
+    // of only from the sync.
+    let other = OtherClient::login(&homeserver, account).await;
     let dir = data_dir("sealed-rooms");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
@@ -10568,20 +10571,19 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
                 .await
                 .room_id
         } else {
-            r_str(
-                &ui.request::<p::RawRequest>(
-                    Some(&lena),
-                    RawRequestParams {
-                        method: "POST".to_owned(),
-                        path: "/_matrix/client/v3/createRoom".to_owned(),
-                        query: None,
-                        body: Some(request),
-                    },
-                )
-                .await,
-                "room_id",
+            let answer = json_of(
+                other
+                    .http
+                    .post(format!("{}/_matrix/client/v3/createRoom", other.homeserver))
+                    .bearer_auth(&other.token)
+                    .header("Content-Type", "application/json")
+                    .body(request.to_string())
+                    .send()
+                    .await
+                    .expect("an answer"),
             )
-            .to_owned()
+            .await;
+            answer["room_id"].as_str().expect("a room").to_owned()
         };
         left.push(room_id.clone());
         ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
@@ -10606,6 +10608,35 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
         let txn = format!("sealed-{round}");
         send_text_with_txn(&mut ui, &lena, &room_id, "the first words", &txn).await;
         sealed.push((room_id, txn));
+    }
+
+    // The raw command neither creates a room encrypted nor turns encryption
+    // on: those go through the commands that record them first.
+    for (method, path, body) in [
+        (
+            "POST",
+            "/_matrix/client/v3/createRoom".to_owned(),
+            json!({ "name": "Raw", "initial_state": [encryption] }),
+        ),
+        (
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{plain}/state/m.room.encryption/"),
+            encryption["content"].clone(),
+        ),
+    ] {
+        let refused = ui
+            .try_request::<p::RawRequest>(
+                Some(&lena),
+                RawRequestParams {
+                    method: method.to_owned(),
+                    path,
+                    query: None,
+                    body: Some(body),
+                },
+            )
+            .await
+            .expect_err("refused");
+        assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
     }
 
     // An encrypted creation whose answer is lost: the room is listed with

@@ -21,6 +21,9 @@
 /* eslint-disable no-await-in-loop, no-restricted-syntax -- one room after another, as a user makes them */
 
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 
@@ -35,9 +38,16 @@ const rounds = Number(process.env.ROUNDS ?? 2);
 
 const engines = { chromium, firefox, webkit };
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
-const browser = engines[browserName]
-  ? await engines[browserName].launch({ headless: true })
-  : await chromium.launch({ channel: browserName, headless: true });
+// The suite routes the page's and its workers' requests: the app's media
+// service worker is kept out, since WebKit skips routes for the pages it
+// controls. WebKit runs in a disposable persistent profile, whose
+// IndexedDB stores files (an ephemeral WebKit context refuses them).
+const profile = browserName === 'webkit' ? await mkdtemp(join(tmpdir(), 'dirac-efm-')) : '';
+const launch = () =>
+  engines[browserName]
+    ? engines[browserName].launch({ headless: true })
+    : chromium.launch({ channel: browserName, headless: true });
+const browser = browserName === 'webkit' ? undefined : await launch();
 
 const PATIENCE = { timeout: 60_000 };
 const errors = [];
@@ -293,7 +303,16 @@ const run = async (context, page) => {
     );
     await createForm(name, true);
     await button('Create').click();
-    const roomId = await created;
+    // Bounded: a creation the route never saw fails here, by name.
+    const roomId = await Promise.race([
+      created,
+      new Promise((_, reject) => {
+        setTimeout(() => reject(new Error('the held creation never reached its route')), 60_000);
+      }),
+    ]).catch((error) => {
+      release();
+      throw error;
+    });
     await page
       .locator(`[data-room-id="${roomId}"]`)
       .getByText(name, { exact: true })
@@ -584,7 +603,15 @@ const run = async (context, page) => {
     const held = await me.get(
       `/rooms/${encodeURIComponent(roomId)}/event/${encodeURIComponent(sent.eventId)}`
     );
-    if (sent.type !== 'm.room.encrypted' || held.type !== 'm.room.encrypted') inClear.push(words);
+    // Every attempt counts, also one the homeserver did not take.
+    const attemptedInClear = sends
+      .slice(after)
+      .some(
+        (each) =>
+          each.roomId === roomId && each.type !== 'm.room.encrypted' && each.body.includes(words)
+      );
+    if (attemptedInClear || sent.type !== 'm.room.encrypted' || held.type !== 'm.room.encrypted')
+      inClear.push(words);
     else assert.ok(!sent.body.includes(words), `"${words}" in clear in an encrypted event`);
     // The sync did leave the room's encryption out.
     await eventually(() => (stripped.get(roomId) ?? 0) > 0, PATIENCE).catch(() => {
@@ -610,7 +637,10 @@ const run = async (context, page) => {
   }
 };
 
-const context = await browser.newContext();
+const context =
+  browserName === 'webkit'
+    ? await webkit.launchPersistentContext(profile, { headless: true, serviceWorkers: 'block' })
+    : await browser.newContext({ serviceWorkers: 'block' });
 const page = await context.newPage();
 page.on('pageerror', (error) => errors.push(error.message));
 page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
@@ -622,5 +652,7 @@ try {
   throw error;
 } finally {
   await context.unrouteAll({ behavior: 'ignoreErrors' });
-  await browser.close();
+  await context.close();
+  await browser?.close();
+  if (profile) await rm(profile, { recursive: true, force: true });
 }
