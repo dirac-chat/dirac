@@ -43,7 +43,7 @@ const redact = (text) =>
   text.replace(/[A-Za-z0-9]{4}( [A-Za-z0-9]{4}){3,}/g, '[a recovery key, left out]');
 
 /** A browser of its own: to the homeserver, another device of the account. */
-const newDevice = async () => {
+const newDevice = async (account = accounts[0]) => {
   const context = await browser.newContext();
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
@@ -64,8 +64,8 @@ const newDevice = async () => {
   pages.push(page);
 
   await page.goto(loginUrl);
-  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
-  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   return page;
 };
@@ -348,9 +348,99 @@ const run = async () => {
   assert.deepEqual(errors, []);
 };
 
+const DAMAGED =
+  'Your encryption identity on the homeserver is damaged, so this device cannot be verified with it.';
+
+/**
+ * An account whose homeserver serves a cross-signing identity that no
+ * device can take in (a master key with nothing it signs): a login is told
+ * so, where the verification state shows, and offered the reset; nothing
+ * replaces the identity on its own.
+ */
+const damaged = async () => {
+  const account = accounts[1];
+  const outside = await device(homeserver, account);
+  // A login of its own, for the one request whose 401 answer is read.
+  const signedIn = await (
+    await fetch(`${homeserver}/_matrix/client/v3/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'm.login.password',
+        identifier: { type: 'm.id.user', user: account.user },
+        password: account.password,
+      }),
+    })
+  ).json();
+  const master = 'GE7Tf1nNqe9JoyKDnTtDRwEqVn1nddO8odJg/1EP8kA';
+  const keys = {
+    master_key: {
+      user_id: outside.userId,
+      usage: ['master'],
+      keys: { [`ed25519:${master}`]: master },
+    },
+  };
+  // A first upload needs no password on most homeservers; where one asks,
+  // it is given.
+  const upload = await fetch(`${homeserver}/_matrix/client/v3/keys/device_signing/upload`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${signedIn.access_token}`,
+    },
+    body: JSON.stringify(keys),
+  });
+  if (upload.status === 401) {
+    const { session } = await upload.json();
+    await outside.post('/keys/device_signing/upload', {
+      ...keys,
+      auth: {
+        type: 'm.login.password',
+        identifier: { type: 'm.id.user', user: outside.userId },
+        password: account.password,
+        session,
+      },
+    });
+  } else {
+    assert.equal(upload.status, 200, await upload.text());
+  }
+
+  const page = await newDevice(account);
+  const tab = page.locator('[data-testid="recovery-tab"][data-need="damaged"]');
+  await tab.waitFor(PATIENCE);
+  await tab.click();
+  const notice = page.getByTestId('identity-damaged');
+  await notice.getByText(DAMAGED, { exact: false }).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  // The existing reset, with its confirmation; left unconfirmed here.
+  await page.getByText('Reset Device Verification').first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('account-tab').click();
+  await page.getByRole('button', { name: 'Devices', exact: true }).click();
+  const security = page.getByTestId('device-security');
+  await security
+    .getByTestId('identity-damaged')
+    .getByText(DAMAGED, { exact: false })
+    .waitFor(PATIENCE);
+  await security.getByRole('button', { name: 'Reset', exact: true }).click();
+  await page.getByText('Reset Device Verification').first().waitFor(PATIENCE);
+
+  // The served keys are still the ones the homeserver had.
+  const served = await outside.post('/keys/query', { device_keys: { [outside.userId]: [] } });
+  assert.deepEqual(
+    Object.keys(served.master_keys?.[outside.userId]?.keys ?? {}),
+    [`ed25519:${master}`],
+    'the identity was replaced without the user asking'
+  );
+  assert.deepEqual(errors, []);
+};
+
 try {
   try {
     await run();
+    if (accounts.length > 1) await damaged();
+    else console.log('note: one account only; the damaged identity step was skipped');
   } catch (error) {
     // What the pages showed when a step failed says more than the failure.
     const texts = await Promise.all(
@@ -380,6 +470,7 @@ try {
       changeKey: true,
       deleteBackup: true,
       password: asked,
+      damaged: accounts.length > 1,
     })
   );
 } finally {
