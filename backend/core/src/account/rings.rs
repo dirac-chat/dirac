@@ -10,9 +10,13 @@
 //! of the caller's, does not. Only a ring in a direct chat
 //! with its sender, the only other member, is taken in, and only while it
 //! has not run out, was not declined, is newer than the room's last ring and
-//! than the account's last answer there, and its sender has not rung the
-//! room too often lately; nothing is done for any other. A ring is live while
-//! all of these hold: its lifetime has not run out; the room is still a
+//! than the account's last answer there, is not a ring already taken in
+//! (the same notification read again: through another sync, on reconnect,
+//! or late), and its sender has not rung the room too often lately; nothing
+//! is done for any other. A ring dated with or a little before the room's
+//! last ring or answer is still a new attempt when it names a call
+//! membership no ring there named: homeserver dates may tie or step back.
+//! A ring is live while all of these hold: its lifetime has not run out; the room is still a
 //! direct chat with its sender alone; the caller's device is in the room's
 //! call with the generation the ring refers to (who is in a call is
 //! `call_members`' one answer); the account
@@ -87,6 +91,12 @@ const CALLER_PATIENCE: Duration = Duration::from_secs(5);
 const RING_LIMIT: usize = 3;
 const RING_WINDOW_MS: u64 = 600_000;
 
+/// How far before the room's last ring or answer, in milliseconds, a ring
+/// naming a call membership not rung there yet is still taken for a new
+/// attempt: homeserver dates of two events may tie, or step back when its
+/// clock is set. Anything older is an old event.
+const DATES_STEP_BACK_MS: u64 = 30_000;
+
 /// How long after a call started answering a ring its retries may answer it
 /// again, in milliseconds: the retries of a call that did not connect come
 /// within seconds, and the user's own retry after them.
@@ -160,6 +170,10 @@ pub(crate) struct Rings {
     changed: Notify,
     /// When each sender rang in each room lately.
     rung: Mutex<HashMap<(OwnedRoomId, OwnedUserId), VecDeque<u64>>>,
+    /// The rings taken in, each with until when it is kept (past that, the
+    /// ring read again has run out anyway), its room and the call membership
+    /// it named.
+    heard: Mutex<HashMap<OwnedEventId, Heard>>,
     /// The rooms being readied for a ring.
     warming: Mutex<HashSet<OwnedRoomId>>,
     /// The rings a call of this backend started answering, each with the
@@ -171,6 +185,13 @@ pub(crate) struct Rings {
     /// answer there, whichever is later, with when it was seen: a ring from
     /// before never rings, also once the ring that came after it is gone.
     floor: Mutex<HashMap<OwnedRoomId, (u64, u64)>>,
+}
+
+/// A ring taken in.
+struct Heard {
+    until: u64,
+    room_id: OwnedRoomId,
+    call: OwnedEventId,
 }
 
 /// The answer a call of this backend started for a ring.
@@ -329,16 +350,28 @@ impl Rings {
             return None;
         }
         let mut candidates = self.candidates.lock().unwrap();
-        // An older ring read after a newer one (decrypted late), or after
-        // the account answered there, does not ring: also once the newer one
-        // is gone.
-        if candidates.iter().any(|c| c.event_id == candidate.event_id)
-            || self
-                .floor
-                .lock()
-                .unwrap()
-                .get(&candidate.room_id)
-                .is_some_and(|(floor, _)| candidate.origin_ts <= *floor)
+        // A ring read again never rings again.
+        if self.heard.lock().unwrap().contains_key(&candidate.event_id) {
+            return None;
+        }
+        // A ring dated after the room's last ring or answer is a new one. One
+        // dated with or before it is an older copy of an attempt the room
+        // knows (decrypted late, read after the answer), also once that ring
+        // is gone, unless it names a call membership no ring there named and
+        // is dated only a little before.
+        let floor = self
+            .floor
+            .lock()
+            .unwrap()
+            .get(&candidate.room_id)
+            .map(|(floor, _)| *floor);
+        let newer = floor.is_none_or(|floor| candidate.origin_ts > floor);
+        if let Some(floor) = floor
+            && !newer
+            && (candidate.origin_ts.saturating_add(DATES_STEP_BACK_MS) < floor
+                || self.heard.lock().unwrap().values().any(|heard| {
+                    heard.room_id == candidate.room_id && heard.call == candidate.call
+                }))
         {
             return None;
         }
@@ -353,10 +386,23 @@ impl Rings {
             }
             times.push_back(now);
         }
+        // Kept until it cannot ring, whatever date its homeserver gave it.
+        self.heard.lock().unwrap().insert(
+            candidate.event_id.clone(),
+            Heard {
+                until: candidate.origin_ts.max(now).saturating_add(MAX_RING_MS),
+                room_id: candidate.room_id.clone(),
+                call: candidate.call.clone(),
+            },
+        );
         let sender = candidate.sender.clone();
         self.raise_floor(&candidate.room_id, candidate.origin_ts, now);
-        // One ring per room, the latest: a call started again rings once.
-        candidates.retain(|c| c.room_id != candidate.room_id);
+        // One ring per room, the latest: a call started again rings once. A
+        // new attempt dated with or before the last ring goes beside it, and
+        // which of them rings is the call's to say.
+        if newer {
+            candidates.retain(|c| c.room_id != candidate.room_id);
+        }
         candidates.push(candidate);
         drop(candidates);
         self.changed.notify_one();
@@ -380,7 +426,10 @@ impl Rings {
         self.changed.notify_one();
     }
 
+    /// Raises the room's floor to `origin_ts`, no further than `now`: a ring
+    /// dated ahead does not hold back the correctly dated ones after it.
     fn raise_floor(&self, room_id: &RoomId, origin_ts: u64, now: u64) {
+        let origin_ts = origin_ts.min(now);
         let mut floor = self.floor.lock().unwrap();
         let entry = floor.entry(room_id.to_owned()).or_insert((0, now));
         if origin_ts >= entry.0 {
@@ -415,7 +464,8 @@ impl Rings {
     }
 
     /// Forgets the declines old enough that their rings cannot ring any more,
-    /// and the senders that have not rung lately.
+    /// the senders that have not rung lately, and the rings that cannot ring
+    /// any more if read again.
     fn forget_old_declines(&self, now: u64) {
         self.declined
             .lock()
@@ -425,6 +475,10 @@ impl Rings {
             times.retain(|t| now.saturating_sub(*t) < RING_WINDOW_MS);
             !times.is_empty()
         });
+        self.heard
+            .lock()
+            .unwrap()
+            .retain(|_, heard| now < heard.until);
         // A ring from before a floor this old has run out anyway.
         self.floor
             .lock()
@@ -1243,6 +1297,176 @@ mod tests {
             &room,
             ring("$later", friend, "ring", later, later),
             later
+        ));
+    }
+
+    /// A ring of the call membership `call`, dated `origin` by its
+    /// homeserver.
+    fn attempt(event_id: &str, call: &str, origin: u64) -> serde_json::Value {
+        let mut event = ring(event_id, "@friend:example.org", "ring", origin, origin);
+        event["content"]["m.relates_to"]["event_id"] = json!(call);
+        // Rings as long as any ring does.
+        event["content"]["lifetime"] = json!(MAX_RING_MS);
+        event
+    }
+
+    #[test]
+    fn a_new_attempt_dated_with_or_just_before_the_last_ring_rings() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let at = 100_000;
+        assert!(observe(&rings, &room, attempt("$a", "$first", at), at));
+        rings.decline(OwnedEventId::try_from("$a").unwrap());
+        // The caller calls again: the same date to the millisecond.
+        assert!(observe(
+            &rings,
+            &room,
+            attempt("$b", "$second", at),
+            at + 10
+        ));
+        // And again, once the homeserver's clock stepped back five seconds.
+        assert!(observe(
+            &rings,
+            &room,
+            attempt("$c", "$third", at - 5_000),
+            at + 20
+        ));
+        let ids: Vec<String> = rings
+            .candidates
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|c| c.event_id.to_string())
+            .collect();
+        assert!(ids.contains(&"$b".to_owned()) && ids.contains(&"$c".to_owned()));
+    }
+
+    #[test]
+    fn a_new_attempt_dated_with_the_accounts_answer_rings() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let at = 100_000;
+        assert!(observe(
+            &rings,
+            &room,
+            attempt("$a", "$first", at - 1_000),
+            at
+        ));
+        rings.answered(&room, at, at);
+        assert!(rings.candidates.lock().unwrap().is_empty());
+        // The answered call's ring read late does not ring; a new attempt
+        // dated with the answer does.
+        assert!(!observe(
+            &rings,
+            &room,
+            attempt("$late", "$first", at),
+            at + 10
+        ));
+        assert!(observe(
+            &rings,
+            &room,
+            attempt("$b", "$second", at),
+            at + 20
+        ));
+    }
+
+    #[test]
+    fn a_ring_dated_ahead_does_not_silence_the_attempts_after_it() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let at = 100_000;
+        // A homeserver ten minutes ahead, then right again.
+        assert!(observe(
+            &rings,
+            &room,
+            attempt("$a", "$first", at + 600_000),
+            at
+        ));
+        assert!(observe(
+            &rings,
+            &room,
+            attempt("$b", "$second", at + 1_000),
+            at + 1_000
+        ));
+    }
+
+    #[test]
+    fn an_old_ring_of_a_call_not_rung_yet_does_not_ring() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let at = 100_000;
+        assert!(observe(&rings, &room, attempt("$new", "$second", at), at));
+        // A minute older than the last ring: an old event, whatever it names.
+        assert!(!observe(
+            &rings,
+            &room,
+            attempt("$old", "$first", at - 60_000),
+            at + 10
+        ));
+    }
+
+    #[test]
+    fn a_ring_read_again_does_not_ring_again() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let friend = "@friend:example.org";
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", 1_000, 1_000),
+            NOW
+        ));
+        // Read again through another sync while it rings, and after it
+        // stopped ringing and was dropped.
+        assert!(!observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", 1_000, 1_000),
+            NOW + 10
+        ));
+        rings.candidates.lock().unwrap().clear();
+        assert!(!observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", 1_000, 1_000),
+            NOW + 20
+        ));
+    }
+
+    #[test]
+    fn a_ring_dated_ahead_read_again_much_later_does_not_ring_again() {
+        let rings = Rings::default();
+        let room = owned_room_id!("!den:example.org");
+        let friend = "@friend:example.org";
+        // Its homeserver's clock runs ten minutes ahead.
+        let ahead = NOW + 600_000;
+        assert!(observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", ahead, ahead),
+            NOW
+        ));
+        // It stopped ringing; long after, what the room remembers of it is
+        // forgotten, and it is read again.
+        rings.candidates.lock().unwrap().clear();
+        let later = NOW + 5 * MAX_RING_MS;
+        rings.forget_old_declines(later);
+        assert!(!observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", ahead, ahead),
+            later
+        ));
+        // Once its date is past by more than a ring's longest, it is
+        // forgotten too: read again then, it has run out.
+        let past = ahead + MAX_RING_MS;
+        rings.forget_old_declines(past);
+        assert!(rings.heard.lock().unwrap().is_empty());
+        assert!(!observe(
+            &rings,
+            &room,
+            ring("$a", friend, "ring", ahead, ahead),
+            past
         ));
     }
 
