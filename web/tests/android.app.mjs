@@ -813,11 +813,11 @@ const run = async () => {
   const listUrl = page.url();
   await page.getByTestId('find-rooms-tab').click(PATIENCE);
   const findRooms = page.getByPlaceholder('Search in Room, DM, and Space names');
-  await findRooms.waitFor(PATIENCE);
-  // The dialog focuses the search field. Dismiss the keyboard first if it
-  // opened, then send Back to the dialog itself.
-  await findRooms.blur();
-  if (await keyboardShown()) await phone.shell('input keyevent 4');
+  // Tap the search field and wait for the IME to open. The first Back
+  // dismisses the keyboard, and the next Back dismisses Find Rooms.
+  await findRooms.click(PATIENCE);
+  await eventually(keyboardShown, { timeout: 15_000 });
+  await phone.shell('input keyevent 4');
   await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
   await findRooms.waitFor(PATIENCE);
   await phone.shell('input keyevent 4');
