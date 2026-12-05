@@ -725,8 +725,10 @@ pub(super) async fn own_membership_task(active: Arc<Active>) {
 
     let mut updates = active.client.subscribe_to_all_room_updates();
     loop {
-        // Every room first, and again after falling behind the updates.
+        // Every room first, and again after falling behind the updates; a
+        // whole member list each, so not while the user writes or sends.
         for room in active.client.joined_rooms() {
+            active.after_foreground().await;
             active.ensure_own_membership(&room).await;
         }
         loop {

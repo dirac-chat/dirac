@@ -1704,6 +1704,9 @@ impl Active {
 
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
+        if params.typing {
+            self.note_foreground();
+        }
         self.own_typing.set(&room, params.typing, &self.tasks).await
     }
 

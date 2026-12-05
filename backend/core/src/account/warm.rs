@@ -32,8 +32,9 @@ const AFTER_GAP: Duration = Duration::from_millis(500);
 /// How long readying waits at most for the whole room list after its first
 /// part.
 const LIST_PATIENCE: Duration = Duration::from_secs(15);
-/// How long after the user last wrote or sent readying waits.
-const AFTER_FOREGROUND: Duration = Duration::from_secs(3);
+/// How long after the user last wrote or sent background work waits: a
+/// message is usually sent within seconds of the last keystroke.
+const AFTER_FOREGROUND: Duration = Duration::from_secs(5);
 
 fn now_ms() -> u64 {
     matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
@@ -57,7 +58,7 @@ impl Active {
     }
 
     /// Waits until the user has not written or sent for `AFTER_FOREGROUND`.
-    async fn after_foreground(&self) {
+    pub(super) async fn after_foreground(&self) {
         loop {
             let last = *self.foreground.lock().unwrap();
             match foreground_wait(now_ms(), last) {
