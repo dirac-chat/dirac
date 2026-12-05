@@ -528,6 +528,60 @@ const run = async () => {
   assert.deepEqual(receipts(), [], 'no receipt on the say of a kept count');
   cut.syncDown = false;
   await eventually(async () => receipts().length > 0, PATIENCE);
+
+  // A room read by its receipt to its end, with the fully-read marker far
+  // above: its kept count is nothing. More comes while the device is off.
+  // Started again while only its syncs fail, the room opens on that kept
+  // nothing, and whether to offer the jump up to the marker waits for this
+  // run's count: once the syncs return, the room offers it and is not
+  // marked read behind it, though nothing was unread when it opened.
+  const landing = await me.createRoom({ name: 'Landing', preset: 'public_chat' });
+  await friend.join(landing);
+  const landingLine = (index) => `landing line ${String(index).padStart(3, '0')}`;
+  const landingLines = [];
+  for (let index = 1; index <= 60; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    landingLines.push(await friend.send(landing, landingLine(index)));
+  }
+  await me.post(`/rooms/${encodeURIComponent(landing)}/read_markers`, {
+    'm.fully_read': landingLines[0],
+    'm.read': landingLines[59],
+  });
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${landing}"]`).waitFor(PATIENCE);
+  await away(kept);
+  await eventually(async () => (await badgeOn(kept, landing)) === undefined, PATIENCE);
+  // Long enough for the room's count to be kept.
+  await kept.waitForTimeout(5000);
+  await kept.close();
+  for (let index = 61; index <= 100; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(landing, landingLine(index));
+  }
+  cut.syncDown = true;
+  kept = await keptDevice.newPage();
+  kept.on('pageerror', (error) => errors.push(error.message));
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${landing}"]`).waitFor(PATIENCE);
+  await kept.locator(`[data-room-id="${landing}"]`).getByText('Landing', { exact: true }).click();
+  await kept.getByTestId('room-title').getByText('Landing', { exact: true }).waitFor(PATIENCE);
+  const landingTimeline = kept.getByTestId('timeline');
+  await landingTimeline
+    .locator('[data-item-id]')
+    .filter({ hasText: landingLine(60) })
+    .first()
+    .waitFor(PATIENCE);
+  await kept.waitForTimeout(3000);
+  cut.seen.length = 0;
+  cut.syncDown = false;
+  await landingTimeline
+    .locator('[data-item-id]')
+    .filter({ hasText: landingLine(100) })
+    .first()
+    .waitFor(PATIENCE);
+  await kept.getByText('Jump to Unread', { exact: true }).waitFor(PATIENCE);
+  await kept.waitForTimeout(6000);
+  assert.deepEqual(receipts(), [], 'not marked read behind the offer');
   await kept.context().close();
   cut.close();
 
@@ -602,6 +656,7 @@ try {
       atRoomFromAnyone: true,
       keptAfterReload: true,
       noReadOnAKeptCount: true,
+      offerWaitsForThisRunsCount: true,
       readOnAnotherDevice: true,
     })
   );

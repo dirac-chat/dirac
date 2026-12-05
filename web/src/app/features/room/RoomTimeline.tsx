@@ -1071,6 +1071,10 @@ export function RoomTimeline({
   }, []);
   useEffect(() => {
     if (focus.t !== 'live' || status !== 'ready' || unreadLookedRef.current) return undefined;
+    // Decided on this run's count only: a count kept from before, or one
+    // not made yet, may say nothing is unread, and a look made on it would
+    // let the room be marked read once the real count comes.
+    if (provisional) return undefined;
     // A room loads more than it starts with as it opens: the look comes once
     // the loading has settled.
     const timer = window.setTimeout(() => {
@@ -1081,7 +1085,7 @@ export function RoomTimeline({
       if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
-  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear]);
+  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear, provisional]);
   const dismissUnreadTarget = useCallback(() => {
     if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
     setUnreadTarget(undefined);

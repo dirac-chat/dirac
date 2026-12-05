@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ListedNotification } from '../../../../backend/protocol.gen';
-import { markReadSince, mergeNotifications, notifiedSource, sourceKey } from './mergeNotifications';
+import {
+  listedSince,
+  markReadSince,
+  mergeNotifications,
+  notifiedSource,
+  readOrUnchecked,
+  sourceKey,
+} from './mergeNotifications';
 
 const row = (
   eventId: string,
@@ -80,4 +87,44 @@ test('a row read since the homeserver listed it goes, with its message', () => {
     merged.map((n) => (n.event as { event_id: string }).event_id),
     ['$r']
   );
+});
+
+test('a homeserver row shows only once checked against its room as it is now', () => {
+  const room = '!room:example.org';
+  const server = [row('$a', 10), row('$b', 20)];
+  const key = (eventId: string) => sourceKey({ roomId: room, eventId });
+  // Nothing answered yet: neither shows, nor any copy of this device's.
+  const unanswered = readOrUnchecked(server, undefined, new Map([[room, 1]]));
+  assert.deepEqual([...unanswered].sort(), [key('$a'), key('$b')]);
+  assert.deepEqual(
+    markReadSince(server, unanswered).map((n) => n.read),
+    [true, true]
+  );
+  // Answered for the room as it is: what it says.
+  const answer = {
+    asked: new Set([key('$a'), key('$b')]),
+    readNow: new Set([key('$a')]),
+    listedAt: new Map([[room, 1]]),
+  };
+  assert.deepEqual([...readOrUnchecked(server, answer, new Map([[room, 1]]))], [key('$a')]);
+  // The room changed since the answer (a read, a redaction): neither shows
+  // until it is asked again, the one answered unread before included.
+  assert.deepEqual([...readOrUnchecked(server, answer, new Map([[room, 2]]))].sort(), [
+    key('$a'),
+    key('$b'),
+  ]);
+  // A merged page then shows neither, and hides this device's copy too.
+  const merged = mergeNotifications(
+    markReadSince(server, readOrUnchecked(server, answer, new Map([[room, 2]]))),
+    [row('$b', 20)],
+    false
+  );
+  assert.deepEqual(merged, []);
+});
+
+test("this device's rows of a room that changed since they were listed wait", () => {
+  const local = [row('$a', 10)];
+  const at = new Map([['!room:example.org', 1]]);
+  assert.equal(listedSince(local, at, new Map([['!room:example.org', 1]])).length, 1);
+  assert.equal(listedSince(local, at, new Map([['!room:example.org', 2]])).length, 0);
 });

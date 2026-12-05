@@ -308,6 +308,7 @@ impl Record {
         let rules = now.rules;
         let membership = self.seen();
         let unknown = |(total, highlight): (u32, u32)| Unknown { total, highlight };
+        let receipts: Arc<BTreeSet<Slot>> = Arc::new(self.receipts.into_iter().collect());
         Some(Restored {
             counting: Counting {
                 counts: self.counts.into(),
@@ -327,7 +328,8 @@ impl Record {
                 provisional: true,
                 marked_unread: Some(self.marked_unread),
                 checked: 0,
-                receipts: Arc::new(self.receipts.into_iter().collect()),
+                receipts: receipts.clone(),
+                frontier: Some(receipts),
             },
             membership,
             parts: self.parts.map(|(main, threads)| Parts {

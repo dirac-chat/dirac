@@ -9,7 +9,11 @@ use dirac_protocol::{
         NotificationsPage, StillUnreadParams,
     },
 };
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 
 use matrix_sdk::{
     Room,
@@ -39,6 +43,25 @@ use crate::{
     conn::Emitter,
     error::{Context, Result},
 };
+
+/// A row of the homeserver's list for a message redacted: read, with
+/// nothing of what it said, so that the page drops any copy of it.
+fn removed_row(room_id: &str, message: &str, ts: u64) -> ListedNotification {
+    ListedNotification {
+        room_id: room_id.to_owned(),
+        read: true,
+        ts,
+        highlight: false,
+        event: serde_json::json!({
+            "type": "m.room.message",
+            "event_id": message,
+            "content": {},
+            "unsigned": { "redacted_because": {} },
+        }),
+        sender_name: None,
+        sender_avatar_url: None,
+    }
+}
 
 /// The events found worth a notification, on their way to the UIs that
 /// listen.
@@ -427,10 +450,7 @@ impl Active {
             // shows it.
             let counting = self.book.get(&room, &rules).await;
             let kind = counting.kind;
-            records.insert(
-                room_id.to_owned(),
-                counting.provisional.then(|| counting.receipts.clone()),
-            );
+            records.insert(room_id.to_owned(), counting.frontier.clone());
             for counted in counting.entries.iter().cloned() {
                 let shows =
                     super::unread::apply(&rules, room_id.as_str(), kind, counted.counts, false);
@@ -458,7 +478,27 @@ impl Active {
             };
             let counted: Vec<_> = indices.iter().map(|&index| &found[index].1).collect();
             let recorded = records[&room.room_id().to_owned()].as_deref();
-            let read = self.book.rows(room, &cache, &counted, recorded).await;
+            let mut read = self.book.rows(room, &cache, &counted, recorded).await;
+            // Known redacted by the search index, from a page of the
+            // homeserver's list or another fetch: never shown.
+            let ids: Vec<String> = counted
+                .iter()
+                .flat_map(|row| std::iter::once(&row.id).chain(&row.revision))
+                .map(ToString::to_string)
+                .collect();
+            if let Some(gone) = self
+                .search_known_redacted(room.room_id().as_str(), ids)
+                .await
+            {
+                for (read, row) in read.iter_mut().zip(&counted) {
+                    if std::iter::once(&row.id)
+                        .chain(&row.revision)
+                        .any(|id| gone.contains(id.as_str()))
+                    {
+                        *read = None;
+                    }
+                }
+            }
             let mut senders: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
             for (&index, read) in indices.iter().zip(read) {
                 let Some((sender, event)) = read else {
@@ -576,6 +616,40 @@ impl Active {
                 self.book.remember_read(&room_id, &event_id);
             }
         }
+        // A message the homeserver's page has redacted (marked so, or with
+        // its content stripped) is redacted here too, whatever copy the
+        // device holds: read, so that the rooms' counts and lists drop it.
+        // So is one the search index knows redacted.
+        let mut removed: HashSet<(String, String)> = HashSet::new();
+        let mut by_room: HashMap<String, Vec<String>> = HashMap::new();
+        for item in response["notifications"].as_array().into_iter().flatten() {
+            let (Some(room_id), Some(event_id)) =
+                (item["room_id"].as_str(), item["event"]["event_id"].as_str())
+            else {
+                continue;
+            };
+            by_room
+                .entry(room_id.to_owned())
+                .or_default()
+                .push(event_id.to_owned());
+            if super::unread::listed_redacted(&item["event"]) {
+                removed.insert((room_id.to_owned(), event_id.to_owned()));
+            }
+        }
+        for (room_id, event_ids) in by_room {
+            if let Some(gone) = self.search_known_redacted(&room_id, event_ids).await {
+                removed.extend(gone.into_iter().map(|event_id| (room_id.clone(), event_id)));
+            }
+        }
+        for (room_id, event_id) in &removed {
+            if let (Ok(room_id), Ok(event_id)) = (
+                RoomId::parse(room_id),
+                OwnedEventId::try_from(event_id.as_str()),
+            ) && self.client.get_room(&room_id).is_some()
+            {
+                self.book.remember_read(&room_id, &event_id);
+            }
+        }
         // What each message the homeserver says is unread is, as the rooms'
         // counts and what the device holds have it, for every row at once.
         let mut asked = Vec::new();
@@ -622,10 +696,15 @@ impl Active {
                 continue;
             };
             let verdict = verdict_of.get(&index).map(|&at| verdicts[at]);
+            let ts = item["ts"].as_u64().unwrap_or(0);
+            let event_id = item["event"]["event_id"].as_str().unwrap_or_default();
             if verdict == Some(Evidence::Removed)
-                || !item["event"]["unsigned"]["redacted_because"].is_null()
+                || removed.contains(&(room_id.to_owned(), event_id.to_owned()))
             {
-                // Redacted: no row, read or unread, and never its text.
+                // Redacted: never its text, and a row read, so that the page
+                // shows no copy of it this device holds either.
+                self.search_saw(room_id, &item["event"]).await;
+                notifications.push(removed_row(room_id, event_id, ts));
                 continue;
             }
             let mut event = item["event"].clone();
@@ -644,7 +723,6 @@ impl Active {
                 direct: room.is_direct().await.unwrap_or(false),
                 encrypted: room.encryption_state().is_encrypted(),
             };
-            let ts = item["ts"].as_u64().unwrap_or(0);
             // The homeserver says unread: so it is, unless the room's count
             // or what the device holds says otherwise for this message.
             let read = item["read"].as_bool().unwrap_or(false)
@@ -669,10 +747,20 @@ impl Active {
                 }
             } else {
                 // The message as it reads now; an edit stands for the
-                // message it edits, as one row. Removed here: no row.
+                // message it edits, as one row. Removed here: read, with
+                // nothing of it.
+                let message = super::unread::edited(&event["content"])
+                    .map(|target| target.to_string())
+                    .unwrap_or_else(|| event_id.to_owned());
                 event = match self.as_it_reads(&room, event, ts).await {
                     Some(event) => event,
-                    None => continue,
+                    None => {
+                        if let Ok(message) = OwnedEventId::try_from(message.as_str()) {
+                            self.book.remember_read(room.room_id(), &message);
+                        }
+                        notifications.push(removed_row(room_id, &message, ts));
+                        continue;
+                    }
                 };
                 super::unread::message_counts(
                     &room,

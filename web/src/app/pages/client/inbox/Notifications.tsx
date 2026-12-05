@@ -31,7 +31,15 @@ import { SearchEvent } from '../../../features/message-search/searchIndex';
 import { BackendError } from '../../../../backend/client';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { ListedNotification } from '../../../../backend/protocol.gen';
-import { markReadSince, mergeNotifications, notifiedSource, sourceKey } from './mergeNotifications';
+import {
+  StillUnreadAnswer,
+  listedSince,
+  markReadSince,
+  mergeNotifications,
+  notifiedSource,
+  readOrUnchecked,
+  sourceKey,
+} from './mergeNotifications';
 
 const PAGE_SIZE = 30;
 
@@ -120,19 +128,30 @@ export function Notifications() {
     });
 
   // Fetched again whenever the messages a room counts change, or how they
-  // read, under one key: earlier lists are not kept.
+  // read, under one key: earlier lists are not kept. Every room, since a
+  // row of a room that shows nothing unread waits for its check too.
   const listed = useMemo(
     () =>
       rooms
         .all()
-        .filter((room) => room.unread.notifications > 0 || room.unread.dot)
         .map((room) => `${room.roomId}:${room.unread.listed}`)
         .join(' '),
     [rooms]
   );
+  // Each room's `listed` now, and as it was when each answer was asked for.
+  const listedNow = useMemo(
+    () => new Map(rooms.all().map((room) => [room.roomId, room.unread.listed])),
+    [rooms]
+  );
+  const listedNowRef = useRef(listedNow);
+  listedNowRef.current = listedNow;
   const local = useQuery({
     queryKey: ['inbox-local-notifications', account],
-    queryFn: () => command('notifications.local', {}),
+    queryFn: async () => {
+      const listedAt = listedNowRef.current;
+      const rows = await command('notifications.local', {});
+      return { rows, listedAt };
+    },
   });
   const { refetch: refetchLocal } = local;
   const firstListed = useRef(listed);
@@ -171,23 +190,34 @@ export function Notifications() {
   const askedKey = asked.map(sourceKey).join(' ');
   const stillUnread = useQuery({
     queryKey: ['inbox-still-unread', account, listed, askedKey],
-    queryFn: async () => {
+    queryFn: async (): Promise<StillUnreadAnswer> => {
+      const listedAt = listedNowRef.current;
       const unread = await command('notifications.stillUnread', { messages: asked });
-      return new Set(asked.filter((_, index) => unread[index] === false).map(sourceKey));
+      return {
+        asked: new Set(asked.map(sourceKey)),
+        readNow: new Set(asked.filter((_, index) => unread[index] === false).map(sourceKey)),
+        listedAt,
+      };
     },
     enabled: asked.length > 0,
     placeholderData: keepPreviousData,
   });
 
   const groups = useMemo(() => {
-    const readNow = stillUnread.data ?? new Set<string>();
-    const own = (local.data ?? []).filter(
+    // A homeserver row shows only once checked against its room as it is
+    // now, and a row of this device's own only while its room is as it was
+    // listed: one read or redacted since never shows in between.
+    const readNow = readOrUnchecked(server, stillUnread.data, listedNow);
+    const listedLocal = local.data
+      ? listedSince(local.data.rows, local.data.listedAt, listedNow)
+      : [];
+    const own = listedLocal.filter(
       (notification) =>
         rooms.get(notification.roomId) !== undefined &&
         rooms.get(notification.roomId)?.unread.muted !== true
     );
     return groupByRoom(mergeNotifications(markReadSince(server, readNow), own, onlyHighlights));
-  }, [server, stillUnread.data, local.data, rooms, onlyHighlights]);
+  }, [server, stillUnread.data, local.data, rooms, onlyHighlights, listedNow]);
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 

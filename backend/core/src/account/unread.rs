@@ -1336,27 +1336,111 @@ pub(crate) async fn listed_reads(
         encrypted: event["type"] == "m.room.encrypted",
         pushed: Counts::default(),
     };
-    // A redaction the device holds of it, applied to the message or not.
-    let redacted = cache
-        .rfind_map_event_in_memory_by(|event| {
-            let peeked = peek(event)?;
-            (redaction_target(&peeked).as_ref() == Some(&counted.id)).then_some(())
-        })
-        .await;
-    if matches!(redacted, Ok(Some(()))) {
+    if listed_redacted(&event) || removed_here(cache, &counted.id).await {
         return None;
     }
-    if let Some((_, read)) = as_it_reads(cache, &counted).await {
-        return Some(read);
-    }
-    match cache.find_event(&counted.id).await {
-        Ok(Some(found))
-            if peek(&found).is_some_and(|peeked| peeked.unsigned.redacted_because.is_some()) =>
-        {
-            None
+    // The latest edit the homeserver knows of: the page's own event when it
+    // is one, else the edit it bundles with the message.
+    let page = serde_json::value::to_raw_value(&event)
+        .ok()
+        .map(|raw| TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw)));
+    let page_revision = page.as_ref().and_then(|page| {
+        let peeked = peek(page)?;
+        match edit {
+            true => Revision::of(page, &peeked).map(|(_, revision)| revision),
+            false => Revision::bundled(&peeked),
         }
-        _ => Some(event),
+    });
+    let found = cache
+        .find_event_with_relations(&counted.id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()
+        .flatten();
+    let Some((original, related)) = found else {
+        // Not held: as it came, an edit standing for its message.
+        return as_it_reads(cache, &counted)
+            .await
+            .map(|(_, read)| read)
+            .or(Some(event));
+    };
+    let Some(chain) = Chain::of(&original, &related) else {
+        return Some(event);
+    };
+    if chain.original.unsigned.redacted_because.is_some() {
+        return None;
     }
+    if chain.original.kind == "m.room.encrypted" {
+        // Not readable here: as the homeserver's page has it.
+        return Some(event);
+    }
+    let latest = chain
+        .revisions
+        .iter()
+        .chain(
+            page_revision
+                .iter()
+                .filter(|revision| replaces(&chain.original, revision)),
+        )
+        .max_by(|a, b| a.order().cmp(&b.order()));
+    let mut json: serde_json::Value = original.raw().deserialize_as_unchecked().ok()?;
+    if let Some(revision) = latest {
+        json["content"] = revision.content.clone();
+    }
+    Some(json)
+}
+
+/// Whether an event of the homeserver's list comes redacted: marked so, or
+/// with nothing left of its content, as the redaction of a message leaves
+/// it (the mark is optional).
+pub(crate) fn listed_redacted(event: &serde_json::Value) -> bool {
+    !event["unsigned"]["redacted_because"].is_null()
+        || (event["state_key"].is_null()
+            && event["content"]
+                .as_object()
+                .is_none_or(serde_json::Map::is_empty))
+}
+
+/// Whether the device holds the message redacted: a redaction of it among
+/// the events held, or its own event kept redacted.
+pub(crate) async fn removed_here(cache: &RoomEventCache, id: &EventId) -> bool {
+    let held = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let peeked = peek(event)?;
+            (redaction_target(&peeked).as_deref() == Some(id)).then_some(())
+        })
+        .await;
+    if matches!(held, Ok(Some(()))) {
+        return true;
+    }
+    matches!(
+        cache.find_event(id).await,
+        Ok(Some(found)) if peek(&found).is_some_and(|peeked| peeked.unsigned.redacted_because.is_some())
+    )
+}
+
+/// The latest edit the device holds of a message, as it reads with it:
+/// found with the message, or, the message not held, among the edits of it
+/// by `author` (who wrote it, for an edit of a message not held). `None`
+/// when nothing tells.
+pub(crate) async fn latest_edit_id(
+    cache: &RoomEventCache,
+    id: &EventId,
+    author: Option<&str>,
+) -> Option<Option<OwnedEventId>> {
+    if let Some(found) = latest_revision_id(cache, id).await {
+        return Some(found);
+    }
+    let author = author?;
+    let related = cache
+        .find_event_relations(id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()?;
+    let latest = related
+        .iter()
+        .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
+        .filter(|revision| revision.sender == author)
+        .max_by(|a, b| a.order().cmp(&b.order()));
+    Some(latest.map(|revision| revision.id))
 }
 
 /// The latest edit of a message the device holds, as `as_it_reads` reads

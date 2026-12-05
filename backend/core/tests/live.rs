@@ -12070,6 +12070,224 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
     let _ = std::fs::remove_dir_all(&friend_dir);
 }
 
+/// Every redaction taken out of a JSON answer, wherever it is listed.
+fn without_redactions(value: &mut Value) {
+    match value {
+        Value::Array(items) => {
+            items.retain(|item| item["type"] != "m.room.redaction");
+            items.iter_mut().for_each(without_redactions);
+        }
+        Value::Object(map) => map.values_mut().for_each(without_redactions),
+        _ => {}
+    }
+}
+
+/// A mention redacted elsewhere whose redaction no sync brings (a window
+/// that skips it): the homeserver's list gives the mention redacted, its
+/// content stripped and without the optional mark, and from then on the
+/// device shows no copy of it, in its own list or as unread on the
+/// homeserver's (sequence 2.1 of the record's second fix round). The test
+/// homeservers leave a redacted message out of their list (Synapse,
+/// Tuwunel) or keep none (Continuwuity): the proxy lists it as a homeserver
+/// that keeps it would.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_redaction_no_sync_brought_hides_the_devices_copy() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_dir = data_dir("unsynced-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let listed: Arc<std::sync::Mutex<Option<Value>>> = Arc::default();
+    let proxy = Proxy::start(&homeserver, {
+        let listed = listed.clone();
+        move |seen| {
+            if seen.path.ends_with("/sync") {
+                Verdict::Edit(Box::new(|status, mut body| {
+                    without_redactions(&mut body);
+                    (status, body)
+                }))
+            } else if seen.path.ends_with("/notifications") {
+                let row = listed.lock().unwrap().clone();
+                Verdict::Edit(Box::new(move |status, mut body| {
+                    let Some(row) = row else {
+                        return (status, body);
+                    };
+                    if status != 200 {
+                        return (200, json!({ "notifications": [row] }));
+                    }
+                    let id = &row["event"]["event_id"];
+                    let rows = body["notifications"].as_array_mut().unwrap();
+                    rows.retain(|item| &item["event"]["event_id"] != id);
+                    rows.insert(0, row);
+                    (status, body)
+                }))
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("unsynced");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Unsynced", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let raw = async |ui: &mut Ui, account: &str, method: &str, path: String, body: Value| {
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body: Some(body),
+            },
+        )
+        .await
+    };
+    let sent = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unsynced-0"),
+        json!({ "msgtype": "m.text", "body": "the secret one", "m.mentions": { "user_ids": [me] } }),
+    )
+    .await;
+    let secret = sent["event_id"].as_str().unwrap().to_owned();
+    ui.wait(rooms, "the mention to count", |r| {
+        unread_of(r, &room_id).filter(|unread| unread.2 == 1)
+    })
+    .await;
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local
+            .iter()
+            .any(|row| row.event["event_id"] == secret.as_str())
+    );
+    let _: Value = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{secret}/unsynced-redact"),
+        json!({ "reason": "no longer" }),
+    )
+    .await;
+    // Something after it, so that a sync comes; its redaction is left out.
+    let _: Value = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/unsynced-1"),
+        json!({ "msgtype": "m.text", "body": "and then" }),
+    )
+    .await;
+    ui.wait(rooms, "the next message", |r| {
+        unread_of(r, &room_id).filter(|unread| unread.0 == 2)
+    })
+    .await;
+    // The device still holds the mention as it was.
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local
+            .iter()
+            .any(|row| row.event["event_id"] == secret.as_str())
+    );
+    *listed.lock().unwrap() = Some(json!({
+        "room_id": room_id,
+        "read": false,
+        "ts": 1,
+        "actions": ["notify", { "set_tweak": "highlight" }],
+        "event": {
+            "type": "m.room.message", "event_id": secret, "sender": friend,
+            "origin_server_ts": 1, "room_id": room_id, "content": {},
+        },
+    }));
+    let page = ui
+        .try_request::<p::NotificationsList>(
+            Some(&me),
+            ListNotificationsParams {
+                from: None,
+                limit: 50,
+                only_highlights: false,
+            },
+        )
+        .await;
+    let page = page.expect("the list");
+    let rows: Vec<_> = page
+        .notifications
+        .iter()
+        .filter(|row| row.event["event_id"] == secret.as_str())
+        .collect();
+    assert!(!rows.is_empty(), "the redacted mention listed: {page:?}");
+    for row in &rows {
+        assert!(row.read, "{row:?}");
+        assert_ne!(row.event["content"]["body"], "the secret one", "{row:?}");
+    }
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local
+            .iter()
+            .all(|row| row.event["event_id"] != secret.as_str()),
+        "the device's copy after the list gave it redacted: {local:?}"
+    );
+    let still = ui
+        .request::<p::NotificationsStillUnread>(
+            Some(&me),
+            p::notifications::StillUnreadParams {
+                messages: vec![p::notifications::NotifiedMessage {
+                    room_id: room_id.clone(),
+                    event_id: secret.clone(),
+                    thread_root_id: None,
+                }],
+            },
+        )
+        .await;
+    // The room's count may still have it where the homeserver's own count
+    // stands for what is not held (Continuwuity's does not drop a redacted
+    // mention), as v1.9.3 showed it: a count, never its text.
+    assert_eq!(still, vec![false]);
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unread_counts_follow_the_rules() {
     // More than a sync brings back, and more than a recent room is paged

@@ -510,6 +510,14 @@ impl Lab {
         self.book.keep_records(&self.client);
     }
 
+    /// `restart`, on a book that keeps no records, as where no Web Locks
+    /// fence the stores (`Host::fences_store_writers`).
+    async fn restart_without_records(&mut self) {
+        let dir = self.dir.clone().expect("a lab on disk");
+        self.book = Arc::new(Book::default());
+        self.client = Self::client_on(&self.server, Some(&dir)).await;
+    }
+
     /// Delivers a sync response that brings no room.
     async fn apply_nothing(&mut self) {
         self.pos += 1;
@@ -2804,6 +2812,7 @@ async fn a_record_or_a_count_before_this_runs_is_provisional() {
     );
     // Before this run's first sync, a room without a record: nothing.
     let other = Book::default();
+    other.keep_records(&lab.client);
     let nothing = other.shown(&room, &lab.rules).await;
     assert!(nothing.provisional && nothing.counts == Counts::default());
 
@@ -2918,16 +2927,33 @@ async fn a_restored_row_edited_since_does_not_show() {
     lab.restart().await;
     let room = lab.room();
     let restored = lab.book.published(&lab.room_id).unwrap();
+    // A record's rows wait for a sync of this run.
     let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
     let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
     let shown = lab
         .book
-        .rows(&room, &cache, &rows, Some(&restored.receipts))
+        .rows(&room, &cache, &rows, restored.frontier.as_deref())
+        .await;
+    assert!(shown[0].is_none());
+    drop(cache);
+    lab.sync(vec![], (1, 0)).await;
+    let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+    let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+    let shown = lab
+        .book
+        .rows(&room, &cache, &rows, restored.frontier.as_deref())
         .await;
     assert!(shown[0].is_none(), "shown as the original after an edit");
-    // Not a record's: shown as it reads.
-    let shown = lab.book.rows(&room, &cache, &rows, None).await;
-    assert!(shown[0].is_some());
+    // Counted by the latest edit: shown as it reads with it.
+    let mut latest = restored.entries[0].clone();
+    latest.revision = Some(id("$a2"));
+    let shown = lab.book.rows(&room, &cache, &[&latest], None).await;
+    assert_eq!(
+        shown[0]
+            .as_ref()
+            .map(|(_, event)| event["content"]["body"].clone()),
+        Some(json!("changed"))
+    );
 }
 
 /// A record's edit of a message the device does not hold reads as the
@@ -3440,6 +3466,181 @@ async fn stream_each<T, F: Future<Output = ()>>(items: Vec<T>, each: impl FnMut(
     futures_util::stream::iter(items)
         .for_each_concurrent(8, each)
         .await;
+}
+
+// The second fix round (re-read of 2026-12-05).
+
+/// A recount after a sync that did not bring the room still uses the
+/// record: its messages that no event held decided, and the homeserver's
+/// counts not sampled yet. It stays provisional, with the record's
+/// receipts, until it rests on this run's evidence alone (sequence 1.2).
+#[tokio::test]
+async fn a_recount_that_uses_the_record_stays_provisional() {
+    let mut lab = Lab::on_disk("mixed", owned_room_id!("!mixed:example.org")).await;
+    lab.split(true);
+    let m0 = lab.message("$m0");
+    let m1 = lab.message("$m1");
+    lab.sync(vec![m0, m1], (2, 0)).await;
+    lab.count().await;
+    // A gap: the two are no longer held, and the homeserver counts more.
+    let x = lab.message("$x");
+    lab.sync_with(vec![x], (5, 0), Some("gap"), None).await;
+    lab.sample("$x", Some((5, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert!(!counting.pending && !counting.provisional);
+    assert!(counting.unknown.total > 0);
+    assert!(lab.keep().await);
+
+    lab.restart().await;
+    lab.split(true);
+    lab.apply_nothing().await;
+    // No sample of this run yet: the record's unknown counts, pending.
+    let counting = lab.count().await;
+    assert!(counting.provisional, "pending on the record's counts");
+    // Sampled now; the record's messages not held are still the record's.
+    lab.sample("$x", Some((5, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert!(!counting.pending);
+    assert!(counting.provisional, "the record's messages");
+    assert!(counting.frontier.is_some());
+    // Read on this device up to what it holds: nothing of the record is
+    // used any more.
+    let receipt = lab.receipt("$x", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert!(!counting.provisional);
+    assert!(counting.frontier.is_none());
+}
+
+/// A receipt that came after the record, on an event the device does not
+/// hold, is not placed against a record's row the device holds either: the
+/// row is uncertain, and the homeserver's row of it read (sequence 2.2).
+#[tokio::test]
+async fn a_held_row_against_a_later_receipt_not_held_is_uncertain() {
+    let mut lab = Lab::on_disk("future", owned_room_id!("!future:example.org")).await;
+    let a = lab.mention("$a");
+    lab.sync(vec![a], (1, 1)).await;
+    assert_eq!(ids(&lab.count().await), ["$a"]);
+    assert!(lab.keep().await);
+    // A receipt on an event that has not reached the device.
+    let receipt = lab.receipt("$later", None);
+    lab.sync_with(vec![], (1, 1), None, Some(receipt)).await;
+    lab.restart().await;
+    let room = lab.room();
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+    let evidence = lab
+        .book
+        .evidence(&room, &rows, restored.frontier.as_deref())
+        .await;
+    assert_eq!(evidence, [super::Evidence::Uncertain]);
+    let verdicts = lab
+        .book
+        .server_rows(&lab.rules, &[(room.clone(), id("$a"), None)])
+        .await;
+    assert_eq!(verdicts, [super::Evidence::Read]);
+}
+
+/// A message the homeserver's list has redacted, marked so or only
+/// stripped, is redacted for the device too: its copy is never shown, by
+/// the list's own rows or the device's (sequence 2.1).
+#[tokio::test]
+async fn a_message_the_list_has_redacted_is_never_shown_from_the_device() {
+    let mut lab = Lab::new().await;
+    let a = lab.mention("$a");
+    lab.sync(vec![a], (1, 1)).await;
+    let counting = lab.count().await;
+    let room = lab.room();
+    let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+    let rows: Vec<&unread::Counted> = counting.entries.iter().collect();
+    assert!(lab.book.rows(&room, &cache, &rows, None).await[0].is_some());
+    let stripped = json!({
+        "type": "m.room.message", "event_id": "$a", "sender": FRIEND,
+        "origin_server_ts": 1, "content": {},
+    });
+    let marked = json!({
+        "type": "m.room.message", "event_id": "$a", "sender": FRIEND,
+        "origin_server_ts": 1, "content": {},
+        "unsigned": { "redacted_because": { "type": "m.room.redaction" } },
+    });
+    let plain = json!({
+        "type": "m.room.message", "event_id": "$a", "sender": FRIEND,
+        "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "hi" },
+    });
+    assert!(unread::listed_redacted(&stripped) && unread::listed_redacted(&marked));
+    assert!(!unread::listed_redacted(&plain));
+    // The page's stripped copy never gives way to the device's.
+    assert_eq!(
+        unread::listed_reads(&cache, id("$a"), false, stripped, 1).await,
+        None
+    );
+    // What the list does with it: read here too.
+    lab.book.remember_read(&lab.room_id, &id("$a"));
+    assert!(lab.book.rows(&room, &cache, &rows, None).await[0].is_none());
+}
+
+/// An unread row made by an edit that names the account shows only as the
+/// latest edit the device holds: a later edit stored after the record,
+/// with the message held or never received, keeps it from showing
+/// (sequence 2.3).
+#[tokio::test]
+async fn a_restored_edit_row_shows_only_as_the_latest_edit() {
+    for (case, held) in [("held", true), ("missing", false)] {
+        let room_id = OwnedRoomId::try_from(format!("!intro-{case}:example.org")).unwrap();
+        let mut lab = Lab::on_disk(&format!("intro-{case}"), room_id).await;
+        if held {
+            let a = lab.message("$a");
+            let receipt = lab.receipt("$a", None);
+            lab.sync_with(vec![a], (0, 0), None, Some(receipt)).await;
+        }
+        let e1 = lab.edit_from(FRIEND, "$e1", "$a", true);
+        lab.sync(vec![e1], (1, 1)).await;
+        let counting = lab.count().await;
+        assert_eq!(counting.entries.len(), 1, "{case}");
+        assert!(counting.entries[0].edit.is_some(), "{case}");
+        assert!(lab.keep().await);
+        let e2 = lab.edit_saying("$e2", "$a", "said otherwise");
+        lab.sync(vec![e2], (1, 1)).await;
+        lab.restart().await;
+        lab.apply_nothing().await;
+        let room = lab.room();
+        let restored = lab.book.published(&lab.room_id).unwrap();
+        let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+        let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+        let shown = lab
+            .book
+            .rows(&room, &cache, &rows, restored.frontier.as_deref())
+            .await;
+        assert!(shown[0].is_none(), "{case}: shown as the first edit");
+    }
+}
+
+/// Where no records are kept (a browser without Web Locks), a restart
+/// shows what the stores count at once, as before records, and that count
+/// is provisional until a sync of this run is in (section 3).
+#[tokio::test]
+async fn without_records_a_restart_counts_from_the_stores_provisionally() {
+    let mut lab = Lab::on_disk("unfenced", owned_room_id!("!unfenced:example.org")).await;
+    let events: Vec<Value> = (0..3).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(events, (3, 0)).await;
+    lab.count().await;
+    lab.restart_without_records().await;
+    let room = lab.room();
+    let shown = lab.book.shown(&room, &lab.rules).await;
+    assert!(shown.provisional);
+    assert_ne!(
+        shown.counts,
+        Counts::default(),
+        "the SDK's counts, as before"
+    );
+    let counting = lab.count().await;
+    assert_eq!(counting.counts, counts(3, 0));
+    assert!(counting.provisional);
+    assert!(super::as_unread(&lab.rules, &room, &counting).provisional);
+    lab.sync(vec![], (3, 0)).await;
+    let counting = lab.count().await;
+    assert_eq!(counting.counts, counts(3, 0));
+    assert!(!counting.provisional);
 }
 
 /// Waits until `check` gives something, for at most ten seconds.

@@ -152,6 +152,15 @@ pub(crate) struct Memory {
     /// record made with it: the first count of this run takes the name as
     /// the one the record was made by.
     name_unconfirmed: bool,
+    /// The unread messages of the room's record that no event held has
+    /// decided yet: a count that keeps any of them uses the record, and is
+    /// provisional.
+    saved: HashSet<OwnedEventId>,
+    /// `last` is the record's, or made from it.
+    last_saved: bool,
+    /// The receipts the record was counted against, while anything of it
+    /// is used (`Counting::frontier`).
+    frontier: Option<Arc<BTreeSet<Slot>>>,
     /// The unread messages of the room's record, whose events were not
     /// looked up yet: they count as the record says until they are found,
     /// read, redacted, or the rules change.
@@ -196,6 +205,11 @@ pub(crate) struct Counting {
     pub checked: u64,
     /// The account's receipts and fully-read marker it was counted against.
     pub receipts: Arc<BTreeSet<Slot>>,
+    /// While the count uses anything of the room's record: the receipts and
+    /// marker the record was counted against. A receipt not among them, on
+    /// an event not held, came after the record, and may read what the
+    /// record has unread (`Book::evidence`).
+    pub frontier: Option<Arc<BTreeSet<Slot>>>,
 }
 
 /// What the receipts whose events the device holds read of everything
@@ -539,6 +553,12 @@ pub(crate) struct Book {
     /// before may be in the stores in part, and only the room's own news
     /// shows it is current again.
     fresh: Mutex<Fresh>,
+    /// The book keeps records (`keep_records`): nothing counts from the
+    /// stores before a sync of this run is taken in whole, since they may
+    /// hold one of the run before in part, which only a record covers.
+    /// Without records, the rooms count from the stores at once as before,
+    /// provisional until that sync.
+    strict: std::sync::atomic::AtomicBool,
     /// Tests: holds the next count before it looks at the room.
     #[cfg(test)]
     pub hold: Mutex<Option<Arc<Hold>>>,
@@ -613,6 +633,7 @@ impl Default for Book {
             checkpoint: Mutex::default(),
             restored: Mutex::default(),
             fresh: Mutex::default(),
+            strict: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             hold: Mutex::default(),
             #[cfg(test)]
@@ -644,7 +665,7 @@ impl Book {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
         };
-        if !applied.state.settled() || applied.state.applied == 0 {
+        if !applied.state.settled() || (applied.state.applied == 0 && self.strict()) {
             // The room's info may be ahead of its events, or hold a sync of
             // the run before in part: nothing to go by.
             return Counting::pending(kind, rules);
@@ -670,6 +691,7 @@ impl Book {
             marked_unread: None,
             checked: 0,
             receipts: Arc::default(),
+            frontier: None,
         }
     }
 
@@ -776,7 +798,7 @@ impl Book {
     #[cfg(test)]
     pub async fn still_unread(&self, room: &Room, rows: &[&Counted]) -> Vec<bool> {
         let recorded = match self.published(room.room_id()) {
-            Some(counting) if counting.provisional => Some(counting.receipts),
+            Some(counting) => counting.frontier,
             _ => None,
         };
         self.evidence(room, rows, recorded.as_deref())
@@ -906,15 +928,15 @@ impl Book {
             let mut removed = [&row.id, &event]
                 .into_iter()
                 .any(|id| redacted.contains(id));
-            if !removed && !held.contains(&event) {
-                // Removed while it was not held: the event cache keeps it
-                // redacted.
-                removed = match cache.find_event(&event).await {
-                    Ok(Some(found)) => {
-                        peek(&found).is_some_and(|p| p.unsigned.redacted_because.is_some())
-                    }
-                    _ => false,
-                };
+            for id in [&row.id, &event] {
+                if !removed && !held.contains(id) {
+                    // Removed while it was not held: the event cache keeps
+                    // it redacted.
+                    removed = matches!(
+                        cache.find_event(id).await,
+                        Ok(Some(found)) if peek(&found).is_some_and(|p| p.unsigned.redacted_because.is_some())
+                    );
+                }
             }
             if removed {
                 evidence.push(Evidence::Removed);
@@ -937,19 +959,20 @@ impl Book {
                 evidence.push(Evidence::Read);
                 continue;
             }
-            let uncertain = !placed.contains_key(&event)
-                && (unknown_receipt("", &reads.unthreaded)
-                    || match root {
-                        Some(root) => reads
-                            .threads
-                            .get(root)
-                            .is_some_and(|events| unknown_receipt(root.as_str(), events)),
-                        None => {
-                            let mut events = reads.main.clone();
-                            events.extend(reads.fully_read.clone());
-                            unknown_receipt("main", &events)
-                        }
-                    });
+            // Held or not: a receipt not held is older than everything held
+            // or newer than it (not come yet), and nothing tells which.
+            let uncertain = unknown_receipt("", &reads.unthreaded)
+                || match root {
+                    Some(root) => reads
+                        .threads
+                        .get(root)
+                        .is_some_and(|events| unknown_receipt(root.as_str(), events)),
+                    None => {
+                        let mut events = reads.main.clone();
+                        events.extend(reads.fully_read.clone());
+                        unknown_receipt("main", &events)
+                    }
+                };
             evidence.push(if uncertain {
                 Evidence::Uncertain
             } else {
@@ -1000,7 +1023,7 @@ impl Book {
                 })
                 .collect();
             let refs: Vec<&Counted> = asked.iter().collect();
-            let recorded = counting.provisional.then(|| counting.receipts.clone());
+            let recorded = counting.frontier.clone();
             let evidence = self.evidence(room, &refs, recorded.as_deref()).await;
             let cache = crate::util::room_event_cache(room).await;
             for ((&index, evidence), asked) in indices.iter().zip(evidence).zip(&asked) {
@@ -1027,13 +1050,13 @@ impl Book {
 
     /// A room's unread messages (`rows`) as they read now, for a list of
     /// them (`unread::as_they_read`); `None` for one that cannot be read
-    /// here. Rows of a count that is the room's record (`recorded`: the
-    /// receipts it was counted against) show only where nothing the device
-    /// holds now reads, removes or cannot place them (`evidence`), and as
-    /// they read by the edit the record counted them by: a later edit may
-    /// count otherwise, and such a row waits for the room to be counted.
-    /// Decided by the count the rows came from, whatever was published
-    /// since.
+    /// here. A row shows only where nothing the device holds now reads or
+    /// removes it, by the evidence the count goes by, nor, for a count that
+    /// uses the room's record (`recorded`: the receipts the record was
+    /// counted against), cannot place it (`evidence`); and as it reads by
+    /// the latest edit the device holds. A record's rows wait for a sync of
+    /// this run. Decided by the count the rows came from, whatever was
+    /// published since.
     pub async fn rows(
         &self,
         room: &Room,
@@ -1041,17 +1064,23 @@ impl Book {
         rows: &[&Counted],
         recorded: Option<&BTreeSet<Slot>>,
     ) -> Vec<Option<(String, serde_json::Value)>> {
+        // A record's rows wait for a sync of this run: what became of them
+        // while the device was off comes with it.
+        if recorded.is_some() && room.client().sync_applied().borrow().applied == 0 {
+            return vec![None; rows.len()];
+        }
         let mut read = unread::as_they_read(cache, rows).await;
-        if let Some(recorded) = recorded {
-            let evidence = self.evidence(room, rows, Some(recorded)).await;
-            for ((read, evidence), row) in read.iter_mut().zip(evidence).zip(rows) {
-                let edited_since = row.edit.is_none()
-                    && unread::latest_revision_id(cache, &row.id)
-                        .await
-                        .is_some_and(|latest| latest != row.revision);
-                if evidence != Evidence::Unread || edited_since {
-                    *read = None;
-                }
+        let evidence = self.evidence(room, rows, recorded).await;
+        for ((read, evidence), row) in read.iter_mut().zip(evidence).zip(rows) {
+            // Shown only as it reads by the latest edit the device holds: a
+            // later one than the row was counted by may count otherwise, and
+            // the row waits for the room to be counted again.
+            let author = row.edit.as_ref().map(|(author, _)| author.as_str());
+            let edited_since = unread::latest_edit_id(cache, &row.id, author)
+                .await
+                .is_some_and(|latest| latest != row.revision);
+            if evidence != Evidence::Unread || edited_since {
+                *read = None;
             }
         }
         read
@@ -1065,6 +1094,7 @@ impl Book {
             return;
         }
         self.fresh.lock().unwrap().brought = Some(client.subscribe_to_all_room_updates());
+        self.strict.store(true, std::sync::atomic::Ordering::SeqCst);
         *self.checkpoint.lock().unwrap() = Some(Arc::new(Checkpoint::new(client.clone())));
     }
 
@@ -1159,6 +1189,14 @@ impl Book {
             last: restored.parts,
             membership: Some(restored.membership),
             name_unconfirmed: restored.name_unconfirmed,
+            saved: restored
+                .counting
+                .entries
+                .iter()
+                .map(|counted| counted.id.clone())
+                .collect(),
+            last_saved: restored.parts.is_some(),
+            frontier: restored.counting.frontier.clone(),
             placeholders: restored
                 .counting
                 .entries
@@ -1191,6 +1229,11 @@ impl Book {
     /// Follows the rules the account counts by.
     fn follow_rules(&self, rules: watch::Receiver<Arc<Rules>>) {
         *self.rules.lock().unwrap() = Some(rules);
+    }
+
+    /// Whether the book keeps records (`strict`).
+    fn strict(&self) -> bool {
+        self.strict.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Whether the driver follows the rules the account counts by: it
@@ -1228,7 +1271,7 @@ impl Book {
             // By rules that have changed: worked out on the side, with
             // nothing kept or published, from whole syncs all the same.
             let applied = room.client().hold_applied_sync().await;
-            if !applied.state.settled() || applied.state.applied == 0 {
+            if !applied.state.settled() || (applied.state.applied == 0 && self.strict()) {
                 drop(applied);
                 return Counting::pending(kind_now().await, rules);
             }
@@ -1236,7 +1279,10 @@ impl Book {
             let server_read = self.server_read(room.room_id());
             let counting = self.count_into(room, rules, &mut aside, &server_read).await;
             drop(applied);
-            return counting;
+            return match counting {
+                Some(counting) => counting,
+                None => Counting::pending(kind_now().await, rules),
+            };
         }
         let memory = self.memory(room.room_id());
         let mut memory = memory.lock().await;
@@ -1272,7 +1318,7 @@ impl Book {
             fresh.take();
             fresh.has(room_id)
         };
-        if applied.state.applied == 0 {
+        if applied.state.applied == 0 && self.strict() {
             // No sync of this run is taken in yet: the stores may hold one
             // of the run before in part (the event cache and the record lag
             // behind the room infos when it ended between them). A room
@@ -1309,9 +1355,23 @@ impl Book {
             return Counting::pending(kind_now().await, rules);
         }
         let server_read = self.server_read(room_id);
-        let counting = self
+        let Some(mut counting) = self
             .count_into(room, rules, &mut memory, &server_read)
-            .await;
+            .await
+        else {
+            // Nothing to count from (the event cache could not be opened):
+            // what was published stays.
+            drop(applied);
+            return match self.published(room_id) {
+                Some(counting) => counting,
+                None => Counting::pending(kind_now().await, rules),
+            };
+        };
+        if applied.state.applied == 0 {
+            // Without records, counted from the stores before a sync of
+            // this run is in, as before them: shown, but provisional.
+            counting.provisional = true;
+        }
         if self.forgotten.lock().unwrap().remove(room_id) {
             // Gone while it was counted.
             *memory = Memory::default();
@@ -1323,11 +1383,6 @@ impl Book {
             *memory = Memory::default();
             self.published.lock().unwrap().remove(room_id);
             return counting;
-        }
-        if counting.provisional {
-            // Nothing to count from (the event cache could not be opened):
-            // what was published stays.
-            return self.published(room_id).unwrap_or(counting);
         }
         #[cfg(test)]
         if self
@@ -1341,7 +1396,7 @@ impl Book {
         // counted is known, and a sync of this run brought the room. Until
         // then the record kept last stays as it is.
         let record = match (&checkpoint, &memory.membership) {
-            (Some(_), Some(membership)) if fresh && !counting.pending => {
+            (Some(_), Some(membership)) if fresh && !counting.pending && !counting.provisional => {
                 let name = memory
                     .basis
                     .as_ref()
@@ -1406,14 +1461,12 @@ impl Book {
         rules: &Arc<Rules>,
         memory: &mut Memory,
         server_read: &HashSet<OwnedEventId>,
-    ) -> Counting {
+    ) -> Option<Counting> {
         let kind = RoomKind {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
         };
-        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-            return Counting::pending(kind, rules);
-        };
+        let (cache, _handles) = crate::util::room_event_cache(room).await?;
         let room_id = room.room_id();
         match Membership::of(room).await {
             Some(membership) => {
@@ -1492,6 +1545,29 @@ impl Book {
         if let Some(marker) = &reads.fully_read {
             receipts.insert(("m.fully_read".to_owned(), "main".to_owned(), marker.clone()));
         }
+        // A message of the room's record not held, against a receipt in its
+        // scope that came after the record, on an event not held: nothing
+        // places the two, and the record no longer justifies it. It is read,
+        // as its row is (`Book::evidence`).
+        let saved = memory.saved.clone();
+        let frontier = memory.frontier.clone();
+        let unplaceable = |id: &EventId, root: Option<&EventId>| {
+            let Some(frontier) = &frontier else {
+                return false;
+            };
+            if !saved.contains(id) {
+                return false;
+            }
+            receipts.iter().any(|slot| {
+                let (_, scope, event) = slot;
+                let in_scope = scope.is_empty()
+                    || match root {
+                        Some(root) => scope == root.as_str(),
+                        None => scope == "main",
+                    };
+                in_scope && !walk.at.contains_key(event) && !frontier.contains(slot)
+            })
+        };
 
         // The record's unread messages: those held were decided by the walk;
         // the others are looked up in the event cache (memory and store,
@@ -1550,6 +1626,7 @@ impl Book {
             let ids = std::iter::once(&counted.id).chain(&counted.revision);
             let read = !same_basis
                 || walk.all_read
+                || unplaceable(&counted.id, root)
                 || ids.clone().any(|id| {
                     reads.names(id, root) || scan.redacted.contains(id) || server_read.contains(id)
                 })
@@ -1589,7 +1666,8 @@ impl Book {
                     }
                 }
                 || scan.redacted.contains(&id)
-                || server_read.contains(&id);
+                || server_read.contains(&id)
+                || unplaceable(&id, root);
             if read {
                 continue;
             }
@@ -1713,7 +1791,8 @@ impl Book {
                 || server_read.contains(&edit_id)
                 || server_read.contains(&intro.id)
                 || scan.redacted.contains(&edit_id)
-                || scan.redacted.contains(&intro.id);
+                || scan.redacted.contains(&intro.id)
+                || unplaceable(&intro.id, None);
             if !read && let Some(edit) = Edit::kept(&intro) {
                 edits.push(edit);
             }
@@ -1747,6 +1826,26 @@ impl Book {
             .iter()
             .map(|intro| (intro.id.clone(), intro.clone()))
             .collect();
+        // What of the record no event held has decided yet.
+        let still_saved: HashSet<OwnedEventId> = memory
+            .saved
+            .iter()
+            .filter(|id| {
+                memory.placeholders.contains_key(*id)
+                    || memory
+                        .candidates
+                        .get(*id)
+                        .is_some_and(|_| !walk.at.contains_key(*id))
+                    || memory.intros.get(*id).is_some_and(|intro| {
+                        intro
+                            .revision
+                            .as_ref()
+                            .is_none_or(|revision| !walk.at.contains_key(revision))
+                    })
+            })
+            .cloned()
+            .collect();
+        memory.saved = still_saved;
 
         // Where the history of each scope is held back to where it was read.
         let main_covered = walk.all_read || walk.main_read || walk.start;
@@ -1810,6 +1909,8 @@ impl Book {
             self.samples.want(&room_id.to_owned(), wish, true);
         }
         let mut pending = false;
+        // The record's unknown counts were used.
+        let mut used_saved_last = false;
         let parts = match &sample {
             _ if !needs => Parts::default(),
             Some(sample) if agrees => {
@@ -1845,7 +1946,10 @@ impl Book {
                     _ if !main_applies => Unknown::default(),
                     Some(given) => beyond(given, known_main),
                     // Given no counts for it: the last ones stand.
-                    None => memory.last.map(|last| last.main).unwrap_or_default(),
+                    None => {
+                        used_saved_last = memory.last.is_some() && memory.last_saved;
+                        memory.last.map(|last| last.main).unwrap_or_default()
+                    }
                 };
                 let threads = if split {
                     let given = sample
@@ -1861,6 +1965,7 @@ impl Book {
                 };
                 let parts = Parts { main, threads };
                 memory.last = Some(parts);
+                memory.last_saved = used_saved_last;
                 parts
             }
             _ => {
@@ -1953,7 +2058,14 @@ impl Book {
             }
             None => ServerUnread::default(),
         };
-        Counting {
+        // A count is this run's own only when it uses nothing of the record:
+        // no message of it that no event held decided, none of its unknown
+        // counts, and nothing that waits for the homeserver's counts.
+        let provisional = pending || used_saved_last || !memory.saved.is_empty();
+        if !provisional {
+            memory.frontier = None;
+        }
+        Some(Counting {
             counts,
             kind,
             entries: Arc::new(entries),
@@ -1968,11 +2080,16 @@ impl Book {
                 threads: Arc::new(walk.thread_read),
             },
             rules: rules.clone(),
-            provisional: false,
+            provisional,
             marked_unread: None,
             checked: 0,
             receipts: Arc::new(receipts),
-        }
+            frontier: if provisional {
+                memory.frontier.clone()
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -1994,6 +2111,7 @@ impl Counting {
             marked_unread: None,
             checked: 0,
             receipts: Arc::default(),
+            frontier: None,
         }
     }
 
@@ -2011,6 +2129,7 @@ impl Counting {
             && self.provisional == other.provisional
             && self.marked_unread == other.marked_unread
             && self.checked == other.checked
+            && self.frontier == other.frontier
     }
 
     /// Whether the homeserver's list of notifications may list this message
@@ -2209,11 +2328,14 @@ pub(super) async fn drive(
     let (opened_tx, opened) = watch::channel(false);
     let settle = {
         let client = client.clone();
+        // Without records, the rooms count from the stores at once, as they
+        // did before them (`Book::strict`).
+        let strict = book.strict();
         async move {
             loaded.await;
             let mut applied = client.sync_applied();
             let _ = applied
-                .wait_for(|state| state.applied > 0 && state.settled())
+                .wait_for(|state| (state.applied > 0 || !strict) && state.settled())
                 .await;
             let _ = opened_tx.send(true);
             Wake::All
