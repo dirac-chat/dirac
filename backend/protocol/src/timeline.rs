@@ -534,6 +534,16 @@ pub struct SendParams {
     pub txn_id: Option<String>,
 }
 
+/// A raw event whose composer waits for the homeserver.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SendConfirmedParams {
+    pub room_id: String,
+    #[serde(rename = "eventType")]
+    pub event_type: String,
+    pub content: Json,
+}
+
 /// An attachment, queued like a message: it is in the timeline at once, and
 /// uploads and sends in the background, also after a restart.
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

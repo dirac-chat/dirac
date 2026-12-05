@@ -32,9 +32,9 @@ use dirac_core::protocol::{
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
-        JoinParams, MarkRoomReadParams, MemberActionParams, MemberParams, RoomParams,
-        RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams, UserParams,
-        WarmParams,
+        JoinParams, ListAccountDataParams, MarkRoomReadParams, MemberActionParams, MemberParams,
+        RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams,
+        UserParams, WarmParams,
     },
     timeline::{
         CancelEditParams, Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams,
@@ -19607,4 +19607,416 @@ fn urlencode(text: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// What Developer Tools reads and writes. The account's client goes through
+/// a proxy that refuses every classic sync, so nothing here can rest on one:
+/// such a sync of its own could take the device's to-device messages away
+/// from its running sync on some homeservers.
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_tools_read_and_write_matrix_events() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let proxy = Proxy::start(&homeserver, |seen| {
+        let path = seen.path.trim_end_matches('/');
+        if path.ends_with("/v3/sync") || path.ends_with("/r0/sync") {
+            Verdict::Answer(
+                403,
+                json!({ "errcode": "M_FORBIDDEN", "error": "no classic sync in this test" }),
+            )
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("developer-tools");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    let device_id = ui
+        .wait(session, "the current device ID", |r| {
+            r.value["deviceId"].as_str().map(str::to_owned)
+        })
+        .await;
+
+    // The host's writer receives the current device's credential. Only the
+    // homeserver sees its value; a failure never prints it.
+    let mut copied = None;
+    backend
+        .copy_access_token(&account, |token| {
+            copied = Some(token);
+            Ok(())
+        })
+        .unwrap();
+    let token = copied.take().expect("the clipboard writer was called");
+    let http = matrix_sdk::reqwest::Client::new();
+    let identity = http
+        .get(format!("{homeserver}/_matrix/client/v3/account/whoami"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let identity: Value = serde_json::from_slice(&identity).unwrap();
+    assert_eq!(identity["user_id"], account);
+    assert_eq!(identity["device_id"], device_id);
+
+    let mut wrong_account_called = false;
+    assert!(
+        backend
+            .copy_access_token("@missing:example.org", |_| {
+                wrong_account_called = true;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!wrong_account_called);
+
+    // The page's own sync, classic or sliding, is refused before it reaches
+    // the homeserver.
+    for (method, path) in [
+        ("GET", "/_matrix/client/v3/sync"),
+        ("GET", "/_matrix/client/v3/%73ync/"),
+        ("GET", "/_matrix/client/v3/joined_rooms/../sync"),
+        (
+            "POST",
+            "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync",
+        ),
+    ] {
+        let error = ui
+            .try_request::<p::RawRequest>(
+                Some(&account),
+                RawRequestParams {
+                    method: method.to_owned(),
+                    path: path.to_owned(),
+                    query: Some(vec![
+                        ("timeout".to_owned(), "0".to_owned()),
+                        ("dirac_devtools_probe".to_owned(), "1".to_owned()),
+                    ]),
+                    body: (method == "POST").then(|| json!({})),
+                },
+            )
+            .await
+            .expect_err("a sync of the page's own is refused");
+        assert_eq!(error.code, ErrorCode::BadRequest, "{path}");
+    }
+    assert_eq!(proxy.count("dirac_devtools_probe"), 0);
+
+    // A value another client of the account writes, straight to the
+    // homeserver: the device learns of it from its running sync alone.
+    let write_elsewhere = |path: String, content: Value| {
+        let http = http.clone();
+        let token = token.clone();
+        let homeserver = homeserver.clone();
+        async move {
+            http.put(format!("{homeserver}{path}"))
+                .bearer_auth(token)
+                .header("content-type", "application/json")
+                .body(content.to_string())
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+    };
+    let data_type = format!("com.example.devtools.{device_id}");
+    let content = json!({ "flag": true, "nested": { "label": "diagnostics" } });
+    let global = ui
+        .subscribe::<p::AccountDataEvents>(Some(&account), ListAccountDataParams { room_id: None })
+        .await;
+    ui.request::<p::AccountSetData>(
+        Some(&account),
+        SetAccountDataParams {
+            event_type: data_type.clone(),
+            content: content.clone(),
+            room_id: None,
+        },
+    )
+    .await;
+    ui.wait(global, "the global write", |r| {
+        (r.keyed.get(&data_type)?["content"] == content).then_some(())
+    })
+    .await;
+    listed(&mut ui, &account, None, &data_type, &content).await;
+    let elsewhere = json!({ "flag": "changed by another client" });
+    write_elsewhere(
+        format!("/_matrix/client/v3/user/{account}/account_data/{data_type}"),
+        elsewhere.clone(),
+    )
+    .await;
+    ui.wait(global, "the global change another client made", |r| {
+        (r.keyed.get(&data_type)?["content"] == elsewhere).then_some(())
+    })
+    .await;
+    listed(&mut ui, &account, None, &data_type, &elsewhere).await;
+
+    // A room the account is not in has nothing to list.
+    let error = ui
+        .try_request::<p::AccountListData>(
+            Some(&account),
+            ListAccountDataParams {
+                room_id: Some("!nowhere:example.org".to_owned()),
+            },
+        )
+        .await
+        .expect_err("an unknown room is refused");
+    assert_eq!(error.code, ErrorCode::NotFound);
+
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    let room_type = format!("{data_type}.room");
+    let room_content = json!({ "flag": false, "nested": { "label": "room diagnostics" } });
+    for is_space in [false, true] {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&account),
+                CreateRoomParams {
+                    request: if is_space {
+                        json!({ "preset": "private_chat", "creation_content": { "type": "m.space" } })
+                    } else {
+                        json!({ "preset": "private_chat" })
+                    },
+                },
+            )
+            .await
+            .room_id;
+        // Room Settings is reachable once the backend knows the joined room.
+        ui.wait(rooms, "the new room or space in the room list", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+        let scoped = ui
+            .subscribe::<p::AccountDataEvents>(
+                Some(&account),
+                ListAccountDataParams {
+                    room_id: Some(room_id.clone()),
+                },
+            )
+            .await;
+        ui.request::<p::AccountSetData>(
+            Some(&account),
+            SetAccountDataParams {
+                event_type: room_type.clone(),
+                content: room_content.clone(),
+                room_id: Some(room_id.clone()),
+            },
+        )
+        .await;
+        ui.wait(scoped, "the room write", |r| {
+            (r.keyed.get(&room_type)?["content"] == room_content).then_some(())
+        })
+        .await;
+        listed(&mut ui, &account, Some(&room_id), &room_type, &room_content).await;
+        let elsewhere = json!({ "flag": "room changed by another client", "space": is_space });
+        write_elsewhere(
+            format!(
+                "/_matrix/client/v3/user/{account}/rooms/{}/account_data/{room_type}",
+                urlencode(&room_id)
+            ),
+            elsewhere.clone(),
+        )
+        .await;
+        ui.wait(scoped, "the room change another client made", |r| {
+            (r.keyed.get(&room_type)?["content"] == elsewhere).then_some(())
+        })
+        .await;
+        listed(&mut ui, &account, Some(&room_id), &room_type, &elsewhere).await;
+        // Each scope lists its own.
+        assert!(!ui.replica(global).keyed.contains_key(&room_type));
+        assert!(!ui.replica(scoped).keyed.contains_key(&data_type));
+        ui.unsubscribe(scoped);
+
+        let sent = ui
+            .request::<p::RoomSetState>(
+                Some(&account),
+                SetStateParams {
+                    room_id: room_id.clone(),
+                    event_type: data_type.clone(),
+                    state_key: "example/key".to_owned(),
+                    content: content.clone(),
+                },
+            )
+            .await;
+        let events = ui
+            .request::<p::RawRequest>(
+                Some(&account),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/state"),
+                    query: None,
+                    body: None,
+                },
+            )
+            .await;
+        assert!(events.as_array().unwrap().iter().any(|event| {
+            event["type"] == data_type
+                && event["event_id"] == sent.event_id
+                && event["state_key"] == "example/key"
+                && event["content"] == content
+        }));
+    }
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Waits until `account.listData` reads this value from the device's store.
+async fn listed(
+    ui: &mut Ui,
+    account: &str,
+    room_id: Option<&str>,
+    event_type: &str,
+    content: &Value,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let entries = ui
+            .request::<p::AccountListData>(
+                Some(account),
+                ListAccountDataParams {
+                    room_id: room_id.map(str::to_owned),
+                },
+            )
+            .await;
+        if entries
+            .iter()
+            .any(|entry| entry.event_type == event_type && &entry.content == content)
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{event_type} = {content} never reached the store for {room_id:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
+/// Raw events sent from Developer Tools into an encrypted room go out as
+/// v1.9.3 sent them: a redaction as a redaction, and content that is already
+/// encrypted as it is, both through the room's send queue; anything else is
+/// encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_tools_send_raw_redactions_and_envelopes_as_given() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("developer-tools-raw");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&account),
+            CreateRoomParams {
+                request: json!({
+                    "preset": "private_chat",
+                    "room_version": "11",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the new room", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let raw = |event_type: &str, content: Value, txn_id: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content,
+        event_type: Some(event_type.to_owned()),
+        reply_to: None,
+        txn_id: Some(txn_id.to_owned()),
+    };
+    let stamp = dirac_core::util::random_id();
+
+    send_text_with_txn(
+        &mut ui,
+        &account,
+        &room_id,
+        "to be removed",
+        &format!("dt-target-{stamp}"),
+    )
+    .await;
+    let target = sent_event(&mut ui, &account, &room_id, &format!("dt-target-{stamp}")).await;
+    assert_eq!(r_str(&target, "type"), "m.room.encrypted");
+    let target_id = r_str(&target, "event_id").to_owned();
+
+    // A redaction: the homeserver sees one, in the clear, as the spec has it.
+    let reason = format!("removed from Developer Tools {stamp}");
+    let txn = format!("dt-redaction-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw(
+            "m.room.redaction",
+            json!({ "redacts": target_id, "reason": reason }),
+            &txn,
+        ),
+    )
+    .await;
+    let redaction = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&redaction, "type"), "m.room.redaction");
+    assert_eq!(redaction["content"]["redacts"], target_id);
+    assert_eq!(redaction["content"]["reason"], reason);
+
+    // Content that is already encrypted goes as it is, not in a second
+    // envelope.
+    let envelope = json!({
+        "algorithm": "m.megolm.v1.aes-sha2",
+        "ciphertext": format!("DevToolsCiphertext{stamp}"),
+        "device_id": "DEVTOOLSDEVICE",
+        "sender_key": "IlRMeOPX2e0MurIyfWEucYBRVOEEUMrOHqn8mLqMjA0",
+        "session_id": format!("devtools-session-{stamp}"),
+    });
+    let txn = format!("dt-envelope-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw("m.room.encrypted", envelope.clone(), &txn),
+    )
+    .await;
+    let sent = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&sent, "type"), "m.room.encrypted");
+    assert_eq!(sent["content"], envelope);
+
+    // Anything else is encrypted, a custom type too.
+    let txn = format!("dt-custom-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw(
+            "org.example.devtools",
+            json!({ "secret": format!("never in the clear {stamp}") }),
+            &txn,
+        ),
+    )
+    .await;
+    let sent = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&sent, "type"), "m.room.encrypted");
+    assert!(!sent["content"].to_string().contains("never in the clear"));
+    assert_eq!(sent["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+
+    ui.request::<p::RoomLeave>(Some(&account), RoomParams { room_id })
+        .await;
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -1,0 +1,7 @@
+[[set]]
+identifier = "developer-tools"
+description = "Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose."
+permissions = [
+  "allow-show-developer-tools",
+  "allow-copy-access-token",
+]

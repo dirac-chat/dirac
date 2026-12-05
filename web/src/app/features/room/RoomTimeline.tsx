@@ -428,6 +428,44 @@ const renderMessageBody = (
   );
 };
 
+/** The backend's failed-to-parse row keeps the type; its raw JSON may still carry a state key. */
+function FailedEventDeveloperInfo({
+  roomId,
+  eventId,
+  eventType,
+  showId,
+}: {
+  roomId: string;
+  eventId?: string;
+  eventType: string;
+  showId: boolean;
+}) {
+  const command = useCommand();
+  const [key, setKey] = useState<{ eventId: string; stateKey: string }>();
+  useEffect(() => {
+    if (!eventId) return undefined;
+    let active = true;
+    command('event.raw', { roomId, eventId })
+      .then((event) => {
+        if (active && typeof event?.state_key === 'string') {
+          setKey({ eventId, stateKey: event.state_key });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [command, eventId, roomId]);
+
+  return (
+    <EventDeveloperInfo
+      eventId={showId ? eventId : undefined}
+      eventType={eventType}
+      stateKey={key?.eventId === eventId ? key?.stateKey : undefined}
+    />
+  );
+}
+
 /** What a row that is not a message says: an icon, a sentence, maybe details. */
 const describeEvent = (
   item: EventItem,
@@ -439,6 +477,7 @@ const describeEvent = (
   details?: ReactNode;
   type: string;
   stateKey?: string;
+  rawType?: boolean;
 } | null => {
   const { body } = item;
   if (body.t === 'membership') {
@@ -476,6 +515,7 @@ const describeEvent = (
       ),
       type: body.eventType,
       stateKey: body.stateKey,
+      rawType: true,
     };
   }
   if (body.t === 'callInvite' || body.t === 'rtcNotification') {
@@ -502,6 +542,7 @@ const describeEvent = (
       </>
     ),
     type,
+    rawType: true,
   };
 };
 
@@ -699,12 +740,21 @@ function TimelineRowInner({
               ) : (
                 described.details
               ))}
-            {ctx.showDeveloperTools && (
-              <EventDeveloperInfo
+            {item.body.t === 'failedToParse' ? (
+              <FailedEventDeveloperInfo
+                roomId={ctx.roomId}
                 eventId={item.eventId}
                 eventType={described.type}
-                stateKey={described.stateKey}
+                showId={ctx.showDeveloperTools}
               />
+            ) : (
+              (ctx.showDeveloperTools || described.rawType) && (
+                <EventDeveloperInfo
+                  eventId={ctx.showDeveloperTools ? item.eventId : undefined}
+                  eventType={described.type}
+                  stateKey={described.stateKey}
+                />
+              )
             )}
           </Box>
         }

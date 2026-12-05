@@ -256,6 +256,8 @@ commands! {
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
+    /// Queues a raw event and waits for the send queue's outcome for it.
+    "timeline.sendConfirmed" => TimelineSendConfirmed(SendConfirmedParams) -> EventIdResult, Account;
     /// Queues an attachment. Its local echo shows the upload's progress;
     /// `timeline.cancel` stops the upload, `timeline.retry` tries a failed
     /// one again. What is still queued when the app closes goes out at the
@@ -412,6 +414,11 @@ commands! {
     "room.checkMembership" => RoomCheckMembership(RoomParams) -> (), Account;
 
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
+    /// Every account data event this device holds, of the account or of one
+    /// room or space, as the running sync stored it: read from the device's
+    /// store, never asked of the homeserver. Fails `not_found` for a room the
+    /// account is not in.
+    "account.listData" => AccountListData(ListAccountDataParams) -> Vec<AccountDataEntry>, Account;
     /// Opens the account's recovery with its key or passphrase: this device
     /// becomes verified and can read the encrypted history. The `session`
     /// stream reports the outcome. Fails `not_found` for the key of an
@@ -663,6 +670,11 @@ streams! {
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
+    /// Every account data event of the account, or of one room or space, by
+    /// type: what `account.listData` reads, again whenever the sync brings a
+    /// change. A value `account.setData` wrote on this device shows as soon
+    /// as the homeserver took it, until the sync brings that type again.
+    "accountDataEvents" => AccountDataEvents(ListAccountDataParams) -> Shape::Keyed { key: "type" }, AccountDataEntry, Account;
     /// The presence of users shown on screen; see `PresenceParams`. While no
     /// subscription is open, the backend asks the homeserver nothing.
     "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;

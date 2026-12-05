@@ -1,5 +1,17 @@
 import React, { useCallback, useState } from 'react';
-import { Box, Text, Icon, Icons, Scroll, Switch, Button, MenuItem, config, color } from 'folds';
+import {
+  Box,
+  Text,
+  Icon,
+  Icons,
+  Scroll,
+  Switch,
+  Button,
+  MenuItem,
+  Spinner,
+  config,
+  color,
+} from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -8,36 +20,50 @@ import { SettingTile } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { copyToClipboard } from '../../../utils/dom';
-import { useRoom } from '../../../hooks/useRoom';
-import { useRoomState } from '../../../hooks/useRoomState';
-import { StateEventEditor, StateEventInfo } from './StateEventEditor';
+import { useCommand } from '../../../../backend/hooks';
+import { useSettingsRoom } from '../settingsRoom';
+import { AsyncStatus, useAsyncCallbackValue } from '../../../hooks/useAsyncCallback';
+import { StateEventEditor } from './StateEventEditor';
 import { SendRoomEvent } from './SendRoomEvent';
-import { useRoomAccountData } from '../../../hooks/useRoomAccountData';
 import { CutoutCard } from '../../../components/cutout-card';
-import {
-  AccountDataEditor,
-  AccountDataSubmitCallback,
-} from '../../../components/AccountDataEditor';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
+import { AccountDataEditor } from './AccountDataEditor';
+import { AccountDataList } from './AccountDataList';
+import { readDeveloperState } from './developerData';
+import { useDeveloperAccountData } from './useDeveloperAccountData';
+import type { DeveloperStateEvent } from './developerData';
 
 type DeveloperToolsProps = {
   requestClose: () => void;
 };
-export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
+export function RoomDeveloperTools({ requestClose }: DeveloperToolsProps) {
   const [developerTools, setDeveloperTools] = useSetting(settingsAtom, 'developerTools');
-  const mx = useMatrixClient();
-  const room = useRoom();
-
-  const roomState = useRoomState(room);
-  const accountData = useRoomAccountData(room);
+  const command = useCommand();
+  const { roomId } = useSettingsRoom();
 
   const [expandState, setExpandState] = useState(false);
   const [expandStateType, setExpandStateType] = useState<string>();
-  const [openStateEvent, setOpenStateEvent] = useState<StateEventInfo>();
+  const [openStateEvent, setOpenStateEvent] = useState<DeveloperStateEvent>();
   const [composeEvent, setComposeEvent] = useState<{ type?: string; stateKey?: string }>();
 
   const [expandAccountData, setExpandAccountData] = useState(false);
   const [accountDataType, setAccountDataType] = useState<string | null>();
+
+  const [roomState, reloadState] = useAsyncCallbackValue(
+    useCallback(
+      async () => (developerTools && expandState ? readDeveloperState(command, roomId) : undefined),
+      [command, developerTools, expandState, roomId]
+    )
+  );
+  const { list: accountData, save: submitAccountData } = useDeveloperAccountData(
+    developerTools && expandAccountData,
+    roomId
+  );
+  const state = roomState.status === AsyncStatus.Success ? roomState.data : undefined;
+  const data = accountData.status === AsyncStatus.Success ? accountData.data : undefined;
+
+  const handleStateSaved = useCallback(() => {
+    reloadState().catch(() => undefined);
+  }, [reloadState]);
 
   const handleClose = useCallback(() => {
     setOpenStateEvent(undefined);
@@ -45,18 +71,11 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
     setAccountDataType(undefined);
   }, []);
 
-  const submitAccountData: AccountDataSubmitCallback = useCallback(
-    async (type, content) => {
-      await mx.setRoomAccountData(room.roomId, type as any, content);
-    },
-    [mx, room.roomId]
-  );
-
   if (accountDataType !== undefined) {
     return (
       <AccountDataEditor
         type={accountDataType ?? undefined}
-        content={accountDataType ? accountData.get(accountDataType) : undefined}
+        entries={data}
         submitChange={submitAccountData}
         requestClose={handleClose}
       />
@@ -64,11 +83,17 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
   }
 
   if (composeEvent) {
-    return <SendRoomEvent {...composeEvent} requestClose={handleClose} />;
+    return (
+      <SendRoomEvent
+        {...composeEvent}
+        onSent={composeEvent.stateKey !== undefined ? handleStateSaved : undefined}
+        requestClose={handleClose}
+      />
+    );
   }
 
   if (openStateEvent) {
-    return <StateEventEditor {...openStateEvent} requestClose={handleClose} />;
+    return <StateEventEditor event={openStateEvent} requestClose={handleClose} />;
   }
 
   return (
@@ -102,6 +127,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                     after={
                       <Switch
                         variant="Primary"
+                        aria-label="Enable Developer Tools"
                         value={developerTools}
                         onChange={setDeveloperTools}
                       />
@@ -117,10 +143,10 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                   >
                     <SettingTile
                       title="Room ID"
-                      description={`Copy room ID to clipboard. ("${room.roomId}")`}
+                      description={`Copy room ID to clipboard. ("${roomId}")`}
                       after={
                         <Button
-                          onClick={() => copyToClipboard(room.roomId ?? '<NO_ROOM_ID_FOUND>')}
+                          onClick={() => copyToClipboard(roomId)}
                           variant="Secondary"
                           fill="Soft"
                           size="300"
@@ -191,11 +217,21 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                         </Button>
                       }
                     />
-                    {expandState && (
+                    {expandState && roomState.status === AsyncStatus.Loading && (
+                      <Spinner variant="Primary" fill="Solid" size="300" />
+                    )}
+                    {expandState && roomState.status === AsyncStatus.Error && (
+                      <Text role="alert" size="T200">
+                        {roomState.error instanceof Error
+                          ? roomState.error.message
+                          : String(roomState.error)}
+                      </Text>
+                    )}
+                    {expandState && state && (
                       <Box direction="Column" gap="100">
                         <Box justifyContent="SpaceBetween">
                           <Text size="L400">Events</Text>
-                          <Text size="L400">Total: {roomState.size}</Text>
+                          <Text size="L400">Total: {state.size}</Text>
                         </Box>
                         <CutoutCard>
                           <MenuItem
@@ -212,11 +248,11 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                               </Text>
                             </Box>
                           </MenuItem>
-                          {Array.from(roomState.keys())
+                          {Array.from(state.keys())
                             .sort()
                             .map((eventType) => {
                               const expanded = eventType === expandStateType;
-                              const stateKeyToEvents = roomState.get(eventType);
+                              const stateKeyToEvents = state.get(eventType);
                               if (!stateKeyToEvents) return null;
 
                               return (
@@ -266,30 +302,25 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                                           </Text>
                                         </Box>
                                       </MenuItem>
-                                      {Array.from(stateKeyToEvents.keys())
-                                        .sort()
-                                        .map((stateKey) => (
-                                          <MenuItem
-                                            onClick={() => {
-                                              setOpenStateEvent({
-                                                type: eventType,
-                                                stateKey,
-                                              });
-                                            }}
-                                            key={stateKey}
-                                            variant="Surface"
-                                            fill="None"
-                                            size="300"
-                                            radii="0"
-                                            after={<Icon size="50" src={Icons.ChevronRight} />}
-                                          >
-                                            <Box grow="Yes">
-                                              <Text size="T200" truncate>
-                                                {stateKey ? `"${stateKey}"` : 'Default'}
-                                              </Text>
-                                            </Box>
-                                          </MenuItem>
-                                        ))}
+                                      {[...stateKeyToEvents.keys()].sort().map((stateKey) => (
+                                        <MenuItem
+                                          onClick={() =>
+                                            setOpenStateEvent(stateKeyToEvents.get(stateKey))
+                                          }
+                                          key={stateKey}
+                                          variant="Surface"
+                                          fill="None"
+                                          size="300"
+                                          radii="0"
+                                          after={<Icon size="50" src={Icons.ChevronRight} />}
+                                        >
+                                          <Box grow="Yes">
+                                            <Text size="T200" truncate>
+                                              {stateKey ? `"${stateKey}"` : 'Default'}
+                                            </Text>
+                                          </Box>
+                                        </MenuItem>
+                                      ))}
                                     </div>
                                   )}
                                 </Box>
@@ -299,79 +330,14 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                       </Box>
                     )}
                   </SequenceCard>
-                  <SequenceCard
-                    className={SequenceCardStyle}
-                    variant="SurfaceVariant"
-                    direction="Column"
-                    gap="400"
-                  >
-                    <SettingTile
-                      title="Account Data"
-                      description="Private personalization data stored within room."
-                      after={
-                        <Button
-                          onClick={() => setExpandAccountData(!expandAccountData)}
-                          variant="Secondary"
-                          fill="Soft"
-                          size="300"
-                          radii="300"
-                          outlined
-                          before={
-                            <Icon
-                              src={expandAccountData ? Icons.ChevronTop : Icons.ChevronBottom}
-                              size="100"
-                              filled
-                            />
-                          }
-                        >
-                          <Text size="B300">{expandAccountData ? 'Collapse' : 'Expand'}</Text>
-                        </Button>
-                      }
-                    />
-                    {expandAccountData && (
-                      <Box direction="Column" gap="100">
-                        <Box justifyContent="SpaceBetween">
-                          <Text size="L400">Events</Text>
-                          <Text size="L400">Total: {accountData.size}</Text>
-                        </Box>
-                        <CutoutCard>
-                          <MenuItem
-                            variant="Surface"
-                            fill="None"
-                            size="300"
-                            radii="0"
-                            before={<Icon size="50" src={Icons.Plus} />}
-                            onClick={() => setAccountDataType(null)}
-                          >
-                            <Box grow="Yes">
-                              <Text size="T200" truncate>
-                                Add New
-                              </Text>
-                            </Box>
-                          </MenuItem>
-                          {Array.from(accountData.keys())
-                            .sort()
-                            .map((type) => (
-                              <MenuItem
-                                key={type}
-                                variant="Surface"
-                                fill="None"
-                                size="300"
-                                radii="0"
-                                after={<Icon size="50" src={Icons.ChevronRight} />}
-                                onClick={() => setAccountDataType(type)}
-                              >
-                                <Box grow="Yes">
-                                  <Text size="T200" truncate>
-                                    {type}
-                                  </Text>
-                                </Box>
-                              </MenuItem>
-                            ))}
-                        </CutoutCard>
-                      </Box>
-                    )}
-                  </SequenceCard>
+                  <AccountDataList
+                    title="Account Data"
+                    description="Private personalization data stored within room."
+                    data={accountData}
+                    expand={expandAccountData}
+                    onExpandToggle={setExpandAccountData}
+                    onSelect={setAccountDataType}
+                  />
                 </Box>
               )}
             </Box>

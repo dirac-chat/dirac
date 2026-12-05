@@ -51,6 +51,7 @@ import { RoomSettingsPage } from '../../state/roomSettings';
 import { Settings, SettingsPages } from '../settings';
 import {
   MessageSearchParams,
+  indexFilter,
   SearchOrderBy,
   SearchOrderOldest,
   useMessageSearch,
@@ -522,6 +523,10 @@ export function MessageSearch({
     ]
   );
 
+  const debugFilter = useMemo(
+    () => (msgSearchParams.kind === 'encrypted' ? indexFilter(msgSearchParams) : undefined),
+    [msgSearchParams]
+  );
   const searchMessages = useMessageSearch(msgSearchParams);
   const searchCount = useMessageSearchCount(msgSearchParams);
   // Results are kept per login, and, from this device's index, under the
@@ -1223,6 +1228,7 @@ export function MessageSearch({
                     direct={mDirects.has(groupRoom.roomId)}
                     highlights={highlights}
                     searchTerm={msgSearchParams.term}
+                    debugFilter={debugFilter}
                     items={group.items}
                     onOpen={(roomId, eventId, threadRootId) =>
                       navigateRoom(roomId, eventId, undefined, threadRootId)

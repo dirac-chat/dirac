@@ -12,7 +12,6 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-download`
 - `allow-save`
 - `allow-cancel-save`
-- `allow-shared-file`
 - `allow-stage-share`
 
 ## Permission Table
@@ -98,6 +97,32 @@ Enables the connect command without any pre-configured scope.
 <td>
 
 Denies the connect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-copy-access-token`
+
+</td>
+<td>
+
+Enables the copy_access_token command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-copy-access-token`
+
+</td>
+<td>
+
+Denies the copy_access_token command without any pre-configured scope.
 
 </td>
 </tr>
@@ -209,12 +234,12 @@ Denies the send command without any pre-configured scope.
 <tr>
 <td>
 
-`dirac-host-tauri:allow-shared-file`
+`dirac-host-tauri:allow-show-developer-tools`
 
 </td>
 <td>
 
-Enables the shared_file command without any pre-configured scope.
+Enables the show_developer_tools command without any pre-configured scope.
 
 </td>
 </tr>
@@ -222,12 +247,12 @@ Enables the shared_file command without any pre-configured scope.
 <tr>
 <td>
 
-`dirac-host-tauri:deny-shared-file`
+`dirac-host-tauri:deny-show-developer-tools`
 
 </td>
 <td>
 
-Denies the shared_file command without any pre-configured scope.
+Denies the show_developer_tools command without any pre-configured scope.
 
 </td>
 </tr>
@@ -280,6 +305,19 @@ Enables the stage_share command without any pre-configured scope.
 <td>
 
 Denies the stage_share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:developer-tools`
+
+</td>
+<td>
+
+Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose.
 
 </td>
 </tr>

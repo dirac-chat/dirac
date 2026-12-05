@@ -67,7 +67,7 @@ import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { RoomSummary } from '../../../backend/protocol.gen';
+import { RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
 
@@ -78,6 +78,7 @@ type SearchResultGroupProps = {
   direct: boolean;
   highlights: string[];
   searchTerm?: string;
+  debugFilter?: SearchFilter;
   items: ResultItem[];
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   headerAction?: ReactNode;
@@ -216,6 +217,7 @@ export function SearchResultGroup({
   direct,
   highlights,
   searchTerm,
+  debugFilter,
   items,
   onOpen,
   headerAction,
@@ -414,15 +416,19 @@ export function SearchResultGroup({
     let indexed: SearchHit | null | undefined;
     try {
       indexed = heldHit(
-        await command('search.message', { roomId, eventId: event.event_id }),
+        await command('search.message', {
+          roomId,
+          eventId: event.event_id,
+          debugFilter: debugSelection.item.indexed ? debugFilter : undefined,
+        }),
         indexStateRef.current
       );
     } catch {
       // Preserve the rest of the debug payload if the index cannot answer.
     }
-    copyToClipboard(debugCopy(debugSelection, indexed, highlights, searchTerm));
+    copyToClipboard(debugCopy(debugSelection, indexed, highlights, searchTerm, debugFilter));
     closeDebugMenu();
-  }, [command, closeDebugMenu, debugSelection, highlights, indexStateRef, searchTerm]);
+  }, [command, closeDebugMenu, debugFilter, debugSelection, highlights, indexStateRef, searchTerm]);
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>

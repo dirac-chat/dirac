@@ -8,8 +8,8 @@ declare const self: ServiceWorkerGlobalScope;
 
 // The service worker lets pages load Matrix media by plain address: it adds
 // the access token to media requests. The backend's account workers write
-// each account's media session into the store below; the token never passes
-// through a page.
+// each account's media session into the store below. Developer Tools can
+// read that same session on demand to copy its token.
 
 self.addEventListener('install', () => {
   self.skipWaiting();

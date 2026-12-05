@@ -116,6 +116,15 @@ const row = (roomId: string, messages: number, picked = false): IndexedRoom => (
   history: picked ? 'fetching' : 'notPicked',
   waitingForKeys: 0,
   missing: 0,
+  progress: {
+    headEvent: null,
+    headTs: null,
+    backToken: null,
+    failures: 0,
+    retryAt: null,
+    pendingGaps: 0,
+    nextGap: null,
+  },
 });
 if (!empty) {
   fixtures.forEach((fixture) => {
