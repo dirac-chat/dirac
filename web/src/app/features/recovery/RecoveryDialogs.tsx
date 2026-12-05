@@ -1165,6 +1165,35 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
   );
 }
 
+/** Said where the verification state shows while `identityDamaged` is set. */
+export const DAMAGED_IDENTITY_NOTICE =
+  'Your encryption identity on the homeserver is damaged, so this device cannot be verified with it. Reset your identity to use encryption here. People and devices that verified you will have to verify you again.';
+
+type DamagedIdentityNoticeProps = {
+  onClose: () => void;
+};
+/**
+ * Tells the user that the identity their homeserver serves does not
+ * validate, and offers the reset, the one way on from there.
+ */
+export function DamagedIdentityNotice({ onClose }: DamagedIdentityNoticeProps) {
+  const [resetting, setResetting] = useState(false);
+  if (resetting) return <ResetIdentity onClose={onClose} />;
+  return (
+    <RecoveryDialog title="Damaged Identity" onClose={onClose}>
+      <Text size="T300" data-testid="identity-damaged">
+        {DAMAGED_IDENTITY_NOTICE}
+      </Text>
+      <Button onClick={() => setResetting(true)} variant="Critical" fill="Soft">
+        <Text size="B400">Reset</Text>
+      </Button>
+      <Button onClick={onClose} variant="Secondary" fill="Soft">
+        <Text size="B400">Close</Text>
+      </Button>
+    </RecoveryDialog>
+  );
+}
+
 type ResetIdentityProps = {
   onClose: () => void;
 };

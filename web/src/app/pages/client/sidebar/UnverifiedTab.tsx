@@ -11,6 +11,7 @@ import { useAccount, useStreamItems, useStreamValue } from '../../../../backend/
 import { SettingsModal } from '../../../components/SettingsModal';
 import { Settings, SettingsPages } from '../../../features/settings';
 import {
+  DamagedIdentityNotice,
   SetUpRecovery,
   UnverifiedNotice,
   VerifyWithRecovery,
@@ -26,6 +27,7 @@ import {
 const SETTLE_MS = 10_000;
 
 const TOOLTIP: Record<RecoveryNeed, string> = {
+  damaged: 'Damaged Identity',
   verify: 'Unverified Device',
   unverified: 'Unverified Device',
   setup: 'Set Up Recovery',
@@ -118,7 +120,11 @@ export function UnverifiedTab() {
           onClick={() => setDialog(need)}
         >
           <SidebarItemTooltip
-            tooltip={session?.identityReplaced ? 'Verify This Device Again' : TOOLTIP[need]}
+            tooltip={
+              session?.identityReplaced && need !== 'damaged'
+                ? 'Verify This Device Again'
+                : TOOLTIP[need]
+            }
           >
             {(triggerRef) => (
               <SidebarAvatar
@@ -138,6 +144,7 @@ export function UnverifiedTab() {
       {dialog === 'verify' && <VerifyWithRecovery onClose={close} />}
       {dialog === 'setup' && <SetUpRecovery onClose={close} />}
       {dialog === 'unverified' && <UnverifiedNotice onClose={close} />}
+      {dialog === 'damaged' && <DamagedIdentityNotice onClose={close} />}
     </>
   );
 }

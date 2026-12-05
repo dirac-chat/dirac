@@ -50,6 +50,7 @@ import { Device } from '../../../../backend/protocol.gen';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
 import {
   ChangeRecoveryKey,
+  DAMAGED_IDENTITY_NOTICE,
   FinishReset,
   ResetIdentity,
   ResetProgressNotice,
@@ -538,6 +539,9 @@ export function Devices({ requestClose }: DevicesProps) {
                     title="Device Verification"
                     description={
                       (verified && 'This device is verified and reads your encrypted messages.') ||
+                      (need === 'damaged' && (
+                        <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
+                      )) ||
                       (session?.identityReplaced &&
                         'Your identity was reset on another device. Verify this device again.') ||
                       'Verify this device to read your encrypted messages on it.'
@@ -558,10 +562,12 @@ export function Devices({ requestClose }: DevicesProps) {
                             radii="300"
                             variant={need === 'setup' ? 'Secondary' : 'Critical'}
                             fill="Soft"
-                            onClick={() => setDialog(need)}
+                            onClick={() => setDialog(need === 'damaged' ? 'reset' : need)}
                           >
                             <Text size="B300">
-                              {need === 'setup' ? 'Set Up Recovery' : 'Verify'}
+                              {(need === 'setup' && 'Set Up Recovery') ||
+                                (need === 'damaged' && 'Reset') ||
+                                'Verify'}
                             </Text>
                           </Button>
                         )}
