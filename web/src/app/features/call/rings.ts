@@ -54,3 +54,69 @@ export const watchRingEnds = (
   const timer = clock.setTimeout(onEnd, Math.max(0, first - clock.now()));
   return () => clock.clearTimeout(timer);
 };
+
+/** How much of a head start the tab the user is looking at gets. */
+const FOCUS_HEAD_START_MS = 250;
+
+/** Where a ring that sounded is written down, in the storage all tabs share. */
+const SOUNDED = 'dirac-ring-sounded:';
+
+type RingStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem' | 'key' | 'length'>;
+
+/** Runs `decide` alone among the app's tabs, where the browser can say so. */
+type Exclusive = (name: string, decide: () => boolean) => Promise<boolean>;
+
+const browserStore = (): RingStore | undefined => {
+  try {
+    return typeof window === 'undefined' ? undefined : window.localStorage;
+  } catch {
+    return undefined;
+  }
+};
+
+const browserExclusive: Exclusive = (name, decide) => {
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return Promise.resolve(decide());
+  return locks.request(name, async () => decide()).catch(() => decide());
+};
+
+/**
+ * Whether this tab sounds the ring of `revision` that lasts until `until`:
+ * the first tab to ask, once for the ring's whole life. A second tab, the
+ * same tab drawing the ring again (after the room was muted and unmuted), or
+ * a page loaded again while it rings, finds it sounded already. Where tabs
+ * share no storage, each sounds it.
+ */
+export const claimRing = async (
+  revision: string,
+  until: number,
+  now: () => number = Date.now,
+  store: RingStore | undefined = browserStore(),
+  exclusive: Exclusive = browserExclusive,
+  focused: () => boolean = () => typeof document === 'undefined' || document.hasFocus()
+): Promise<boolean> => {
+  // The tab the user is looking at asks first.
+  if (!focused()) {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, FOCUS_HEAD_START_MS);
+    });
+  }
+  return exclusive(`dirac-ring:${revision}`, () => {
+    if (!store) return true;
+    try {
+      // The rings that ended are forgotten.
+      const ended: string[] = [];
+      for (let i = 0; i < store.length; i += 1) {
+        const key = store.key(i);
+        if (key?.startsWith(SOUNDED) && Number(store.getItem(key)) <= now()) ended.push(key);
+      }
+      ended.forEach((key) => store.removeItem(key));
+      const key = SOUNDED + revision;
+      if (store.getItem(key) !== null) return false;
+      store.setItem(key, String(until));
+    } catch {
+      // Storage refused: as with none.
+    }
+    return true;
+  });
+};

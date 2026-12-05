@@ -122,6 +122,17 @@ const signIn = async (account, userId) => {
       held.splice(0).forEach((send) => send());
     };
   });
+  // Every tone the page's ringtone starts is counted: `__ringTones`.
+  await context.addInitScript(() => {
+    const page = /** @type {any} */ (window);
+    const Context = page.AudioContext ?? page.webkitAudioContext;
+    if (!Context) return;
+    const create = Context.prototype.createOscillator;
+    Context.prototype.createOscillator = function counted(...rest) {
+      page.__ringTones = (page.__ringTones ?? 0) + 1;
+      return create.apply(this, rest);
+    };
+  });
   const page = await context.newPage();
   // The question about link previews in an encrypted chat is answered as it
   // comes; it would cover the call's controls and notices.
@@ -731,6 +742,35 @@ const run = async (sessions) => {
     window.location.hash = `#/direct/${encodeURIComponent(id)}/`;
   }, dmId);
   await one.page.getByTestId('timeline').getByText('calling you').waitFor(PATIENCE);
+
+  // One ringtone per ring: a tab opened while it rings, and the ringing tab
+  // loaded again over the running backend, show the ring and sound nothing,
+  // also once the first tab's claim on the ring is seconds old.
+  const tones = (page) => page.evaluate(() => /** @type {any} */ (window).__ringTones ?? 0);
+  const wait = (ms) =>
+    new Promise((resolve) => {
+      setTimeout(resolve, ms);
+    });
+  await callButton(one.page).click(PATIENCE);
+  await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);
+  await rung();
+  await eventually(async () => (await tones(two.page)) > 0, PATIENCE);
+  await wait(5_500);
+  const ringUrl = two.page.url();
+  const third = await two.context.newPage();
+  await third.goto(ringUrl);
+  await third.getByTestId('incoming-calls').waitFor(PATIENCE);
+  await wait(1_500);
+  assert.equal(await tones(third), 0, 'a second tab sounded the ring again');
+  // Loaded again while the other tab keeps the backend running.
+  await two.page.reload();
+  await ring.waitFor(PATIENCE);
+  await wait(1_500);
+  assert.equal(await tones(two.page), 0, 'the ringing tab loaded again sounded the ring again');
+  await third.close();
+  results.ringOnce = 'one ringtone across tabs and a reload';
+  await hangUp(caller, one.page);
+  await ring.waitFor({ state: 'detached', ...PATIENCE });
 
   await callButton(one.page).click(PATIENCE);
   await eventually(async () => (await dmMembership(caller)).length === 1, PATIENCE);

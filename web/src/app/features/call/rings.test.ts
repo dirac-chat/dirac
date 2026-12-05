@@ -1,7 +1,7 @@
 import test, { mock } from 'node:test';
 import assert from 'node:assert/strict';
 import type { IncomingCall } from '../../../backend/protocol.gen';
-import { ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
+import { claimRing, ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
 
 const ring = (over: Partial<IncomingCall> = {}): IncomingCall => ({
   roomId: '!den:example.org',
@@ -73,4 +73,50 @@ test('a ring drawn just before its end, and watched just after, goes at once', (
   } finally {
     mock.timers.reset();
   }
+});
+
+const memoryStore = () => {
+  const items = new Map<string, string>();
+  return {
+    items,
+    get length() {
+      return items.size;
+    },
+    key: (i: number) => [...items.keys()][i] ?? null,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      items.set(key, value);
+    },
+    removeItem: (key: string) => {
+      items.delete(key);
+    },
+  };
+};
+const alone = async (_name: string, decide: () => boolean) => decide();
+const inFront = () => true;
+
+test('a ring sounds in one tab once for its whole life, and a new ring sounds again', async () => {
+  const store = memoryStore();
+  let now = 1_000;
+  const clock = () => now;
+  const claim = (revision: string, until: number) =>
+    claimRing(revision, until, clock, store, alone, inFront);
+  assert.equal(await claim('ring:a', 31_000), true);
+  // Another tab, the card drawn again after a mute, a page loaded again:
+  // long after the first claim, while the ring lasts.
+  now = 20_000;
+  assert.equal(await claim('ring:a', 31_000), false);
+  assert.equal(await claim('ring:a', 31_000), false);
+  // Another ring sounds.
+  assert.equal(await claim('ring:b', 50_000), true);
+  // An ended ring is forgotten.
+  now = 31_000;
+  assert.equal(await claim('ring:c', 60_000), true);
+  assert.equal(store.items.has('dirac-ring-sounded:ring:a'), false);
+  assert.equal(store.items.has('dirac-ring-sounded:ring:b'), true);
+});
+
+test('without shared storage every tab sounds the ring', async () => {
+  assert.equal(await claimRing('ring:a', 31_000, () => 0, undefined, alone, inFront), true);
+  assert.equal(await claimRing('ring:a', 31_000, () => 0, undefined, alone, inFront), true);
 });

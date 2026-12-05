@@ -15,19 +15,18 @@ import { mDirectAtom } from '../../state/mDirectList';
 import { UserAvatar } from '../../components/user-avatar';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { claimNotification } from '../../notifications/backend';
 import { notificationPermission } from '../../utils/dom';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { ringToneSwitch, startRingtone } from './ringtone';
-import { ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
+import { claimRing, ringRef, ringRevision, ringTag, ringing, watchRingEnds } from './rings';
 import { answerBlocked } from './answer';
 import * as css from './IncomingCalls.css';
 
 /**
  * Rings on this tab: the tone (while notification sounds are on) and a
- * system notification, in the one tab that claims the ring. Every tab shows
- * the ring itself. All of it is of one revision of the ring (its card is
+ * system notification, in the one tab that claims the ring, once for its
+ * whole life (`claimRing`). Every tab shows the ring itself. All of it is of one revision of the ring (its card is
  * keyed by it) and ends at the ring's end at the latest.
  */
 function useRinging(ring: Ring, title: string) {
@@ -51,7 +50,7 @@ function useRinging(ring: Ring, title: string) {
   useEffect(() => {
     let notification: Notification | undefined;
     let over = false;
-    claimNotification(revision).then((mine) => {
+    claimRing(revision, ends).then((mine) => {
       // The ring may have ended while the claim was asked for.
       if (!mine || over || Date.now() >= ends) return;
       setClaimed(true);
