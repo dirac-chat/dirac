@@ -2911,7 +2911,10 @@ async fn hold_recovery(ui: &mut Ui, user: &str, password: &str) -> String {
         answer_passwords::<p::CryptoResetIdentity>(
             ui,
             user,
-            ResetIdentityParams { passphrase: None },
+            ResetIdentityParams {
+                passphrase: None,
+                ..Default::default()
+            },
             &[password],
         )
         .await
