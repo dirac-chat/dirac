@@ -98,9 +98,12 @@ pub(crate) struct Timelines {
 
 impl Timelines {
     /// Whether something outside this cache holds the room's live timeline:
-    /// the room is open in a view.
+    /// the room is open in a view. While a timeline is being built (the cache
+    /// is locked for that, a second or more in a large room) this cannot be
+    /// told without waiting for it, and the room counts as open.
     pub(super) async fn live_held(&self, room_id: &matrix_sdk::ruma::RoomId) -> bool {
-        self.built.lock().await.iter().any(|(key, timeline)| {
+        let Ok(built) = self.built.try_lock() else { return true };
+        built.iter().any(|(key, timeline)| {
             &*key.room_id == room_id && key.focus == Focus::Live && Arc::strong_count(timeline) > 1
         })
     }
