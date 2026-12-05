@@ -1024,17 +1024,13 @@ pub(crate) async fn check_new_edit(
 /// Of those, the target is the one with the latest time, the room's own on
 /// a tie and the first thread met on a tie between threads, as v1.9.3
 /// compared them. Nothing is fetched.
-pub(crate) async fn read_target_of(
-    room: &Room,
-    cache: &RoomEventCache,
-    threads: Option<&[OwnedEventId]>,
-) -> Option<OwnedEventId> {
-    read_target_in(room, cache, threads).await.0
-}
-
-/// `read_target_of`, and whether an event of the room's own timeline was
+///
+/// The second value says whether an event of the room's own timeline was
 /// among those held: where none was, the room's own latest event is older
-/// than all of them and may be fetched.
+/// than all of them and may be fetched. A target older than the account's
+/// read receipt gives way to the receipt's event, so that marking read
+/// never moves the receipt back (Continuwuity takes a receipt on an older
+/// event, which would make the threads after it unread again).
 pub(crate) async fn read_target_in(
     room: &Room,
     cache: &RoomEventCache,
@@ -1054,6 +1050,7 @@ pub(crate) async fn read_target_in(
             None::<()>
         })
         .await;
+    let order: Vec<OwnedEventId> = held.iter().map(|(event_id, _)| event_id.clone()).collect();
     let placer = super::placement::Placer::new(&known);
     let mut main = None;
     // The latest event of each thread considered, in the timeline's order.
@@ -1102,7 +1099,19 @@ pub(crate) async fn read_target_in(
             latest = Some((event_id, ts));
         }
     }
-    (latest.map(|(event_id, _)| event_id), found_main)
+    let target = latest.map(|(event_id, _)| event_id);
+    // Where each held event is, newest first; an event sent from here and
+    // not held yet is the newest.
+    let at = |event_id: &EventId| order.iter().position(|id| id == event_id);
+    let receipt = room.read_receipts().latest_active.map(|read| read.event_id);
+    let target = match (target, receipt) {
+        (Some(target), Some(receipt)) => match (at(&target), at(&receipt)) {
+            (Some(target_at), Some(receipt_at)) if receipt_at < target_at => Some(receipt),
+            _ => Some(target),
+        },
+        (target, _) => target,
+    };
+    (target, found_main)
 }
 
 /// Where Jump to Unread goes when a room opens: the fully-read marker as the

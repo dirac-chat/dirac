@@ -189,7 +189,7 @@ const MAIN_PAGE: u16 = 20;
 
 /// Marks the room as read as v1.9.3 did: its read receipt (private or
 /// public) and its fully-read marker together on one event
-/// (`unread::read_target_of`; `threads`: the threads considered, none when
+/// (`unread::read_target_in`; `threads`: the threads considered, none when
 /// only the room's own timeline is, as v1.9.3 marked a whole list of
 /// rooms), whatever the room's count says, with nothing fetched first
 /// unless no event of the room's own timeline is held. A receipt for the
