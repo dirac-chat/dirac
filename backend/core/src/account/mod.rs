@@ -1499,7 +1499,7 @@ impl Inner {
                 self.active().await?.homeserver_features().await?
             )),
             Request::RawRequest(p) => op!(reply::<RawRequest>(
-                self.active().await?.raw_request(p).await?
+                self.active().await?.raw_command(p).await?
             )),
             Request::CallFromWidget(p) => op!(reply::<CallFromWidget>(
                 self.active()

@@ -38,12 +38,10 @@ impl Active {
         Ok(features_of(&supported))
     }
 
-    pub(crate) async fn raw_request(&self, params: RawRequestParams) -> Result<Json> {
-        if !params.path.starts_with("/_matrix/") {
-            return Err(BackendError::bad_request(
-                "the path must start with /_matrix/",
-            ));
-        }
+    /// `raw.request` as the UI asks for it: never a message, a room's
+    /// encryption or a room created encrypted, which have commands of their
+    /// own that record what this device asked for before it is asked.
+    pub(crate) async fn raw_command(&self, params: RawRequestParams) -> Result<Json> {
         let method = Method::from_bytes(params.method.to_ascii_uppercase().as_bytes())
             .map_err(|_| BackendError::bad_request(format!("unknown method {}", params.method)))?;
         // A message goes through the commands that decide whether it may go
@@ -71,6 +69,17 @@ impl Active {
                 "a room is created encrypted with room.create",
             ));
         }
+        self.raw_request(params).await
+    }
+
+    pub(crate) async fn raw_request(&self, params: RawRequestParams) -> Result<Json> {
+        if !params.path.starts_with("/_matrix/") {
+            return Err(BackendError::bad_request(
+                "the path must start with /_matrix/",
+            ));
+        }
+        let method = Method::from_bytes(params.method.to_ascii_uppercase().as_bytes())
+            .map_err(|_| BackendError::bad_request(format!("unknown method {}", params.method)))?;
         let upgraded = (method == Method::POST)
             .then(|| upgraded_room(&params.path))
             .flatten();
