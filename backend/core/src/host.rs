@@ -82,6 +82,16 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
         true
     }
 
+    /// Whether no other backend, of this build or another, can write the
+    /// stores of the accounts this backend runs while it runs them: a
+    /// record it writes is not put back by an older one another writes
+    /// after it. The apps' one backend can; a browser's worker can under
+    /// its Web Lock, not where the browser has none. Only such a backend
+    /// keeps the rooms' unread state on the device (`ledger::checkpoint`).
+    fn fences_store_writers(&self) -> bool {
+        self.runs_slots_alone()
+    }
+
     /// Whether the clients of the accounts this backend runs may be built as
     /// the only users of their stores (the SDK's `exclusive_store_access`):
     /// no other backend, in this process or another, can open the stores of

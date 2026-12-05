@@ -9,18 +9,27 @@
 //! keeps them, and are looked up there again by their IDs.
 //!
 //! A record counts only for the membership it was made in (the account's
-//! join of the room), by the same rules and the same name of the account,
-//! and in the form and meaning of this revision. A record that does not,
-//! or that cannot be read, is no record: the room counts as it would
-//! without one.
+//! join of the room, followed through the account's later member events
+//! that only change its name or avatar), by the same rules and the same
+//! name of the account, for a room of the same kind, and in the form and
+//! meaning of this revision. A record that does not, or that cannot be
+//! read, is no record: the room counts as it would without one, and the
+//! record is removed.
+//!
+//! Only a count of this run that is whole is kept: one taken from syncs
+//! applied whole, after a sync of this run brought the room, with what the
+//! homeserver counted known (`Book::count`). Until then the last one kept
+//! stays, whatever is published meanwhile.
 //!
 //! Records are written in the order rooms are published and forgotten, by
 //! one writer, each room's newest only: an older publication never lands
 //! over a newer one or over the removal of a room left. A write that fails
-//! is tried again, unless a newer one came meanwhile.
+//! is tried again, unless a newer one came meanwhile. Only a backend that
+//! runs its account alone keeps records (`Host::fences_store_writers`):
+//! two writing at once could each put back an older one.
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     sync::{
         Arc, Mutex,
@@ -32,17 +41,17 @@ use std::{
 use dirac_protocol::rooms::ServerUnread;
 use matrix_sdk::{
     Client, Room,
-    ruma::{OwnedEventId, OwnedRoomId, RoomId},
+    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Counting, Parts, Through};
+use super::{Counting, Parts, Through, samples::Slot};
 use crate::account::unread::{Counted, Counts, RoomKind, Rules, Unknown};
 
 /// The form of a record and the meaning of the counts in it: a record of
 /// another revision is not read. Changes whenever either changes.
-const REVISION: u32 = 1;
+const REVISION: u32 = 2;
 
 /// The key of a room's record in the state store.
 fn key(room_id: &RoomId) -> Vec<u8> {
@@ -53,12 +62,19 @@ fn key(room_id: &RoomId) -> Vec<u8> {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Record {
     revision: u32,
-    /// The account's membership the room was counted in
-    /// (`Membership::identity`).
+    /// The account's membership the room was counted in (`Seen`): the
+    /// member event that made the account a member, and the last member
+    /// event of the account seen in it.
     pub membership: OwnedEventId,
+    member_event: OwnedEventId,
     /// The rules and the account's name the room was counted by
     /// (`policy`).
     policy: u64,
+    /// The account had no name of its own in the room, and the rules read
+    /// its own display name: `policy_unnamed` is the policy without it, for
+    /// a start that does not know that name yet.
+    name_fallback: bool,
+    policy_unnamed: u64,
     /// The book's publication it is, counting up through a run: for tests
     /// and for reading a store by hand.
     generation: u64,
@@ -78,6 +94,11 @@ pub(crate) struct Record {
     through_threads: Vec<OwnedEventId>,
     /// The messages the homeserver's list of notifications said were read.
     server_read: Vec<OwnedEventId>,
+    /// The account's receipts and fully-read marker the room was counted
+    /// against: a receipt not among them came after the record.
+    receipts: Vec<Slot>,
+    /// The user had marked the room unread.
+    marked_unread: bool,
 }
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -150,17 +171,51 @@ impl Entry {
 /// What a record gives back.
 pub(crate) struct Restored {
     pub counting: Counting,
-    pub membership: OwnedEventId,
+    pub membership: Seen,
     pub parts: Option<Parts>,
     pub server_read: HashSet<OwnedEventId>,
+    /// The account's name in the room is not known yet, and the record was
+    /// made with its own display name (`Record::restore`).
+    pub name_unconfirmed: bool,
 }
 
 /// What a record is made of besides the count.
 pub(crate) struct Stamp<'a> {
-    pub membership: &'a OwnedEventId,
-    pub policy: u64,
+    pub membership: &'a Seen,
+    pub policy: Policy,
     pub parts: Option<Parts>,
     pub server_read: &'a HashSet<OwnedEventId>,
+    pub receipts: &'a BTreeSet<Slot>,
+    pub marked_unread: bool,
+}
+
+/// The rules and the account's name a room is counted by (`policy`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Policy {
+    /// With the name the rules read.
+    pub named: u64,
+    /// The name was the account's own display name, the room having none
+    /// of its own; and the policy without it.
+    pub fallback: Option<u64>,
+}
+
+impl Policy {
+    pub fn of(rules: &Rules, room_id: &RoomId, name: Option<&str>, own_in_room: bool) -> Self {
+        Self {
+            named: policy(rules, room_id, name),
+            fallback: (!own_in_room).then(|| policy(rules, room_id, None)),
+        }
+    }
+}
+
+/// What a room is like now, for a record to count in it.
+pub(crate) struct Now<'a> {
+    pub rules: &'a Arc<Rules>,
+    pub policy: Policy,
+    /// The account's own display name is known: a record made with it can
+    /// be checked against it.
+    pub name_known: bool,
+    pub kind: RoomKind,
 }
 
 impl Record {
@@ -171,10 +226,15 @@ impl Record {
         let mut through_threads: Vec<OwnedEventId> =
             counting.through.threads.iter().cloned().collect();
         through_threads.sort();
+        let mut receipts: Vec<Slot> = stamp.receipts.iter().cloned().collect();
+        receipts.sort();
         Self {
             revision: REVISION,
-            membership: stamp.membership.clone(),
-            policy: stamp.policy,
+            membership: stamp.membership.identity.clone(),
+            member_event: stamp.membership.last.clone(),
+            policy: stamp.policy.named,
+            name_fallback: stamp.policy.fallback.is_some(),
+            policy_unnamed: stamp.policy.fallback.unwrap_or(stamp.policy.named),
             generation: 0,
             counts: counting.counts.into(),
             direct: counting.kind.direct,
@@ -192,6 +252,16 @@ impl Record {
             through_main: counting.through.main,
             through_threads,
             server_read,
+            receipts,
+            marked_unread: stamp.marked_unread,
+        }
+    }
+
+    /// The membership it was made in.
+    pub fn seen(&self) -> Seen {
+        Seen {
+            identity: self.membership.clone(),
+            last: self.member_event.clone(),
         }
     }
 
@@ -212,19 +282,36 @@ impl Record {
         serde_json::from_slice(bytes).ok()
     }
 
-    /// What the record gives back, if it was made by `policy`.
-    pub fn restore(self, policy: u64, rules: &Arc<Rules>) -> Option<Restored> {
-        if self.policy != policy {
+    /// What the record gives back, if it counts for the room as it is now:
+    /// made by the same rules and name of the account, for a room of the
+    /// same kind. A record made with the account's own display name counts
+    /// before that name is known, by the rest of its policy, until a count
+    /// of this run knows it.
+    pub fn restore(self, now: Now<'_>) -> Option<Restored> {
+        let kind = RoomKind {
+            direct: self.direct,
+            encrypted: self.encrypted,
+        };
+        if kind != now.kind {
             return None;
         }
+        let name_unconfirmed = if self.policy == now.policy.named {
+            false
+        } else if self.name_fallback
+            && !now.name_known
+            && now.policy.fallback == Some(self.policy_unnamed)
+        {
+            true
+        } else {
+            return None;
+        };
+        let rules = now.rules;
+        let membership = self.seen();
         let unknown = |(total, highlight): (u32, u32)| Unknown { total, highlight };
         Some(Restored {
             counting: Counting {
                 counts: self.counts.into(),
-                kind: RoomKind {
-                    direct: self.direct,
-                    encrypted: self.encrypted,
-                },
+                kind,
                 entries: Arc::new(self.entries.into_iter().map(Entry::counted).collect()),
                 pending: self.pending,
                 unknown: unknown(self.unknown),
@@ -237,19 +324,34 @@ impl Record {
                     threads: Arc::new(self.through_threads.into_iter().collect()),
                 },
                 rules: rules.clone(),
+                provisional: true,
+                marked_unread: Some(self.marked_unread),
+                checked: 0,
+                receipts: Arc::new(self.receipts.into_iter().collect()),
             },
-            membership: self.membership,
+            membership,
             parts: self.parts.map(|(main, threads)| Parts {
                 main: unknown(main),
                 threads: unknown(threads),
             }),
             server_read: self.server_read.into_iter().collect(),
+            name_unconfirmed,
         })
     }
 
     #[cfg(test)]
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Tests: the IDs of its unread messages, and of those the homeserver's
+    /// list said were read.
+    #[cfg(test)]
+    pub fn ids(&self) -> (Vec<OwnedEventId>, Vec<OwnedEventId>) {
+        (
+            self.entries.iter().map(|entry| entry.id.clone()).collect(),
+            self.server_read.clone(),
+        )
     }
 }
 
@@ -271,16 +373,29 @@ pub(crate) fn policy(rules: &Rules, room_id: &RoomId, name: Option<&str>) -> u64
     })
 }
 
+/// The account's membership a room is counted in: the member event that
+/// made the account a member, and the last member event of the account
+/// seen since, which only changed its name or avatar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Seen {
+    pub identity: OwnedEventId,
+    pub last: OwnedEventId,
+}
+
 /// The account's member event in a room, as far as a membership goes.
 pub(crate) struct Membership {
     pub event_id: OwnedEventId,
-    /// The event made the account a member: what it was before is known,
-    /// and it was not a member then. A change of name or avatar is not.
-    pub joins: bool,
+    /// The member event it replaced, as the homeserver says
+    /// (`unsigned.replaces_state`).
+    replaces: Option<OwnedEventId>,
+    /// The account's membership before it, as the homeserver says
+    /// (`unsigned.prev_content`).
+    before: Option<String>,
 }
 
 impl Membership {
-    /// The account's member event in the room, if the store has it.
+    /// The account's member event in the room, if the store has it and it
+    /// says the account is a member.
     pub async fn of(room: &Room) -> Option<Self> {
         use matrix_sdk::deserialized_responses::RawSyncOrStrippedState;
         use matrix_sdk::ruma::events::room::member::RoomMemberEventContent;
@@ -292,33 +407,91 @@ impl Membership {
         let RawSyncOrStrippedState::Sync(raw) = raw else {
             return None;
         };
-        let json: Value = serde_json::from_str(raw.json().get()).ok()?;
-        let event_id = OwnedEventId::try_from(json["event_id"].as_str()?).ok()?;
-        let before = json["unsigned"]["prev_content"]["membership"].as_str();
-        let joins = json["content"]["membership"] == "join" && before.is_some_and(|b| b != "join");
-        Some(Self { event_id, joins })
+        Self::parse(&serde_json::from_str(raw.json().get()).ok()?)
     }
 
-    /// The membership this event belongs to, given the one known so far: a
-    /// new one when the event made the account a member again, the known
-    /// one when it only changed the account's name or avatar (or what it
-    /// was before is not known), and the event itself when none is known.
-    pub fn identity(&self, known: Option<&OwnedEventId>) -> OwnedEventId {
-        match known {
-            Some(known) if !self.joins || *known == self.event_id => known.clone(),
-            _ => self.event_id.clone(),
+    pub(super) fn parse(json: &Value) -> Option<Self> {
+        if json["content"]["membership"] != "join" {
+            return None;
         }
+        let event_id = OwnedEventId::try_from(json["event_id"].as_str()?).ok()?;
+        let unsigned = &json["unsigned"];
+        Some(Self {
+            event_id,
+            replaces: unsigned["replaces_state"]
+                .as_str()
+                .and_then(|id| OwnedEventId::try_from(id).ok()),
+            before: unsigned["prev_content"]["membership"]
+                .as_str()
+                .map(str::to_owned),
+        })
+    }
+
+    /// The membership this event belongs to, given the one seen so far, and
+    /// whether it is that one. It is when the event is the last one seen,
+    /// or only changes the account's name or avatar after it: the account
+    /// was a member before it, and the event it replaced is the last one
+    /// seen (where the homeserver names it). Anything else, a membership
+    /// not known before it included, starts a new membership.
+    pub fn follow(&self, known: Option<&Seen>) -> (Seen, bool) {
+        let new = Seen {
+            identity: self.event_id.clone(),
+            last: self.event_id.clone(),
+        };
+        match known {
+            None => (new, true),
+            Some(known) if known.last == self.event_id => (known.clone(), true),
+            Some(known) if self.continues(&known.last) => (
+                Seen {
+                    identity: known.identity.clone(),
+                    last: self.event_id.clone(),
+                },
+                true,
+            ),
+            Some(_) => (new, false),
+        }
+    }
+
+    fn continues(&self, last: &EventId) -> bool {
+        self.before.as_deref() == Some("join")
+            && match &self.replaces {
+                Some(replaces) => replaces == last,
+                // A homeserver that does not name it: the membership before
+                // is all there is to go by.
+                None => true,
+            }
     }
 }
 
+/// What the store holds under a room's record key.
+pub(crate) enum Stored {
+    Nothing,
+    /// Something that is no record of this revision.
+    Unreadable,
+    Record(Box<Record>),
+}
+
 /// Reads the room's record.
+#[cfg(test)]
 pub(crate) async fn read(client: &Client, room_id: &RoomId) -> Option<Record> {
+    match stored(client, room_id).await {
+        Stored::Record(record) => Some(*record),
+        _ => None,
+    }
+}
+
+/// What the store holds under the room's record key. A store that cannot
+/// be read holds nothing as far as this goes.
+pub(crate) async fn stored(client: &Client, room_id: &RoomId) -> Stored {
     match client.state_store().get_custom_value(&key(room_id)).await {
-        Ok(Some(bytes)) => Record::decode(&bytes),
-        Ok(None) => None,
+        Ok(Some(bytes)) => match Record::decode(&bytes) {
+            Some(record) => Stored::Record(Box::new(record)),
+            None => Stored::Unreadable,
+        },
+        Ok(None) => Stored::Nothing,
         Err(error) => {
             tracing::warn!(%room_id, %error, "reading the room's unread record failed");
-            None
+            Stored::Nothing
         }
     }
 }

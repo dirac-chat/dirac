@@ -705,8 +705,24 @@ impl Matcher {
     /// the room, unless it has none there (or only its user ID), and then
     /// its own display name.
     pub async fn name(&self, room: &matrix_sdk::Room) -> Option<String> {
+        let name = self.name_in_room(room).await;
+        chosen_name(
+            name.as_deref(),
+            room.own_user_id(),
+            &self.global.lock().unwrap(),
+        )
+    }
+
+    /// Whether the account's own display name, which rooms without a name
+    /// of their own for it go by, is known.
+    pub fn global_name_known(&self) -> bool {
+        self.global.lock().unwrap().is_some()
+    }
+
+    /// The account's name in the room, where it has one of its own there.
+    pub async fn name_in_room(&self, room: &matrix_sdk::Room) -> Option<String> {
         let known = self.names.lock().unwrap().get(room.room_id()).cloned();
-        let name = match known {
+        match known {
             Some(name) => name,
             None => {
                 // The account's member event alone: one read, where the
@@ -730,12 +746,7 @@ impl Matcher {
                     .insert(room.room_id().to_owned(), name.clone());
                 name
             }
-        };
-        chosen_name(
-            name.as_deref(),
-            room.own_user_id(),
-            &self.global.lock().unwrap(),
-        )
+        }
     }
 
     pub fn forget_name(&self, room_id: &RoomId) {

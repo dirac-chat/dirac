@@ -169,6 +169,12 @@ pub struct Unread {
     /// Changes whenever the messages this device counts as unread in the
     /// room change, or how they read: a list of them is fetched again then.
     pub listed: u32,
+    /// What this says is not this run's count of the room yet: it is the
+    /// room's record from the last run, or what the SDK counted before the
+    /// room was counted. It shows, but nothing reads the room on its say
+    /// (a room opened marks itself read only once this is false).
+    #[serde(default)]
+    pub provisional: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]

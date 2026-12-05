@@ -1267,12 +1267,32 @@ pub(crate) async fn as_it_reads(
     let Some((event, related)) = found else {
         // An edit of a message no longer held: the edit stands for it.
         let (sender, content) = counted.edit.as_ref()?;
+        let new_content = match content.get("m.new_content") {
+            Some(new_content) => new_content.clone(),
+            // A record's, which keeps no text: the edit's own event says it,
+            // where the device holds it readable.
+            None => {
+                let edit = cache
+                    .find_event(counted.revision.as_ref()?)
+                    .await
+                    .ok()
+                    .flatten()?;
+                let peeked = peek(&edit)?;
+                if peeked.kind == "m.room.encrypted" || peeked.unsigned.redacted_because.is_some() {
+                    return None;
+                }
+                full_content(&edit)?
+                    .get("m.new_content")
+                    .filter(|c| c.is_object())?
+                    .clone()
+            }
+        };
         let event = serde_json::json!({
             "type": "m.room.message",
             "event_id": counted.id,
             "sender": sender,
             "origin_server_ts": counted.ts,
-            "content": content.get("m.new_content")?,
+            "content": new_content,
         });
         return Some((sender.clone(), event));
     };
@@ -1287,6 +1307,71 @@ pub(crate) async fn as_it_reads(
         json["content"] = revision.content.clone();
     }
     Some((chain.original.sender, json))
+}
+
+/// An event of the homeserver's list as its message reads now (`id`: the
+/// message, which the event edits when `edit`): the message with its latest
+/// revision, under its own ID. As it came when the message is not held;
+/// `None` when the device holds it redacted: its text never shows.
+pub(crate) async fn listed_reads(
+    cache: &RoomEventCache,
+    id: OwnedEventId,
+    edit: bool,
+    event: serde_json::Value,
+    ts: u64,
+) -> Option<serde_json::Value> {
+    let counted = Counted {
+        id,
+        root: None,
+        ts,
+        counts: Counts::default(),
+        revision: None,
+        edit: edit.then(|| {
+            (
+                event["sender"].as_str().unwrap_or_default().to_owned(),
+                event["content"].clone(),
+            )
+        }),
+        unknown_author: false,
+        encrypted: event["type"] == "m.room.encrypted",
+        pushed: Counts::default(),
+    };
+    // A redaction the device holds of it, applied to the message or not.
+    let redacted = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let peeked = peek(event)?;
+            (redaction_target(&peeked).as_ref() == Some(&counted.id)).then_some(())
+        })
+        .await;
+    if matches!(redacted, Ok(Some(()))) {
+        return None;
+    }
+    if let Some((_, read)) = as_it_reads(cache, &counted).await {
+        return Some(read);
+    }
+    match cache.find_event(&counted.id).await {
+        Ok(Some(found))
+            if peek(&found).is_some_and(|peeked| peeked.unsigned.redacted_because.is_some()) =>
+        {
+            None
+        }
+        _ => Some(event),
+    }
+}
+
+/// The latest edit of a message the device holds, as `as_it_reads` reads
+/// it: `None` when the message itself is not found.
+pub(crate) async fn latest_revision_id(
+    cache: &RoomEventCache,
+    id: &EventId,
+) -> Option<Option<OwnedEventId>> {
+    let (event, related) = cache
+        .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()
+        .flatten()?;
+    let chain = Chain::of(&event, &related)?;
+    Some(chain.latest().map(|revision| revision.id.clone()))
 }
 
 /// The messages of `counted`, all of one room, as `as_it_reads` gives them,

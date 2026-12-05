@@ -11851,6 +11851,225 @@ async fn unread_counts_outlast_a_restart_offline() {
     let _ = std::fs::remove_dir_all(&friend_dir);
 }
 
+/// A room's record restored while the homeserver's syncs fail: a mention
+/// the device read since and one redacted since, both stored by the SDK
+/// before the device died and both in the record, are not unread on the
+/// homeserver's list as the record would have them, and neither is in the
+/// device's own list; the homeserver's list brings back no row with the
+/// redacted text (finding 2 of the record's fix round).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_dir = data_dir("stale-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+
+    let syncs_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let syncs_down = syncs_down.clone();
+        move |seen| {
+            if syncs_down.load(std::sync::atomic::Ordering::SeqCst) && seen.path.ends_with("/sync")
+            {
+                Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("stale");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Stale page", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    let raw = async |ui: &mut Ui, account: &str, method: &str, path: String, body: Value| {
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body: Some(body),
+            },
+        )
+        .await
+    };
+    let mut mentions = Vec::new();
+    for (index, body) in ["the read one", "the secret one"].iter().enumerate() {
+        let sent = raw(
+            &mut there,
+            &friend,
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/stale-{index}"),
+            json!({ "msgtype": "m.text", "body": body, "m.mentions": { "user_ids": [me] } }),
+        )
+        .await;
+        mentions.push(sent["event_id"].as_str().unwrap().to_owned());
+    }
+    let (read, secret) = (mentions[0].clone(), mentions[1].clone());
+    let kept = ui
+        .wait(rooms, "the two mentions to count", |r| {
+            unread_of(r, &room_id).filter(|unread| unread.0 == 2 && unread.2 == 2)
+        })
+        .await;
+    // Long enough for the record to be written.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+    // The SDK stores a receipt for the first and the redaction of the
+    // second; the writer is held right before the record of it.
+    let held = dirac_core::test_hooks::hold_unread_record(
+        &matrix_sdk::ruma::RoomId::parse(&room_id).unwrap(),
+    );
+    let _: Value = raw(
+        &mut ui,
+        &me,
+        "POST",
+        format!("/_matrix/client/v3/rooms/{room_id}/receipt/m.read/{read}"),
+        json!({}),
+    )
+    .await;
+    let _: Value = raw(
+        &mut there,
+        &friend,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{secret}/stale-redact"),
+        json!({ "reason": "no longer" }),
+    )
+    .await;
+    ui.wait(rooms, "the room read and the mention redacted", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    tokio::time::timeout(PATIENCE, held.reached)
+        .await
+        .expect("the writer reaches the record")
+        .expect("the hold is there");
+    let never = held.go_on;
+    drop(ui);
+    tokio::time::timeout(PATIENCE, backend.shutdown())
+        .await
+        .expect("the backend shuts down");
+    drop(backend);
+
+    // Started again while its syncs fail: the record stands.
+    syncs_down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the kept count after the restart", |r| {
+        (unread_of(r, &room_id)? == kept).then_some(())
+    })
+    .await;
+    assert_eq!(
+        ui.replica(rooms).keyed[&room_id]["unread"]["provisional"],
+        true
+    );
+    // Rows of a page of the homeserver's list fetched before, asked again.
+    let message = |event_id: &str| p::notifications::NotifiedMessage {
+        room_id: room_id.clone(),
+        event_id: event_id.to_owned(),
+        thread_root_id: None,
+    };
+    let still = ui
+        .request::<p::NotificationsStillUnread>(
+            Some(&me),
+            p::notifications::StillUnreadParams {
+                messages: vec![message(&read), message(&secret)],
+            },
+        )
+        .await;
+    assert_eq!(still, vec![false, false], "read since, and redacted since");
+    let local = ui
+        .request::<p::NotificationsLocal>(Some(&me), Empty {})
+        .await;
+    assert!(
+        local.iter().all(|row| row.room_id != room_id),
+        "no row of the record: {local:?}"
+    );
+    // A page fetched now: no row with the redacted text, and the read one
+    // not unread.
+    match ui
+        .try_request::<p::NotificationsList>(
+            Some(&me),
+            ListNotificationsParams {
+                from: None,
+                limit: 50,
+                only_highlights: false,
+            },
+        )
+        .await
+    {
+        Ok(page) => {
+            for row in page
+                .notifications
+                .iter()
+                .filter(|row| row.room_id == room_id)
+            {
+                assert_ne!(row.event["content"]["body"], "the secret one", "{row:?}");
+                if row.event["event_id"] == read.as_str() {
+                    assert!(row.read, "{row:?}");
+                }
+            }
+        }
+        Err(error) => assert_eq!(error.code, ErrorCode::Unsupported, "{error:?}"),
+    }
+
+    syncs_down.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(rooms, "the room read once syncing again", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    drop(never);
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unread_counts_follow_the_rules() {
     // More than a sync brings back, and more than a recent room is paged

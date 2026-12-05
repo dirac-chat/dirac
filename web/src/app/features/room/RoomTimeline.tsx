@@ -1037,6 +1037,12 @@ export function RoomTimeline({
   const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;
+  // The room's count is still its record from the last run, or what the
+  // SDK counted before the room was: it shows, but the room is not marked
+  // read on its say until this run has counted it.
+  const { provisional } = room.unread;
+  const provisionalRef = useRef(provisional);
+  provisionalRef.current = provisional;
 
   // Where reading stopped, when the room opens with unread messages and that
   // place is more than a screen above what is shown: the user is offered to
@@ -1110,6 +1116,7 @@ export function RoomTimeline({
       return;
     }
     if (unreadTargetRef.current) return;
+    if (provisionalRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
     if (markedRef.current === undefined && !hasUnreadRef.current) {
@@ -1129,7 +1136,16 @@ export function RoomTimeline({
     // nothing. A thread is read at once.
     const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
     return () => window.clearTimeout(timer);
-  }, [status, inThread, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
+  }, [
+    status,
+    inThread,
+    tryMarkAsRead,
+    following,
+    hasUnread,
+    provisional,
+    unreadTarget,
+    unreadLooked,
+  ]);
 
   const handleMarkAsRead = () => {
     dismissUnreadTarget();

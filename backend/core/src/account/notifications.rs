@@ -16,7 +16,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     executor::spawn,
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
         events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
@@ -31,6 +31,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
+    ledger::Evidence,
     matching::{self, Me},
     unread::RoomKind,
 };
@@ -412,6 +413,9 @@ impl Active {
     pub(super) async fn local_notifications(&self) -> Vec<ListedNotification> {
         let rules = self.rules();
         let mut found = Vec::new();
+        // The receipts each room's record was counted against, for a room
+        // whose count is its record (`provisional`).
+        let mut records: HashMap<OwnedRoomId, Option<std::sync::Arc<_>>> = HashMap::new();
         for room in self.client.joined_rooms() {
             let room_id = room.room_id();
             if room.is_space() || rules.room(room_id.as_str()).is_some_and(|rule| rule.muted) {
@@ -421,6 +425,10 @@ impl Active {
             // shows it.
             let counting = self.book.get(&room, &rules).await;
             let kind = counting.kind;
+            records.insert(
+                room_id.to_owned(),
+                counting.provisional.then(|| counting.receipts.clone()),
+            );
             for counted in counting.entries.iter().cloned() {
                 let shows =
                     super::unread::apply(&rules, room_id.as_str(), kind, counted.counts, false);
@@ -447,17 +455,8 @@ impl Active {
                 continue;
             };
             let counted: Vec<_> = indices.iter().map(|&index| &found[index].1).collect();
-            let mut read = super::unread::as_they_read(&cache, &counted).await;
-            // A room still showing its record: a row nothing the device
-            // holds now reads or removes.
-            if self.book.is_restored(room.room_id()) {
-                let unread = self.book.still_unread(room, &counted).await;
-                for (read, unread) in read.iter_mut().zip(unread) {
-                    if !unread {
-                        *read = None;
-                    }
-                }
-            }
+            let recorded = records[&room.room_id().to_owned()].as_deref();
+            let read = self.book.rows(room, &cache, &counted, recorded).await;
             let mut senders: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
             for (&index, read) in indices.iter().zip(read) {
                 let Some((sender, event)) = read else {
@@ -496,7 +495,8 @@ impl Active {
     /// the rooms' counts have them now (`may_be_unread`).
     pub(super) async fn still_unread(&self, params: StillUnreadParams) -> Vec<bool> {
         let rules = self.rules();
-        let mut unread = Vec::with_capacity(params.messages.len());
+        let mut asked = Vec::with_capacity(params.messages.len());
+        let mut at = Vec::with_capacity(params.messages.len());
         for message in params.messages {
             let room = RoomId::parse(&message.room_id)
                 .ok()
@@ -505,15 +505,18 @@ impl Active {
             let root = message
                 .thread_root_id
                 .and_then(|root| OwnedEventId::try_from(root).ok());
-            unread.push(match (room, source) {
+            at.push(match (room, source) {
                 (Some(room), Some(source)) if room.state() == matrix_sdk::RoomState::Joined => {
-                    self.may_be_unread(&room, &rules, &source, root.as_deref())
-                        .await
+                    asked.push((room, source, root));
+                    Some(asked.len() - 1)
                 }
-                _ => true,
+                _ => None,
             });
         }
-        unread
+        let verdicts = self.book.server_rows(&rules, &asked).await;
+        at.into_iter()
+            .map(|at| at.is_none_or(|at| verdicts[at] == Evidence::Unread))
+            .collect()
     }
 
     /// A page of the homeserver's record of notifications.
@@ -571,7 +574,41 @@ impl Active {
                 self.book.remember_read(&room_id, &event_id);
             }
         }
-        for item in response["notifications"].as_array().into_iter().flatten() {
+        // What each message the homeserver says is unread is, as the rooms'
+        // counts and what the device holds have it, for every row at once.
+        let mut asked = Vec::new();
+        let mut verdict_of: HashMap<usize, usize> = HashMap::new();
+        for (index, item) in response["notifications"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let room = item["room_id"]
+                .as_str()
+                .and_then(|id| RoomId::parse(id).ok())
+                .and_then(|room_id| self.client.get_room(&room_id));
+            let source = item["event"]["event_id"]
+                .as_str()
+                .and_then(|id| OwnedEventId::try_from(id).ok());
+            if let (Some(room), Some(source)) = (room, source) {
+                // The thread as the event says it; a sealed one says none.
+                let relation = &item["event"]["content"]["m.relates_to"];
+                let root = (relation["rel_type"] == "m.thread")
+                    .then(|| relation["event_id"].as_str())
+                    .flatten()
+                    .and_then(|id| OwnedEventId::try_from(id).ok());
+                verdict_of.insert(index, asked.len());
+                asked.push((room, source, root));
+            }
+        }
+        let verdicts = self.book.server_rows(&rules, &asked).await;
+        for (index, item) in response["notifications"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
             let Some(room_id) = item["room_id"].as_str() else {
                 continue;
             };
@@ -582,6 +619,13 @@ impl Active {
             else {
                 continue;
             };
+            let verdict = verdict_of.get(&index).map(|&at| verdicts[at]);
+            if verdict == Some(Evidence::Removed)
+                || !item["event"]["unsigned"]["redacted_because"].is_null()
+            {
+                // Redacted: no row, read or unread, and never its text.
+                continue;
+            }
             let mut event = item["event"].clone();
             if event["type"] == ENCRYPTED
                 && let Ok(raw) = serde_json::value::to_raw_value(&event)
@@ -599,26 +643,10 @@ impl Active {
                 encrypted: room.encryption_state().is_encrypted(),
             };
             let ts = item["ts"].as_u64().unwrap_or(0);
-            let read = item["read"].as_bool().unwrap_or(false) || {
-                // The homeserver says unread: so it is, unless the room's
-                // count says otherwise for this message.
-                let source = event["event_id"]
-                    .as_str()
-                    .and_then(|id| OwnedEventId::try_from(id).ok());
-                let relation = &event["content"]["m.relates_to"];
-                let root = (relation["rel_type"] == "m.thread")
-                    .then(|| relation["event_id"].as_str())
-                    .flatten()
-                    .and_then(|id| OwnedEventId::try_from(id).ok());
-                match source {
-                    Some(source) => {
-                        !self
-                            .may_be_unread(&room, &rules, &source, root.as_deref())
-                            .await
-                    }
-                    None => false,
-                }
-            };
+            // The homeserver says unread: so it is, unless the room's count
+            // or what the device holds says otherwise for this message.
+            let read = item["read"].as_bool().unwrap_or(false)
+                || verdict.is_some_and(|verdict| verdict != Evidence::Unread);
             if event["type"] == ENCRYPTED && !read {
                 // Still sealed: nothing tells what it is, and v1.9.3 listed
                 // it only once it could be read. A read one is kept, so that
@@ -639,8 +667,11 @@ impl Active {
                 }
             } else {
                 // The message as it reads now; an edit stands for the
-                // message it edits, as one row.
-                event = self.as_it_reads(&room, event, ts).await;
+                // message it edits, as one row. Removed here: no row.
+                event = match self.as_it_reads(&room, event, ts).await {
+                    Some(event) => event,
+                    None => continue,
+                };
                 super::unread::message_counts(
                     &room,
                     &self.book.matcher,
@@ -684,37 +715,16 @@ impl Active {
         })
     }
 
-    /// Whether a message the homeserver's list says is unread (`source`, as
-    /// the list has it: `event`) may be: the room's count has it unread, or
-    /// it is not held here and no receipt held reads it. A room not counted
-    /// yet says nothing against the list.
-    async fn may_be_unread(
-        &self,
-        room: &Room,
-        rules: &std::sync::Arc<super::unread::Rules>,
-        source: &OwnedEventId,
-        root: Option<&EventId>,
-    ) -> bool {
-        let counting = self.book.get(room, rules).await;
-        if self.book.published(room.room_id()).is_none() {
-            return true;
-        }
-        let held = match crate::util::room_event_cache(room).await {
-            Some((cache, _handles)) => super::unread::holds(&cache, source).await,
-            None => false,
-        };
-        counting.may_be_unread(source, root, held)
-    }
-
     /// An event of the homeserver's list as its message reads now: the
     /// message with its latest revision, under its own ID, also when the
-    /// event is an edit of it. As it came when the message is not held.
+    /// event is an edit of it. As it came when the message is not held;
+    /// `None` when the device holds it redacted: its text never shows.
     async fn as_it_reads(
         &self,
         room: &Room,
         event: serde_json::Value,
         ts: u64,
-    ) -> serde_json::Value {
+    ) -> Option<serde_json::Value> {
         let target = super::unread::edited(&event["content"]);
         let id = match &target {
             Some(target) => target.clone(),
@@ -723,32 +733,13 @@ impl Active {
                 .and_then(|id| matrix_sdk::ruma::OwnedEventId::try_from(id).ok())
             {
                 Some(id) => id,
-                None => return event,
+                None => return Some(event),
             },
         };
-        let counted = super::unread::Counted {
-            id,
-            root: None,
-            ts,
-            counts: super::unread::Counts::default(),
-            revision: None,
-            edit: target.map(|_| {
-                (
-                    event["sender"].as_str().unwrap_or_default().to_owned(),
-                    event["content"].clone(),
-                )
-            }),
-            unknown_author: false,
-            encrypted: event["type"] == "m.room.encrypted",
-            pushed: super::unread::Counts::default(),
-        };
         let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-            return event;
+            return Some(event);
         };
-        match super::unread::as_it_reads(&cache, &counted).await {
-            Some((_, read)) => read,
-            None => event,
-        }
+        super::unread::listed_reads(&cache, id, target.is_some(), event, ts).await
     }
 
     pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {

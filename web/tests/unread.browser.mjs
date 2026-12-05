@@ -39,19 +39,26 @@ const FILLER = ['and a line', 'and another', 'and one more'];
 
 /**
  * A proxy in front of the homeserver that can act as if it were out of
- * reach: every request then fails without an answer the browser can read.
- * It serves no well-known file, so that an account signed in through it
- * stays on it.
+ * reach: every request then fails without an answer the browser can read
+ * (`down`), or only the syncs do (`syncDown`). It serves no well-known
+ * file, so that an account signed in through it stays on it, and notes the
+ * path of every request it lets through (`seen`).
  */
 const outage = async (upstream) => {
-  const switchboard = { url: '', down: false, close: () => {} };
+  const switchboard = { url: '', down: false, syncDown: false, seen: [], close: () => {} };
   const server = http.createServer((incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
-    if (switchboard.down || target.pathname.startsWith('/.well-known/')) {
-      outgoing.writeHead(switchboard.down ? 502 : 404);
+    const sync = target.pathname.endsWith('/sync');
+    if (
+      switchboard.down ||
+      (switchboard.syncDown && sync) ||
+      target.pathname.startsWith('/.well-known/')
+    ) {
+      outgoing.writeHead(target.pathname.startsWith('/.well-known/') ? 404 : 502);
       outgoing.end();
       return;
     }
+    switchboard.seen.push(`${incoming.method} ${target.pathname}`);
     const request = http.request(
       target,
       { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
@@ -455,9 +462,10 @@ const run = async () => {
   // homeserver is back.
   await away(kept);
   await eventually(async () => (await badgeOn(kept, porch))?.highlight === true, PATIENCE);
+  const porchLines = [];
   for (let index = 1; index <= 140; index += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await friend.send(porch, `porch line ${index}`);
+    porchLines.push(await friend.send(porch, `porch line ${index}`));
   }
   // Long enough for the lines to come in and the room's count to be kept.
   await kept.waitForTimeout(5000);
@@ -478,6 +486,48 @@ const run = async () => {
   await kept.waitForTimeout(5000);
   await away(kept);
   assert.deepEqual(await badgeOn(kept, porch), { count: 1, highlight: true });
+
+  // Read up to its next to last line elsewhere (the fully-read marker
+  // alone), the room stays unread by its last line, with nothing above to
+  // offer a jump to. Started again while only its syncs fail, the device
+  // shows the room as kept. Opened on that say, and looked at, the room is
+  // not marked read: nothing of this run has counted it yet, and its count
+  // may be one that another device has read since. Once a sync comes in and
+  // the room is counted, the room being looked at is marked read.
+  await me.post(`/rooms/${encodeURIComponent(porch)}/read_markers`, {
+    'm.fully_read': porchLines[138],
+  });
+  await eventually(async () => {
+    await away(kept);
+    return (await badgeOn(kept, porch))?.highlight !== true;
+  }, PATIENCE);
+  // Long enough for the room's count to be kept.
+  await kept.waitForTimeout(5000);
+  await away(kept);
+  const lastLineUnread = await badgeOn(kept, porch);
+  cut.syncDown = true;
+  await kept.close();
+  kept = await keptDevice.newPage();
+  kept.on('pageerror', (error) => errors.push(error.message));
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
+  await away(kept);
+  assert.deepEqual(await badgeOn(kept, porch), lastLineUnread);
+  const receipts = () =>
+    cut.seen.filter((line) => line.includes('/read_markers') || line.includes('/receipt/'));
+  cut.seen.length = 0;
+  await kept.locator(`[data-room-id="${porch}"]`).getByText('Porch', { exact: true }).click();
+  await kept.getByTestId('room-title').getByText('Porch', { exact: true }).waitFor(PATIENCE);
+  await kept
+    .getByTestId('timeline')
+    .locator('[data-item-id]')
+    .filter({ hasText: 'porch line 140' })
+    .first()
+    .waitFor(PATIENCE);
+  await kept.waitForTimeout(6000);
+  assert.deepEqual(receipts(), [], 'no receipt on the say of a kept count');
+  cut.syncDown = false;
+  await eventually(async () => receipts().length > 0, PATIENCE);
   await kept.context().close();
   cut.close();
 
@@ -551,6 +601,7 @@ try {
       otherTabs: true,
       atRoomFromAnyone: true,
       keptAfterReload: true,
+      noReadOnAKeptCount: true,
       readOnAnotherDevice: true,
     })
   );

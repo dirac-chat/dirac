@@ -2394,7 +2394,14 @@ dot: boolean,
  * Changes whenever the messages this device counts as unread in the
  * room change, or how they read: a list of them is fetched again then.
  */
-listed: number, };
+listed: number,
+/**
+ * What this says is not this run's count of the room yet: it is the
+ * room's record from the last run, or what the SDK counted before the
+ * room was counted. It shows, but nothing reads the room on its say
+ * (a room opened marks itself read only once this is false).
+ */
+provisional: boolean, };
 
 /**
  * This device's notification settings: what an event does, by what it is

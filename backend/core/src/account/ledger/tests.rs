@@ -60,9 +60,14 @@ impl Lab {
     /// `room_id`, and the book restored and keeping records as an account
     /// that starts: its device can restart (`restart`).
     async fn on_disk(name: &str, room_id: OwnedRoomId) -> Self {
+        Self::on_disk_held(name, room_id, true).await
+    }
+
+    /// `on_disk`; `held` as in `with_join`.
+    async fn on_disk_held(name: &str, room_id: OwnedRoomId, held: bool) -> Self {
         let dir = std::env::temp_dir().join(format!("dirac-ledger-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let lab = Self::build(true, Some(dir), room_id).await;
+        let lab = Self::build(held, Some(dir), room_id).await;
         lab.book.restore(&lab.client, &lab.rules).await;
         lab
     }
@@ -496,6 +501,30 @@ impl Lab {
         self.book.restore(&self.client, &self.rules).await;
     }
 
+    /// `restart`, with the book keeping records but its records not read
+    /// yet (`Book::restore` runs on its own, after the account started).
+    async fn restart_unrestored(&mut self) {
+        let dir = self.dir.clone().expect("a lab on disk");
+        self.book = Arc::new(Book::default());
+        self.client = Self::client_on(&self.server, Some(&dir)).await;
+        self.book.keep_records(&self.client);
+    }
+
+    /// Delivers a sync response that brings no room.
+    async fn apply_nothing(&mut self) {
+        self.pos += 1;
+        self.server
+            .mock_sync()
+            .ok_json(json!({ "next_batch": format!("s{}", self.pos), "rooms": {} }))
+            .mock_once()
+            .mount()
+            .await;
+        self.client
+            .sync_once(SyncSettings::default())
+            .await
+            .unwrap();
+    }
+
     /// Writes the records queued so far.
     async fn keep(&self) -> bool {
         self.book.checkpoint().unwrap().flush().await
@@ -504,6 +533,22 @@ impl Lab {
     /// The room's record as the store has it.
     async fn record(&self) -> Option<super::checkpoint::Record> {
         super::checkpoint::read(&self.client, &self.room_id).await
+    }
+
+    /// The counts of the room's record, if it counts for the room as it is.
+    async fn kept(&self) -> Option<Counts> {
+        let room = self.room();
+        let record = self.record().await?;
+        let restored = record.restore(super::checkpoint::Now {
+            rules: &self.rules,
+            policy: super::checkpoint::Policy::of(&self.rules, &self.room_id, None, false),
+            name_known: false,
+            kind: unread::RoomKind {
+                direct: room.is_direct().await.unwrap_or(false),
+                encrypted: room.encryption_state().is_encrypted(),
+            },
+        })?;
+        Some(restored.counting.counts)
     }
 
     /// `count`, with what is unknown added to its counts, before the
@@ -2506,15 +2551,7 @@ async fn a_device_that_dies_before_the_record_is_written_restarts_with_the_last_
     lab.sync(events, (8, 0)).await;
     let book = lab.book.clone();
     let room_id = lab.room_id.clone();
-    eventually(|| async {
-        let record = super::checkpoint::read(&lab.client, &room_id).await?;
-        let restored = record.restore(
-            super::checkpoint::policy(&lab.rules, &room_id, None),
-            &lab.rules,
-        )?;
-        (restored.counting.counts == counts(8, 0)).then_some(())
-    })
-    .await;
+    eventually(|| async { (lab.kept().await? == counts(8, 0)).then_some(()) }).await;
     let held = crate::test_hooks::hold_unread_record(&room_id);
     let receipt = lab.receipt("$m7", None);
     lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
@@ -2550,14 +2587,7 @@ async fn a_failed_write_keeps_the_last_record_and_is_tried_again() {
     assert_eq!(lab.count().await.counts, counts(0, 0));
     assert!(!lab.keep().await);
     assert!(!lab.keep().await, "tried again, and failed again");
-    let kept = lab.record().await.unwrap();
-    let restored = kept
-        .restore(
-            super::checkpoint::policy(&lab.rules, &lab.room_id, None),
-            &lab.rules,
-        )
-        .unwrap();
-    assert_eq!(restored.counting.counts, counts(1, 0));
+    assert_eq!(lab.kept().await, Some(counts(1, 0)));
     checkpoint
         .fail
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -2671,7 +2701,9 @@ async fn old_membership_work_after_a_rejoin_restores_nothing() {
     lab.restart().await;
     assert!(!lab.book.is_restored(&room_id));
     assert!(lab.book.published(&room_id).is_none());
-    // Written in order, the new membership's record is what stays.
+    // Written in order, the new membership's record is what stays, once a
+    // sync of the new run brought the room.
+    lab.sync(vec![], (1, 0)).await;
     lab.count().await;
     assert!(lab.keep().await);
     assert_eq!(
@@ -2694,6 +2726,10 @@ async fn a_record_of_other_rules_or_unreadable_is_not_restored() {
     }));
     lab.restart().await;
     assert!(lab.book.published(&lab.room_id).is_none());
+    // Removed: the rules may change back, and the record is no more current
+    // for them than for these.
+    assert!(lab.keep().await);
+    assert!(lab.record().await.is_none());
     lab.client
         .state_store()
         .set_custom_value_no_read(
@@ -2740,6 +2776,670 @@ async fn restored_rows_are_checked_against_reads_and_redactions() {
     assert_eq!(by_id, [("$b".to_owned(), false), ("$c".to_owned(), false)]);
     assert!(!restored.may_be_unread(&id("$a"), None, false));
     assert!(!restored.may_be_unread(&id("$a"), None, true));
+}
+
+// The fix round of the record (review of 2026-12-05).
+
+/// A record restored, a room the SDK counted before this run did, or a
+/// room with nothing to go by, is provisional: it shows, and nothing marks
+/// the room read on its say (finding 1). A count of this run is not.
+#[tokio::test]
+async fn a_record_or_a_count_before_this_runs_is_provisional() {
+    let mut lab = Lab::on_disk("provisional", owned_room_id!("!provisional:example.org")).await;
+    let events: Vec<Value> = (0..3).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(events, (3, 0)).await;
+    let counted = lab.count().await;
+    assert!(!counted.provisional);
+    assert!(!super::as_unread(&lab.rules, &lab.room(), &counted).provisional);
+    assert!(lab.keep().await);
+
+    lab.restart().await;
+    let room = lab.room();
+    let restored = lab.book.published(&lab.room_id).expect("restored");
+    let unread = super::as_unread(&lab.rules, &room, &restored);
+    assert!(unread.dot && unread.provisional);
+    assert!(
+        lab.count().await.provisional,
+        "the record stands, provisional"
+    );
+    // Before this run's first sync, a room without a record: nothing.
+    let other = Book::default();
+    let nothing = other.shown(&room, &lab.rules).await;
+    assert!(nothing.provisional && nothing.counts == Counts::default());
+
+    lab.sync(vec![], (3, 0)).await;
+    // What the SDK counted, before the book counted the room.
+    assert!(other.shown(&room, &lab.rules).await.provisional);
+    let counted = lab.count().await;
+    assert_eq!(counted.counts, counts(3, 0));
+    assert!(!counted.provisional);
+    assert!(!super::as_unread(&lab.rules, &room, &counted).provisional);
+}
+
+/// After a record of B and C, the device stores a receipt for B and a
+/// redaction of C, and a message D read as the homeserver's list said,
+/// and dies before the record of it. Started again, the homeserver's rows
+/// for them, from a page fetched before or a stale one, are read (B, D) or
+/// gone with their text (C) (finding 2).
+#[tokio::test]
+async fn a_stale_page_brings_back_no_row_read_or_redacted_since() {
+    let mut lab = Lab::on_disk("stale", owned_room_id!("!stale:example.org")).await;
+    // Its counts for the room stand for what is not held (Continuwuity):
+    // a count after the gap is whole, and kept.
+    lab.split(false);
+    let d = lab.mention("$d");
+    lab.sync(vec![d], (1, 1)).await;
+    lab.count().await;
+    // D is no longer held, and the homeserver's list says it was read.
+    let b = lab.mention("$b");
+    let c = lab.mention("$c");
+    lab.sync_with(vec![b, c], (3, 3), Some("gap"), None).await;
+    lab.book.remember_read(&lab.room_id, &id("$d"));
+    assert_eq!(ids(&lab.count().await), ["$b", "$c"]);
+    assert!(lab.keep().await);
+    // Stored by the SDK; the device dies before the record of it.
+    let redaction = lab.redaction("$gone", "$c");
+    let receipt = lab.receipt("$b", None);
+    lab.sync_with(vec![redaction], (0, 0), None, Some(receipt))
+        .await;
+    lab.restart().await;
+    let room = lab.room();
+    assert_eq!(
+        ids(&lab.book.published(&lab.room_id).unwrap()),
+        ["$b", "$c"]
+    );
+    let rows: Vec<_> = ["$b", "$c", "$d"]
+        .iter()
+        .map(|event| (room.clone(), id(event), None))
+        .collect();
+    let verdicts = lab.book.server_rows(&lab.rules, &rows).await;
+    use super::Evidence::*;
+    assert_eq!(verdicts, [Read, Removed, Read]);
+    // C's text never comes back, from its own event or from an edit of it.
+    let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+    let page_c = json!({
+        "type": "m.room.message", "event_id": "$c", "sender": FRIEND,
+        "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "secret" },
+    });
+    assert_eq!(
+        unread::listed_reads(&cache, id("$c"), false, page_c, 1).await,
+        None
+    );
+    let page_edit = json!({
+        "type": "m.room.message", "event_id": "$c-edit", "sender": FRIEND,
+        "origin_server_ts": 2, "content": {
+            "msgtype": "m.text", "body": "* secret",
+            "m.new_content": { "msgtype": "m.text", "body": "secret" },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": "$c" },
+        },
+    });
+    assert_eq!(
+        unread::listed_reads(&cache, id("$c"), true, page_edit, 2).await,
+        None
+    );
+}
+
+/// The homeserver's list says a message read while its count publishes:
+/// the record keeps what the count went by, never the message as unread
+/// together with that read (finding 2).
+#[tokio::test]
+async fn a_read_from_the_list_during_a_count_is_not_kept_against_it() {
+    let mut lab = Lab::on_disk("late-read", owned_room_id!("!late-read:example.org")).await;
+    let a = lab.message("$a");
+    lab.sync(vec![a], (1, 0)).await;
+    let (book, room_id) = (lab.book.clone(), lab.room_id.clone());
+    *lab.book.before_publishing.lock().unwrap() = Some(Box::new(move || {
+        book.remember_read(&room_id, &id("$a"));
+    }));
+    assert_eq!(ids(&lab.count().await), ["$a"]);
+    assert!(lab.keep().await);
+    let (entries, server_read) = lab.record().await.unwrap().ids();
+    assert_eq!(entries, [id("$a")]);
+    assert!(server_read.is_empty(), "{server_read:?}");
+    // Counted again, it is read, and kept so.
+    assert!(ids(&lab.count().await).is_empty());
+    assert!(lab.keep().await);
+    let (entries, server_read) = lab.record().await.unwrap().ids();
+    assert!(entries.is_empty());
+    assert_eq!(server_read, [id("$a")]);
+}
+
+/// A record's row shows as the edit the record counted it by: one edited
+/// since waits for the room to be counted (finding 3).
+#[tokio::test]
+async fn a_restored_row_edited_since_does_not_show() {
+    let mut lab = Lab::on_disk("edited", owned_room_id!("!edited:example.org")).await;
+    let a = lab.message("$a");
+    lab.sync(vec![a], (1, 0)).await;
+    assert_eq!(ids(&lab.count().await), ["$a"]);
+    assert!(lab.keep().await);
+    let edit = lab.edit_saying("$a2", "$a", "changed");
+    lab.sync(vec![edit], (1, 0)).await;
+    lab.restart().await;
+    let room = lab.room();
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+    let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+    let shown = lab
+        .book
+        .rows(&room, &cache, &rows, Some(&restored.receipts))
+        .await;
+    assert!(shown[0].is_none(), "shown as the original after an edit");
+    // Not a record's: shown as it reads.
+    let shown = lab.book.rows(&room, &cache, &rows, None).await;
+    assert!(shown[0].is_some());
+}
+
+/// A record's edit of a message the device does not hold reads as the
+/// edit's own event, looked up again by its ID (finding 3).
+#[tokio::test]
+async fn a_restored_edit_reads_from_its_own_event() {
+    let mut lab = Lab::new().await;
+    let edit = lab.edit_saying("$e", "$elsewhere", "found again");
+    lab.sync(vec![edit], (0, 0)).await;
+    let (cache, _handles) = crate::util::room_event_cache(&lab.room()).await.unwrap();
+    let row = unread::Counted {
+        id: id("$elsewhere"),
+        root: None,
+        ts: 1,
+        counts: counts(1, 0),
+        revision: Some(id("$e")),
+        edit: Some((FRIEND.to_owned(), Value::Null)),
+        unknown_author: false,
+        encrypted: false,
+        pushed: Counts::default(),
+    };
+    let (sender, event) = unread::as_it_reads(&cache, &row).await.expect("readable");
+    assert_eq!(sender, FRIEND);
+    assert_eq!(event["content"]["body"], "found again");
+}
+
+/// A receipt the record did not know, on an event the device no longer
+/// holds, may be after a row the device does not hold either: the row is
+/// uncertain and does not show (finding 3).
+#[tokio::test]
+async fn a_row_a_later_receipt_cannot_be_placed_against_does_not_show() {
+    let mut lab = Lab::on_disk("place", owned_room_id!("!place:example.org")).await;
+    let a = lab.message("$a");
+    let b = lab.message("$b");
+    lab.sync(vec![a, b], (2, 0)).await;
+    assert_eq!(ids(&lab.count().await), ["$a", "$b"]);
+    assert!(lab.keep().await);
+    // A gap unloads both; then the receipt for B, on an event not held.
+    let x = lab.message("$x");
+    lab.sync_with(vec![x], (3, 0), Some("gap"), None).await;
+    let receipt = lab.receipt("$b", None);
+    lab.sync_with(vec![], (1, 0), None, Some(receipt)).await;
+    lab.restart().await;
+    let room = lab.room();
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+    let evidence = lab
+        .book
+        .evidence(&room, &rows, Some(&restored.receipts))
+        .await;
+    use super::Evidence::*;
+    // B is named by the receipt; A cannot be placed against it.
+    assert_eq!(evidence, [Uncertain, Read]);
+}
+
+/// A record's message that starts a thread is read by a receipt in its
+/// thread, as the count has it (finding 3).
+#[tokio::test]
+async fn a_restored_message_is_read_by_its_threads_receipt() {
+    let mut lab = Lab::on_disk("root", owned_room_id!("!root:example.org")).await;
+    let r = lab.message("$r");
+    lab.sync(vec![r], (1, 0)).await;
+    assert_eq!(ids(&lab.count().await), ["$r"]);
+    assert!(lab.keep().await);
+    let reply = lab.reply("$t", "$r");
+    let receipt = lab.receipt("$t", Some("$r"));
+    lab.sync_with(vec![reply], (0, 0), None, Some(receipt))
+        .await;
+    lab.restart().await;
+    let room = lab.room();
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+    assert_eq!(ids(&restored), ["$r"]);
+    assert_eq!(lab.book.still_unread(&room, &rows).await, [false]);
+}
+
+/// The room shows its record until its count of this run is published:
+/// a list asked for while that count runs still checks the record's rows
+/// (finding 3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_stands_until_the_count_that_ends_it_is_published() {
+    let mut lab = Lab::on_disk("ends", owned_room_id!("!ends:example.org")).await;
+    let a = lab.message("$a");
+    lab.sync(vec![a], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    let receipt = lab.receipt("$a", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.restart().await;
+    lab.sync(vec![], (0, 0)).await;
+    let hold = Arc::new(Hold::default());
+    *lab.book.hold.lock().unwrap() = Some(hold.clone());
+    let (book, room, rules) = (lab.book.clone(), lab.room(), lab.rules.clone());
+    let count = tokio::spawn(async move { book.count(&room, &rules).await });
+    hold.reached.notified().await;
+    assert!(lab.book.is_restored(&lab.room_id));
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    assert!(restored.provisional);
+    let rows: Vec<&unread::Counted> = restored.entries.iter().collect();
+    assert_eq!(lab.book.still_unread(&lab.room(), &rows).await, [false]);
+    hold.go.notify_one();
+    let counting = count.await.unwrap();
+    assert!(ids(&counting).is_empty());
+    assert!(!lab.book.is_restored(&lab.room_id));
+}
+
+/// The account's member event in the store, as a sync brings it: a join
+/// with a picture, its name unchanged.
+fn my_member(lab: &Lab, id: &str, unsigned: Value) -> Value {
+    let me = lab.me();
+    json!({
+        "type": "m.room.member", "state_key": me, "sender": me,
+        "event_id": id, "origin_server_ts": lab.ts + 1,
+        "content": { "membership": "join", "avatar_url": "mxc://example.org/picture" },
+        "unsigned": unsigned,
+    })
+}
+
+/// A member event of the account that does not say it continues the
+/// membership the record was made in starts another: a rejoin while the
+/// device was off, seen as a join without what came before it, or as a
+/// later change of name after it, restores nothing, and the record goes. A
+/// change of name right after the record's member event keeps it
+/// (finding 4).
+#[tokio::test]
+async fn a_rejoin_seen_only_in_part_restores_nothing() {
+    for (case, events, restored) in [
+        ("join", vec![("$join-2", json!({}))], false),
+        (
+            "rename",
+            vec![(
+                "$rename-2",
+                json!({
+                    "prev_content": { "membership": "join" },
+                    "replaces_state": "$join-2",
+                }),
+            )],
+            false,
+        ),
+        (
+            "renamed",
+            vec![(
+                "$rename",
+                json!({
+                    "prev_content": { "membership": "join" },
+                    "replaces_state": "$my-join",
+                }),
+            )],
+            true,
+        ),
+    ] {
+        let room_id = OwnedRoomId::try_from(format!("!member-{case}:example.org")).unwrap();
+        let mut lab = Lab::on_disk(&format!("member-{case}"), room_id).await;
+        let one = lab.message("$one");
+        lab.sync(vec![one], (1, 0)).await;
+        lab.count().await;
+        assert!(lab.keep().await);
+        let state: Vec<Value> = events
+            .iter()
+            .map(|(id, unsigned)| my_member(&lab, id, unsigned.clone()))
+            .collect();
+        lab.apply(json!({ "state": { "events": state } })).await;
+        lab.restart().await;
+        assert_eq!(lab.book.is_restored(&lab.room_id), restored, "{case}");
+        assert!(lab.keep().await);
+        assert_eq!(lab.record().await.is_some(), restored, "{case}");
+    }
+}
+
+/// A member event that does not say the account is a member is no
+/// membership (finding 4).
+#[test]
+fn only_a_join_is_a_membership() {
+    let event = |membership: &str| {
+        json!({
+            "type": "m.room.member", "event_id": "$m", "state_key": "@me:example.org",
+            "content": { "membership": membership },
+        })
+    };
+    assert!(super::checkpoint::Membership::parse(&event("join")).is_some());
+    for other in ["leave", "invite", "ban", "knock"] {
+        assert!(super::checkpoint::Membership::parse(&event(other)).is_none());
+    }
+}
+
+/// A sync that brings other rooms, or none, shows the room counted from
+/// what the device holds, but keeps its record: only a sync that brings
+/// the room makes its count the one kept (finding 5).
+#[tokio::test]
+async fn a_sync_without_the_room_keeps_its_record() {
+    let mut lab = Lab::on_disk("unrelated", owned_room_id!("!unrelated:example.org")).await;
+    let events: Vec<Value> = (0..8).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(events, (8, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    let receipt = lab.receipt("$m7", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.restart().await;
+    assert_eq!(
+        lab.book.published(&lab.room_id).map(|c| c.counts),
+        Some(counts(8, 0))
+    );
+    lab.apply_nothing().await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    assert!(lab.keep().await);
+    assert_eq!(lab.kept().await, Some(counts(8, 0)), "the record stays");
+    lab.sync(vec![], (0, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    assert!(lab.keep().await);
+    assert_eq!(lab.kept().await, Some(counts(0, 0)));
+}
+
+/// A count whose homeserver counts are not known for what the room holds
+/// (pending) is published, and not kept: the last whole one stays
+/// (finding 5).
+#[tokio::test]
+async fn a_pending_count_is_not_kept() {
+    let mut lab = Lab::on_disk_held("pending", owned_room_id!("!pending:example.org"), false).await;
+    lab.split(true);
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let counting = lab.count().await;
+    assert!(counting.pending);
+    assert!(lab.keep().await);
+    assert_eq!(lab.kept().await, None);
+    lab.sample("$one", Some((1, 0)), json!({}), vec![]).await;
+    let counting = lab.count().await;
+    assert!(!counting.pending);
+    assert!(lab.keep().await);
+    assert_eq!(lab.kept().await, Some(counting.counts));
+}
+
+/// The rules change as a count by the old ones is about to publish:
+/// nothing of it is published or kept (finding 6).
+#[tokio::test]
+async fn a_count_by_rules_changed_as_it_publishes_is_neither_published_nor_kept() {
+    let mut lab = Lab::on_disk("change", owned_room_id!("!change:example.org")).await;
+    let (rules_tx, rules_rx) = tokio::sync::watch::channel(lab.rules.clone());
+    lab.book.follow_rules(rules_rx);
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    let changed = Arc::new(Rules::new(UnreadRules {
+        keywords: vec!["tea".to_owned()],
+        ..UnreadRules::default()
+    }));
+    let next = changed.clone();
+    *lab.book.before_publishing.lock().unwrap() = Some(Box::new(move || {
+        let _ = rules_tx.send(next);
+    }));
+    lab.count().await;
+    assert!(lab.book.published(&lab.room_id).is_none());
+    assert!(lab.keep().await);
+    assert!(lab.record().await.is_none());
+}
+
+/// While the driver follows the rules, a room counted by the old ones
+/// shows that one publication to every consumer until it is counted
+/// again: a list (`shown`) and a direct query (`get`) agree (finding 6).
+#[tokio::test]
+async fn every_consumer_shows_one_publication_across_a_change_of_rules() {
+    let mut lab = Lab::new().await;
+    let (rules_tx, rules_rx) = tokio::sync::watch::channel(lab.rules.clone());
+    lab.book.follow_rules(rules_rx);
+    let one = lab.message_from(
+        FRIEND,
+        "$tea",
+        json!({ "msgtype": "m.text", "body": "tea time" }),
+    );
+    lab.sync(vec![one], (1, 0)).await;
+    let old = lab.count().await;
+    let changed = Arc::new(Rules::new(UnreadRules {
+        keywords: vec!["tea".to_owned()],
+        ..UnreadRules::default()
+    }));
+    rules_tx.send(changed.clone()).unwrap();
+    let room = lab.room();
+    let shown = lab.book.shown(&room, &changed).await;
+    let got = lab.book.get(&room, &changed).await;
+    assert!(Arc::ptr_eq(&shown.rules, &old.rules));
+    assert!(Arc::ptr_eq(&got.rules, &old.rules));
+    assert_eq!(got.counts, shown.counts);
+}
+
+/// A record made while the rules read the account's own display name (no
+/// name of its own in the room) is restored before that name is known
+/// again, as at a start without the homeserver (finding 6).
+#[tokio::test]
+async fn a_record_made_with_the_accounts_own_name_is_restored_before_it_is_known() {
+    let mut lab = Lab::on_disk("fallback", owned_room_id!("!fallback:example.org")).await;
+    lab.book
+        .matcher
+        .set_global_name(Some("Rosalind".to_owned()));
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    lab.restart().await;
+    assert!(lab.book.is_restored(&lab.room_id));
+    // Known again, and the same: counted as the record was.
+    lab.book
+        .matcher
+        .set_global_name(Some("Rosalind".to_owned()));
+    lab.sync(vec![], (1, 0)).await;
+    assert_eq!(ids(&lab.count().await), ["$one"]);
+}
+
+/// A record of a room that has since become encrypted (or direct) is no
+/// record; the user's mark on the room is the record's while it stands
+/// (finding 6).
+#[tokio::test]
+async fn a_record_counts_only_for_a_room_of_its_kind_and_keeps_its_mark() {
+    let mut lab = Lab::on_disk("kind", owned_room_id!("!kind:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    // Marked unread after the record: the record says not.
+    lab.apply(json!({ "account_data": { "events": [
+        { "type": "m.marked_unread", "content": { "unread": true } },
+    ] } }))
+    .await;
+    lab.restart().await;
+    let room = lab.room();
+    assert!(room.is_marked_unread());
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    assert!(!super::as_unread(&lab.rules, &room, &restored).marked_unread);
+    // Encrypted after the record: no record.
+    lab.ts += 1;
+    let encryption = json!({
+        "type": "m.room.encryption", "state_key": "", "sender": FRIEND,
+        "event_id": "$encryption", "origin_server_ts": lab.ts,
+        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+    });
+    lab.apply(json!({ "state": { "events": [encryption] } }))
+        .await;
+    lab.restart().await;
+    assert!(!lab.book.is_restored(&lab.room_id));
+}
+
+/// What comes in while a room shows its record changes what the room says
+/// a list of its messages is (`listed`), so that the list is checked again
+/// (finding 6).
+#[tokio::test]
+async fn a_record_looked_at_again_asks_its_list_again() {
+    let mut lab = Lab::on_disk("listed", owned_room_id!("!listed:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    lab.restart().await;
+    let room = lab.room();
+    let before = super::as_unread(
+        &lab.rules,
+        &room,
+        &lab.book.published(&lab.room_id).unwrap(),
+    );
+    let after = super::as_unread(&lab.rules, &room, &lab.count().await);
+    assert_ne!(before.listed, after.listed);
+    assert_eq!(before.notifications, after.notifications);
+}
+
+/// A room without a record (a profile from before, or one rejected) shows
+/// nothing until a sync of this run is taken in, even where the stores
+/// hold its messages: they may hold a sync of the run before in part
+/// (finding 7).
+#[tokio::test]
+async fn a_room_without_a_record_shows_nothing_until_this_run_syncs() {
+    let mut lab = Lab::on_disk("none", owned_room_id!("!none:example.org")).await;
+    let events: Vec<Value> = (0..3).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(events, (3, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    lab.client
+        .state_store()
+        .remove_custom_value(format!("chat.dirac.unread.{}", lab.room_id).as_bytes())
+        .await
+        .unwrap();
+    lab.restart().await;
+    let room = lab.room();
+    assert!(lab.book.published(&lab.room_id).is_none());
+    let shown = lab.book.shown(&room, &lab.rules).await;
+    assert_eq!(
+        (shown.counts, shown.unknown),
+        (Counts::default(), Unknown::default())
+    );
+    assert_eq!(
+        lab.book.get(&room, &lab.rules).await.counts,
+        Counts::default()
+    );
+    assert!(lab.book.published(&lab.room_id).is_none());
+    lab.sync(vec![], (3, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(3, 0));
+}
+
+/// Records are read after the account started: a room counted first, once
+/// a sync of this run is in, keeps its count (finding 7).
+#[tokio::test]
+async fn a_room_counted_before_its_record_is_read_keeps_its_count() {
+    let mut lab = Lab::on_disk("late", owned_room_id!("!late:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    lab.restart_unrestored().await;
+    lab.sync(vec![], (0, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    lab.book.restore(&lab.client, &lab.rules).await;
+    assert!(!lab.book.is_restored(&lab.room_id));
+    assert_eq!(
+        lab.book.published(&lab.room_id).map(|c| c.counts),
+        Some(counts(0, 0))
+    );
+}
+
+/// How long the records of 2,000 rooms take to read, and what an account
+/// start waits for them: nothing (finding 7). Run by hand:
+/// `cargo test -p dirac-core --lib -- --ignored restoring_2000_records --nocapture`.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn restoring_2000_records() {
+    const ROOMS: usize = 2_000;
+    let dir = std::env::temp_dir().join(format!("dirac-ledger-2000-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let server = MatrixMockServer::from_server(
+        matrix_sdk::test_utils::wiremock::MockServer::builder()
+            .start()
+            .await,
+    );
+    let client = Lab::client_on(&server, Some(&dir)).await;
+    let me = client.user_id().unwrap().to_string();
+    let mut join = serde_json::Map::new();
+    for index in 0..ROOMS {
+        let messages: Vec<Value> = (0..3)
+            .map(|m| {
+                json!({
+                    "type": "m.room.message", "event_id": format!("$m{m}-{index}"),
+                    "sender": FRIEND, "origin_server_ts": 10 + m,
+                    "content": { "msgtype": "m.text", "body": format!("line {m}") },
+                })
+            })
+            .collect();
+        let mut timeline = vec![member(&me, &format!("$join-{index}"), 5)];
+        timeline.extend(messages);
+        join.insert(
+            format!("!room{index}:example.org"),
+            json!({
+                "state": { "events": [
+                    {
+                        "type": "m.room.create", "state_key": "", "sender": FRIEND,
+                        "event_id": format!("$create-{index}"), "origin_server_ts": 1,
+                        "content": { "creator": FRIEND, "room_version": "10" },
+                    },
+                    member(FRIEND, &format!("$friend-{index}"), 3),
+                    member(&me, &format!("$join-{index}"), 5),
+                ] },
+                "timeline": { "events": timeline, "limited": false },
+                "unread_notifications": { "notification_count": 3, "highlight_count": 0 },
+            }),
+        );
+    }
+    let book = Arc::new(Book::default());
+    book.keep_records(&client);
+    server
+        .mock_sync()
+        .ok_json(json!({ "next_batch": "s1", "rooms": { "join": join } }))
+        .mock_once()
+        .mount()
+        .await;
+    client.sync_once(SyncSettings::default()).await.unwrap();
+    let rules = Arc::new(Rules::new(UnreadRules::default()));
+    let started = std::time::Instant::now();
+    stream_each(client.joined_rooms(), |room| {
+        let (book, rules) = (book.clone(), rules.clone());
+        async move {
+            book.count(&room, &rules).await;
+        }
+    })
+    .await;
+    assert!(book.checkpoint().unwrap().flush().await);
+    eprintln!("counted and kept {ROOMS} rooms in {:?}", started.elapsed());
+    drop((book, client));
+
+    let client = Lab::client_on(&server, Some(&dir)).await;
+    let book = Arc::new(Book::default());
+    let started = std::time::Instant::now();
+    book.keep_records(&client);
+    let waited = started.elapsed();
+    let restoring = {
+        let (book, client, rules) = (book.clone(), client.clone(), rules.clone());
+        tokio::spawn(async move { book.restore(&client, &rules).await })
+    };
+    restoring.await.unwrap();
+    let restored = started.elapsed();
+    let published = client
+        .joined_rooms()
+        .iter()
+        .filter(|room| book.is_restored(room.room_id()))
+        .count();
+    eprintln!("start waits {waited:?}; {published} of {ROOMS} records restored in {restored:?}");
+    assert_eq!(published, ROOMS);
+    drop((book, client));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Runs `each` on every item, eight at a time.
+async fn stream_each<T, F: Future<Output = ()>>(items: Vec<T>, each: impl FnMut(T) -> F) {
+    use futures_util::StreamExt;
+    futures_util::stream::iter(items)
+        .for_each_concurrent(8, each)
+        .await;
 }
 
 /// Waits until `check` gives something, for at most ten seconds.

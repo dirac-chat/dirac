@@ -1518,9 +1518,18 @@ impl Inner {
         });
 
         self.publish_media_session(&client).await;
-        // The rooms show what they showed when the account last ran, before
-        // anything counts them or asks for them.
-        active.book.restore(&client, &active.rules()).await;
+        // The rooms show what they showed when the account last ran, as
+        // their records come in: nothing waits for them, and a room counted
+        // first keeps its count. Records are kept only where no other
+        // backend can write them meanwhile.
+        if self.host.fences_store_writers() {
+            active.book.keep_records(&client);
+            let book = active.book.clone();
+            let (restoring, rules) = (client.clone(), active.rules());
+            active.keep(spawn(async move {
+                book.restore(&restoring, &rules).await;
+            }));
+        }
         // Rooms are counted from the first sync on, and what comes after it
         // is announced.
         active.keep(spawn(super::ledger::book_task(
@@ -2334,6 +2343,51 @@ pub(super) mod tests {
             panic!("the account did not start again");
         };
         (account, active)
+    }
+
+    /// Only a backend that runs its account alone keeps the rooms' unread
+    /// state on the device: two writing at once could each put an older
+    /// record back over the other's newer one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_a_backend_that_runs_its_account_alone_keeps_unread_records() {
+        let (_alone, active, dir, _log) = signed_in(|_| None).await;
+        assert!(active.book.checkpoint().is_some());
+        let _ = std::fs::remove_dir_all(dir);
+
+        let url = fake::homeserver(|received| {
+            fake::basics(received)
+                .or_else(|| {
+                    (received.method == "POST" && received.path == "/_matrix/client/v3/login").then(
+                        || {
+                            (
+                                200,
+                                json!({
+                                    "user_id": "@me:example.org",
+                                    "access_token": "token",
+                                    "device_id": "DEVICE",
+                                }),
+                            )
+                        },
+                    )
+                })
+                .unwrap_or_else(|| (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })))
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("dirac-records-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        host.share_slots(true);
+        let (shared, _claims) = account_on(&url, host).await;
+        shared
+            .inner
+            .login_password(password(&url))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = shared.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        assert!(active.book.checkpoint().is_none());
+        drop((active, shared));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn password(homeserver: &str) -> LoginPasswordParams {
