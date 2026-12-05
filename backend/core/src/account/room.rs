@@ -1686,6 +1686,35 @@ impl Active {
         Ok(())
     }
 
+    /// Notes the rooms of a new set of room subscriptions: one subscribed now
+    /// is opening until the first answer for it arrives, or for
+    /// `OPENING_PATIENCE` at most. Rooms no longer subscribed are forgotten.
+    pub(super) fn note_opening(&self, rooms: &[&RoomId]) {
+        let mut opening = self.opening.lock().unwrap();
+        opening.retain(|room_id, _| rooms.contains(&&**room_id));
+        for room_id in rooms {
+            if opening.contains_key(*room_id) {
+                continue;
+            }
+            let (opened, watch) = tokio::sync::watch::channel(false);
+            opening.insert((*room_id).to_owned(), watch);
+            let mut updates = self.client.subscribe_to_room_updates(room_id);
+            self.tasks.spawn_tracked(async move {
+                let _ = matrix_sdk::timeout::timeout(updates.recv(), OPENING_PATIENCE).await;
+                let _ = opened.send(true);
+            });
+        }
+    }
+
+    /// Waits until the room has finished opening, see `Active::note_opening`.
+    async fn after_opening(&self, room_id: &RoomId) {
+        let watch = self.opening.lock().unwrap().get(room_id).cloned();
+        if let Some(mut watch) = watch {
+            let _ = matrix_sdk::timeout::timeout(watch.wait_for(|opened| *opened), OPENING_PATIENCE)
+                .await;
+        }
+    }
+
     /// Learns, in the background, the devices of the members of an
     /// encrypted room whose members were just loaded, as v1.9.3 did: a
     /// message written there, or the preparation for it, then does not wait
@@ -1718,6 +1747,10 @@ impl Active {
     pub(super) async fn prepare_to_encrypt(&self, params: RoomParams) -> Result<bool> {
         let room = self.room(&params.room_id)?;
         self.note_foreground();
+        // Not while the room opens: its subscription's first answer asks for
+        // the members again and brings a burst of work, which the
+        // preparation would slow and be slowed by.
+        self.after_opening(room.room_id()).await;
         if !matches!(
             self.room_list.loading_state().get(),
             RoomListLoadingState::Loaded { .. }
@@ -1733,6 +1766,9 @@ impl Active {
         Ok(true)
     }
 }
+
+/// How long a room counts as opening at most, see `Active::note_opening`.
+const OPENING_PATIENCE: Duration = Duration::from_secs(5);
 
 /// A room's place among those being got ready for an encrypted message,
 /// given up when the preparation ends or is dropped.

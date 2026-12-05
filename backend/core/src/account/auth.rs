@@ -1495,6 +1495,7 @@ impl Inner {
             own_typing: Default::default(),
             preparing: Default::default(),
             foreground: Default::default(),
+            opening: Default::default(),
             tasks: Default::default(),
         });
 

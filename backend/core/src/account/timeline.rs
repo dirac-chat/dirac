@@ -1011,6 +1011,7 @@ impl Active {
             built.iter().map(|(key, ..)| &*key.room_id).collect();
         rooms.sort();
         rooms.dedup();
+        self.note_opening(&rooms);
         self.sync
             .room_list_service()
             .set_room_subscriptions(&rooms)
