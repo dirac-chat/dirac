@@ -4,17 +4,10 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useState,
   useSyncExternalStore,
 } from 'react';
 import { useAtomValue } from 'jotai';
-import {
-  CallEmbed,
-  CallIdentity,
-  ElementCallThemeKind,
-  ElementWidgetActions,
-  useClientWidgetApiEvent,
-} from '../plugins/call';
+import { CallEmbed, CallIdentity, ElementCallThemeKind } from '../plugins/call';
 import { ThemeKind, useTheme } from './useTheme';
 import { callAttemptAtom } from '../state/callEmbed';
 import { useResizeObserver } from './useResizeObserver';
@@ -22,8 +15,10 @@ import { CallControlState } from '../plugins/call/CallControlState';
 import type { CallErrorReason } from '../plugins/call/CallTeardown';
 import { CallAttempt, CallRetry, getCallAttemptMessage } from '../plugins/call/CallRetry';
 import { CallPreferences } from '../state/callPreferences';
+import { reconnectParams, startParams } from '../plugins/call/startParams';
 import { areCallsDisabled } from '../utils/desktop';
 import type { BackendClient } from '../../backend/client';
+import type { RingRef } from '../../backend/protocol.gen';
 
 const CallEmbedContext = createContext<CallEmbed | undefined>(undefined);
 
@@ -51,6 +46,18 @@ export type CallStartParams = {
   /** Whether the room has a call going on already: the call joins it then. */
   ongoing: boolean;
   pref?: CallPreferences;
+  /**
+   * The ring the call answers, if it answers one: every attempt names it, so
+   * the backend refuses one once that call is over instead of joining
+   * whatever call the room has then.
+   */
+  answering?: RingRef;
+  /**
+   * The press of Answer this call comes from: its retries and reconnects
+   * carry it, and the backend lets only those start the call again after
+   * the ring stopped.
+   */
+  launch?: string;
 };
 
 const CallRetryContext = createContext<CallRetry<CallStartParams> | undefined>(undefined);
@@ -72,7 +79,7 @@ export const useCallAttempt = (roomId?: string): CallAttempt | undefined => {
 export const createCallEmbed = (
   client: BackendClient,
   identity: CallIdentity,
-  { room, dm, ongoing, pref }: CallStartParams,
+  { room, dm, ongoing, pref, answering, launch }: CallStartParams,
   themeKind: ElementCallThemeKind,
   container: HTMLElement
 ): CallEmbed => {
@@ -97,50 +104,26 @@ export const createCallEmbed = (
     theme: themeKind,
     container,
     initialControlState: controlState,
+    answering,
+    launch,
   });
 };
+
+export { reconnectParams };
 
 /** Starts a call in a room, or joins the one going on there. */
 export const useCallStart = (dm = false) => {
   const callRetry = useCallRetry();
 
   const startCall = useCallback(
-    (roomId: string, ongoing: boolean, pref?: CallPreferences) => {
+    (roomId: string, ongoing: boolean, pref?: CallPreferences, answering?: RingRef) => {
       // The embed itself is created (and re-created on retries) by CallEmbedProvider.
-      callRetry.start({ room: { roomId }, dm, ongoing, pref });
+      callRetry.start(startParams(roomId, dm, ongoing, pref, answering));
     },
     [callRetry, dm]
   );
 
   return startCall;
-};
-
-export const useCallJoined = (embed?: CallEmbed): boolean => {
-  const [joined, setJoined] = useState(embed?.joined ?? false);
-
-  useClientWidgetApiEvent(
-    embed?.call,
-    ElementWidgetActions.JoinCall,
-    useCallback(() => {
-      setJoined(true);
-    }, [])
-  );
-  // The embed stays alive until EC asks to be closed, but the user has left the call.
-  useClientWidgetApiEvent(
-    embed?.call,
-    ElementWidgetActions.HangupCall,
-    useCallback(() => {
-      setJoined(false);
-    }, [])
-  );
-
-  useEffect(() => {
-    if (!embed) {
-      setJoined(false);
-    }
-  }, [embed]);
-
-  return joined;
 };
 
 const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed) => T, empty: T) =>
@@ -151,6 +134,14 @@ const useCallEmbedState = <T>(embed: CallEmbed | undefined, read: (e: CallEmbed)
     ),
     () => (embed ? read(embed) : empty)
   );
+
+/**
+ * Whether the call in this embed is joined, as the embed took the widget's
+ * joins: a join it ignored after Hang Up, or passed on as a Reconnect, never
+ * counts, and a replacement embed starts unjoined.
+ */
+export const useCallJoined = (embed?: CallEmbed): boolean =>
+  useCallEmbedState(embed, (e) => e.joined, false);
 
 /** Whether the user has left the call and EC is still leaving it before being torn down. */
 export const useCallLeaving = (embed?: CallEmbed): boolean =>

@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -30,11 +30,13 @@ import { useCapabilities } from '../../hooks/useCapabilities';
 import { useAlive } from '../../hooks/useAlive';
 import { ErrorCode } from '../../cs-errorcode';
 import {
-  afterRepair,
+  CallsNotAllowedError,
   keepUnlisted,
   NotListedError,
   NotListedNotice,
+  Repairs,
   unlistedRoomsAtom,
+  Unresolved,
   AdditionalCreatorInput,
   allowCallsForMembers,
   createRoom,
@@ -84,7 +86,7 @@ export function CreateRoomForm({
   const alive = useAlive();
   const setUnlisted = useSetAtom(unlistedRoomsAtom);
   const keepForLobby = useCallback(
-    (failure: NotListedError) => setUnlisted((kept) => [...kept, failure]),
+    (failure: Unresolved) => setUnlisted((kept) => [...kept, failure]),
     [setUnlisted]
   );
 
@@ -131,30 +133,59 @@ export function CreateRoomForm({
   const [callsRetrying, setCallsRetrying] = useState(false);
   // The room was made but left out of its space, and was listed again since.
   const [listed, setListed] = useState(false);
+  // A room made whose only failure is its calls: that repair alone.
+  const [callsOnly, setCallsOnly] = useState<Repairs>();
+  // The notice's repair runs.
+  const [listing, setListing] = useState(false);
   const loading = createState.status === AsyncStatus.Loading;
   const error = createState.status === AsyncStatus.Error ? createState.error : undefined;
   // A room created but not listed is not created again: it is listed again from the notice.
   const listingLeft = error instanceof NotListedError && !listed;
+  // What of the created room is left to repair, shared with the notice: its
+  // repairs run one at a time.
+  const repairs = useMemo(
+    () =>
+      error instanceof NotListedError
+        ? new Repairs(
+            { listing: true, calls: error.callsError !== undefined },
+            {
+              roomId: error.roomId,
+              parentId: error.parentId,
+              listingError: error,
+              callsError: error.callsError,
+            }
+          )
+        : callsOnly,
+    [error, callsOnly]
+  );
+  // Closing the form hands the lobby what is still left to repair, with its
+  // latest failure: at once, or when the repair running then ends.
+  const repairsRef = useRef(repairs);
+  repairsRef.current = repairs;
+  useEffect(() => () => repairsRef.current?.close(keepForLobby), [keepForLobby]);
   const disabled =
     createState.status === AsyncStatus.Loading ||
     error instanceof NotListedError ||
     callsFailed !== undefined;
 
   const retryCalls = () => {
-    if (!callsFailed) return;
+    if (!callsFailed || !repairs?.begin('calls')) return;
+    const room = repairs;
     const { roomId } = callsFailed;
     setCallsRetrying(true);
     allowCallsForMembers(command, roomId).then(
       () => {
+        const open = room.end('calls', true);
         if (!alive()) return;
         // A room still to be listed in its space stays for its own notice.
-        if (afterRepair({ listing: listingLeft, calls: true }, 'calls').open) onCreate?.(roomId);
+        if (open) onCreate?.(roomId);
         else {
           setCallsRetrying(false);
           setCallsFailed(undefined);
         }
       },
       (retryError: unknown) => {
+        room.end('calls', false, retryError);
         if (!alive()) return;
         setCallsRetrying(false);
         setCallsFailed({
@@ -205,9 +236,17 @@ export function CreateRoomForm({
       additionalCreators: allowAdditionalCreators ? additionalCreators : undefined,
     })
       .then(({ roomId, callsError }) => {
-        if (!alive()) return;
-        if (callsError) setCallsFailed({ roomId, message: callsError.message });
-        else onCreate?.(roomId);
+        if (!alive()) {
+          // Created after the form closed: the lobby offers the calls repair.
+          if (callsError) keepForLobby(new CallsNotAllowedError(roomId, space, callsError));
+          return;
+        }
+        if (callsError) {
+          setCallsOnly(
+            new Repairs({ listing: false, calls: true }, { roomId, parentId: space, callsError })
+          );
+          setCallsFailed({ roomId, message: callsError.message });
+        } else onCreate?.(roomId);
       })
       .catch((failure) => {
         // Not listed in its space, and its calls not set up either: both
@@ -374,12 +413,14 @@ export function CreateRoomForm({
       {error instanceof NotListedError && listingLeft && (
         <NotListedNotice
           error={error}
+          repairs={repairs}
+          busy={callsRetrying}
+          onBusy={setListing}
+          // Said only once nothing is left to repair: its calls still to be
+          // set up keep their own notice open.
           onListed={(roomId) => {
             setListed(true);
-            // Its calls still to be set up keep their own notice open.
-            if (afterRepair({ listing: true, calls: callsFailed !== undefined }, 'listing').open) {
-              onCreate?.(roomId);
-            }
+            onCreate?.(roomId);
           }}
         />
       )}
@@ -415,7 +456,7 @@ export function CreateRoomForm({
               variant="Primary"
               fill="Soft"
               radii="400"
-              disabled={callsRetrying}
+              disabled={callsRetrying || listing}
               onClick={retryCalls}
               before={callsRetrying && <Spinner variant="Primary" fill="Soft" size="100" />}
             >
@@ -427,7 +468,7 @@ export function CreateRoomForm({
               variant="Secondary"
               fill="Soft"
               radii="400"
-              disabled={callsRetrying}
+              disabled={callsRetrying || listing}
               onClick={() => onCreate?.(callsFailed.roomId)}
             >
               <Text size="B300">Open the Room</Text>

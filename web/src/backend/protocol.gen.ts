@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 20;
+export const PROTOCOL_VERSION = 21;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -203,7 +203,20 @@ widgetId: string,
 /**
  * The address the widget was loaded from.
  */
-url: string, };
+url: string,
+/**
+ * The ring this call answers, if it answers one: the call is refused
+ * unless that ring still rings, or an earlier start of the same answer
+ * (`launch`), from the same window, answered it lately and the caller is
+ * still in the call it rang for.
+ */
+answering?: RingRef,
+/**
+ * The user's answer this start belongs to: the page names each press of
+ * Answer anew, and every start it makes for that press (its retries, a
+ * Reconnect) with the same name.
+ */
+launch?: string, };
 
 /**
  * What the `call` stream carries. Each snapshot is one delivery, not a
@@ -280,15 +293,6 @@ export type CreateRoomParams = {
  * The body of `POST /createRoom`, passed through as it is.
  */
 request: JsonValue, };
-
-/**
- * The parameters of `call.decline`.
- */
-export type DeclineParams = { roomId: string,
-/**
- * The ring's event ID.
- */
-eventId: string, };
 
 export type DeleteDevicesParams = { deviceIds: Array<string>, };
 
@@ -716,13 +720,22 @@ export type InReplyTo = { eventId: string, event: Embedded, };
  */
 export type IncomingCall = { roomId: string,
 /**
- * The ring, as `call.decline` names it.
- */
-eventId: string,
-/**
  * Who rings.
  */
 sender: string,
+/**
+ * The caller's device, whose call rings.
+ */
+callerDevice: string,
+/**
+ * When that device's membership in the call began, in milliseconds
+ * since the epoch: the device starting the call again makes another.
+ */
+generation: number,
+/**
+ * The ring's notification event.
+ */
+notification: string,
 /**
  * What the caller means the call for, when they say.
  */
@@ -1592,6 +1605,12 @@ skipped: number,
  * Those that could not be read.
  */
 failed: number, };
+
+/**
+ * A ring, as answering or declining it names it: what `incomingCalls`
+ * gave for it.
+ */
+export type RingRef = { roomId: string, caller: string, callerDevice: string, generation: number, notification: string, };
 
 /**
  * Who is in a room's call, from the members' call membership state.
@@ -2765,7 +2784,7 @@ export interface Commands {
   'homeserver.features': { params: Empty; result: HomeserverFeatures };
   'call.fromWidget': { params: FromWidgetParams; result: null };
   'call.transports': { params: Empty; result: RtcTransports };
-  'call.decline': { params: DeclineParams; result: null };
+  'call.decline': { params: RingRef; result: null };
   'raw.request': { params: RawRequestParams; result: JsonValue };
 }
 

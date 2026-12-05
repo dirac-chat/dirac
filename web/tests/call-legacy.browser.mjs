@@ -29,7 +29,7 @@ import { chromium } from 'playwright-core';
 import { allowCalls, device, eventually } from './support/homeserver.mjs';
 import { startRtcProxy } from './support/rtcProxy.mjs';
 import { startLegacyJwt } from './support/legacyJwt.mjs';
-import { scrubber } from './support/scrub.mjs';
+import { report, scrubber } from './support/scrub.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -239,6 +239,12 @@ const run = async (sessions) => {
     signIn(accounts[1], callee.userId, `http://127.0.0.1:${portBase + 1}`),
   ]);
   sessions.push(one, two);
+  // The first side's token requests to the older service at `/get_token`,
+  // as its own browser makes them (the service sees both sides alike).
+  let callerAsked = 0;
+  one.context.on('request', (request) => {
+    if (request.url() === `${older.url}/get_token`) callerAsked += 1;
+  });
   for (const { page } of [one, two]) {
     // eslint-disable-next-line no-await-in-loop
     await page
@@ -279,7 +285,8 @@ const run = async (sessions) => {
   if (withoutScript) {
     // Element Call 0.29 as it is: the second side publishes on the older
     // service (LiveKit has it in that service's room, with its tracks), and
-    // the first, whose own call runs, gets nothing of it for 20 s.
+    // the first, whose own call runs and which has asked the older service
+    // for a token at `/get_token`, gets nothing of it for 45 s after.
     const calleeIdentity = `${callee.userId}:${calleeDevice}`;
     const inRoom = await eventually(
       async () =>
@@ -293,8 +300,11 @@ const run = async (sessions) => {
         ),
       { timeout: 90_000, every: 1_000 }
     );
+    // The first side's frame asked: without that, the window below would
+    // prove nothing.
+    await eventually(async () => callerAsked > 0, { timeout: 90_000, every: 500 });
     const sampled = [];
-    const until = Date.now() + 20_000;
+    const until = Date.now() + 45_000;
     while (Date.now() < until) {
       // eslint-disable-next-line no-await-in-loop
       const heard = await remoteMedia(one.page);
@@ -304,7 +314,7 @@ const run = async (sessions) => {
       assert.ok(heard.loudest <= 0.005, 'sound came through without the script');
       sampled.push(heard);
     }
-    assert.ok(sampled.length >= 5, `only ${sampled.length} samples`);
+    assert.ok(sampled.length >= 10, `only ${sampled.length} samples`);
     assert.equal(
       older.requests.filter((each) => each.device === callerDevice).length,
       0,
@@ -412,9 +422,12 @@ try {
     console.error(scrub(`ERRORS: ${JSON.stringify(errors)}`));
     const failure = error instanceof Error ? error : new Error(String(error));
     console.error(scrub(failure.stack ?? failure.message));
+    // What the run measured up to the failing step: the last result
+    // recorded is the step before it.
+    console.error(`REACHED:\n${report(scrub, results)}`);
     process.exitCode = 1;
   }
-  if (!process.exitCode) console.log(scrub(JSON.stringify(results)));
+  if (!process.exitCode) console.log(report(scrub, results));
 } finally {
   current.close();
   olderProxy.close();

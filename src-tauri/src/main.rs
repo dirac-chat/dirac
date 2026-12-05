@@ -12,6 +12,10 @@ mod media_permission;
 mod menu;
 #[cfg(desktop)]
 mod update;
+#[cfg(windows)]
+mod webview2_capture;
+#[cfg(target_os = "macos")]
+mod wkwebview_capture;
 
 #[cfg(all(desktop, not(debug_assertions)))]
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
@@ -45,6 +49,16 @@ fn main() {
         if let Some(proxy_url) = proxy_url {
             context.config_mut().app.windows[0].proxy_url = Some(proxy_url);
         }
+    }
+
+    // On Windows the main window opens on a blank page, and goes to the app
+    // once what keeps capture to the app's rules is set up
+    // (`desktop::enable_media`): until then WebView2 may still hold an
+    // answer an earlier build let it store.
+    #[cfg(windows)]
+    {
+        context.config_mut().app.windows[0].url =
+            tauri::WebviewUrl::External("about:blank".parse().expect("an address"));
     }
 
     let builder = tauri::Builder::default();

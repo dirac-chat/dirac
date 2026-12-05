@@ -26,10 +26,7 @@ use dirac_protocol::{
     BackendError, ErrorCode,
     calls::{CallParams, CallUpdate, FromWidgetParams, RtcTransports},
 };
-use futures_util::{
-    StreamExt,
-    future::{Either, select},
-};
+use futures_util::StreamExt;
 use matrix_sdk::{
     executor::{JoinHandle, spawn},
     reqwest::{self, Method},
@@ -47,14 +44,17 @@ use matrix_sdk::{
         serde::{Base64, base64::Standard},
     },
     widget::{
-        Capabilities, CapabilitiesProvider, WidgetDriver, WidgetDriverHandle, WidgetSettings,
+        ActionCheck, Capabilities, CapabilitiesProvider, WidgetDriver, WidgetDriverHandle,
+        WidgetSettings, request::WidgetAction,
     },
 };
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{
-    Active, call_members,
+    Active,
+    call_bridge::{self, Bridge, Out, Roster},
+    call_members,
     call_scope::{self, Scope},
     membership::{self, MEMBERSHIP, Owner},
 };
@@ -85,6 +85,8 @@ fn hosted_by(host: &Weak<Connection>, asking: &Arc<Connection>) -> bool {
 struct Running {
     id: String,
     room_id: OwnedRoomId,
+    /// The widget the call runs, as its settings name it.
+    widget_id: String,
     /// The connection that hosts the widget.
     conn: Weak<Connection>,
     driver: Arc<WidgetDriverHandle>,
@@ -197,6 +199,8 @@ struct Ending {
     current: Arc<Mutex<Option<Running>>>,
     id: String,
     active: Weak<Active>,
+    /// The call's claim on its room, from its start.
+    reservation: Option<membership::Reservation>,
     /// The room's membership, once the call has it.
     owner: Option<Owner>,
 }
@@ -212,6 +216,8 @@ impl Drop for Ending {
                 current.take();
             }
         }
+        // The room is no longer this call's: its leave may go on.
+        self.reservation.take();
         // Whatever the widget did or asked for, the device's membership is
         // left if the homeserver still has it: the widget may have gone
         // without leaving (its tab closed while another kept the backend),
@@ -241,50 +247,171 @@ const WELL_KNOWN_MAX_BYTES: usize = 64 * 1024;
 /// How long a call's start waits for the room's member list.
 const MEMBERS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Of the devices listed, those in the room's call now (`call_members`).
-fn in_call_now(room: matrix_sdk::Room) -> matrix_sdk::widget::RecipientCheck {
+/// The account's place in a room: the ID of its member event as stored,
+/// a new one at every join.
+async fn own_place(room: &matrix_sdk::Room) -> Option<String> {
+    let found = room
+        .get_state_event(StateEventType::RoomMember, room.own_user_id().as_str())
+        .await
+        .ok()??;
+    let matrix_sdk::deserialized_responses::RawAnySyncOrStrippedState::Sync(raw) = found else {
+        return None;
+    };
+    place_of(
+        raw.get_field::<String>("event_id").ok().flatten(),
+        raw.get_field::<Value>("content").ok().flatten(),
+    )
+}
+
+/// A member event's place: its ID, if it is a join. A leave the sync had
+/// not replaced yet when the account joined again is none: the join that
+/// follows it is not another place.
+fn place_of(event_id: Option<String>, content: Option<Value>) -> Option<String> {
+    (content?.get("membership")?.as_str()? == "join")
+        .then_some(event_id)
+        .flatten()
+}
+
+/// The account's place in a call's room: the one it had when the call
+/// started. Some homeservers leave the account's own member event out of the
+/// sync, and it is fetched later (`reconcile::own_membership_task`): a call
+/// that started without it takes the first place read after.
+#[derive(Clone, Debug)]
+struct Place(Arc<Mutex<Option<String>>>);
+
+impl Place {
+    fn new(at_start: Option<String>) -> Self {
+        Self(Arc::new(Mutex::new(at_start)))
+    }
+
+    /// Whether `now` is still the call's place.
+    fn is(&self, now: Option<String>) -> bool {
+        let mut known = self.0.lock().unwrap();
+        if known.is_none() && now.is_some() {
+            *known = now;
+            return true;
+        }
+        *known == now
+    }
+}
+
+/// Whether the call `id` is the one this account runs, in a room it is
+/// still joined to with the member event it had when the call started
+/// (`place`): what every action of the call is checked for last, right
+/// before it goes out, and what is checked before anything reaches the
+/// widget. A leave and a join again since make another place, and end it.
+async fn still_running(
+    calls: &Mutex<Option<Running>>,
+    id: &str,
+    room: &matrix_sdk::Room,
+    place: &Place,
+) -> bool {
+    let this_call = calls
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|running| running.id == id);
+    this_call && room.state() == matrix_sdk::RoomState::Joined && place.is(own_place(room).await)
+}
+
+/// Of the devices listed, those in the room's call now (`call_members`),
+/// while the call `id` runs there.
+fn in_call_now(
+    room: matrix_sdk::Room,
+    calls: Arc<Mutex<Option<Running>>>,
+    id: String,
+    place: Place,
+) -> matrix_sdk::widget::RecipientCheck {
     Arc::new(move |listed| {
-        let room = room.clone();
+        let (room, calls, id, place) = (room.clone(), calls.clone(), id.clone(), place.clone());
         Box::pin(async move {
-            let devices = call_scope::Room::of(&call_members::devices_in(&room).await).devices;
-            listed
+            // A store that cannot be read fails the send: nothing goes out,
+            // and the widget is answered an error.
+            let devices = call_scope::Room::of(&call_members::devices_in(&room).await?).devices;
+            if !still_running(&calls, &id, &room, &place).await {
+                return Err("the call is over".to_owned());
+            }
+            Ok(listed
                 .into_iter()
                 .filter(|(user, device): &(OwnedUserId, OwnedDeviceId)| {
                     devices.contains(&(user.to_string(), device.to_string()))
                 })
-                .collect()
+                .collect())
         })
     })
 }
 
-/// The widget's answer to `get_rtc_transports` from what the homeserver
-/// offers now. That offer, nothing included, is all a token may be asked
-/// from.
-fn transports_answer(scope: &mut Scope, transports: &[Value], own: &str) -> Value {
-    scope.offered(transports, own);
-    if transports.is_empty() {
+/// Every action of the widget checked again right before the driver runs
+/// it, against the call's record and the room as they are then: what was
+/// admitted when the widget asked may no longer be the call's.
+fn checked_when_run(
+    active: Weak<Active>,
+    room: matrix_sdk::Room,
+    scope: Arc<Mutex<Scope>>,
+    id: String,
+    place: Place,
+) -> ActionCheck {
+    Arc::new(move |action| {
+        let (active, room, scope, id, place) = (
+            active.clone(),
+            room.clone(),
+            scope.clone(),
+            id.clone(),
+            place.clone(),
+        );
+        Box::pin(async move {
+            let Some(active) = active.upgrade() else {
+                return Err("the call is over".to_owned());
+            };
+            active
+                .in_scope(room.room_id(), &scope, &action, true)
+                .await
+                .map_err(str::to_owned)?;
+            // A membership is recorded right before it goes out, so that it
+            // is left whatever becomes of its answer.
+            if let WidgetAction::SendEvent(sent) = &action
+                && let Some(key) = written_key(sent)
+                && let Err(error) = active.memberships.record.writing(room.room_id(), key).await
+            {
+                tracing::warn!(%error, "could not record a call membership");
+                return Err("the membership could not be recorded".to_owned());
+            }
+            // Last, after every read: the call is still this one, and the
+            // account still in its room as it was.
+            if !still_running(&active.calls.current, &id, &room, &place).await {
+                return Err("the call is over".to_owned());
+            }
+            Ok(())
+        })
+    })
+}
+
+/// The widget's answer to the `get_rtc_transports` it asked as discovery
+/// `asked`, from what the homeserver offers now. That offer, nothing
+/// included, is all a token may be asked from. An answer to a discovery that
+/// a later one overtook is an error, and changes nothing.
+fn transports_answer(scope: &mut Scope, asked: u64, transports: &[Value], own: &str) -> Value {
+    if !scope.discovered(asked, transports, own) {
+        error_response("a later discovery of the transports was asked")
+    } else if transports.is_empty() {
         error_response("the homeserver offers no RTC transport")
     } else {
         json!({ "rtc_transports": transports })
     }
 }
 
-/// The widget actions answered here.
+/// The widget actions the tests name.
+#[cfg(test)]
 pub(crate) const GET_RTC_TRANSPORTS: &str = "org.matrix.msc4515.get_rtc_transports";
+#[cfg(test)]
 pub(crate) const DOWNLOAD_FILE: &str = "org.matrix.msc4039.download_file";
+#[cfg(test)]
 pub(crate) const LIVEKIT_GET_TOKEN: &str = "org.matrix.msc4533.rtc_livekit_get_token";
+#[cfg(test)]
 pub(crate) const LIVEKIT_DELEGATE_LEAVE: &str =
     "org.matrix.msc4533.rtc_livekit_delegate_delayed_leave";
 /// The answer to a request of the widget when too many wait.
 const TOO_MANY: &str = "too many requests at once";
-/// The request IDs of the to-device sends tried again here.
-const RETRY: &str = "dirac-retry-";
-/// When a to-device send is tried again for the devices it did not reach.
-const RETRY_AFTER: [std::time::Duration; 3] = [
-    std::time::Duration::from_secs(2),
-    std::time::Duration::from_secs(5),
-    std::time::Duration::from_secs(15),
-];
 
 impl Active {
     /// The `call` stream: runs the widget driver in a room until the stream
@@ -300,10 +427,21 @@ impl Active {
                 "a call needs a room the account is in",
             ));
         }
+        let conn = emitter.connection();
+        // An answer, also a retry of one, only while the ring it answers is
+        // that caller's call: never a plain join of whatever call is there.
+        if let Some(ring) = &params.answering
+            && !self
+                .may_answer(&room, ring, params.launch.as_deref(), &conn)
+                .await
+        {
+            return Err(BackendError::bad_request(super::rings::RING_ENDED));
+        }
         let settings = WidgetSettings::new(params.widget_id.clone(), true, &params.url)
             .map_err(|e| BackendError::bad_request(format!("the widget's address: {e}")))?;
-        let conn = emitter.connection();
 
+        // The account's place in the room the call is bound to.
+        let place = Place::new(own_place(&room).await);
         // Taken before anything is waited for, so that two connections that
         // start at once cannot both get it.
         let id = new_call_id();
@@ -312,10 +450,23 @@ impl Active {
         // The call's keys go only to the devices in the call as the room
         // has it when they are sent, the SDK's own attempts included, and
         // never in the clear.
-        let driver = driver.with_recipient_check(in_call_now(room.clone()));
+        let scope: Arc<Mutex<Scope>> = Arc::default();
+        let driver = driver
+            .with_recipient_check(in_call_now(
+                room.clone(),
+                self.calls.current.clone(),
+                id.clone(),
+                place.clone(),
+            ))
+            .with_action_check(checked_when_run(
+                Arc::downgrade(self),
+                room.clone(),
+                scope.clone(),
+                id.clone(),
+                place.clone(),
+            ));
         let handle = Arc::new(handle);
         let ready = Arc::new(tokio::sync::Notify::new());
-        let scope: Arc<Mutex<Scope>> = Arc::default();
         let work = Work::new();
         {
             let mut current = self.calls.current.lock().unwrap();
@@ -344,6 +495,7 @@ impl Active {
             *current = Some(Running {
                 id: id.clone(),
                 room_id: room.room_id().to_owned(),
+                widget_id: params.widget_id.clone(),
                 conn: Arc::downgrade(&conn),
                 driver: handle.clone(),
                 answers,
@@ -352,10 +504,18 @@ impl Active {
                 task,
             });
         }
+        // The call is admitted: an answer's retries may follow it.
+        if let Some(ring) = &params.answering {
+            self.rings
+                .accepted(ring, params.launch.as_deref(), &conn, now_ms());
+        }
+        // From here nothing refuses the call before it owns its room, and
+        // its end leaves it: no leave clears the room meanwhile.
         let mut ending = Ending {
             current: self.calls.current.clone(),
             id: id.clone(),
             active: Arc::downgrade(self),
+            reservation: Some(self.memberships.reserve(room.room_id())),
             owner: None,
         };
         // The room's membership is this call's once the leave of a call that
@@ -375,12 +535,17 @@ impl Active {
                 None,
             )
             .await?;
+        // Who is joined decides who is in the call: once the member list is
+        // in, the widget's view of the call is decided again.
+        let (members_in, mut members_arrived) = mpsc::unbounded_channel::<()>();
         if !room.are_members_synced() {
             let fetching = room.clone();
+            let arrived = members_in.clone();
             let fetch = spawn(async move {
                 if let Err(error) = fetching.sync_members().await {
                     tracing::warn!(room = %fetching.room_id(), %error, "could not fetch the member list for a call");
                 }
+                let _ = arrived.send(());
             });
             // A large room on a slow homeserver: the call starts without
             // waiting longer, and the list comes in meanwhile.
@@ -391,23 +556,47 @@ impl Active {
             call_id: id.clone(),
         });
 
+        let mut bridge = Bridge::new(&params.widget_id, room.room_id().as_str());
+        let mut info = room.subscribe_info();
         loop {
-            let (message, from_driver) = {
-                let from_driver = std::pin::pin!(handle.recv());
-                let from_here = std::pin::pin!(answered.recv());
-                match select(from_driver, from_here).await {
-                    Either::Left((message, _)) => (message, true),
-                    Either::Right((message, _)) => (message, false),
+            let tick = bridge.wants_tick();
+            let out = tokio::select! {
+                message = handle.recv() => match message {
+                    Some(message) => self.passes(&room, &scope, &mut bridge, message).await,
+                    None => return Err(BackendError::internal("the call's widget driver stopped")),
+                },
+                // Answers made here, final.
+                message = answered.recv() => match message {
+                    Some(message) => vec![Out::Widget(message)],
+                    None => Vec::new(),
+                },
+                // Never ends: `members_in` is held here.
+                _ = members_arrived.recv() => bridge.step(roster(&room).await.as_ref(), now_ms()),
+                // The account's place in the room changed: checked below.
+                _ = info.next() => Vec::new(),
+                _ = async {
+                    if tick {
+                        matrix_sdk::sleep::sleep(std::time::Duration::from_millis(call_bridge::TICK_MS))
+                            .await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => bridge.step(roster(&room).await.as_ref(), now_ms()),
+            };
+            // A call ends with the account's place in its room, and nothing
+            // of it reaches the widget or the driver after that.
+            if !still_running(&self.calls.current, &id, &room, &place).await {
+                return Err(BackendError::bad_request(
+                    "the account is no longer in the call's room",
+                ));
+            }
+            for out in out {
+                match out {
+                    Out::Widget(message) => emitter.snap(&CallUpdate::ToWidget { message }),
+                    Out::Driver(message) => {
+                        handle.send(message);
+                    }
                 }
-            };
-            let Some(message) = message else {
-                return Err(BackendError::internal("the call's widget driver stopped"));
-            };
-            if self
-                .passes(&room, &handle, &scope, &message, from_driver)
-                .await
-            {
-                emitter.snap(&CallUpdate::ToWidget { message });
             }
         }
     }
@@ -418,7 +607,7 @@ impl Active {
         params: FromWidgetParams,
         asking: &Arc<Connection>,
     ) -> Result<()> {
-        let (driver, answers, room_id, scope, work) = {
+        let (driver, answers, room_id, widget_id, scope, work) = {
             let current = self.calls.current.lock().unwrap();
             match current.as_ref() {
                 // Only the window whose stream runs the call speaks for its
@@ -430,6 +619,7 @@ impl Active {
                         running.driver.clone(),
                         running.answers.clone(),
                         running.room_id.clone(),
+                        running.widget_id.clone(),
                         running.scope.clone(),
                         running.work.clone(),
                     )
@@ -442,46 +632,42 @@ impl Active {
         // the driver would serve.
         let message = widget_message(&params.message)
             .map_err(|reason| BackendError::bad_request(reason.to_owned()))?;
+        // The widget's answers to notifications, the driver's or the
+        // bridge's, are no one's to read.
+        if call_bridge::answers_notification(&message) {
+            return Ok(());
+        }
         // Every `fromWidget` message is a request to the driver; the others
-        // answer the driver's own requests.
+        // answer the driver's own requests. A request is read once, as the
+        // driver reads it, and checked on what was read.
         let request = (message.get("api").and_then(Value::as_str) == Some("fromWidget"))
             .then(|| message.clone());
-        if let Some(request) = &request
-            && let Err(reason) = self.in_scope(&room_id, &scope, request).await
+        let action = match &request {
+            Some(request) => match call_scope::read(request, &widget_id) {
+                Ok(action) => Some(action),
+                Err(reason) => {
+                    let _ = answers.send(answer(request.clone(), error_response(&reason)));
+                    return Ok(());
+                }
+            },
+            None => None,
+        };
+        if let (Some(request), Some(action)) = (&request, &action)
+            && let Err(reason) = self.in_scope(&room_id, &scope, action, false).await
         {
             let _ = answers.send(answer(request.clone(), error_response(reason)));
             return Ok(());
         }
-        // A membership is recorded before it goes out, so that it is left
-        // whatever becomes of its answer.
-        if let Some((key, content, _)) = request.as_ref().and_then(membership_written)
-            && let Err(error) = self
-                .memberships
-                .record
-                .writing(&room_id, &key, &content)
-                .await
-        {
-            tracing::warn!(%error, "could not record a call membership");
-            if let Some(request) = &request {
-                let _ = answers.send(answer(
-                    request.clone(),
-                    error_response("the membership could not be recorded"),
-                ));
-            }
-            return Ok(());
-        }
-        let action = request
-            .as_ref()
-            .and_then(|r| r.get("action"))
-            .and_then(Value::as_str);
         match (action, request.clone()) {
-            (Some(GET_RTC_TRANSPORTS), Some(request)) => {
+            (Some(WidgetAction::GetRtcTransports), Some(request)) => {
                 let active = self.clone();
                 let refused = (answers.clone(), request.clone());
+                let asked = scope.lock().unwrap().discovery_asked();
                 let job = async move {
                     let response = match active.rtc_transports().await {
                         Ok(found) => transports_answer(
                             &mut scope.lock().unwrap(),
+                            asked,
                             &found.transports,
                             active.user_id.as_str(),
                         ),
@@ -494,21 +680,14 @@ impl Active {
                     let _ = answers.send(answer(request, error_response(TOO_MANY)));
                 }
             }
-            (Some(DOWNLOAD_FILE), Some(request)) => {
+            (Some(WidgetAction::DownloadFile { content_uri }), Some(request)) => {
                 let active = self.clone();
                 let room_id = room_id.clone();
                 let refused = (answers.clone(), request.clone());
                 let job = async move {
-                    let uri = request
-                        .pointer("/data/content_uri")
-                        .and_then(Value::as_str)
-                        .map(OwnedMxcUri::from);
-                    let response = match uri {
-                        Some(uri) => match active.avatar(&room_id, uri).await {
-                            Ok(file) => json!({ "file": file }),
-                            Err(error) => error_response(&error.message),
-                        },
-                        None => error_response("no content_uri"),
+                    let response = match active.avatar(&room_id, content_uri).await {
+                        Ok(file) => json!({ "file": file }),
+                        Err(error) => error_response(&error.message),
                     };
                     let _ = answers.send(answer(request, response));
                 };
@@ -526,12 +705,15 @@ impl Active {
         Ok(())
     }
 
-    /// Checks a widget request against what the call may do (`call_scope`).
+    /// Checks an action of the widget against what the call may do
+    /// (`call_scope`), when the widget asks and when the driver runs it
+    /// (`at_run`). What the homeserver holds is read only when it runs.
     async fn in_scope(
         &self,
         room_id: &matrix_sdk::ruma::RoomId,
         scope: &Mutex<Scope>,
-        request: &Value,
+        action: &WidgetAction,
+        at_run: bool,
     ) -> std::result::Result<(), &'static str> {
         let device_id = self.device_id();
         let own_key = self
@@ -545,18 +727,24 @@ impl Active {
             device_id: &device_id,
             own_key: &own_key,
         };
-        let room = match Scope::needs(request) {
+        let room = match Scope::needs(action) {
             call_scope::Needs::Nothing => call_scope::Room::default(),
             call_scope::Needs::Room => match self.client.get_room(room_id) {
-                Some(room) => call_scope::Room::of(&call_members::devices_in(&room).await),
+                Some(room) => call_scope::Room::of(
+                    &call_members::devices_in(&room)
+                        .await
+                        .map_err(|_| "the call's members could not be read")?,
+                ),
                 None => call_scope::Room::default(),
             },
         };
-        scope.lock().unwrap().check(&call, &room, request)?;
+        scope.lock().unwrap().check(&call, &room, action)?;
         // A membership is written, now or later, only over what this device
-        // may replace: read from the homeserver right before.
-        if Scope::writes_membership(request) {
-            let held = membership::Homeserver::held(self, room_id, &own_key)
+        // may replace: read from the homeserver right before it goes out.
+        if at_run
+            && matches!(action, WidgetAction::SendEvent(sent) if sent.event_type == MEMBERSHIP)
+        {
+            let held = membership::Homeserver::held(self, room_id, &own_key, false)
                 .await
                 .map_err(|_| "the membership under this device's key could not be read")?;
             if !membership::may_replace(held.as_ref(), self.user_id.as_str(), &device_id) {
@@ -566,59 +754,35 @@ impl Active {
         Ok(())
     }
 
-    /// Whether a message for the widget reaches it: one of the driver's, or
-    /// an answer made here. Takes in what the call did from the driver's
-    /// answers, sends a key again to the devices it did not reach, and keeps
-    /// to-device messages of other rooms and strangers from the widget.
+    /// What becomes of a message of the driver (`call_bridge`): the call's
+    /// record takes in what it says, and the bridge decides on it with the
+    /// room's call as stored when it needs it.
     async fn passes(
         &self,
         room: &matrix_sdk::Room,
-        driver: &Arc<WidgetDriverHandle>,
         scope: &Mutex<Scope>,
-        message: &str,
-        from_driver: bool,
-    ) -> bool {
+        bridge: &mut Bridge,
+        message: String,
+    ) -> Vec<Out> {
         // Nothing the widget cannot be checked for reaches it.
-        let Ok(parsed) = serde_json::from_str::<Value>(message) else {
-            return false;
+        let Ok(parsed) = serde_json::from_str::<Value>(&message) else {
+            return Vec::new();
         };
-        scope.lock().unwrap().told(&parsed);
-        if parsed.get("api").and_then(Value::as_str) == Some("fromWidget")
-            && parsed.get("response").is_some()
         {
-            scope.lock().unwrap().answered(&parsed);
-            if let Some((key, content, Some(event_id))) = membership_written(&parsed)
-                && let Err(error) = self
-                    .memberships
-                    .record
-                    .wrote(room.room_id(), &key, &content, &event_id)
-                    .await
+            let mut scope = scope.lock().unwrap();
+            scope.told(&parsed);
+            if parsed.get("api").and_then(Value::as_str) == Some("fromWidget")
+                && parsed.get("response").is_some()
             {
-                tracing::warn!(%error, "could not record a call membership");
+                scope.answered(&parsed);
             }
-            // A refusal made here is never tried again: only what the
-            // driver could not deliver.
-            if from_driver && let Some((mut again, wait)) = next_attempt(&parsed) {
-                let driver = driver.clone();
-                let room = room.clone();
-                spawn(async move {
-                    matrix_sdk::sleep::sleep(wait).await;
-                    // Only to the devices still in the call: one that left
-                    // meanwhile gets nothing more.
-                    let devices = call_scope::Room::of(&call_members::devices_in(&room).await);
-                    if call_scope::only_to(&mut again, &devices.devices) {
-                        driver.send(again.to_string());
-                    }
-                });
-            }
-            // The answers to the sends tried again here are not the widget's.
-            return attempt_of(&parsed).is_none();
         }
-        if !call_scope::is_incoming_to_device(&parsed) {
-            return true;
-        }
-        let devices = call_scope::Room::of(&call_members::devices_in(room).await);
-        call_scope::incoming_allowed(&parsed, room.room_id().as_str(), &devices.devices)
+        let roster = if call_bridge::needs_roster(&parsed) {
+            roster(room).await
+        } else {
+            None
+        };
+        bridge.driver_said(parsed, roster.as_ref(), now_ms())
     }
 
     /// `call.transports`: the homeserver's RTC transports (MSC4143), or the
@@ -889,36 +1053,12 @@ fn not_implemented(error: &BackendError) -> bool {
 }
 
 /// Whether a transport is LiveKit's, in a shape Element Call can use: a JWT
-/// service, an SFU address (MSC4195), or both, each it names a web address
-/// Element Call can reach. An address with a query, a fragment or user info
-/// is refused: Element Call appends its endpoints to the address as text, so
-/// they would land in the query or the fragment, outside the path that
-/// Element Call's frame recognizes a token request by.
+/// service, an SFU address (MSC4195), or both, each a plain web address
+/// ([`call_members::addresses_usable`]).
 fn is_livekit(transport: &Value) -> bool {
-    let kind = transport.get("type").and_then(Value::as_str);
-    // None when the transport does not name it; whether it is good otherwise.
-    let address = |key: &str, schemes: &[&str]| {
-        let value = transport.get(key)?;
-        Some(
-            value
-                .as_str()
-                .and_then(|text| url::Url::parse(text).ok())
-                .is_some_and(|url| {
-                    schemes.contains(&url.scheme())
-                        && url.host().is_some()
-                        && url.query().is_none()
-                        && url.fragment().is_none()
-                        && url.username().is_empty()
-                        && url.password().is_none()
-                }),
-        )
-    };
-    let service = address("livekit_service_url", &["https", "http"]);
-    let sfu = address("url", &["https", "http", "wss", "ws"]);
-    matches!(kind, Some("livekit" | "m.livekit"))
-        && (service.is_some() || sfu.is_some())
-        && service != Some(false)
-        && sfu != Some(false)
+    call_members::is_livekit_kind(transport)
+        && (transport.get("livekit_service_url").is_some() || transport.get("url").is_some())
+        && call_members::addresses_usable(transport)
 }
 
 /// One `.well-known` list of foci, when it has a LiveKit one Element Call can
@@ -973,64 +1113,27 @@ fn error_response(message: &str) -> Value {
     json!({ "error": { "message": message } })
 }
 
-/// Which attempt the answer of a send tried again here is to.
-fn attempt_of(answer: &Value) -> Option<usize> {
-    answer
-        .get("requestId")
-        .and_then(Value::as_str)?
-        .strip_prefix(RETRY)?
-        .split('-')
-        .next()?
-        .parse()
-        .ok()
+/// Now, in milliseconds since the epoch.
+fn now_ms() -> u64 {
+    u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().0)
 }
 
-/// After the driver's answer to a key send, the send tried again and when:
-/// for the devices it did not reach, or for all of them when it failed as a
-/// whole, as long as attempts are left. The devices are narrowed to those
-/// still in the call just before it goes (`call_scope::only_to`).
-fn next_attempt(answer: &Value) -> Option<(Value, std::time::Duration)> {
-    let tried = attempt_of(answer);
-    let attempt = tried.map_or(0, |n| n + 1);
-    let wait = *RETRY_AFTER.get(attempt)?;
-    let mut again = call_scope::retry_for(answer)?;
-    let request_id = answer
-        .get("requestId")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let original = match tried {
-        Some(_) => request_id.splitn(4, '-').nth(3).unwrap_or_default(),
-        None => request_id,
-    };
-    again["requestId"] = Value::from(format!("{RETRY}{attempt}-{original}"));
-    Some((again, wait))
-}
-
-/// A membership a widget request writes, or the driver's answer says was
-/// written: its key, its content, and the event the homeserver made of it.
-/// Only one that is sent at once and is not the empty membership, which a
-/// leave has no need to clear.
-fn membership_written(message: &Value) -> Option<(String, Value, Option<String>)> {
-    if message.get("action").and_then(Value::as_str) != Some("send_event") {
-        return None;
-    }
-    let data = message.get("data")?;
-    let written = data.get("type").and_then(Value::as_str) == Some(MEMBERSHIP)
-        && data.get("delay").is_none()
-        && data.get("parent_delay_id").is_none()
-        && data
-            .get("content")
-            .and_then(Value::as_object)
+/// The key a send writes this device's membership under, at once: one that
+/// is not the empty membership, which a leave has no need to clear.
+fn written_key(sent: &matrix_sdk::widget::request::SendEvent) -> Option<&str> {
+    let content: Value = serde_json::from_str(sent.content.get()).ok()?;
+    let joins = sent.event_type == MEMBERSHIP
+        && sent.delay.is_none()
+        && content
+            .as_object()
             .is_some_and(|content| !content.is_empty());
-    if !written {
-        return None;
-    }
-    let key = data.get("state_key").and_then(Value::as_str)?.to_owned();
-    let event_id = message
-        .pointer("/response/event_id")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    Some((key, data["content"].clone(), event_id))
+    joins.then_some(sent.state_key.as_deref()?)
+}
+
+/// The room's call as stored, read once; none when the store cannot be
+/// read.
+async fn roster(room: &matrix_sdk::Room) -> Option<Roster> {
+    call_members::call_state(room).await.ok().map(Roster::new)
 }
 
 /// Grants Element Call what it asks for within a fixed list: of state, only
@@ -1145,6 +1248,38 @@ impl CapabilitiesProvider for Provider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_join_is_a_place() {
+        let id = || Some("$event".to_owned());
+        assert_eq!(place_of(id(), Some(json!({ "membership": "join" }))), id());
+        for membership in ["leave", "invite", "ban", "knock"] {
+            assert_eq!(
+                place_of(id(), Some(json!({ "membership": membership }))),
+                None
+            );
+        }
+        assert_eq!(place_of(id(), Some(json!({}))), None);
+        assert_eq!(place_of(id(), None), None);
+        assert_eq!(place_of(None, Some(json!({ "membership": "join" }))), None);
+    }
+
+    #[test]
+    fn a_place_not_known_at_the_start_is_the_first_read_after() {
+        let late = Place::new(None);
+        assert!(late.is(None));
+        // The account's own member event came in after the call started.
+        assert!(late.is(Some("$join".to_owned())));
+        assert!(late.is(Some("$join".to_owned())));
+        // A leave and a join again since.
+        assert!(!late.is(Some("$again".to_owned())));
+        assert!(!late.is(None));
+
+        let known = Place::new(Some("$join".to_owned()));
+        assert!(known.is(Some("$join".to_owned())));
+        assert!(!known.is(Some("$again".to_owned())));
+        assert!(!known.is(None));
+    }
 
     #[tokio::test]
     async fn a_call_runs_few_requests_at_once_and_ends_them_with_it() {
@@ -1492,66 +1627,34 @@ mod tests {
     }
 
     #[test]
-    fn a_key_send_that_failed_is_tried_again_three_times() {
-        let failed = |request_id: &str, response: Value| {
-            json!({ "api": "fromWidget", "action": "send_to_device", "requestId": request_id,
-                "data": { "type": "io.element.call.encryption_keys", "messages": {
-                    "@bob:example.org": { "B1": { "k": 1 }, "B2": { "k": 2 } } } },
-                "response": response })
-        };
-        // As a whole: to every device again.
-        let whole = failed("k1", json!({ "error": { "message": "offline" } }));
-        let (again, wait) = next_attempt(&whole).unwrap();
-        assert_eq!(again["requestId"], "dirac-retry-0-k1");
-        assert_eq!(wait, RETRY_AFTER[0]);
-        assert_eq!(
-            again["data"]["messages"], whole["data"]["messages"],
-            "every device"
-        );
-        assert!(again.get("response").is_none());
-        // Its own failure is tried again, until the attempts are used up.
-        let mut answer = whole.clone();
-        answer["requestId"] = again["requestId"].clone();
-        let mut attempts = vec![again["requestId"].clone()];
-        while let Some((again, _)) = next_attempt(&answer) {
-            answer["requestId"] = again["requestId"].clone();
-            attempts.push(again["requestId"].clone());
-            if attempts.len() > 5 {
-                break;
-            }
-        }
-        assert_eq!(
-            attempts,
-            [
-                json!("dirac-retry-0-k1"),
-                json!("dirac-retry-1-k1"),
-                json!("dirac-retry-2-k1"),
-            ]
-        );
-        // In part: only to the devices not reached.
-        let part = failed("k2", json!({ "failures": { "@bob:example.org": ["B2"] } }));
-        let (again, _) = next_attempt(&part).unwrap();
-        assert_eq!(
-            again["data"]["messages"],
-            json!({ "@bob:example.org": { "B2": { "k": 2 } } })
-        );
-        // Delivered: nothing.
-        assert!(next_attempt(&failed("k3", json!({}))).is_none());
-    }
-
-    #[test]
     fn a_discovery_that_offers_nothing_leaves_nothing_offered() {
         let mut scope = Scope::default();
         let own = "@me:example.org";
         let offer = [json!({ "type": "livekit", "url": "https://sfu.example.org" })];
+        let asked = scope.discovery_asked();
         assert_eq!(
-            transports_answer(&mut scope, &offer, own)["rtc_transports"],
+            transports_answer(&mut scope, asked, &offer, own)["rtc_transports"],
             json!(offer)
         );
         assert_eq!(scope.offered_count(), 1);
-        let answer = transports_answer(&mut scope, &[], own);
+        let asked = scope.discovery_asked();
+        let answer = transports_answer(&mut scope, asked, &[], own);
         assert!(answer.get("rtc_transports").is_none());
         assert_eq!(scope.offered_count(), 0);
+    }
+
+    #[test]
+    fn an_overtaken_discovery_is_answered_an_error_and_changes_nothing() {
+        let mut scope = Scope::default();
+        let own = "@me:example.org";
+        let offer = [json!({ "type": "livekit", "url": "https://sfu.example.org" })];
+        let first = scope.discovery_asked();
+        let second = scope.discovery_asked();
+        let late = transports_answer(&mut scope, first, &offer, own);
+        assert!(late.pointer("/error/message").is_some(), "{late}");
+        assert_eq!(scope.offered_count(), 0);
+        assert!(transports_answer(&mut scope, second, &offer, own)["rtc_transports"].is_array());
+        assert_eq!(scope.offered_count(), 1);
     }
 
     #[test]

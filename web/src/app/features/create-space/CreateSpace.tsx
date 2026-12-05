@@ -32,6 +32,7 @@ import { ErrorCode } from '../../cs-errorcode';
 import {
   keepUnlisted,
   NotListedError,
+  Unresolved,
   NotListedNotice,
   unlistedRoomsAtom,
   AdditionalCreatorInput,
@@ -63,7 +64,7 @@ export function CreateSpaceForm({ defaultAccess, spaceId: space, onCreate }: Cre
   const alive = useAlive();
   const setUnlisted = useSetAtom(unlistedRoomsAtom);
   const keepForLobby = useCallback(
-    (failure: NotListedError) => setUnlisted((kept) => [...kept, failure]),
+    (failure: Unresolved) => setUnlisted((kept) => [...kept, failure]),
     [setUnlisted]
   );
 

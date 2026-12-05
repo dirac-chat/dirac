@@ -14,7 +14,7 @@ import { CallEmbed } from '../../plugins/call/CallEmbed';
 import { useCallAttempt, useCallErrorMessage, useCallJoined } from '../../hooks/useCallEmbed';
 import { useCallSpeakers } from '../../hooks/useCallSpeakers';
 import { MemberSpeaking } from './MemberSpeaking';
-import { callEntries } from './entries';
+import { callEntries, speakingUsers } from './entries';
 
 type CallStatusProps = {
   callEmbed: CallEmbed;
@@ -28,6 +28,8 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
   const callErrorMessage = useCallErrorMessage(callEmbed);
   const retrying = useCallAttempt(roomId)?.phase === 'retrying';
   const speakers = useCallSpeakers(callEmbed);
+  // Said by the same rule as the outlines: one device in the call.
+  const speakingNow = speakingUsers(callMembers, speakers);
 
   const compact = screenSize === ScreenSize.Mobile;
 
@@ -64,11 +66,11 @@ export function CallStatus({ callEmbed }: CallStatusProps) {
           {!compact && (
             <>
               <CallRoomName roomId={roomId} />
-              {speakers.size > 0 && (
+              {speakingNow.size > 0 && (
                 <>
                   <StatusDivider />
                   <span data-spacing-node />
-                  <MemberSpeaking roomId={roomId} speakers={speakers} />
+                  <MemberSpeaking roomId={roomId} speakers={speakingNow} />
                 </>
               )}
             </>

@@ -25,7 +25,8 @@ const frame = (
   answers,
   search = `?roomId=${encodeURIComponent(ROOM)}&userId=${encodeURIComponent(
     USER
-  )}&deviceId=${DEVICE}`
+  )}&deviceId=${DEVICE}`,
+  FrameRequest = Request
 ) => {
   const calls = [];
   const nativeFetch = (input, init) => {
@@ -45,6 +46,8 @@ const frame = (
     URL,
     URLSearchParams,
     Headers,
+    Request: FrameRequest,
+    TextDecoder,
     DOMException,
     JSON,
     Object,
@@ -78,16 +81,37 @@ const json = (status, body) =>
     headers: { 'Content-Type': 'application/json' },
   });
 
+/** What a call of the native fetch sends: its address, terms and body. */
+const sent = async ({ input, init }) => {
+  const request = input instanceof Request ? input : new Request(input, init);
+  return {
+    url: request.url,
+    method: request.method,
+    credentials: request.credentials,
+    redirect: request.redirect,
+    contentType: request.headers.get('content-type'),
+    body: await request.text(),
+  };
+};
+
+/** The subscriber request's terms, as the script sends it. */
+const isProtected = async (call, body = subscriber()[1].body) => {
+  const what = await sent(call);
+  assert.equal(what.credentials, 'omit');
+  assert.equal(what.redirect, 'error');
+  assert.equal(what.body, body, 'its body as Element Call made it');
+  return what;
+};
+
 test('a service that answers the current request is asked nothing else', async () => {
   const token = json(200, { url: 'wss://sfu.example.net', jwt: 'jwt-modern' });
   const { fetch, calls } = frame([token]);
   const [url, init] = subscriber();
   assert.equal(await fetch(url, init), token);
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].input, url);
-  assert.equal(calls[0].init.body, init.body, 'sent as Element Call made it');
-  assert.equal(calls[0].init.credentials, 'omit');
-  assert.equal(calls[0].init.redirect, 'error');
+  const what = await isProtected(calls[0]);
+  assert.equal(what.url, url);
+  assert.equal(what.contentType, 'application/json');
 });
 
 for (const status of [404, 405]) {
@@ -150,7 +174,7 @@ test('a cancelled request is not made again', async () => {
   const abort = new DOMException('aborted', 'AbortError');
   const cancelled = frame([abort]);
   await assert.rejects(cancelled.fetch(...subscriber({}, controller.signal)));
-  assert.equal(cancelled.calls.length, 1);
+  assert.ok(cancelled.calls.length <= 1);
   // Cancelled as the first answer arrives: nothing more either.
   const aborting = new AbortController();
   const later = frame([
@@ -159,10 +183,11 @@ test('a cancelled request is not made again', async () => {
       return json(404, {});
     },
   ]);
-  const call = later.fetch(...subscriber({}, aborting.signal));
-  assert.equal(aborting.signal.aborted, true, 'aborted only once the first request was made');
-  await assert.rejects(call, (error) => error.name === 'AbortError');
-  assert.equal(later.calls.length, 1);
+  await assert.rejects(
+    later.fetch(...subscriber({}, aborting.signal)),
+    (error) => error.name === 'AbortError'
+  );
+  assert.equal(later.calls.length, 1, 'aborted only once the first request was made');
   // And as a failed first request comes back.
   const failingLater = new AbortController();
   const failedLater = frame([
@@ -173,15 +198,31 @@ test('a cancelled request is not made again', async () => {
   ]);
   await assert.rejects(failedLater.fetch(...subscriber({}, failingLater.signal)));
   assert.equal(failedLater.calls.length, 1);
-  // The signal goes with the second request.
+  // The cancelling goes with the second request.
   const live = new AbortController();
   const passed = frame([json(404, {}), json(200, { url: 'wss://x', jwt: 'y' })]);
   await passed.fetch(...subscriber({}, live.signal));
-  assert.equal(passed.calls[1].init.signal, live.signal);
+  assert.equal(passed.calls[1].init.signal.aborted, false);
+  live.abort();
+  assert.equal(passed.calls[1].init.signal.aborted, true);
 });
 
-test('every other request passes through untouched', async () => {
-  const cases = [
+test('anything but a POST, and any other POST, passes through as the one request its arguments make', async () => {
+  for (const [url, init] of [
+    [`${SERVICE}/get_token`, { ...subscriber()[1], method: 'GET', body: undefined }],
+    [`${SERVICE}/get_token`, undefined],
+    [new Request(`${SERVICE}/get_token`), undefined],
+  ]) {
+    const answer = json(404, {});
+    const { fetch, calls } = frame([answer]);
+    assert.equal(await fetch(url, init), answer);
+    assert.equal(calls.length, 1);
+    const what = await sent(calls[0]);
+    assert.equal(what.url, `${SERVICE}/get_token`);
+    assert.equal(what.method, 'GET');
+    assert.equal(what.credentials, 'same-origin', 'its own terms');
+  }
+  const posts = [
     // The homeserver's route of the same name, with its own body.
     [
       'https://hs.example.org/_matrix/client/v1/rtc/livekit/get_token',
@@ -205,34 +246,174 @@ test('every other request passes through untouched', async () => {
     }),
     subscriber({ extra: 1 }),
     subscriber({ openid_token: 'not an object' }),
-    [`${SERVICE}/get_token`, { ...subscriber()[1], method: 'GET' }],
     [`${SERVICE}/get_token`, { ...subscriber()[1], body: 'not json' }],
-    [`${SERVICE}/get_token`, undefined],
-    ['https://example.org/anything', { method: 'POST' }],
+    ['https://example.org/anything', { method: 'post' }],
   ];
-  for (const [url, init] of cases) {
+  for (const [url, init] of posts) {
     const answer = json(404, {});
     const { fetch, calls } = frame([answer]);
     assert.equal(await fetch(url, init), answer);
     assert.equal(calls.length, 1, `${url} ${init?.body}`);
-    assert.equal(calls[0].input, url);
-    assert.equal(calls[0].init, init, 'the very same options');
+    const what = await sent(calls[0]);
+    assert.equal(what.url, url);
+    assert.equal(what.credentials, 'same-origin', 'its own terms');
+    assert.equal(what.redirect, 'follow');
+    assert.equal(what.body, init.body ?? '');
   }
-  // A Request object is never read.
-  const request = new Request(`${SERVICE}/get_token`, subscriber()[1]);
-  const { fetch, calls } = frame([json(404, {})]);
-  await fetch(request);
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].input, request);
+});
+
+test('a POST whose body is too large to check is refused, never sent', async () => {
+  const [url, init] = subscriber();
+  // A subscriber request can be larger than the script reads.
+  const padded = JSON.parse(init.body);
+  padded.member.id = 'x'.repeat(70_000);
+  for (const body of [JSON.stringify(padded), new Blob([JSON.stringify(padded)])]) {
+    const big = frame([json(200, {})]);
+    await assert.rejects(big.fetch(url, { ...init, body }), /too large/);
+    assert.equal(big.calls.length, 0);
+  }
+});
+
+test('the arguments are read once: the method checked is the method sent', async () => {
+  const [url, init] = subscriber();
+  for (const first of ['GET', 'POST']) {
+    let reads = 0;
+    const options = {
+      ...init,
+      body: undefined,
+      get method() {
+        reads += 1;
+        return reads === 1 ? first : first === 'GET' ? 'POST' : 'GET';
+      },
+    };
+    if (first === 'POST') options.body = init.body;
+    const { fetch, calls } = frame([json(200, { url: 'wss://x', jwt: 'y' })]);
+    await fetch(url, options);
+    assert.equal(reads, 1, 'read once');
+    const what = await sent(calls[0]);
+    assert.equal(what.method, first);
+    if (what.method === 'POST') {
+      assert.equal(what.credentials, 'omit');
+      assert.equal(what.redirect, 'error');
+    }
+  }
+});
+
+test('a Request from another realm is read as its own method says', async () => {
+  // The frame's Request is not the one the request was made with, so it is
+  // no instance of it.
+  class FrameRequest extends Request {}
+  const [url, init] = subscriber();
+  const foreign = new Request(url, init);
+  const older = json(200, { url: 'wss://x', jwt: 'y' });
+  const { fetch, calls } = frame([json(404, {}), older], undefined, FrameRequest);
+  assert.equal(await fetch(foreign), older);
+  await isProtected(calls[0]);
+});
+
+test('a subscriber request in any form is protected', async () => {
+  const [url, init] = subscriber();
+  const bytes = new TextEncoder().encode(init.body);
+  const forms = [
+    ['a Request', () => [new Request(url, init)]],
+    [
+      'a Request with options',
+      () => [new Request(url, { ...init, method: 'PUT' }), { method: 'POST' }],
+    ],
+    ['a Blob', () => [url, { ...init, body: new Blob([init.body]) }]],
+    ['an ArrayBuffer', () => [url, { ...init, body: bytes.buffer.slice(0) }]],
+    ['a typed array', () => [url, { ...init, body: new Uint8Array(bytes) }]],
+    [
+      'a stream',
+      () => [
+        url,
+        {
+          ...init,
+          duplex: 'half',
+          body: new ReadableStream({
+            start(controller) {
+              controller.enqueue(bytes.slice(0, 10));
+              controller.enqueue(bytes.slice(10));
+              controller.close();
+            },
+          }),
+        },
+      ],
+    ],
+    // Turned into text once, as fetch turns it: what is checked is sent.
+    [
+      'an object that turns into the body',
+      () => {
+        let turns = 0;
+        return [
+          url,
+          {
+            ...init,
+            body: {
+              toString() {
+                turns += 1;
+                return turns === 1 ? init.body : '{}';
+              },
+            },
+          },
+        ];
+      },
+    ],
+  ];
+  for (const [form, args] of forms) {
+    const older = json(200, { url: 'wss://x', jwt: 'y' });
+    const { fetch, calls } = frame([json(404, {}), older]);
+    assert.equal(await fetch(...args()), older, form);
+    assert.equal(calls.length, 2, form);
+    await isProtected(calls[0]);
+    assert.equal(calls[1].input, `${SERVICE}/sfu/get`, form);
+  }
+});
+
+test('a subscriber request the script cannot make, copy or read is refused', async () => {
+  // A copy that cannot be made with its terms.
+  const OriginalRequest = Request;
+  globalThis.Request = class extends OriginalRequest {
+    constructor(input, init) {
+      if (input instanceof OriginalRequest && init?.credentials === 'omit') {
+        throw new TypeError('no copy');
+      }
+      super(input, init);
+    }
+  };
+  try {
+    // The frame's script holds the Request it was given; a subclass stands in
+    // for an engine whose copy throws.
+    const failing = frame([json(200, {})]);
+    await assert.rejects(failing.fetch(...subscriber()), /no copy/);
+    assert.equal(failing.calls.length, 0, 'never sent without its terms');
+  } finally {
+    globalThis.Request = OriginalRequest;
+  }
+  // A body that fails as it is read.
+  const broken = frame([json(200, {})]);
+  const stream = new ReadableStream({
+    pull(controller) {
+      controller.error(new Error('broken body'));
+    },
+  });
+  await assert.rejects(
+    broken.fetch(subscriber()[0], { ...subscriber()[1], duplex: 'half', body: stream }),
+    /broken body/
+  );
+  assert.equal(broken.calls.length, 0);
 });
 
 test('a subscriber request at any other address is protected but not offered elsewhere', async () => {
   // Element Call appends `/get_token` to the service's address as text: with
-  // a query or a fragment there, the path does not end in it.
+  // a query or a fragment there, the path does not end in it; an empty
+  // query or fragment is one too.
   for (const url of [
     `${SERVICE}?v=1/get_token`,
     `${SERVICE}#part/get_token`,
     `${SERVICE}/get_token?v=1`,
+    `${SERVICE}/get_token?`,
+    `${SERVICE}/get_token#`,
     `${SERVICE}/get_token/`,
     `${SERVICE}/sfu/get`,
     'https://elsewhere.example.net/anything',
@@ -241,10 +422,7 @@ test('a subscriber request at any other address is protected but not offered els
     const { fetch, calls } = frame([answer]);
     assert.equal(await fetch(url, subscriber()[1]), answer, url);
     assert.equal(calls.length, 1, url);
-    assert.equal(calls[0].input, url);
-    assert.equal(calls[0].init.credentials, 'omit', url);
-    assert.equal(calls[0].init.redirect, 'error', url);
-    assert.equal(calls[0].init.body, subscriber()[1].body);
+    assert.equal((await isProtected(calls[0])).url, new Request(url).url);
   }
   // Nor with headers that do not say JSON, at the service's own address.
   for (const headers of [{ 'Content-Type': 'text/plain' }, undefined]) {
@@ -253,63 +431,51 @@ test('a subscriber request at any other address is protected but not offered els
     const init = { ...subscriber()[1], headers };
     assert.equal(await fetch(subscriber()[0], init), answer);
     assert.equal(calls.length, 1);
-    assert.equal(calls[0].init.credentials, 'omit');
-    assert.equal(calls[0].init.redirect, 'error');
-    assert.equal(calls[0].init.headers, headers);
+    await isProtected(calls[0]);
   }
   // A failed request there is not tried elsewhere either.
-  const failure = new TypeError('Failed to fetch');
-  const failing = frame([failure]);
-  await assert.rejects(
-    failing.fetch(`${SERVICE}?v=1/get_token`, subscriber()[1]),
-    (e) => e === failure
-  );
-  assert.equal(failing.calls.length, 1);
+  for (const url of [`${SERVICE}?v=1/get_token`, `${SERVICE}/get_token?`]) {
+    const failure = new TypeError('Failed to fetch');
+    const failing = frame([failure]);
+    await assert.rejects(failing.fetch(url, subscriber()[1]), (e) => e === failure);
+    assert.equal(failing.calls.length, 1, url);
+  }
 });
 
-test('headers are read only for a subscriber request, and never changed or refused', async () => {
-  // Pairs and a Headers object say JSON as well as a plain object.
+test('headers are read once, as fetch reads them, and never changed', async () => {
+  // Pairs, a Headers object and a one-time iterable say JSON as well as a
+  // plain object.
+  function* once() {
+    yield ['Content-Type', 'application/json'];
+  }
   for (const headers of [
     [['content-type', 'application/json; charset=utf-8']],
     new Headers({ 'Content-Type': 'application/json' }),
+    once(),
   ]) {
     const { fetch, calls } = frame([json(404, {}), json(200, { url: 'wss://x', jwt: 'y' })]);
     await fetch(subscriber()[0], { ...subscriber()[1], headers });
     assert.equal(calls.length, 2);
+    assert.match((await sent(calls[0])).contentType, /^application\/json/);
   }
-  // A one-time iterable of headers on another request is not used up.
-  let started = false;
-  function* once() {
-    started = true;
-    yield ['Content-Type', 'application/json'];
-  }
-  const oneTime = once();
-  const other = { method: 'POST', headers: oneTime, body: '{"a":1}' };
-  const passed = frame([json(200, {})]);
-  await passed.fetch('https://example.org/get_token', other);
-  assert.equal(started, false, 'the iterable was read');
-  assert.equal(passed.calls[0].init, other);
-  // Nor is that of a subscriber request: it is protected, passed on as it
-  // came, and not offered elsewhere.
-  const iterable = frame([json(404, {})]);
-  const kept = once();
-  started = false;
-  await iterable.fetch(subscriber()[0], { ...subscriber()[1], headers: kept });
-  assert.equal(started, false, 'the iterable was read');
-  assert.equal(iterable.calls.length, 1);
-  assert.equal(iterable.calls[0].init.headers, kept);
-  assert.equal(iterable.calls[0].init.credentials, 'omit');
-  assert.equal(iterable.calls[0].init.redirect, 'error');
-  // Headers that native fetch would refuse are refused by it, not by the script.
+  // A one-time iterable of headers on another request is read once, and the
+  // request goes with them.
+  const other = frame([json(200, {})]);
+  await other.fetch('https://example.org/get_token', {
+    method: 'POST',
+    headers: once(),
+    body: '{"a":1}',
+  });
+  assert.equal((await sent(other.calls[0])).contentType, 'application/json');
+  // Headers that native fetch refuses are refused as it refuses them, and
+  // offered nowhere.
   const bad = { method: 'POST', headers: { 'bad header': 'x' }, body: subscriber()[1].body };
-  const refused = frame([new TypeError('Invalid header name')]);
+  const refused = frame([json(200, { url: 'wss://x', jwt: 'y' })]);
   const result = refused.fetch(subscriber()[0], bad);
-  assert.ok(result instanceof Promise);
+  assert.equal(typeof result.then, 'function', 'a promise, as fetch gives');
   await assert.rejects(result, TypeError);
-  assert.equal(refused.calls.length, 1);
-  assert.equal(refused.calls[0].init.headers, bad.headers);
-  assert.equal(refused.calls[0].init.redirect, 'error');
-  // Headers whose reading throws: the request passes through untouched.
+  assert.equal(refused.calls.length, 0);
+  // Options whose reading throws are refused the same way.
   const throwing = {
     method: 'POST',
     body: subscriber()[1].body,
@@ -318,8 +484,8 @@ test('headers are read only for a subscriber request, and never changed or refus
     },
   };
   const thrown = frame([json(200, {})]);
-  await thrown.fetch(subscriber()[0], throwing);
-  assert.equal(thrown.calls[0].init, throwing);
+  await assert.rejects(thrown.fetch(subscriber()[0], throwing), /no headers here/);
+  assert.equal(thrown.calls.length, 0);
 });
 
 test('a frame without its room, account or device changes nothing', async () => {

@@ -149,6 +149,22 @@ export async function indexAbandonSlot(slot) {
   }, { durability: 'strict' });
 }
 
+// Changes the value under `key` in one readwrite transaction, so that no
+// other change to it, from this worker or another tab's, comes between the
+// read and the write. `change` is given the value (null when there is none)
+// and returns the new one, null to remove it, or undefined to leave it.
+export async function kvUpdate(key, change) {
+  await withStore('readwrite', (store) => {
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const next = change(read.result === undefined ? null : read.result);
+      if (next === null) store.delete(key);
+      else if (next !== undefined) store.put(next, key);
+    };
+    return read;
+  });
+}
+
 // How long a deletion may wait for other connections to a database to
 // close. The SDK's stores close theirs as soon as a deletion asks; one that
 // stays open belongs to something else that still runs the account.

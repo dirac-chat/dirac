@@ -5,23 +5,31 @@
 // services, as Element Call 0.26 (Dirac 1.9.3) did: 0.29 asks such a service
 // at `/get_token` only.
 //
-// It looks at one kind of request: a POST to a web address whose body is the
-// direct OpenID subscriber request of this frame's room, account and device
-// for the room's call. Every other request passes through untouched;
-// the homeserver's route of the same name has another body. Such a request is
-// sent as Element Call made it, but with no credentials of the page and no
-// redirect followed, whatever its address and headers. When it says JSON in
-// its headers, its address is a service's `/get_token` (the last path
-// component, with no query or fragment) and it
-// does not give a token (the service answers 404 or 405, or the request
-// fails, as it does at an older service that refuses the cross-origin check
-// of an unknown route), the same OpenID token is offered to `/sfu/get` beside
-// it, on the same service: the address is the original one with only
-// `get_token` replaced. That happens once per call of `fetch`; Element Call
-// itself tries a failed token request up to five times. The answer of
-// `/sfu/get` goes back to Element Call unchanged; when it gives nothing
-// either, Element Call gets the first answer and shows the participant
-// without media, as it would have. Nothing is kept or logged.
+// It looks at one kind of request: a POST whose body is the direct OpenID
+// subscriber request of this frame's room, account and device for the
+// room's call, whatever form it comes in (a string, a Blob, a buffer, a
+// stream or a Request object). The arguments of `fetch` are read once, into
+// the one request they make, and that request is what is checked and sent.
+// Every other request passes through as that request; the homeserver's
+// route of the same name has another body. To read a POST's body the script
+// reads a copy of it. A POST whose body is larger than a subscriber
+// request's could be one the script cannot tell: it is refused. A subscriber
+// request is sent with no credentials of the page and no redirect followed,
+// whatever its address and headers, and is never sent without: one the
+// script cannot make, copy or read is refused. When its headers say JSON,
+// its address is a service's `/get_token` (the last path component, with no
+// query or fragment, not even an empty one) and it does not give a token
+// (the service answers 404 or 405, or the request fails, as it does at an
+// older service that refuses the cross-origin check of an unknown route),
+// the same OpenID token is offered to `/sfu/get` beside it, on the same
+// service: the address is the original one with only `get_token` replaced.
+// A request its arguments cannot make (a header name native fetch refuses)
+// is refused as native fetch refuses it, and offered nowhere. That happens
+// once per call of `fetch`; Element Call itself tries a failed token request
+// up to five times. The answer of `/sfu/get` goes back to Element Call
+// unchanged; when it gives nothing either, Element Call gets the first
+// answer and shows the participant without media, as it would have. Nothing
+// is kept or logged.
 //
 // It can be removed in one commit once no such services are left: this
 // file, inject.mjs and frame-html.mjs, their lines in vite.config.js, the
@@ -57,44 +65,61 @@
     );
   }
 
-  // Whether the headers say JSON, read without changing them: a Headers
-  // object, an array of pairs or a plain object. Anything else (an iterable
-  // that reading would use up) does not count.
-  function jsonHeaders(headers) {
-    if (headers instanceof Headers) return isJson(headers.get('content-type'));
-    var found = [];
-    if (Array.isArray(headers)) {
-      headers.forEach(function (pair) {
-        if (Array.isArray(pair) && pair.length === 2 && /^content-type$/i.test(String(pair[0]))) {
-          found.push(pair[1]);
-        }
+  // The most of a body the script reads. Element Call's subscriber request
+  // is far smaller; the frame makes no larger POST.
+  var MAX_BODY = 65536;
+
+  // The body of `request`, read from a copy: its text, or null when it is
+  // larger than the script reads. Rejects when it cannot be read.
+  function bodyText(request) {
+    var copy = request.clone();
+    if (!copy.body || typeof copy.body.getReader !== 'function') {
+      // An engine without request streams reads the copy whole.
+      return copy.arrayBuffer().then(function (bytes) {
+        return bytes.byteLength > MAX_BODY ? null : new TextDecoder().decode(bytes);
       });
-    } else if (isObject(headers) && typeof headers[Symbol.iterator] !== 'function') {
-      Object.keys(headers).forEach(function (name) {
-        if (/^content-type$/i.test(name)) found.push(headers[name]);
-      });
-    } else {
-      return false;
     }
-    return found.length === 1 && isJson(found[0]);
+    var reader = copy.body.getReader();
+    var chunks = [];
+    var size = 0;
+    function next() {
+      return reader.read().then(function (step) {
+        if (step.done) {
+          var all = new Uint8Array(size);
+          var at = 0;
+          chunks.forEach(function (chunk) {
+            all.set(chunk, at);
+            at += chunk.byteLength;
+          });
+          return new TextDecoder().decode(all);
+        }
+        size += step.value.byteLength;
+        if (size > MAX_BODY) {
+          reader.cancel().catch(function () {});
+          return null;
+        }
+        chunks.push(step.value);
+        return next();
+      });
+    }
+    return next();
   }
 
-  // When the request is this frame's subscriber request: its address, its
-  // parsed body, and whether it may be offered to `/sfu/get`. Else null.
-  function subscriberRequest(input, init) {
-    if (!(typeof input === 'string' || input instanceof URL) || !isObject(init)) return null;
-    if (typeof init.method !== 'string' || init.method.toUpperCase() !== 'POST') return null;
+  // When `request` with body `text` is this frame's subscriber request: its
+  // address, its parsed body, and whether it may be offered to `/sfu/get`.
+  // Else null.
+  function subscriberRequest(request, text) {
+    if (typeof text !== 'string') return null;
     var url;
     try {
-      url = new URL(String(input), window.location.href);
+      url = new URL(request.url);
     } catch (e) {
       return null;
     }
     if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (typeof init.body !== 'string') return null;
     var body;
     try {
-      body = JSON.parse(init.body);
+      body = JSON.parse(text);
     } catch (e) {
       return null;
     }
@@ -115,16 +140,22 @@
     ) {
       return null;
     }
-    // Headers last, once method, address and body are this request's, and
-    // only for the retry: the protection does not depend on them.
+    // Headers last, once address and body are this request's, and only for
+    // the retry: the protection does not depend on them. An empty query or
+    // fragment shows only in the full address.
     var parts = url.pathname.split('/');
-    var retry =
-      jsonHeaders(init.headers) &&
-      parts[parts.length - 1] === 'get_token' &&
-      url.search === '' &&
-      url.hash === '' &&
-      url.username === '' &&
-      url.password === '';
+    var retry = false;
+    try {
+      retry =
+        isJson(request.headers.get('content-type')) &&
+        parts[parts.length - 1] === 'get_token' &&
+        url.href.indexOf('?') < 0 &&
+        url.href.indexOf('#') < 0 &&
+        url.username === '' &&
+        url.password === '';
+    } catch (e) {
+      retry = false;
+    }
     return { url: url, body: body, retry: retry };
   }
 
@@ -135,17 +166,6 @@
   function abortError(signal) {
     if (signal && signal.reason !== undefined) return signal.reason;
     return new DOMException('The operation was aborted.', 'AbortError');
-  }
-
-  // The request on its own terms: no credentials of the page, no redirect.
-  function strict(init) {
-    var copy = {};
-    Object.keys(init).forEach(function (key) {
-      copy[key] = init[key];
-    });
-    copy.credentials = 'omit';
-    copy.redirect = 'error';
-    return copy;
   }
 
   function legacy(found, signal) {
@@ -168,18 +188,13 @@
     });
   }
 
-  window.fetch = function fetch(input, init) {
-    var found = null;
-    var options = null;
-    try {
-      found = subscriberRequest(input, init);
-      if (found) options = strict(init);
-    } catch (e) {
-      found = null;
-    }
-    if (!found) return nativeFetch.apply(window, arguments);
-    var signal = options.signal;
-    var first = nativeFetch.call(window, input, options);
+  // `request` sent as its subscriber request: on its own terms, with no
+  // credentials of the page and no redirect, and offered to `/sfu/get` when
+  // it may be.
+  function protectedFetch(request, found) {
+    var strict = new Request(request, { credentials: 'omit', redirect: 'error' });
+    var signal = strict.signal;
+    var first = nativeFetch.call(window, strict);
     if (!found.retry) return first;
     return first.then(
       function (response) {
@@ -210,5 +225,26 @@
         );
       }
     );
+  }
+
+  window.fetch = function fetch(input, init) {
+    // The one request these arguments make, read once: what is checked is
+    // what is sent. One that cannot be made is refused here, as native
+    // fetch would refuse it.
+    var request;
+    try {
+      request = new Request(input, init);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (request.method !== 'POST') return nativeFetch.call(window, request);
+    return new Promise(function (resolve) {
+      resolve(bodyText(request));
+    }).then(function (text) {
+      if (text === null) throw new TypeError('The request body is too large to check.');
+      var found = subscriberRequest(request, text);
+      if (!found) return nativeFetch.call(window, request);
+      return protectedFetch(request, found);
+    });
   };
 })();

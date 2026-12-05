@@ -684,7 +684,20 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
             keep_unended(host, slot, stored.clone()).await?;
             match end_session(host, &stored.homeserver, session.clone()).await {
                 (Ok(()), _) => {
-                    if let Err(error) = forget_unended(host, slot, stored).await {
+                    // Its calls are a later sign-in's to clear before the
+                    // session is forgotten; otherwise it stays to end, and
+                    // the next try records that.
+                    let marked = super::membership::mark_ended(
+                        host,
+                        session.meta.user_id.as_str(),
+                        session.meta.device_id.as_str(),
+                    )
+                    .await
+                    .inspect_err(|error| {
+                        tracing::warn!(%error, "could not record that a device's calls ended")
+                    })
+                    .is_ok();
+                    if marked && let Err(error) = forget_unended(host, slot, stored).await {
                         tracing::warn!(%error, "could not record that the session ended");
                     }
                 }
@@ -838,7 +851,20 @@ pub async fn end_unended(host: &dyn Host, slot: &str) -> bool {
             continue;
         }
         match end_session(host, &stored.homeserver, session.clone()).await {
-            (Ok(()), _) => ended.push(entry.clone()),
+            // Its calls are a later sign-in's to clear before the session is
+            // forgotten: otherwise nothing would ever say they ended.
+            (Ok(()), _) => match super::membership::mark_ended(
+                host,
+                session.meta.user_id.as_str(),
+                session.meta.device_id.as_str(),
+            )
+            .await
+            {
+                Ok(()) => ended.push(entry.clone()),
+                Err(error) => {
+                    tracing::warn!(%error, "could not record that a device's calls ended");
+                }
+            },
             (Err(error), latest) => {
                 tracing::warn!(%error, "the homeserver did not take the end of a session yet");
                 if let Some(latest) = latest {
@@ -2518,7 +2544,19 @@ impl Inner {
                 .await
                 .is_ok();
         }
-        if ended
+        // A membership this device could not leave in time is now a later
+        // sign-in's to clear, if the homeserver still holds it: recorded
+        // before the session is forgotten, which is otherwise tried again
+        // later and records it then.
+        let marked = ended
+            && match active.memberships.record.mark_ended().await {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::warn!(%error, "could not record that this device's calls ended");
+                    false
+                }
+            };
+        if marked
             && recorded
             && let Some(stored) = &stored
             && let Err(error) = forget_unended(self.host.as_ref(), &self.slot, stored).await
@@ -3522,6 +3560,15 @@ pub(super) mod tests {
             .login_password(password(&homeserver.url))
             .await
             .expect("signed in");
+        // A call membership the device wrote.
+        let (user, device) = {
+            let active = account.inner.active().await.unwrap();
+            (active.user_id.to_string(), active.device_id())
+        };
+        let record =
+            super::super::membership::Record::new(account.inner.host.clone(), &user, &device);
+        let room: &matrix_sdk::ruma::RoomId = "!call:example.org".try_into().unwrap();
+        record.writing(room, "key").await.unwrap();
 
         // Refused in a way the SDK does not wait out.
         homeserver.logout_status.store(400, Ordering::SeqCst);
@@ -3535,12 +3582,16 @@ pub(super) mod tests {
         assert!(has_unended(host.as_ref(), "slot").await);
         assert!(!end_unended(host.as_ref(), "slot").await, "still refused");
         assert!(has_unended(host.as_ref(), "slot").await);
+        assert!(!record.ended_here().await, "not ended yet");
 
         homeserver.logout_status.store(200, Ordering::SeqCst);
         let tries = homeserver.logouts.load(Ordering::SeqCst);
         assert!(end_unended(host.as_ref(), "slot").await);
         assert!(homeserver.logouts.load(Ordering::SeqCst) > tries);
         assert!(!has_unended(host.as_ref(), "slot").await);
+        // The session ended later: what its calls wrote is a later sign-in's
+        // to clear.
+        assert!(record.ended_here().await);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

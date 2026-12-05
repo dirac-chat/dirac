@@ -203,3 +203,21 @@ test('status messages', () => {
   assert.equal(getCallAttemptMessage({ ...base, phase: 'connected' }), undefined);
   assert.equal(getCallAttemptMessage(undefined), undefined);
 });
+
+test('a Reconnect starts the call again in a new embed, with what the update gives', () => {
+  type WithPref = Params & { pref?: string; answering?: string };
+  const launched: WithPref[] = [];
+  const retry = new CallRetry<WithPref>(
+    (params) => launched.push(params),
+    () => undefined
+  );
+  retry.start({ ...ROOM, pref: 'voice', answering: 'ring' });
+  retry.retry((params) => ({ ...params, pref: 'video, muted' }));
+  assert.deepEqual(launched, [
+    { ...ROOM, pref: 'voice', answering: 'ring' },
+    { ...ROOM, pref: 'video, muted', answering: 'ring' },
+  ]);
+  retry.cancel();
+  retry.retry();
+  assert.equal(launched.length, 2, 'nothing to reconnect once the call is over');
+});

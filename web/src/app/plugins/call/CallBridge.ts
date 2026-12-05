@@ -1,5 +1,5 @@
 import type { BackendClient, BackendError } from '../../../backend/client';
-import type { CallUpdate } from '../../../backend/protocol.gen';
+import type { CallUpdate, RingRef } from '../../../backend/protocol.gen';
 
 /**
  * The message bridge between Element Call's iframe and the backend's widget
@@ -92,6 +92,10 @@ export type CallBridgeOptions = {
   roomId: string;
   widgetId: string;
   url: string;
+  /** The ring the call answers, if it answers one. */
+  answering?: RingRef;
+  /** The press of Answer the call comes from, if it answers a ring. */
+  launch?: string;
   iframe: HTMLIFrameElement;
   /** Called once the call joined: Matrix took the widget's membership. */
   onConnected?: () => void;
@@ -129,6 +133,8 @@ export class CallBridge extends EventTarget {
 
   private readyState = false;
 
+  private preparingErrorState: BackendError | undefined;
+
   private stopped = false;
 
   private readonly unsubscribe: () => void;
@@ -143,7 +149,13 @@ export class CallBridge extends EventTarget {
     window.addEventListener('message', this.onWindowMessage);
     this.unsubscribe = options.client.subscribe(
       'call',
-      { roomId: options.roomId, widgetId: options.widgetId, url: options.url },
+      {
+        roomId: options.roomId,
+        widgetId: options.widgetId,
+        url: options.url,
+        ...(options.answering ? { answering: options.answering } : {}),
+        ...(options.launch ? { launch: options.launch } : {}),
+      },
       options.account,
       {
         snapshot: (update) => this.fromDriver(update),
@@ -154,6 +166,14 @@ export class CallBridge extends EventTarget {
   }
 
   /** Whether the driver has told the widget what it may do. */
+  /**
+   * Why the call ended before the widget was ready, if it did: kept for a
+   * listener that comes after, as `ready` is.
+   */
+  get preparingError(): BackendError | undefined {
+    return this.preparingErrorState;
+  }
+
   get ready(): boolean {
     return this.readyState;
   }
@@ -305,6 +325,7 @@ export class CallBridge extends EventTarget {
   private ended(error: BackendError) {
     if (this.stopped) return;
     if (!this.readyState) {
+      this.preparingErrorState = error;
       this.dispatchEvent(new CustomEvent('error:preparing', { detail: error }));
     } else {
       this.dispatchEvent(new CustomEvent('error:driver', { detail: error }));

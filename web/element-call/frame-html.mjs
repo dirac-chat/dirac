@@ -1,9 +1,12 @@
 // Reads Element Call's index.html as HTML, for the checks on where Dirac's
 // script (legacy-jwt.js) stands: inject.mjs when it copies the page, and
-// scripts/check-web-dist.mjs on the built one. Comments are skipped, a tag
-// ends at the first `>` outside a quoted attribute value, and a script's (or
-// another raw-text element's) content ends at its first closing tag, as an
-// HTML parser reads them.
+// scripts/check-web-dist.mjs on the built one. The page is parsed as a
+// browser with scripting parses it (parse5): a script counts only where the
+// browser makes it a script element of the page, not inside a comment, a
+// template, a `noscript`, an `iframe`, another raw-text element or another
+// script's escaped text.
+
+import { parse } from 'parse5';
 
 /** Dirac's script as the frame loads it, beside index.html. */
 export const LEGACY_JWT_SRC = './legacy-jwt.js';
@@ -11,74 +14,48 @@ export const LEGACY_JWT_SRC = './legacy-jwt.js';
 /** Element Call's module entry. */
 const ENTRY_SRC = /^\.\/assets\/index-[\w-]+\.js$/;
 
-const RAW_TEXT = /^<(script|style|textarea|title)(?=[\s/>])/i;
-const ATTRIBUTE = /([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
-
-/** Where the tag that starts at `at` (a `<`) ends: past its `>`. */
-const endOfTag = (html, at) => {
-  let quote;
-  for (let i = at + 1; i < html.length; i += 1) {
-    const c = html[i];
-    if (quote) {
-      if (c === quote) quote = undefined;
-    } else if (c === '"' || c === "'") {
-      quote = c;
-    } else if (c === '>') {
-      return i + 1;
-    }
-  }
-  throw new Error('a tag without its end');
-};
-
-/** A start tag's attributes, by lower-case name; the first of a name counts. */
-const attributesOf = (text) => {
-  const attributes = {};
-  for (const [, name, double, single, bare] of text.matchAll(ATTRIBUTE)) {
-    const key = name.toLowerCase();
-    if (!(key in attributes)) attributes[key] = double ?? single ?? bare ?? '';
-  }
-  return attributes;
-};
+const HTML = 'http://www.w3.org/1999/xhtml';
+const SVG = 'http://www.w3.org/2000/svg';
 
 /**
  * The page's script elements in document order: `{ start, end, attributes,
- * text }`, with `start` and `end` around the whole element.
+ * text, html, closed }`, with `start` and `end` around the whole element in
+ * the source, and attributes by lower-case name (the first of a name counts,
+ * as the parser keeps it). An SVG script's `href` counts as its `src`.
+ * `html` is whether it is an HTML script element (not SVG or MathML), and
+ * `closed` whether the source ends it with its own end tag (not the end of
+ * the file).
  */
 export const scriptElements = (html) => {
   const scripts = [];
-  const lower = html.toLowerCase();
-  let at = 0;
-  for (;;) {
-    const open = html.indexOf('<', at);
-    if (open < 0) return scripts;
-    if (html.startsWith('<!--', open)) {
-      const end = html.indexOf('-->', open + 4);
-      if (end < 0) throw new Error('a comment without its end');
-      at = end + 3;
-    } else if (/^<[!/?a-zA-Z]/.test(html.slice(open, open + 2))) {
-      const tagEnd = endOfTag(html, open);
-      const raw = RAW_TEXT.exec(html.slice(open, open + 12));
-      if (raw) {
-        const name = raw[1].toLowerCase();
-        const close = lower.indexOf(`</${name}`, tagEnd);
-        if (close < 0) throw new Error(`a ${name} without its end`);
-        const end = endOfTag(html, close);
-        if (name === 'script') {
-          scripts.push({
-            start: open,
-            end,
-            attributes: attributesOf(html.slice(open + 1 + name.length, tagEnd - 1)),
-            text: html.slice(tagEnd, close),
-          });
-        }
-        at = end;
-      } else {
-        at = tagEnd;
+  const visit = (node) => {
+    if (node.nodeName === 'script') {
+      const attributes = {};
+      node.attrs.forEach(({ name, value }) => {
+        if (!(name in attributes)) attributes[name] = value;
+      });
+      if (node.namespaceURI === SVG) {
+        const href = attributes.href ?? attributes['xlink:href'];
+        if (href !== undefined && !('src' in attributes)) attributes.src = href;
       }
-    } else {
-      at = open + 1;
+      const location = node.sourceCodeLocation;
+      if (!location || location.endOffset === undefined) {
+        throw new Error('a script without its end');
+      }
+      scripts.push({
+        start: location.startOffset,
+        end: location.endOffset,
+        attributes,
+        text: node.childNodes.map((child) => child.value ?? '').join(''),
+        html: node.namespaceURI === HTML,
+        closed: location.endTag !== undefined,
+      });
     }
-  }
+    // A template's content is not among its children: it is inert.
+    (node.childNodes ?? []).forEach(visit);
+  };
+  visit(parse(html, { scriptingEnabled: true, sourceCodeLocationInfo: true }));
+  return scripts;
 };
 
 const isLegacy = (script) =>
@@ -109,6 +86,13 @@ export const frameScriptProblem = (html, withScript) => {
   if (entries.length !== 1) {
     return `Element Call's index.html has ${entries.length} module entries where one was expected`;
   }
+  // The two scripts the frame needs must be HTML scripts the source ends:
+  // an SVG script does not load a `src`, and one cut off by the end of the
+  // file may be a page cut short.
+  const complete = (script) => script.html && script.closed;
+  if (!complete(entries[0])) {
+    return "Element Call's index.html has its module entry other than as a complete HTML script";
+  }
   const entry = scripts.indexOf(entries[0]);
   if (entry !== scripts.length - 1)
     return "Element Call's index.html has scripts after its module entry";
@@ -120,6 +104,9 @@ export const frameScriptProblem = (html, withScript) => {
     return `Element Call's index.html loads legacy-jwt.js ${legacy.length} times where once was expected`;
   }
   const ours = legacy[0];
+  if (!complete(ours)) {
+    return "Element Call's index.html loads legacy-jwt.js other than as a plain script";
+  }
   if (scripts.indexOf(ours) !== entry - 1 || html.slice(ours.end, entries[0].start).trim() !== '') {
     return "Element Call's index.html does not load legacy-jwt.js right before its module entry";
   }

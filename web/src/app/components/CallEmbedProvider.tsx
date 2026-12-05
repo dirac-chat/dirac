@@ -6,6 +6,7 @@ import {
   CallRetryContextProvider,
   CallStartParams,
   createCallEmbed,
+  reconnectParams,
   useCallTeardown,
   useCallConnected,
   useCallError,
@@ -16,7 +17,7 @@ import { callAttemptAtom, callChatAtom, callEmbedAtom, callRefusedAtom } from '.
 import { CallEmbed, forgetCallLogs } from '../plugins/call';
 import { CallRetry } from '../plugins/call/CallRetry';
 import { useAccount, useBackend, useStreamItem } from '../../backend/hooks';
-import { BackendError } from '../../backend/client';
+import { startRefusal } from '../plugins/call/startParams';
 import { ThemeKind, useTheme } from '../hooks/useTheme';
 import { useSelectedRoom } from '../hooks/router/useSelectedRoom';
 import { ScreenSize, useScreenSizeContext } from '../hooks/useScreenSize';
@@ -125,6 +126,11 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
   useEffect(() => {
     if (callEmbed && connected) callRetry.connected(callEmbed.roomId);
   }, [callEmbed, connected, callRetry]);
+  // EC's Reconnect, from its error page, is a new embed: the old frame goes with its capture.
+  useEffect(
+    () => callEmbed?.onReconnect(() => callRetry.retry(reconnectParams(callEmbed))),
+    [callEmbed, callRetry]
+  );
   useEffect(() => {
     if (!callEmbed || !callError) return;
     const title = callEmbed.errorTitle ?? (callError === 'timeout' ? 'Timed out' : undefined);
@@ -175,10 +181,10 @@ export function CallEmbedProvider({ children }: CallEmbedProviderProps) {
     });
     removePreparingErrorListener = callEmbed.onPreparingError((error) => {
       // One call per account: a call in another window goes on, and this
-      // one is not retried.
-      if (error instanceof BackendError && error.code === 'conflict') {
-        setCallRefused(callEmbed.roomId);
-      }
+      // one is not retried. An answer to a call that is over says so in
+      // the room, whose card is gone.
+      const reason = startRefusal(error, callEmbed.answering !== undefined);
+      if (reason) setCallRefused({ roomId: callEmbed.roomId, reason });
       failStartup();
     });
     startupTimer = window.setTimeout(() => {

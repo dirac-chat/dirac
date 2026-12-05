@@ -1,6 +1,7 @@
 import { trimTrailingSlash } from '../../utils/common';
 import { CallCapture, callCapture } from '../../utils/captureGrant';
 import type { BackendClient } from '../../../backend/client';
+import type { RingRef } from '../../../backend/protocol.gen';
 import {
   ElementCallIntent,
   ElementCallThemeKind,
@@ -11,6 +12,9 @@ import { CallControl } from './CallControl';
 import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
+import { FrameJoins } from './FrameJoins';
+import { isDesktopApp } from '../../utils/desktop';
+import { isMacOS } from '../../utils/user-agent';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
 const WIDGET_ID = 'call-embed';
@@ -33,11 +37,27 @@ export type CallEmbedOptions = {
   theme: ElementCallThemeKind;
   container: HTMLElement;
   initialControlState?: CallControlState;
+  /** The ring the call answers, if it answers one. */
+  answering?: RingRef;
+  /** The press of Answer the call comes from, if it answers a ring. */
+  launch?: string;
 };
 
-/** Whether this browser can share the screen (Android's WebView cannot). */
+/**
+ * Whether a call offers to share the screen: where the engine can (Android's
+ * WebView cannot), but not in the macOS app, whose shell turns WKWebView's
+ * screen capture off, or cannot say it keeps it to a call
+ * (`src-tauri/src/wkwebview_capture.rs`).
+ */
+export const offersScreenSharing = (engineCan: boolean, macApp: boolean): boolean =>
+  engineCan && !macApp;
+
 const canShareScreen = (): boolean =>
-  typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  offersScreenSharing(
+    typeof navigator !== 'undefined' &&
+      typeof navigator.mediaDevices?.getDisplayMedia === 'function',
+    isDesktopApp() && isMacOS()
+  );
 
 /**
  * Element Call's own log store. It starts at load, whatever its URL says, and
@@ -63,7 +83,8 @@ export class CallEmbed {
 
   public readonly roomId: string;
 
-  public joined = false;
+  /** The ring the call answers, if it answers one. */
+  public readonly answering?: RingRef;
 
   public readonly control: CallControl;
 
@@ -95,9 +116,13 @@ export class CallEmbed {
 
   private readonly stateListeners = new Set<() => void>();
 
-  // The shell's grant of the microphone, the screen and, while the camera is wanted, the
-  // camera: held while the call runs, not while EC shows its error page.
+  // The shell's entry for this frame (microphone, camera and screen): taken before the
+  // frame loads, given back on Hang Up, on EC's error page and when the frame goes.
   private capture: CallCapture;
+
+  private readonly joins = new FrameJoins();
+
+  private readonly reconnectListeners = new Set<() => void>();
 
   /**
    * EC turns the camera on by default once it has found one, unless the intent is a voice
@@ -148,7 +173,8 @@ export class CallEmbed {
     return widgetUrl.href;
   }
 
-  static getIframe(url: string): HTMLIFrameElement {
+  /** The call's frame; it loads `url`, when given, at once. */
+  static getIframe(url?: string): HTMLIFrameElement {
     // allow-same-origin on a frame of the app's own origin: Element Call can
     // reach the app's page and storage, as in v1.9.3; it is the app's own
     // copy, never another site's.
@@ -158,7 +184,7 @@ export class CallEmbed {
     iframe.sandbox =
       'allow-forms allow-scripts allow-same-origin allow-popups allow-modals allow-downloads';
     iframe.allow = 'microphone; camera; display-capture; autoplay; clipboard-write;';
-    iframe.src = url;
+    if (url !== undefined) iframe.src = url;
 
     iframe.style.width = '100%';
     iframe.style.height = '100%';
@@ -175,11 +201,15 @@ export class CallEmbed {
     theme,
     container,
     initialControlState,
+    answering,
+    launch,
   }: CallEmbedOptions) {
     const url = CallEmbed.getWidgetUrl(identity, roomId, intent, theme);
-    const iframe = CallEmbed.getIframe(url);
+    // Loaded once the shell holds the frame's capture entry (below).
+    const iframe = CallEmbed.getIframe();
 
     this.roomId = roomId;
+    this.answering = answering;
     this.iframe = iframe;
     this.container = container;
     // Listening before the iframe loads, so that no early message is missed.
@@ -190,15 +220,18 @@ export class CallEmbed {
       widgetId: WIDGET_ID,
       url,
       iframe,
+      answering,
+      launch,
       onConnected: () => this.onConnected(),
     });
     container.append(iframe);
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
-    this.capture = callCapture(controlState.video);
-    this.control = new CallControl(controlState, this.call, iframe, (video) =>
-      this.capture.setVideo(video)
-    );
+    this.capture = callCapture();
+    this.capture.ready.then(() => {
+      if (!this.disposed) iframe.src = url;
+    });
+    this.control = new CallControl(controlState, this.call, iframe);
 
     let initialMediaEvent = true;
     this.disposables.push(
@@ -226,6 +259,7 @@ export class CallEmbed {
   }
 
   public async hangup() {
+    this.joins.hungUp = true;
     // Nothing is captured for a call the user hung up, from now on.
     this.capture.hangUp();
     // A failed EC may be dead: don't wait for it.
@@ -256,7 +290,12 @@ export class CallEmbed {
     return this.error ? this.errorTitleText : undefined;
   }
 
-  /** Called when `leaving`, `connected` or `error` changes. */
+  /** Whether the call is joined: by a join this frame took, until the widget left. */
+  public get joined(): boolean {
+    return this.joins.joined;
+  }
+
+  /** Called when `joined`, `leaving`, `connected` or `error` changes. */
   public onStateChange(callback: () => void): () => void {
     this.stateListeners.add(callback);
     return () => {
@@ -282,9 +321,10 @@ export class CallEmbed {
   }
 
   private onErrorChange(): void {
-    // EC's error page captures nothing; a Reconnect from it takes the grant again.
-    this.capture.onError(!!this.error);
+    // EC's error page captures nothing, and a Reconnect from it is a new frame.
     if (this.error) {
+      this.joins.failed = true;
+      this.capture.onError();
       this.leavingState = false;
       // EC's error page (ErrorView) titles the error with its only `h1`.
       try {
@@ -307,8 +347,36 @@ export class CallEmbed {
     };
   }
 
+  /**
+   * Called when the user asks EC's error page to reconnect: the host disposes of this frame
+   * and starts the call again in a new one, with the user's media choices.
+   */
+  public onReconnect(callback: () => void): () => void {
+    this.reconnectListeners.add(callback);
+    return () => {
+      this.reconnectListeners.delete(callback);
+    };
+  }
+
+  /** What the user chose for the call's media, for a new frame to start with. */
+  public mediaChoices(): { microphone: boolean; video: boolean; sound: boolean } {
+    const state = this.control.getState();
+    return { microphone: state.microphone, video: state.video, sound: state.sound };
+  }
+
   /** The driver could not start the call (the stream ended before the widget was ready). */
+  /** The call ended before the widget was ready; told also when that was before this. */
   public onPreparingError(callback: (error: unknown) => void) {
+    const early = this.call.preparingError;
+    if (early !== undefined) {
+      let removed = false;
+      queueMicrotask(() => {
+        if (!removed) callback(early);
+      });
+      return () => {
+        removed = true;
+      };
+    }
     return this.listenEvent<unknown>('error:preparing', callback);
   }
 
@@ -360,9 +428,16 @@ export class CallEmbed {
   }
 
   private onCallJoined(): void {
-    this.joined = true;
+    const meaning = this.joins.join();
+    if (meaning === 'ignore') return;
+    // EC's Reconnect, from its error page: never a rejoin inside this frame.
+    if (meaning === 'reconnect') {
+      this.reconnectListeners.forEach((listener) => listener());
+      return;
+    }
     this.teardown.onJoin();
-    this.setLeaving(false);
+    this.leavingState = false;
+    this.emitStateChange();
     // EC announces the join before it renders its footer.
     this.whenFooterRendered(() => {
       this.applyStyles();
@@ -372,8 +447,9 @@ export class CallEmbed {
 
   private onCallHangup(): void {
     this.capture.hangUp();
-    this.joined = false;
-    this.setLeaving(true);
+    this.joins.left();
+    this.leavingState = true;
+    this.emitStateChange();
     this.teardown.onHangup();
   }
 

@@ -8,6 +8,33 @@ function stopTracks(stream: CameraStream | undefined) {
 /** The shell's grant of the camera to the scanner (`captureGrant`). */
 export type Grant = { end: () => void };
 
+/** The frame the camera is asked from (`cameraFrame`). */
+export type Frame = { remove: () => void };
+
+/**
+ * A hidden frame of the page's own origin to ask for the camera from. The
+ * web engine keeps what it granted a frame for that frame's life, and may
+ * give the camera again to a later request of the same frame without asking
+ * the app: the frame is removed when the scanner lets go of the camera, and
+ * the grant goes with it.
+ */
+export function cameraFrame(doc: Document): HTMLIFrameElement {
+  const frame = doc.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.setAttribute('allow', 'camera');
+  frame.tabIndex = -1;
+  Object.assign(frame.style, {
+    position: 'fixed',
+    width: '0',
+    height: '0',
+    border: '0',
+    opacity: '0',
+    pointerEvents: 'none',
+  });
+  doc.body.append(frame);
+  return frame;
+}
+
 /**
  * The one owner of a scanner's camera stream. However the scanner ends, the
  * camera is let go of, and so is a stream that arrives after it ended. The
@@ -21,8 +48,11 @@ export class CameraHold {
 
   private readonly grant: Grant | undefined;
 
-  constructor(grant?: Grant) {
+  private readonly frame: Frame | undefined;
+
+  constructor(grant?: Grant, frame?: Frame) {
     this.grant = grant;
+    this.frame = frame;
   }
 
   /** Whether the scanner has ended. */
@@ -51,6 +81,7 @@ export class CameraHold {
   release(): void {
     stopTracks(this.stream);
     this.stream = undefined;
+    this.frame?.remove();
     this.grant?.end();
   }
 

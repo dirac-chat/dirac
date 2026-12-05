@@ -53,7 +53,7 @@ pub fn run() {
             media_permission::capture_begin,
             media_permission::capture_end
         ])
-        .on_page_load(|_, payload| media_permission::page_loaded(payload))
+        .on_page_load(|webview, payload| media_permission::page_loaded(webview, payload))
         .on_permission_request(media_permission::on_mobile);
 
     let builder = builder

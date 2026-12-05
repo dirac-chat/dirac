@@ -25,6 +25,7 @@ import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
+import { CallEndedNotice } from '../call/CallEndedNotice';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -211,6 +212,7 @@ export function RoomView({
           />
         </PanelErrorBoundary>
       )}
+      {!callChat && <CallEndedNotice roomId={roomId} />}
       {/* Above the measured area, as in v1.9.3: the upload board's share is of
           the timeline itself. */}
       {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}

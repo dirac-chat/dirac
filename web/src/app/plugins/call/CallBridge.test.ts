@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { BackendClient } from '../../../backend/client';
 import type { CallUpdate } from '../../../backend/protocol.gen';
 import { CallBridge } from './CallBridge';
+import { CallEmbed } from './CallEmbed';
 
 const ORIGIN = 'https://app.example.org';
 // The page the bridge runs in (read when a bridge is made): messages arrive
@@ -18,6 +19,7 @@ const bridge = (onConnected?: () => void) => {
   const toPage: unknown[] = [];
   const toDriver: Array<{ callId: string; message: Record<string, unknown> }> = [];
   let driver: ((update: CallUpdate) => void) | undefined;
+  let end: ((error: unknown) => void) | undefined;
   const contentWindow = {
     postMessage: (message: unknown, origin: string) => {
       assert.equal(origin, ORIGIN);
@@ -29,9 +31,10 @@ const bridge = (onConnected?: () => void) => {
       _stream: string,
       _params: unknown,
       _account: string,
-      handlers: { snapshot: (update: CallUpdate) => void }
+      handlers: { snapshot: (update: CallUpdate) => void; end: (error: unknown) => void }
     ) => {
       driver = handlers.snapshot;
+      end = handlers.end;
       return () => undefined;
     },
     request: async (_method: string, params: { callId: string; message: string }) => {
@@ -58,7 +61,8 @@ const bridge = (onConnected?: () => void) => {
     page.dispatchEvent(event);
   };
   const fromDriver = (update: CallUpdate) => driver?.(update);
-  return { made, toPage, toDriver, fromWidget, fromDriver };
+  const driverEnds = (error: unknown) => end?.(error);
+  return { made, toPage, toDriver, fromWidget, fromDriver, driverEnds };
 };
 
 const settle = () =>
@@ -212,5 +216,41 @@ test('a join refused before the call starts never connects it', async () => {
   // join that reached the driver.
   fromDriver({ t: 'toWidget', message: answer(join, { event_id: '$j' }) } as CallUpdate);
   assert.equal(connected, 0);
+  made.stop();
+});
+
+test('a call refused before anyone listens is still told to who listens after', async () => {
+  const { made, driverEnds } = bridge();
+  const refusal = { code: 'call_ended', message: 'The call is over' };
+  // The driver answers before the app's effect subscribes.
+  driverEnds(refusal);
+  const embed = Object.assign(Object.create(CallEmbed.prototype) as CallEmbed, { call: made });
+  const heard: unknown[] = [];
+  embed.onPreparingError((error) => heard.push(error));
+  await settle();
+  assert.deepEqual(heard, [refusal]);
+  // A listener that went before the microtask hears nothing.
+  const gone: unknown[] = [];
+  embed.onPreparingError((error) => gone.push(error))();
+  await settle();
+  assert.deepEqual(gone, []);
+  made.stop();
+});
+
+test('an end after the widget was ready is not a refusal to start', async () => {
+  const { made, fromDriver, driverEnds } = bridge();
+  fromDriver({ t: 'started', callId: 'call-7' } as CallUpdate);
+  fromDriver({
+    t: 'toWidget',
+    message: JSON.stringify({
+      api: 'toWidget',
+      widgetId: WIDGET,
+      requestId: 'n',
+      action: 'notify_capabilities',
+      data: {},
+    }),
+  } as CallUpdate);
+  driverEnds({ code: 'failed', message: 'gone' });
+  assert.equal(made.preparingError, undefined);
   made.stop();
 });

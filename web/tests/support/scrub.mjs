@@ -8,6 +8,13 @@
  * SFU). Any other address in the text loses its host too, except the
  * loopback ones the suite runs the app on. The value of any key named like a
  * credential is hidden whatever its shape, and any JWT wherever it stands.
+ * Last, every unbroken run of 20 or more URL-safe characters is hidden,
+ * whatever stands around it: a credential the rules above miss (a bare one,
+ * one under a percent-encoded key) is such a run.
+ *
+ * `report(scrub, results)` gives what a suite measured beside that text:
+ * its own labels, and its numbers and yes-or-no answers as they are, which
+ * the long-run rule would hide or which name nothing.
  */
 
 /**
@@ -22,19 +29,15 @@ const HIDDEN = '<secret>';
 
 /**
  * The end of the JSON value that starts at `from` in `text`: a string (its
- * closing quote, with `\"` escapes, also inside JSON written as a string),
- * an object or array (its matching bracket), or anything else up to the next
- * separator.
+ * closing quote; an escaped one, `\"`, is part of the value), an object or
+ * array (its matching bracket), or anything else up to the next separator.
  */
 const valueEnd = (text, from) => {
   const first = text[from];
   if (first === '"' || first === "'") {
     for (let at = from + 1; at < text.length; at += 1) {
-      if (text[at] === '\\') {
-        // An escaped quote inside JSON written as a string closes it too.
-        if (text[at + 1] === first) return at + 2;
-        at += 1;
-      } else if (text[at] === first) return at + 1;
+      if (text[at] === '\\') at += 1;
+      else if (text[at] === first) return at + 1;
     }
     return text.length;
   }
@@ -60,6 +63,25 @@ const valueEnd = (text, from) => {
 };
 
 /**
+ * The end of a string value of JSON written as a string, whose content
+ * starts at `from`: each character of the inner JSON is read as the outer
+ * string writes it (`\\` is `\`, `\"` is `"`), so that a quote escaped in the
+ * inner value (`\\\"`) is part of it, and its closing `\"` ends it.
+ */
+const escapedValueEnd = (text, from) => {
+  let inner = false;
+  for (let at = from; at < text.length; ) {
+    const size = text[at] === '\\' && at + 1 < text.length ? 2 : 1;
+    const c = text[at + size - 1];
+    at += size;
+    if (inner) inner = false;
+    else if (size === 2 && c === '\\') inner = true;
+    else if (c === '"') return at;
+  }
+  return text.length;
+};
+
+/**
  * Replaces the value of every key named like a credential: in JSON and
  * JavaScript objects (`"key": value`, `\"key\":value`, `key: 'value'`)
  * and in query strings, form bodies and headers (`key=value`).
@@ -76,9 +98,7 @@ const hideSecrets = (input) => {
     if (SECRET_KEY.test(key) && start < text.length) {
       let end;
       if (escape && text[start] === '"') {
-        // JSON written as a string: the value ends at the next `\"`.
-        const close = text.indexOf('\\"', start + 1);
-        end = close < 0 ? text.length : close + 2;
+        end = escapedValueEnd(text, start + 1);
       } else {
         end = valueEnd(text, start);
       }
@@ -97,6 +117,12 @@ const hideSecrets = (input) => {
   // `Authorization: Bearer value`.
   return text.replace(/\b(Bearer)\s+[\w.~+/=-]+/gi, `$1 ${HIDDEN}`);
 };
+
+/** A run of URL-safe characters (unreserved, and `%` of percent-encoding) long enough to be a credential. */
+const LONG_RUN = /[A-Za-z0-9_.~%-]{20,}/g;
+
+/** What stands in for such a run. */
+const LONG = '<long>';
 
 const LOOPBACK = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:\d+)?$/i;
 
@@ -131,9 +157,33 @@ export const scrubber = (homeserver) => {
       .replace(/(!|%21)[\w-]{6,}((:|%3A)[\w.:%[\]-]+)?/gi, '<room>');
     text = named(text, homeserverHost, '<homeserver>');
     text = Array.from(transports).reduce((each, host) => named(each, host, '<transport>'), text);
-    return text.replace(ADDRESS, (whole, scheme, host) =>
+    text = text.replace(ADDRESS, (whole, scheme, host) =>
       host.startsWith('<') || LOOPBACK.test(host) ? whole : `${scheme}://<host>`
     );
+    return text.replace(LONG_RUN, LONG);
   };
   return { scrub, learn };
 };
+
+/** A value of a suite's results as the report shows it. */
+const shown = (scrub, value) => {
+  if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
+    return String(value);
+  }
+  if (Array.isArray(value)) return `[${value.map((each) => shown(scrub, each)).join(', ')}]`;
+  if (typeof value === 'object') {
+    const fields = Object.entries(value).map(([key, each]) => `${key}: ${shown(scrub, each)}`);
+    return `{ ${fields.join(', ')} }`;
+  }
+  return scrub(String(value));
+};
+
+/**
+ * What a suite measured, one line per result: the suite's own keys as they
+ * are, numbers (counts, status codes, times) and yes-or-no answers as they
+ * are, and any text scrubbed. Keys come from the suite's code alone.
+ */
+export const report = (scrub, results) =>
+  Object.entries(results)
+    .map(([key, value]) => `${key}: ${shown(scrub, value)}`)
+    .join('\n');

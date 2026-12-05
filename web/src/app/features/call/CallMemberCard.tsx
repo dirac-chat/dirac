@@ -29,6 +29,7 @@ export function CallMemberCard({ roomId, userId, audioOnly }: CallMemberCardProp
       className={css.CallMemberCard}
       variant="SurfaceVariant"
       radii="500"
+      data-call-member={userId}
       onClick={(evt: any) =>
         openUserProfile(roomId, undefined, userId, getMouseEventCords(evt.nativeEvent), 'Right')
       }

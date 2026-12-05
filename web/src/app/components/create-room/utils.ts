@@ -1,3 +1,4 @@
+/* eslint-disable max-classes-per-file */
 import { RoomType, StateEvent } from '../../../types/matrix/room';
 import { getMxIdServer } from '../../utils/matrix';
 import { CreateRoomAccess } from './types';
@@ -29,6 +30,32 @@ export class NotListedError extends Error {
 }
 
 /**
+ * A room that was created, and listed in its space if it was created in one,
+ * but whose members could not be let into its calls: that can be tried again.
+ */
+export class CallsNotAllowedError extends Error {
+  constructor(
+    readonly roomId: string,
+    /** The space it was created in, if any. */
+    readonly parentId: string | undefined,
+    readonly callsError: Error
+  ) {
+    super(`Its members cannot join its calls yet: ${callsError.message}`);
+    this.name = 'CallsNotAllowedError';
+  }
+}
+
+/** What a created room has left to repair, kept for the lobby once its form closed. */
+export type Unresolved = NotListedError | CallsNotAllowedError;
+
+/**
+ * The repairs left for room `roomId` that no lobby shows, the room being in
+ * no space: the room's own view shows them.
+ */
+export const repairsOutsideSpaces = (left: Unresolved[], roomId: string): Unresolved[] =>
+  left.filter((failure) => failure.roomId === roomId && failure.parentId === undefined);
+
+/**
  * Lists a room in a space through the account's own server, unless the
  * space lists it already: the event is read from the homeserver first.
  */
@@ -51,39 +78,101 @@ export const listInSpace = async (
 };
 
 /**
- * Lists a room in its space again after it was left out, and says so through
- * `onListed` only while the dialog that asked is still open: a dialog opened
- * since then is not its to close.
- */
-export const listAgain = async (
-  command: RunCommand,
-  error: NotListedError,
-  ownUserId: string,
-  open: () => boolean,
-  onListed: (roomId: string) => void
-): Promise<void> => {
-  await listInSpace(command, error.parentId, error.roomId, ownUserId);
-  if (open()) onListed(error.roomId);
-};
-
-/**
  * What of a created room is left to repair: its listing in its space, and
  * letting its members into its calls.
  */
 export type LeftToRepair = { listing: boolean; calls: boolean };
 
-/**
- * After one repair succeeded: what is left, and whether the room can be
- * opened now, which closes what offers the repairs. It opens only once
- * nothing is left, so that repairing one never discards the other.
- */
-export const afterRepair = (
-  left: LeftToRepair,
-  done: keyof LeftToRepair
-): { left: LeftToRepair; open: boolean } => {
-  const next = { ...left, [done]: false };
-  return { left: next, open: !next.listing && !next.calls };
+/** One of a created room's repairs. */
+export type Repair = keyof LeftToRepair;
+
+/** The room a form's repairs are for, with the failures it showed first. */
+export type RepairedRoom = {
+  roomId: string;
+  parentId?: string;
+  listingError?: unknown;
+  callsError?: Error;
 };
+
+/**
+ * A created room's repairs, run one at a time: while one runs, the other
+ * cannot start, so neither ends reading the other as still to do when it is
+ * done. A repair that fails stays to do, and its failure stays where it
+ * shows. The room opens, which closes what offers the repairs, only when the
+ * last one left succeeds.
+ *
+ * When the form closes (`close`), what is still left is handed on once, with
+ * the latest failure of each repair: at once, or when the repair that runs
+ * then ends, whatever its result. Nothing is handed on when nothing is left.
+ */
+export class Repairs {
+  private left: LeftToRepair;
+
+  private running: Repair | undefined;
+
+  private readonly room: RepairedRoom | undefined;
+
+  private handOn: ((unresolved: Unresolved) => void) | undefined;
+
+  private handed = false;
+
+  constructor(left: LeftToRepair, room?: RepairedRoom) {
+    this.left = { ...left };
+    this.room = room && { ...room };
+  }
+
+  /** The form closed: what is left goes to `keep`, once no repair runs. */
+  close(keep: (unresolved: Unresolved) => void): void {
+    this.handOn = keep;
+    this.handOnLeft();
+  }
+
+  private handOnLeft(): void {
+    const { room, handOn } = this;
+    if (!handOn || !room || this.handed || this.running !== undefined) return;
+    this.handed = true;
+    const callsError = this.left.calls
+      ? room.callsError ?? new Error('it could not be done')
+      : undefined;
+    if (this.left.listing && room.parentId) {
+      handOn(new NotListedError(room.roomId, room.parentId, room.listingError, callsError));
+    } else if (callsError) {
+      handOn(new CallsNotAllowedError(room.roomId, room.parentId, callsError));
+    }
+  }
+
+  /** Whether a repair runs now. */
+  get busy(): boolean {
+    return this.running !== undefined;
+  }
+
+  /** Whether `repair` is still to do. */
+  needs(repair: Repair): boolean {
+    return this.left[repair];
+  }
+
+  /** Starts `repair`: false while another runs, or when it is not to do. */
+  begin(repair: Repair): boolean {
+    if (this.running !== undefined || !this.left[repair]) return false;
+    this.running = repair;
+    return true;
+  }
+
+  /**
+   * Ends `repair`, with its failure when it failed; true when it succeeded
+   * and nothing is left: the room opens.
+   */
+  end(repair: Repair, succeeded: boolean, failure?: unknown): boolean {
+    if (this.running === repair) this.running = undefined;
+    if (succeeded) this.left = { ...this.left, [repair]: false };
+    else if (this.room && failure !== undefined) {
+      if (repair === 'listing') this.room.listingError = failure;
+      else this.room.callsError = failure instanceof Error ? failure : new Error(String(failure));
+    }
+    this.handOnLeft();
+    return succeeded && !this.left.listing && !this.left.calls;
+  }
+}
 
 /**
  * A room created after its form was closed, but left out of its space, is
@@ -92,7 +181,7 @@ export const afterRepair = (
 export const keepUnlisted = (
   error: unknown,
   open: boolean,
-  keep: (error: NotListedError) => void
+  keep: (error: Unresolved) => void
 ): void => {
   if (!open && error instanceof NotListedError) keep(error);
 };

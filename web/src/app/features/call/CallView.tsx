@@ -8,6 +8,7 @@ import {
   useCallEmbedPlacementSync,
   useCallErrorMessage,
   useCallRetry,
+  reconnectParams,
 } from '../../hooks/useCallEmbed';
 import { callEmbedAtom, callRefusedAtom } from '../../state/callEmbed';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -100,6 +101,14 @@ function NoWebrtcMessage() {
   );
 }
 
+function CallEndedMessage() {
+  return (
+    <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
+      This call has ended.
+    </Text>
+  );
+}
+
 function InOtherWindowMessage() {
   return (
     <Text style={{ margin: 'auto', color: color.Warning.Main }} size="L400" align="Center">
@@ -126,7 +135,8 @@ function CallPrescreen({ details, direct }: CallViewProps) {
 
   const callEmbed = useCallEmbed();
   const inOtherCall = callEmbed && callEmbed.roomId !== roomId;
-  const refused = useAtomValue(callRefusedAtom) === roomId && !callEmbed;
+  const refusal = useAtomValue(callRefusedAtom);
+  const refused = refusal?.roomId === roomId && !callEmbed ? refusal.reason : undefined;
   // This device is in the room's call from another window: a second join
   // here would be refused.
   const inOtherWindow = !callEmbed && call?.mine === true;
@@ -171,7 +181,8 @@ function CallPrescreen({ details, direct }: CallViewProps) {
           {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
           <Box className={css.PrescreenMessage} alignItems="Center">
             {noWebrtc && <NoWebrtcMessage />}
-            {!noWebrtc && (refused || inOtherWindow) && <InOtherWindowMessage />}
+            {!noWebrtc && (refused === 'elsewhere' || inOtherWindow) && <InOtherWindowMessage />}
+            {!noWebrtc && refused === 'ended' && !inOtherWindow && <CallEndedMessage />}
             {!inOtherCall &&
               !refused &&
               !inOtherWindow &&
@@ -193,6 +204,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
 // when EC is stuck, or the call status bar is hidden (mobile).
 function CallErrorBar({ message, canRetry }: { message: string; canRetry?: boolean }) {
   const setCallEmbed = useSetAtom(callEmbedAtom);
+  const callEmbed = useCallEmbed();
   const callRetry = useCallRetry();
 
   return (
@@ -206,7 +218,7 @@ function CallErrorBar({ message, canRetry }: { message: string; canRetry?: boole
           fill="Soft"
           size="300"
           radii="Pill"
-          onClick={() => callRetry.retry()}
+          onClick={() => callRetry.retry(reconnectParams(callEmbed))}
         >
           <Text size="B300">Retry</Text>
         </Button>

@@ -440,8 +440,82 @@ fn enable_media(window: &tauri::WebviewWindow) {
     }) {
         eprintln!("failed to enable media capture: {err}");
     }
-    #[cfg(not(target_os = "linux"))]
+    // WebView2 stores no answer, gives nothing to a frame of another origin,
+    // and starts no screen capture the app has not allowed (see
+    // webview2_capture). The window opens the app once that is set up; if
+    // any of it could not be, nothing is ever captured.
+    #[cfg(windows)]
+    {
+        let page = window.as_ref().clone();
+        let app = page.clone();
+        let opener = window.clone();
+        let open = move |ok: bool| {
+            if !ok {
+                eprintln!("capture is off: its rules could not be set up in WebView2");
+                crate::media_permission::make_unavailable();
+            }
+            let address = crate::media_permission::app_origin(opener.as_ref());
+            if let Err(err) = opener.navigate(address) {
+                eprintln!("failed to open the app: {err}");
+            }
+        };
+        let fallback = open.clone();
+        if let Err(err) = window.with_webview(move |webview| {
+            let is_app =
+                move |address: &str| crate::media_permission::is_app_address(&app, address);
+            let screen = move || {
+                let calls_disabled = page
+                    .try_state::<DesktopState>()
+                    .map(|state| {
+                        state
+                            .settings
+                            .lock()
+                            .map(|s| s.calls_disabled)
+                            .unwrap_or(true)
+                    })
+                    .unwrap_or(true);
+                matches!(
+                    crate::media_permission::answer(
+                        &page,
+                        tauri::webview::PermissionKind::DisplayCapture,
+                        calls_disabled,
+                    ),
+                    tauri::webview::PermissionResponse::Allow
+                )
+            };
+            match unsafe { webview.controller().CoreWebView2() } {
+                Ok(core) => crate::webview2_capture::guard(&core, is_app, screen, open),
+                Err(err) => {
+                    eprintln!("failed to guard media capture: {err}");
+                    open(false);
+                }
+            }
+        }) {
+            eprintln!("failed to guard media capture: {err}");
+            fallback(false);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    screen_capture_off(window);
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
     let _ = window;
+}
+
+/// Turns screen capture off in a window's WKWebView (see
+/// `wkwebview_capture`).
+#[cfg(target_os = "macos")]
+fn screen_capture_off(window: &tauri::WebviewWindow) {
+    let label = window.label().to_owned();
+    let attached = window.with_webview(move |webview| {
+        // SAFETY: Wry's WKWebView, on the main thread, where `with_webview`
+        // runs.
+        if let Err(why) = unsafe { crate::wkwebview_capture::screen_capture_off(webview.inner()) } {
+            eprintln!("screen capture stays to WebKit in the {label} window: {why}");
+        }
+    });
+    if let Err(err) = attached {
+        eprintln!("failed to turn screen capture off: {err}");
+    }
 }
 
 /// Answers the main window's requests for the microphone, the camera and the
@@ -476,10 +550,8 @@ pub fn page_load<R: tauri::Runtime>(
     webview: &tauri::Webview<R>,
     payload: &tauri::webview::PageLoadPayload<'_>,
 ) {
-    if webview.label() == MAIN_WINDOW_LABEL
-        && payload.event() == tauri::webview::PageLoadEvent::Started
-    {
-        crate::media_permission::page_started();
+    if payload.event() == tauri::webview::PageLoadEvent::Started {
+        crate::media_permission::page_started(webview.label());
     }
 }
 
@@ -487,9 +559,7 @@ pub fn page_load<R: tauri::Runtime>(
 /// grants end with it.
 #[cfg(target_os = "macos")]
 pub fn web_content_gone<R: tauri::Runtime>(webview: &tauri::Webview<R>) {
-    if webview.label() == MAIN_WINDOW_LABEL {
-        crate::media_permission::page_started();
-    }
+    crate::media_permission::page_started(webview.label());
 }
 
 /// Whether the main window's page would be given `kind` (`microphone`,
@@ -1194,6 +1264,33 @@ fn open_private_window(
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .build()
         .map_err(|err| format!("{UNAVAILABLE}opening the sign-on window: {err}"))
+        .inspect(deny_screen)
+}
+
+/// WebView2 puts no screen capture to the permission handler: the private
+/// window's are cancelled by one of their own, and a window that cannot
+/// have it closes. On macOS screen capture is turned off in it.
+fn deny_screen(window: &tauri::WebviewWindow) {
+    #[cfg(windows)]
+    {
+        let closing = window.clone();
+        let attached = window.with_webview(move |webview| {
+            let denied = unsafe { webview.controller().CoreWebView2() }
+                .and_then(|core| crate::webview2_capture::deny_screen(&core));
+            if let Err(err) = denied {
+                eprintln!("failed to refuse screen capture in the private window: {err}");
+                let _ = closing.destroy();
+            }
+        });
+        if let Err(err) = attached {
+            eprintln!("failed to refuse screen capture in the private window: {err}");
+            let _ = window.destroy();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    screen_capture_off(window);
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = window;
 }
 
 /// Single sign-on in a window of the app, which uses the app's proxy, unlike

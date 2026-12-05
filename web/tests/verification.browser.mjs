@@ -156,6 +156,7 @@ const ask = async (from, to) => {
 
 let asked = 0;
 let qr = false;
+let scannerLetGo = '';
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
@@ -320,6 +321,114 @@ const run = async () => {
     await openVault(fourth);
     await fourth.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
     qr = true;
+
+    // The scanner lets go of the camera however it ends, and asks for it
+    // afresh each time it opens: after a close, after a refusal, and when it
+    // was closed while the camera was still opening, with the page alive
+    // throughout. A fifth device, with a camera too, asks the fourth: each
+    // can scan the other's code, so the fifth can close its scanner and show
+    // its own code.
+    const fifth = await newDevice(camera);
+    await ask(fifth, fourth);
+    await dialogOf(fourth).getByRole('button', { name: 'Accept' }).click();
+    const scan = inPhase(fifth, 'ready').getByTestId('verification-scan');
+    await scan.waitFor(PATIENCE);
+    // Each camera frame's requests, as the scanner makes them: passed on,
+    // refused, or held back once the camera gave its stream.
+    await fifth.evaluate(() => {
+      const page = /** @type {any} */ (window);
+      Object.assign(page, { __camera: 'pass', __asked: 0, __streams: [], __holding: [] });
+      new MutationObserver((records) => {
+        records.forEach((record) =>
+          record.addedNodes.forEach((node) => {
+            if (!(node instanceof HTMLIFrameElement) || node.getAttribute('allow') !== 'camera') {
+              return;
+            }
+            const devices = node.contentWindow?.navigator.mediaDevices;
+            if (!devices) return;
+            const open = devices.getUserMedia.bind(devices);
+            devices.getUserMedia = async (constraints) => {
+              page.__asked += 1;
+              if (page.__camera === 'fail') {
+                throw new DOMException('refused by the test', 'NotAllowedError');
+              }
+              const stream = await open(constraints);
+              page.__streams.push(stream);
+              if (page.__camera === 'hold') {
+                await new Promise((resolve) => {
+                  page.__holding.push(resolve);
+                });
+              }
+              return stream;
+            };
+          })
+        );
+      }).observe(document.body, { childList: true });
+    });
+    const cameraNow = () =>
+      fifth.evaluate(() => {
+        const page = /** @type {any} */ (window);
+        return {
+          asked: page.__asked,
+          live: page.__streams.map((stream) =>
+            stream.getTracks().some((track) => track.readyState === 'live')
+          ),
+          frames: document.querySelectorAll('iframe[allow="camera"]').length,
+          holding: page.__holding.length,
+        };
+      });
+    const cameraMode = (mode) =>
+      fifth.evaluate((next) => {
+        /** @type {any} */ (window).__camera = next;
+      }, mode);
+    const closeScanner = () =>
+      dialogOf(fifth).getByRole('button', { name: 'Show My Code Instead' }).click();
+    const letGo = (asked) =>
+      eventually(async () => {
+        const now = await cameraNow();
+        return now.asked === asked && now.frames === 0 && now.live.every((live) => !live);
+      }, PATIENCE);
+    const opened = (asked) =>
+      eventually(async () => {
+        const now = await cameraNow();
+        return now.asked === asked && now.live[now.live.length - 1] === true;
+      }, PATIENCE);
+    await scan.click();
+    await opened(1);
+    await closeScanner();
+    await letGo(1);
+    await scan.click();
+    await opened(2);
+    await closeScanner();
+    await letGo(2);
+    await cameraMode('fail');
+    await scan.click();
+    await dialogOf(fifth).getByText('may not use the camera').waitFor(PATIENCE);
+    await letGo(3);
+    await cameraMode('pass');
+    await closeScanner();
+    await scan.click();
+    await opened(4);
+    await closeScanner();
+    await letGo(4);
+    await cameraMode('hold');
+    await scan.click();
+    await eventually(async () => (await cameraNow()).holding === 1, PATIENCE);
+    await closeScanner();
+    await fifth.evaluate(() =>
+      /** @type {any} */ (window).__holding.splice(0).forEach((resolve) => resolve())
+    );
+    await letGo(5);
+    await cameraMode('pass');
+    await scan.waitFor(PATIENCE);
+    await dialogOf(fifth).getByRole('button', { name: 'Cancel', exact: true }).click();
+    await inPhase(fifth, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
+    await letGo(5);
+    await dialogOf(fifth).getByText('Close', { exact: true }).click();
+    await dialogOf(fifth).waitFor({ state: 'detached', ...PATIENCE });
+    await inPhase(fourth, 'cancelled').getByText('was canceled').waitFor(PATIENCE);
+    await dialogOf(fourth).getByText('Close', { exact: true }).click();
+    scannerLetGo = 'after a close, a refusal and a close while opening';
   }
 
   assert.deepEqual(errors, []);
@@ -343,7 +452,15 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, verify: true, history: true, decline: true, qr, asked })
+    JSON.stringify({
+      browser: browserName,
+      verify: true,
+      history: true,
+      decline: true,
+      qr,
+      scanner: scannerLetGo,
+      asked,
+    })
   );
 } finally {
   await browser.close();

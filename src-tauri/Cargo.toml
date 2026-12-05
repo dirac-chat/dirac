@@ -59,6 +59,11 @@ tokio = { version = "1", features = ["sync", "time"] }
 futures-util = "0.3"
 gtk = "0.18"
 
+# WebView2's capture settings (see webview2_capture): the versions wry uses.
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
+windows = "0.62"
+
 # This section must stay macOS-only additions to `tauri` features; any plugin
 # placed here silently drops out of the Windows/Linux dependency graph.
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -71,6 +76,9 @@ gtk = "0.18"
 # takes the deployment target from that setting, so the macOS version the app
 # asks for (13.3) is declared in Info.plist instead, which leaves it alone.
 tauri = { version = "~2.12.7", features = ["macos-proxy"] }
+# WKWebView's preferences (wkwebview_capture.rs); already in the graph
+# through Wry.
+objc2 = "0.6"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android "share to a chat" support: receive ACTION_SEND(_MULTIPLE) intents and
@@ -80,6 +88,9 @@ tauri-plugin-sharetarget = { path = "plugins/tauri-plugin-sharetarget" }
 # Metered-network signal (ConnectivityManager). Groundwork for auto-loading
 # media only on unmetered networks; see plugins/tauri-plugin-connectivity.
 tauri-plugin-connectivity = { path = "plugins/tauri-plugin-connectivity" }
+# The activity's capture gate calls into the app (see media_permission); the
+# version Wry uses.
+jni = "0.21.1"
 
 [dev-dependencies]
 # The http plugin's scope matching, to test what the capabilities let the page fetch.

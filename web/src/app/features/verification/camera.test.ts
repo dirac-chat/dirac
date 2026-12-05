@@ -117,5 +117,32 @@ test('the shell s grant of the camera ends when the scan fails, not only when th
   assert.ok(ended >= 1, 'and when the scanner closes');
   // The scanner hands its grant to the hold.
   const qr = readFileSync(new URL('./qr.tsx', import.meta.url), 'utf8');
-  assert.match(qr, /new CameraHold\(grant\)/);
+  assert.match(qr, /new CameraHold\(grant, frame\)/);
+});
+
+test('the frame the camera was asked from goes when the camera is let go of', () => {
+  const removed: string[] = [];
+  const camera = fakeStream();
+  const frame = {
+    remove: () => {
+      removed.push(camera.stopped() ? 'after the camera stopped' : 'with the camera on');
+    },
+  };
+  const hold = new CameraHold(undefined, frame);
+  hold.take(camera.stream);
+  assert.deepEqual(removed, []);
+  hold.end();
+  assert.deepEqual(removed, ['after the camera stopped']);
+  // And after a failure the scanner goes on to show.
+  const failed: string[] = [];
+  const later = new CameraHold(undefined, { remove: () => failed.push('removed') });
+  later.step(
+    () => {
+      throw new Error('no frame');
+    },
+    () => undefined
+  );
+  assert.deepEqual(failed, ['removed']);
+  const qr = readFileSync(new URL('./qr.tsx', import.meta.url), 'utf8');
+  assert.match(qr, /frame\.contentWindow\?\.navigator\.mediaDevices/);
 });

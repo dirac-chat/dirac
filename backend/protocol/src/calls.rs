@@ -18,6 +18,19 @@ pub struct CallParams {
     pub widget_id: String,
     /// The address the widget was loaded from.
     pub url: String,
+    /// The ring this call answers, if it answers one: the call is refused
+    /// unless that ring still rings, or an earlier start of the same answer
+    /// (`launch`), from the same window, answered it lately and the caller is
+    /// still in the call it rang for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub answering: Option<RingRef>,
+    /// The user's answer this start belongs to: the page names each press of
+    /// Answer anew, and every start it makes for that press (its retries, a
+    /// Reconnect) with the same name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub launch: Option<String>,
 }
 
 /// What the `call` stream carries. Each snapshot is one delivery, not a
@@ -83,10 +96,16 @@ pub struct RtcTransports {
 #[serde(rename_all = "camelCase")]
 pub struct IncomingCall {
     pub room_id: String,
-    /// The ring, as `call.decline` names it.
-    pub event_id: String,
     /// Who rings.
     pub sender: String,
+    /// The caller's device, whose call rings.
+    pub caller_device: String,
+    /// When that device's membership in the call began, in milliseconds
+    /// since the epoch: the device starting the call again makes another.
+    #[ts(type = "number")]
+    pub generation: u64,
+    /// The ring's notification event.
+    pub notification: String,
     /// What the caller means the call for, when they say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -96,14 +115,21 @@ pub struct IncomingCall {
     pub expires_ts: u64,
 }
 
-/// The parameters of `call.decline`.
-#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+/// A ring, as answering or declining it names it: what `incomingCalls`
+/// gave for it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub struct DeclineParams {
+pub struct RingRef {
     pub room_id: String,
-    /// The ring's event ID.
-    pub event_id: String,
+    pub caller: String,
+    pub caller_device: String,
+    #[ts(type = "number")]
+    pub generation: u64,
+    pub notification: String,
 }
+
+/// The parameters of `call.decline`: refused unless the ring still rings.
+pub type DeclineParams = RingRef;
 
 #[cfg(test)]
 mod tests {

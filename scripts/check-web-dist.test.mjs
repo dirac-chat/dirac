@@ -221,6 +221,36 @@ test("Element Call's frame loads Dirac's script for older call services before i
         FRAME_HTML.replace(entry, `<!-- ${tag} -->${entry}`),
         /loads legacy-jwt\.js 0 times/,
       ],
+      // Only in a template, whose scripts never run.
+      [
+        FRAME_HTML.replace(entry, `<template>${tag}</template>${entry}`),
+        /loads legacy-jwt\.js 0 times/,
+      ],
+      // A closing tag is the name and then white space, `/` or `>`: the
+      // script goes on past `</scripts>`.
+      [
+        FRAME_HTML.replace(
+          entry,
+          `<script>var a = "</scripts>"; window.fetch = null;</script>${tag}${entry}`
+        ),
+        /before legacy-jwt\.js that loads code or names fetch/,
+      ],
+      // Where the browser reads both as text, they are not scripts.
+      [
+        FRAME_HTML.replace(entry, `<noscript>${tag}${entry}</noscript>`),
+        /0 module entries/,
+      ],
+      [
+        FRAME_HTML.replace(entry, `<iframe>${tag}${entry}</iframe>`),
+        /0 module entries/,
+      ],
+      [
+        FRAME_HTML.replace(
+          entry,
+          `<script>a<!--<script>${tag}${entry}</script>--></script>`
+        ),
+        /0 module entries/,
+      ],
       // A second one, with other attributes.
       [
         withLegacyJwt(FRAME_HTML).replace(
@@ -248,6 +278,27 @@ test("Element Call's frame loads Dirac's script for older call services before i
         ),
         /other than as a plain script/,
       ],
+      // An SVG script loads no `src`: neither counts as the frame's.
+      [
+        FRAME_HTML.replace(entry, `<svg><script href="./legacy-jwt.js"></script></svg>${entry}`),
+        /other than as a plain script/,
+      ],
+      [
+        FRAME_HTML.replace(entry, `<svg>${tag}</svg>${entry}`),
+        /other than as a plain script/,
+      ],
+      [
+        withLegacyJwt(FRAME_HTML).replace(entry, `<svg>${entry}</svg>`),
+        /module entry other than as a complete HTML script/,
+      ],
+      // A page cut off inside its entry.
+      [
+        withLegacyJwt(FRAME_HTML).slice(
+          0,
+          withLegacyJwt(FRAME_HTML).indexOf(entry) + entry.indexOf("</script>")
+        ),
+        /module entry other than as a complete HTML script/,
+      ],
       // Code that could take fetch first.
       [
         FRAME_HTML.replace(
@@ -269,6 +320,24 @@ test("Element Call's frame loads Dirac's script for older call services before i
       assert.match(frameProblem(dir), problem, html);
     }
     assert.throws(() => checkWebDist(dir), /loads code or names fetch/);
+    // What a comment or a template holds is not the page's: these pass.
+    for (const html of [
+      withLegacyJwt(FRAME_HTML).replace(
+        "<head>",
+        `<head><!-- <script>window.fetch = null;</script>${tag} -->`
+      ),
+      withLegacyJwt(FRAME_HTML).replace(
+        "<head>",
+        `<head><template><script>window.fetch = null;</script>${tag}</template>`
+      ),
+      withLegacyJwt(FRAME_HTML).replace(
+        "<head>",
+        '<head><script>var a = "</SCRIPT"; </script >'
+      ),
+    ]) {
+      writeFrame(dir, html);
+      assert.equal(frameProblem(dir), undefined, html);
+    }
     // The script itself: the repository's, a regular file, not empty.
     writeFrame(dir, undefined, "");
     assert.match(frameProblem(dir), /not the repository's/);

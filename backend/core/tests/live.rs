@@ -17142,14 +17142,168 @@ async fn answer_to(ui: &mut Ui, call: u32, id: &str) -> Value {
         .clone()
 }
 
+/// A call ends with the account's place in its room: a leave no one else
+/// sees ends it at once, and so does a leave and a join again, though the
+/// account is in the room again by the time the call looks. And a call
+/// membership as Element Call reads one, with no `expires`, counts in the
+/// room's summary as the call counts it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_ends_with_the_accounts_place_in_its_room() {
+    const MEMBER: &str = "org.matrix.msc3401.call.member";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("call-place");
+    let (backend, _host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let whoami = raw_get(
+        &mut ui,
+        &alice,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await;
+    let user_id = whoami["user_id"].as_str().unwrap().to_owned();
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Call place", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room to be joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    // Someone else stays in the room: a homeserver whose last member left
+    // a room cannot join it again.
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let raw = |method: &str, path: String, body: Value| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(body),
+    };
+
+    // A membership with no `expires`: Element Call takes four hours.
+    let key = format!("_{user_id}_{device_id}_m.call");
+    let state_path = format!(
+        "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
+        urlencode(&key)
+    );
+    ui.request::<p::RawRequest>(
+        Some(&alice),
+        raw(
+            "PUT",
+            state_path.clone(),
+            json!({
+                "application": "m.call", "call_id": "", "scope": "m.room",
+                "device_id": device_id, "membershipID": format!("{user_id}:{device_id}"),
+                "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                "foci_preferred": [],
+            }),
+        ),
+    )
+    .await;
+    ui.wait(rooms, "the call in the room's summary", |r| {
+        let room = r.keyed.get(&room_id)?;
+        (room["hasActiveCall"] == true && room["call"]["devices"] == 1).then_some(())
+    })
+    .await;
+    ui.request::<p::RawRequest>(Some(&alice), raw("PUT", state_path, json!({})))
+        .await;
+    ui.wait(rooms, "no call in the room's summary", |r| {
+        (r.keyed.get(&room_id)?["hasActiveCall"] == false).then_some(())
+    })
+    .await;
+
+    let leave = format!("/_matrix/client/v3/rooms/{room_id}/leave");
+    let join = format!("/_matrix/client/v3/rooms/{room_id}/join");
+    for rejoin in [false, true] {
+        let call = ui
+            .subscribe::<p::Call>(
+                Some(&alice),
+                p::calls::CallParams {
+                    room_id: room_id.clone(),
+                    widget_id: "live-place".to_owned(),
+                    url: "https://call.example.org/".to_owned(),
+                    answering: None,
+                    launch: None,
+                },
+            )
+            .await;
+        // Nothing of the widget's: no message wakes the call.
+        ui.request::<p::RawRequest>(Some(&alice), raw("POST", leave.clone(), json!({})))
+            .await;
+        if rejoin {
+            ui.request::<p::RawRequest>(Some(&alice), raw("POST", join.clone(), json!({})))
+                .await;
+        }
+        // Checked as the UI checks the room on screen, half a minute after
+        // each answer: some homeservers never sync a leave.
+        let what = format!("the call to end with its place (joined again: {rejoin})");
+        let mut found = None;
+        for _ in 0..4 {
+            let next = std::time::Duration::from_secs(31);
+            if let Ok(ended) =
+                tokio::time::timeout(next, ui.until(&what, |ui| ui.replica(call).ended.clone()))
+                    .await
+            {
+                found = Some(ended);
+                break;
+            }
+            ui.request::<p::RoomCheckMembership>(
+                Some(&alice),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
+            .await;
+        }
+        let ended = found.unwrap_or_else(|| panic!("timed out waiting for {what}"));
+        assert!(
+            ended.message.contains("no longer in the call's room"),
+            "{ended:?}"
+        );
+        if !rejoin {
+            // As the app joins.
+            ui.request::<p::RoomJoin>(
+                Some(&alice),
+                JoinParams {
+                    id_or_alias: room_id.clone(),
+                    via: vec![],
+                },
+            )
+            .await;
+            ui.wait(rooms, "the room to be joined again", |r| {
+                (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+            })
+            .await;
+        }
+    }
+}
+
 /// A call that runs through the backend as Element Call drives it: what the
 /// widget sends goes through the same checks and on to the SDK's driver.
 /// The call writes only this device's membership, over nothing of another
-/// device's, keeps its record of it on the native host under the exact user
-/// and device, refuses a request whose data is no object before the driver
-/// reads it (also when a field comes twice, or a redaction names two
-/// events), says which old call servers there are only to the window that
-/// runs the call, and leaves when it ends.
+/// device's, keeps its record of it on the native host (one per user, named
+/// by a hash of the user ID, with this device and the exact key written),
+/// refuses a request whose data is no object before the driver reads it
+/// (also when a field comes twice, or a redaction names two events), and
+/// leaves when it ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_writes_only_its_own_membership_through_the_driver() {
     const MEMBER: &str = "org.matrix.msc3401.call.member";
@@ -17230,6 +17384,8 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
                 room_id: room_id.clone(),
                 widget_id: WIDGET.to_owned(),
                 url: "https://call.example.org/".to_owned(),
+                answering: None,
+                launch: None,
             },
         )
         .await;
@@ -17334,7 +17490,8 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
     let held = raw_get(&mut ui, &alice, state_path.clone()).await;
     assert_eq!(held["device_id"], format!("{device_id}_m.call"));
 
-    // Over nothing: written, and recorded on the host by the exact IDs.
+    // Over nothing: written, and recorded on the host under the user, with
+    // this device and the exact key, as written.
     ui.request::<p::RawRequest>(Some(&alice), put(json!({})))
         .await;
     ui.request::<p::CallFromWidget>(
@@ -17343,25 +17500,37 @@ async fn a_call_writes_only_its_own_membership_through_the_driver() {
     )
     .await;
     let joined = answer_to(&mut ui, call, "join").await;
-    let event_id = joined["event_id"].as_str().expect("written").to_owned();
-    let hex = |id: &str| id.bytes().map(|b| format!("{b:02x}")).collect::<String>();
-    let record = dir.join("values").join(format!(
-        "call_memberships_{}_{}.json",
-        hex(&user_id),
-        hex(&device_id)
-    ));
-    let recorded = tokio::fs::read_to_string(&record)
-        .await
-        .expect("the record");
-    assert!(recorded.contains(&event_id), "{recorded}");
+    assert!(joined["event_id"].is_string(), "{joined}");
+    let record = {
+        use sha2::Digest;
+        let hash: String = sha2::Sha256::digest(user_id.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        dir.join("values")
+            .join(format!("call_memberships_{hash}.json"))
+    };
+    let recorded: Value = serde_json::from_str(
+        &tokio::fs::read_to_string(&record)
+            .await
+            .expect("the record"),
+    )
+    .expect("the record is JSON");
+    let entries = recorded.as_array().expect("the record's entries");
+    assert!(
+        entries.iter().any(|entry| entry["key"] == json!(key)
+            && entry["device_id"] == json!(device_id)
+            && entry["sent"].is_u64()),
+        "{recorded}"
+    );
 
     // The call ends without its widget leaving: the backend leaves what it
-    // wrote, and forgets it.
+    // wrote, and keeps the room recorded for a later look.
     ui.unsubscribe(call);
     let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         let held = raw_get(&mut ui, &alice, state_path.clone()).await;
-        if held == json!({}) && !record.exists() {
+        if held == json!({}) && record.exists() {
             break;
         }
         assert!(

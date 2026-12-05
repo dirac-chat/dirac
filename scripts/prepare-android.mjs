@@ -212,6 +212,16 @@ function prepareMainActivity(genDir, devUrl) {
   if (activities.length !== 1) throw new Error(`Expected one MainActivity.kt, found ${activities.length}`);
   const activityPath = join(javaDir, activities[0]);
   const activity = readFileSync(activityPath, 'utf8');
+  // The app's gate for capture requests, in a package of its own whatever
+  // the app's identifier: its native methods are the app's.
+  const gateDir = join(javaDir, 'chat/dirac/capture');
+  mkdirSync(gateDir, { recursive: true });
+  writeFileSync(join(gateDir, 'CaptureGate.kt'), CAPTURE_GATE);
+  writeFileSync(join(gateDir, 'CaptureQueue.kt'), CAPTURE_QUEUE);
+  // Its test, run on the build machine's JVM (`gradlew testUniversalDebugUnitTest`).
+  const gateTests = join(genDir, 'app/src/test/java/chat/dirac/capture');
+  mkdirSync(gateTests, { recursive: true });
+  writeFileSync(join(gateTests, 'CaptureQueueTest.kt'), CAPTURE_QUEUE_TEST);
   const pkg = activity.match(/^package [^\r\n]+/m)?.[0];
   if (!pkg) throw new Error('MainActivity package declaration missing');
   const origin = new URL(devUrl).origin;
@@ -221,7 +231,10 @@ function prepareMainActivity(genDir, devUrl) {
 }
 
 /** MainActivity.kt after its package line. */
-const mainActivity = `import android.graphics.Bitmap
+const mainActivity = `import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -243,6 +256,8 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import chat.dirac.capture.CaptureGate
+import chat.dirac.capture.CaptureQueue
 
 class MainActivity : TauriActivity() {
   private var webView: WebView? = null
@@ -364,41 +379,60 @@ class MainActivity : TauriActivity() {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     webView.post {
       val inner = webView.webChromeClient ?: return@post
-      if (inner !is RecheckingChromeClient) webView.webChromeClient = RecheckingChromeClient(inner)
+      if (inner !is GatedChromeClient) webView.webChromeClient = GatedChromeClient(inner, webView.context)
     }
   }
 }
 
-// Asks the app again, once Android has answered its prompt, before a capture
-// request is granted: only what the app still allows then, under the same
-// grant of the call or the scanner the request first came under, is granted
-// (scripts/prepare-android.mjs, src-tauri/src/media_permission.rs). The
-// resources put again are marked first and last with RECHECK, which the app
-// knows them by and never grants.
-class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClient() {
+// Asks the app about each capture request of the webview before Android's own
+// prompt, and again right before a grant (CaptureQueue, which also keeps the
+// webview's client to one prompt at a time).
+class GatedChromeClient(
+  private val inner: WebChromeClient,
+  private val context: Context
+) : WebChromeClient() {
+  private val queue = CaptureQueue(NativeGate, object : CaptureQueue.Webview<PermissionRequest> {
+    override fun allows(resources: Array<String>): Boolean = allowedByAndroid(resources)
+
+    override fun ask(request: PermissionRequest, answer: (Array<String>?) -> Unit) =
+      inner.onPermissionRequest(object : PermissionRequest() {
+        override fun getOrigin(): Uri = request.origin
+        override fun getResources(): Array<String> = request.resources
+        override fun deny() = answer(null)
+        override fun grant(resources: Array<String>) = answer(resources)
+      })
+
+    override fun grant(request: PermissionRequest, resources: Array<String>) = request.grant(resources)
+
+    override fun deny(request: PermissionRequest) = request.deny()
+
+    override fun canceled(request: PermissionRequest) = inner.onPermissionRequestCanceled(request)
+  })
+
   override fun onPermissionRequest(request: PermissionRequest) {
-    inner.onPermissionRequest(object : PermissionRequest() {
-      override fun getOrigin(): Uri = request.origin
-      override fun getResources(): Array<String> = request.resources
-      override fun deny() = request.deny()
-      override fun grant(resources: Array<String>) {
-        inner.onPermissionRequest(object : PermissionRequest() {
-          override fun getOrigin(): Uri = request.origin
-          override fun getResources(): Array<String> = arrayOf(RECHECK) + resources + arrayOf(RECHECK)
-          override fun deny() = request.deny()
-          override fun grant(again: Array<String>) =
-            request.grant(again.filter { it != RECHECK }.toTypedArray())
-        })
-      }
-    })
+    val captures = request.resources.any {
+      it == PermissionRequest.RESOURCE_AUDIO_CAPTURE || it == PermissionRequest.RESOURCE_VIDEO_CAPTURE
+    }
+    if (!captures) {
+      inner.onPermissionRequest(request)
+      return
+    }
+    queue.request(request, request.origin.toString(), request.resources)
   }
 
-  companion object {
-    const val RECHECK = "chat.dirac.recheck"
+  override fun onPermissionRequestCanceled(request: PermissionRequest) = queue.canceled(request)
+
+  // Whether Android lets the app capture each of \`resources\` now.
+  private fun allowedByAndroid(resources: Array<String>): Boolean = resources.all {
+    when (it) {
+      PermissionRequest.RESOURCE_VIDEO_CAPTURE -> has(Manifest.permission.CAMERA)
+      PermissionRequest.RESOURCE_AUDIO_CAPTURE -> has(Manifest.permission.RECORD_AUDIO)
+      else -> false
+    }
   }
 
-  override fun onPermissionRequestCanceled(request: PermissionRequest) =
-    inner.onPermissionRequestCanceled(request)
+  private fun has(permission: String): Boolean =
+    context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
   override fun onShowCustomView(view: View, callback: CustomViewCallback) =
     inner.onShowCustomView(view, callback)
@@ -436,6 +470,285 @@ class RecheckingChromeClient(private val inner: WebChromeClient) : WebChromeClie
     inner.onConsoleMessage(consoleMessage)
 
   override fun onReceivedTitle(view: WebView, title: String) = inner.onReceivedTitle(view, title)
+}
+
+// The app's answers, through its native methods.
+private object NativeGate : CaptureQueue.Gate {
+  override fun ask(origin: String, resources: Array<String>): Long = CaptureGate.ask(origin, resources)
+
+  override fun live(token: Long, resources: Array<String>): Boolean = CaptureGate.live(token, resources)
+
+  override fun forget(token: Long) = CaptureGate.forget(token)
+}
+`;
+
+/** The app's answers to a capture request (src-tauri/src/media_permission.rs). */
+export const CAPTURE_GATE = `package chat.dirac.capture
+
+// The app's answers to a capture request of the webview: when it comes (a
+// token, or 0 when it is refused) and right before it is granted (whether
+// what it came under is still open). Implemented in the app's own library
+// (src-tauri/src/media_permission.rs).
+object CaptureGate {
+  @JvmStatic external fun ask(origin: String, resources: Array<String>): Long
+
+  @JvmStatic external fun live(token: Long, resources: Array<String>): Boolean
+
+  @JvmStatic external fun forget(token: Long)
+}
+`;
+
+/**
+ * The webview's capture requests between the app and the webview's client
+ * (MainActivity's GatedChromeClient). Plain Kotlin, so that its test runs
+ * without Android.
+ */
+export const CAPTURE_QUEUE = `package chat.dirac.capture
+
+// Asks the app when a capture request comes, and again right before it is
+// granted, at either of the webview client's grants (at once, or once
+// Android has answered its own prompt): it is granted only if the call frame
+// or scanner it came under is still open in the same page
+// (src-tauri/src/media_permission.rs), and only what Android itself allows
+// the app now. The app's token for the request is kept for that request
+// alone; a request the webview cancelled is never granted, and each is
+// answered once. The webview's client keeps one Android prompt at a time,
+// answering the last request it asked for: capture requests go to it one by
+// one, the next once the one before was answered.
+class CaptureQueue<R : Any>(private val gate: Gate, private val webview: Webview<R>) {
+  // The app's answers (CaptureGate).
+  interface Gate {
+    fun ask(origin: String, resources: Array<String>): Long
+
+    fun live(token: Long, resources: Array<String>): Boolean
+
+    fun forget(token: Long)
+  }
+
+  // The webview and its client.
+  interface Webview<R> {
+    // Whether Android lets the app capture each of \`resources\` now.
+    fun allows(resources: Array<String>): Boolean
+
+    // Hands \`request\` to the webview's client, which answers through
+    // \`answer\`: what it grants, or null when it denies.
+    fun ask(request: R, answer: (Array<String>?) -> Unit)
+
+    fun grant(request: R, resources: Array<String>)
+
+    fun deny(request: R)
+
+    // Tells the webview's client that \`request\` was cancelled.
+    fun canceled(request: R)
+  }
+
+  private val tokens = HashMap<R, Long>()
+  private val waiting = ArrayDeque<R>()
+  private var current: R? = null
+
+  fun request(request: R, origin: String, resources: Array<String>) {
+    val token = gate.ask(origin, resources)
+    if (token == 0L) {
+      webview.deny(request)
+      return
+    }
+    tokens[request] = token
+    waiting.addLast(request)
+    next()
+  }
+
+  private fun next() {
+    if (current != null) return
+    val request = waiting.removeFirstOrNull() ?: return
+    current = request
+    var answered = false
+    webview.ask(request) { granted ->
+      if (!answered) {
+        answered = true
+        val held = tokens.remove(request)
+        if (held != null) {
+          if (granted != null && granted.isNotEmpty() && webview.allows(granted) && gate.live(held, granted)) {
+            webview.grant(request, granted)
+          } else {
+            gate.forget(held)
+            webview.deny(request)
+          }
+        }
+        current = null
+        next()
+      }
+    }
+  }
+
+  // A request waiting for its turn goes; one with the webview's client is
+  // answered by it, and then given nothing.
+  fun canceled(request: R) {
+    tokens.remove(request)?.let { gate.forget(it) }
+    if (waiting.remove(request)) return
+    webview.canceled(request)
+  }
+}
+`;
+
+/** CaptureQueue's test, on the JVM. */
+export const CAPTURE_QUEUE_TEST = `package chat.dirac.capture
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CaptureQueueTest {
+  private val camera = arrayOf("android.webkit.resource.VIDEO_CAPTURE")
+  private val mic = arrayOf("android.webkit.resource.AUDIO_CAPTURE")
+
+  // The app: a token per request, live until forgotten or closed.
+  private class FakeGate : CaptureQueue.Gate {
+    var next = 1L
+    val live = HashSet<Long>()
+    val forgotten = ArrayList<Long>()
+    val checked = ArrayList<Long>()
+
+    override fun ask(origin: String, resources: Array<String>): Long = next++.also { live.add(it) }
+
+    override fun live(token: Long, resources: Array<String>): Boolean {
+      checked.add(token)
+      return token in live
+    }
+
+    override fun forget(token: Long) {
+      forgotten.add(token)
+      live.remove(token)
+    }
+  }
+
+  // The webview: what reached its client, and every answer each request got.
+  private class FakeWebview : CaptureQueue.Webview<String> {
+    var androidAllows = true
+    val asked = ArrayList<String>()
+    val answers = HashMap<String, (Array<String>?) -> Unit>()
+    val results = ArrayList<String>()
+    val cancelled = ArrayList<String>()
+
+    override fun allows(resources: Array<String>): Boolean = androidAllows
+
+    override fun ask(request: String, answer: (Array<String>?) -> Unit) {
+      asked.add(request)
+      answers[request] = answer
+    }
+
+    override fun grant(request: String, resources: Array<String>) {
+      results.add("$request granted \${resources.joinToString()}")
+    }
+
+    override fun deny(request: String) {
+      results.add("$request denied")
+    }
+
+    override fun canceled(request: String) {
+      cancelled.add(request)
+    }
+  }
+
+  private fun queue(): Triple<CaptureQueue<String>, FakeGate, FakeWebview> {
+    val gate = FakeGate()
+    val webview = FakeWebview()
+    return Triple(CaptureQueue(gate, webview), gate, webview)
+  }
+
+  @Test
+  fun aCancelledRequestKeepsItsTurnUntilAnsweredAndIsGivenNothing() {
+    val (queue, gate, webview) = queue()
+    queue.request("A", "https://app", camera)
+    queue.request("B", "https://app", mic)
+    queue.request("C", "https://app", camera)
+    assertEquals(listOf("A"), webview.asked)
+    queue.canceled("A")
+    assertEquals(listOf("A"), webview.cancelled)
+    assertEquals(listOf(1L), gate.forgotten)
+    // B waits for the prompt A still holds.
+    assertEquals(listOf("A"), webview.asked)
+    // A's late Allow grants nothing, and B starts once.
+    webview.answers.getValue("A")(camera)
+    assertEquals(listOf<String>(), webview.results)
+    assertEquals(listOf("A", "B"), webview.asked)
+    // A second answer for A changes nothing: C still waits for B's prompt.
+    webview.answers.getValue("A")(camera)
+    assertEquals(listOf("A", "B"), webview.asked)
+    assertEquals(listOf<String>(), webview.results)
+    // Only B's own answer reaches B, and then C starts.
+    webview.answers.getValue("B")(mic)
+    assertEquals(listOf("B granted \${mic[0]}"), webview.results)
+    assertEquals(listOf(2L), gate.checked)
+    assertEquals(listOf("A", "B", "C"), webview.asked)
+  }
+
+  @Test
+  fun aRequestIsAnsweredOnceThoughTheClientAnswersTwice() {
+    val (queue, _, webview) = queue()
+    queue.request("A", "https://app", camera)
+    webview.answers.getValue("A")(camera)
+    webview.answers.getValue("A")(camera)
+    webview.answers.getValue("A")(null)
+    assertEquals(listOf("A granted \${camera[0]}"), webview.results)
+  }
+
+  @Test
+  fun aRequestCancelledWhileWaitingNeverReachesTheClient() {
+    val (queue, gate, webview) = queue()
+    queue.request("A", "https://app", camera)
+    queue.request("B", "https://app", mic)
+    queue.canceled("B")
+    assertEquals(listOf<String>(), webview.cancelled)
+    assertEquals(listOf(2L), gate.forgotten)
+    webview.answers.getValue("A")(camera)
+    assertEquals(listOf("A"), webview.asked)
+    assertEquals(listOf("A granted \${camera[0]}"), webview.results)
+  }
+
+  @Test
+  fun anAllowAndroidDoesNotBackIsADenial() {
+    val (queue, gate, webview) = queue()
+    webview.androidAllows = false
+    queue.request("A", "https://app", camera)
+    webview.answers.getValue("A")(camera)
+    assertEquals(listOf("A denied"), webview.results)
+    assertEquals(listOf(1L), gate.forgotten)
+  }
+
+  @Test
+  fun aRequestWhoseCallOrScannerEndedDuringThePromptIsDenied() {
+    val (queue, gate, webview) = queue()
+    queue.request("A", "https://app", camera)
+    // Hang Up, the scanner closed or the page left: the app forgets it.
+    gate.live.clear()
+    webview.answers.getValue("A")(camera)
+    assertEquals(listOf("A denied"), webview.results)
+  }
+
+  @Test
+  fun aRequestTheAppRefusesIsDeniedWithoutAPrompt() {
+    val gate = object : CaptureQueue.Gate {
+      override fun ask(origin: String, resources: Array<String>): Long = 0L
+
+      override fun live(token: Long, resources: Array<String>): Boolean = true
+
+      override fun forget(token: Long) {}
+    }
+    val webview = FakeWebview()
+    CaptureQueue(gate, webview).request("A", "https://app", camera)
+    assertEquals(listOf<String>(), webview.asked)
+    assertEquals(listOf("A denied"), webview.results)
+  }
+
+  @Test
+  fun aLiveAllowedRequestIsGrantedWhatTheClientGrantedOnly() {
+    val (queue, gate, webview) = queue()
+    queue.request("A", "https://app", camera + mic)
+    webview.answers.getValue("A")(mic)
+    assertEquals(listOf("A granted \${mic[0]}"), webview.results)
+    assertEquals(listOf(1L), gate.checked)
+    assertTrue(gate.forgotten.isEmpty())
+  }
 }
 `;
 

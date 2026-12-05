@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Box, Icon, Icons, Line, Spinner, Text, config } from 'folds';
-import { useAtomValue } from 'jotai';
+import { useAtom, useAtomValue } from 'jotai';
 import { Navigate, useParams } from 'react-router-dom';
 import { isKeyHotkey } from 'is-hotkey';
 import { RoomView } from './RoomView';
@@ -19,6 +19,11 @@ import { callChatAtom } from '../../state/callEmbed';
 import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../state/rooms';
 import { RoomToParents, StateEvent } from '../../../types/matrix/room';
 import { CallView } from '../call/CallView';
+import {
+  NotListedNotice,
+  repairsOutsideSpaces,
+  unlistedRoomsAtom,
+} from '../../components/create-room';
 import { CallChatView } from './CallChatView';
 import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
@@ -67,6 +72,27 @@ function RoomNotice({ title, children }: { title: string; children: React.ReactN
         {children}
       </Box>
     </Page>
+  );
+}
+
+/**
+ * The calls repair of a room created in no space whose form was closed
+ * first: no lobby shows it, so the room does.
+ */
+function OutsideSpaceRepairs({ roomId }: { roomId: string }) {
+  const [left, setLeft] = useAtom(unlistedRoomsAtom);
+  const here = useMemo(() => repairsOutsideSpaces(left, roomId), [left, roomId]);
+  const drop = useCallback(
+    (done: string) => setLeft((kept) => kept.filter((failure) => failure.roomId !== done)),
+    [setLeft]
+  );
+  if (here.length === 0) return null;
+  return (
+    <Box direction="Column" style={{ padding: config.space.S400 }}>
+      {here.map((failure) => (
+        <NotListedNotice key={failure.roomId} error={failure} onListed={drop} withCalls />
+      ))}
+    </Box>
   );
 }
 
@@ -131,6 +157,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
                 onMembersToggle={toggleMembers}
               />
             </PanelErrorBoundary>
+            <OutsideSpaceRepairs roomId={roomId} />
             <Box grow="Yes">
               <PanelErrorBoundary label="Call">
                 <CallView details={details} direct={direct} />
