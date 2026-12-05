@@ -6370,6 +6370,49 @@ async fn the_member_list_follows_moderation() {
             .as_u64()
             .expect("the time Grace joined")
     };
+    // A new name keeps the membership and replaces the member event: the
+    // list follows it, and so does its time, also where the homeserver shows
+    // it in the timeline alone. Her name is put back after.
+    let renamed = format!("Grace {}", dirac_core::util::random_id());
+    let before = ui.replica(members).keyed[&grace]["displayName"].clone();
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&grace),
+        SetDisplayNameParams {
+            display_name: renamed.clone(),
+        },
+    )
+    .await;
+    let renamed_at = ui
+        .wait(members, "Grace's new name and its time", |r| {
+            let grace = r.keyed.get(&grace)?;
+            let at = grace["membershipTs"].as_u64()?;
+            (grace["displayName"] == renamed.as_str()
+                && grace["membership"] == "joined"
+                && at > joined_at)
+                .then_some(at)
+        })
+        .await;
+    ui.request::<p::ProfileSetDisplayName>(
+        Some(&grace),
+        SetDisplayNameParams {
+            display_name: before.as_str().map(str::to_owned).unwrap_or_else(|| {
+                grace
+                    .trim_start_matches('@')
+                    .split(':')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            }),
+        },
+    )
+    .await;
+    let joined_at = ui
+        .wait(members, "Grace's name back", |r| {
+            let grace = r.keyed.get(&grace)?;
+            let at = grace["membershipTs"].as_u64()?;
+            (grace["displayName"] != renamed.as_str() && at >= renamed_at).then_some(at)
+        })
+        .await;
     ui.request::<p::RoomKick>(Some(&frank), action(Some("left the gate open")))
         .await;
     membership(&mut ui, members, &grace, "left").await;
