@@ -6472,8 +6472,10 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
             let (syncs, rule) = (syncs.clone(), rule.clone());
             Verdict::Later(Box::new(move |status, mut body| {
                 Box::pin(async move {
+                    // An answer without rooms (Tuwunel leaves the field out
+                    // when it has none) is left as it is: no `rooms: null`.
                     if let Some(hidden) = rule.hidden.lock().unwrap().clone()
-                        && let Some(rooms) = body["rooms"].as_object_mut()
+                        && let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut)
                     {
                         rooms.remove(&hidden);
                     }
