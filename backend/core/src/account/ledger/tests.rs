@@ -30,6 +30,16 @@ struct Lab {
     rules: Arc<Rules>,
     pos: u32,
     ts: u64,
+    /// Where the client's stores are, for a lab whose device restarts.
+    dir: Option<std::path::PathBuf>,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        if let Some(dir) = &self.dir {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 impl Lab {
@@ -43,6 +53,38 @@ impl Lab {
     /// which reads what came before it. Without it, the room's history
     /// before what the syncs bring is not held.
     async fn with_join(held: bool) -> Self {
+        Self::build(held, None, owned_room_id!("!room:example.org")).await
+    }
+
+    /// `new`, with the client's stores on disk under `name`, in the room
+    /// `room_id`, and the book restored and keeping records as an account
+    /// that starts: its device can restart (`restart`).
+    async fn on_disk(name: &str, room_id: OwnedRoomId) -> Self {
+        let dir = std::env::temp_dir().join(format!("dirac-ledger-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lab = Self::build(true, Some(dir), room_id).await;
+        lab.book.restore(&lab.client, &lab.rules).await;
+        lab
+    }
+
+    async fn client_on(server: &MatrixMockServer, dir: Option<&std::path::Path>) -> Client {
+        let dir = dir.map(std::path::Path::to_owned);
+        server
+            .client_builder()
+            .on_builder(move |builder| {
+                let builder = builder.with_threading_support(ThreadingSupport::Enabled {
+                    with_subscriptions: false,
+                });
+                match &dir {
+                    Some(dir) => builder.sqlite_store(dir, None),
+                    None => builder,
+                }
+            })
+            .build()
+            .await
+    }
+
+    async fn build(held: bool, dir: Option<std::path::PathBuf>, room_id: OwnedRoomId) -> Self {
         // A server of the test's own, not one of wiremock's pool: the pool
         // keeps each server's thread (named after the test that started
         // it) running for the next test, after this one ended.
@@ -51,15 +93,7 @@ impl Lab {
                 .start()
                 .await,
         );
-        let client = server
-            .client_builder()
-            .on_builder(|builder| {
-                builder.with_threading_support(ThreadingSupport::Enabled {
-                    with_subscriptions: false,
-                })
-            })
-            .build()
-            .await;
+        let client = Self::client_on(&server, dir.as_deref()).await;
         assert!(client.event_cache().is_some(), "the event cache is on");
         // Samples of the homeserver's counts nobody set up give nothing.
         server
@@ -73,11 +107,12 @@ impl Lab {
         let mut lab = Lab {
             server,
             client,
-            room_id: owned_room_id!("!room:example.org"),
+            room_id,
             book: Arc::new(Book::default()),
             rules: Arc::new(Rules::new(UnreadRules::default())),
             pos: 0,
             ts: 1_000,
+            dir,
         };
         let room = lab.joined_room(held);
         lab.apply(room).await;
@@ -449,6 +484,26 @@ impl Lab {
 
     async fn count(&self) -> Counting {
         self.book.count(&self.room(), &self.rules).await
+    }
+
+    /// The device ends here, as a process that dies would (nothing more
+    /// is written), and starts again on its stores, offline: its book is
+    /// restored as an account that starts, before any sync.
+    async fn restart(&mut self) {
+        let dir = self.dir.clone().expect("a lab on disk");
+        self.book = Arc::new(Book::default());
+        self.client = Self::client_on(&self.server, Some(&dir)).await;
+        self.book.restore(&self.client, &self.rules).await;
+    }
+
+    /// Writes the records queued so far.
+    async fn keep(&self) -> bool {
+        self.book.checkpoint().unwrap().flush().await
+    }
+
+    /// The room's record as the store has it.
+    async fn record(&self) -> Option<super::checkpoint::Record> {
+        super::checkpoint::read(&self.client, &self.room_id).await
     }
 
     /// `count`, with what is unknown added to its counts, before the
@@ -2390,4 +2445,311 @@ async fn a_room_without_a_marker_jumps_to_its_receipt() {
         unread::jump_target(&lab.room(), &cache, Some(id("$two"))).await,
         Some(id("$two"))
     );
+}
+
+// The record on the device (R1's durability).
+
+/// A settled 8 is kept. The device then dies between the SDK's stores and
+/// the record of a later 0: the receipt that read the room is stored, its
+/// record is not. Started again offline, every consumer shows the 8 at
+/// once, before anything counts, and a count shows it too until a sync of
+/// the new run is taken in whole; then the room counts from what the
+/// device holds, without fetching history.
+#[tokio::test]
+async fn a_kept_count_stands_after_a_restart_until_a_sync_is_taken_in() {
+    let mut lab = Lab::on_disk("eight", owned_room_id!("!eight:example.org")).await;
+    let mut events: Vec<Value> = (0..6).map(|i| lab.message(&format!("$m{i}"))).collect();
+    events.push(lab.mention("$p0"));
+    events.push(lab.mention("$p1"));
+    lab.sync(events, (8, 2)).await;
+    assert_eq!(lab.count().await.counts, counts(8, 2));
+    assert!(lab.keep().await);
+    assert_eq!(
+        lab.record().await.map(|r| r.membership),
+        Some(id("$my-join"))
+    );
+    let receipt = lab.receipt("$p1", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+
+    lab.restart().await;
+    let room = lab.room();
+    assert!(lab.book.is_restored(&lab.room_id));
+    let restored = lab.book.published(&lab.room_id).expect("restored");
+    assert_eq!(restored.counts, counts(8, 2));
+    assert_eq!(ids(&restored).len(), 8);
+    let shown = lab.book.shown(&room, &lab.rules).await;
+    assert_eq!(shown.counts, counts(8, 2));
+    assert_eq!(lab.book.get(&room, &lab.rules).await.counts, counts(8, 2));
+    assert_eq!(lab.count().await.counts, counts(8, 2));
+    assert!(lab.book.is_restored(&lab.room_id));
+
+    lab.sync(vec![], (0, 0)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    assert!(!lab.book.is_restored(&lab.room_id));
+    assert_eq!(lab.history_requests().await, 0);
+    assert!(lab.keep().await);
+    lab.restart().await;
+    assert_eq!(
+        lab.book.published(&lab.room_id).map(|c| c.counts),
+        Some(counts(0, 0))
+    );
+}
+
+/// The same with the writer held before it writes the 0, as the running
+/// account writes: the device that dies there restarts with the 8.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_that_dies_before_the_record_is_written_restarts_with_the_last_one() {
+    let mut lab = Lab::on_disk("held", owned_room_id!("!held:example.org")).await;
+    let (_rules, driver) = lab.drive_until(async {});
+    let events: Vec<Value> = (0..8).map(|i| lab.message(&format!("$m{i}"))).collect();
+    lab.sync(events, (8, 0)).await;
+    let book = lab.book.clone();
+    let room_id = lab.room_id.clone();
+    eventually(|| async {
+        let record = super::checkpoint::read(&lab.client, &room_id).await?;
+        let restored = record.restore(
+            super::checkpoint::policy(&lab.rules, &room_id, None),
+            &lab.rules,
+        )?;
+        (restored.counting.counts == counts(8, 0)).then_some(())
+    })
+    .await;
+    let held = crate::test_hooks::hold_unread_record(&room_id);
+    let receipt = lab.receipt("$m7", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    held.reached.await.expect("the writer reaches the record");
+    assert_eq!(book.published(&room_id).unwrap().counts, counts(0, 0));
+    driver.abort();
+    let _ = driver.await;
+    drop(held.go_on);
+    drop(book);
+    lab.restart().await;
+    assert_eq!(
+        lab.book.published(&lab.room_id).map(|c| c.counts),
+        Some(counts(8, 0))
+    );
+}
+
+/// A record that cannot be written leaves the last one in place and is
+/// tried again: a restart in between shows the last one, a restart after
+/// the write the new one.
+#[tokio::test]
+async fn a_failed_write_keeps_the_last_record_and_is_tried_again() {
+    let mut lab = Lab::on_disk("failed", owned_room_id!("!failed:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    let checkpoint = lab.book.checkpoint().unwrap();
+    checkpoint
+        .fail
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let receipt = lab.receipt("$one", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    assert_eq!(lab.count().await.counts, counts(0, 0));
+    assert!(!lab.keep().await);
+    assert!(!lab.keep().await, "tried again, and failed again");
+    let kept = lab.record().await.unwrap();
+    let restored = kept
+        .restore(
+            super::checkpoint::policy(&lab.rules, &lab.room_id, None),
+            &lab.rules,
+        )
+        .unwrap();
+    assert_eq!(restored.counting.counts, counts(1, 0));
+    checkpoint
+        .fail
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(lab.keep().await);
+    drop(checkpoint);
+    lab.restart().await;
+    assert_eq!(
+        lab.book.published(&lab.room_id).map(|c| c.counts),
+        Some(counts(0, 0))
+    );
+}
+
+/// One unread message read and another come in one sync: the count stays 1
+/// with another message in it, and the record has the new one, so the
+/// restart shows that row and the same count, not the old row.
+#[tokio::test]
+async fn an_equal_count_with_another_message_is_kept_as_such() {
+    let mut lab = Lab::on_disk("equal", owned_room_id!("!equal:example.org")).await;
+    let a = lab.message("$a");
+    lab.sync(vec![a], (1, 0)).await;
+    assert_eq!(ids(&lab.count().await), ["$a"]);
+    assert!(lab.keep().await);
+    let first = lab.record().await.unwrap().generation();
+    let b = lab.message("$b");
+    let receipt = lab.receipt("$a", None);
+    lab.sync_with(vec![b], (1, 0), None, Some(receipt)).await;
+    let counting = lab.count().await;
+    assert_eq!(
+        (counting.counts, ids(&counting)),
+        (counts(1, 0), vec!["$b".to_owned()])
+    );
+    assert!(lab.keep().await);
+    assert!(lab.record().await.unwrap().generation() > first);
+    lab.restart().await;
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    assert_eq!(
+        (restored.counts, ids(&restored)),
+        (counts(1, 0), vec!["$b".to_owned()])
+    );
+    // Counted again once a sync is taken in, the row is the same message,
+    // found again in the event cache.
+    lab.sync(vec![], (1, 0)).await;
+    let counting = lab.count().await;
+    assert_eq!(ids(&counting), ["$b"]);
+}
+
+/// A record of the membership before a leave never counts for the one
+/// after it: the leave removes the record, and the record a writer still
+/// held from before (written over the removal by a device that dies right
+/// after) is not restored once the account has joined again.
+#[tokio::test(flavor = "multi_thread")]
+async fn old_membership_work_after_a_rejoin_restores_nothing() {
+    let mut lab = Lab::on_disk("rejoin", owned_room_id!("!rejoin:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    let room_id = lab.room_id.clone();
+    // The writer takes the record and is held before writing it.
+    let held = crate::test_hooks::hold_unread_record(&room_id);
+    let checkpoint = lab.book.checkpoint().unwrap();
+    let writer = tokio::spawn(async move { checkpoint.flush().await });
+    held.reached.await.expect("the writer reaches the record");
+    // The account leaves and joins again meanwhile.
+    let me = lab.me();
+    lab.pos += 1;
+    lab.server
+        .mock_sync()
+        .ok_json(json!({
+            "next_batch": format!("s{}", lab.pos),
+            "rooms": { "leave": { room_id.as_str(): {
+                "timeline": { "events": [{
+                    "type": "m.room.member", "state_key": me, "sender": me,
+                    "event_id": "$my-leave", "origin_server_ts": lab.ts + 1,
+                    "content": { "membership": "leave" },
+                }], "limited": false },
+            } } },
+        }))
+        .mock_once()
+        .mount()
+        .await;
+    lab.client.sync_once(SyncSettings::default()).await.unwrap();
+    lab.book.forget(&room_id);
+    lab.ts += 10;
+    let rejoin = json!({
+        "type": "m.room.member", "state_key": me, "sender": me,
+        "event_id": "$my-join-again", "origin_server_ts": lab.ts,
+        "content": { "membership": "join" },
+        "unsigned": { "prev_content": { "membership": "leave" } },
+    });
+    let two = lab.message("$two");
+    lab.apply(json!({
+        "state": { "events": [rejoin.clone()] },
+        "timeline": { "events": [rejoin, two], "limited": false },
+    }))
+    .await;
+    let counting = lab.count().await;
+    assert_eq!(ids(&counting), ["$two"]);
+    // The device dies as the held writer has written the old record,
+    // before it goes on to the new one.
+    let next = crate::test_hooks::hold_unread_record(&room_id);
+    drop(held.go_on);
+    next.reached
+        .await
+        .expect("the writer goes on to the new record");
+    writer.abort();
+    let _ = writer.await;
+    assert_eq!(
+        lab.record().await.map(|r| r.membership),
+        Some(id("$my-join"))
+    );
+    lab.restart().await;
+    assert!(!lab.book.is_restored(&room_id));
+    assert!(lab.book.published(&room_id).is_none());
+    // Written in order, the new membership's record is what stays.
+    lab.count().await;
+    assert!(lab.keep().await);
+    assert_eq!(
+        lab.record().await.map(|r| r.membership),
+        Some(id("$my-join-again"))
+    );
+}
+
+/// A record made by other rules, or one that cannot be read, is no record.
+#[tokio::test]
+async fn a_record_of_other_rules_or_unreadable_is_not_restored() {
+    let mut lab = Lab::on_disk("rules", owned_room_id!("!rules:example.org")).await;
+    let one = lab.message("$one");
+    lab.sync(vec![one], (1, 0)).await;
+    lab.count().await;
+    assert!(lab.keep().await);
+    lab.rules = Arc::new(Rules::new(UnreadRules {
+        keywords: vec!["tea".to_owned()],
+        ..UnreadRules::default()
+    }));
+    lab.restart().await;
+    assert!(lab.book.published(&lab.room_id).is_none());
+    lab.client
+        .state_store()
+        .set_custom_value_no_read(
+            format!("chat.dirac.unread.{}", lab.room_id).as_bytes(),
+            b"{not a record".to_vec(),
+        )
+        .await
+        .unwrap();
+    lab.restart().await;
+    assert!(lab.book.published(&lab.room_id).is_none());
+}
+
+/// A row of a restored room that the device now holds as read or removed
+/// does not show in the list of unread messages, while the room's count
+/// stays the record's until a sync is taken in; and a stale page of the
+/// homeserver's list cannot bring back a message read before the record.
+#[tokio::test]
+async fn restored_rows_are_checked_against_reads_and_redactions() {
+    let mut lab = Lab::on_disk("rows", owned_room_id!("!rows:example.org")).await;
+    let events: Vec<Value> = ["$a", "$b", "$c"]
+        .iter()
+        .map(|id| lab.message(id))
+        .collect();
+    lab.sync(events, (3, 0)).await;
+    let receipt = lab.receipt("$a", None);
+    lab.sync_with(vec![], (2, 0), None, Some(receipt)).await;
+    assert_eq!(ids(&lab.count().await), ["$b", "$c"]);
+    assert!(lab.keep().await);
+    // Stored by the SDK, but the device dies before the record of it.
+    let redaction = lab.redaction("$gone", "$c");
+    let receipt = lab.receipt("$b", None);
+    lab.sync_with(vec![redaction], (0, 0), None, Some(receipt))
+        .await;
+    lab.restart().await;
+    let restored = lab.book.published(&lab.room_id).unwrap();
+    assert_eq!(restored.counts, counts(2, 0));
+    let rows: Vec<&crate::account::unread::Counted> = restored.entries.iter().collect();
+    let unread = lab.book.still_unread(&lab.room(), &rows).await;
+    let by_id: Vec<(String, bool)> = rows
+        .iter()
+        .map(|row| row.id.to_string())
+        .zip(unread)
+        .collect();
+    assert_eq!(by_id, [("$b".to_owned(), false), ("$c".to_owned(), false)]);
+    assert!(!restored.may_be_unread(&id("$a"), None, false));
+    assert!(!restored.may_be_unread(&id("$a"), None, true));
+}
+
+/// Waits until `check` gives something, for at most ten seconds.
+async fn eventually<T, F: Future<Output = Option<T>>>(mut check: impl FnMut() -> F) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(found) = check().await {
+            return found;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "never came");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }

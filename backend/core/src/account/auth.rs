@@ -1518,6 +1518,9 @@ impl Inner {
         });
 
         self.publish_media_session(&client).await;
+        // The rooms show what they showed when the account last ran, before
+        // anything counts them or asks for them.
+        active.book.restore(&client, &active.rules()).await;
         // Rooms are counted from the first sync on, and what comes after it
         // is announced.
         active.keep(spawn(super::ledger::book_task(

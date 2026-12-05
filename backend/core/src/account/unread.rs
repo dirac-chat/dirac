@@ -939,7 +939,7 @@ fn check_edit(
 }
 
 /// The content of an event, decrypted.
-fn full_content(event: &TimelineEvent) -> Option<serde_json::Value> {
+pub(super) fn full_content(event: &TimelineEvent) -> Option<serde_json::Value> {
     #[derive(Deserialize)]
     struct Content {
         #[serde(default)]
@@ -1277,7 +1277,9 @@ pub(crate) async fn as_it_reads(
         return Some((sender.clone(), event));
     };
     let chain = Chain::of(&event, &related)?;
-    if chain.original.kind == "m.room.encrypted" {
+    if chain.original.kind == "m.room.encrypted"
+        || chain.original.unsigned.redacted_because.is_some()
+    {
         return None;
     }
     let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
@@ -1333,7 +1335,7 @@ fn reads_as(
     revision: Option<&TimelineEvent>,
 ) -> Option<(String, serde_json::Value)> {
     let original = peek(event)?;
-    if original.kind == "m.room.encrypted" {
+    if original.kind == "m.room.encrypted" || original.unsigned.redacted_because.is_some() {
         return None;
     }
     let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;

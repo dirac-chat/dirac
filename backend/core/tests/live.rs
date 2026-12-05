@@ -11687,6 +11687,170 @@ fn unread_of(r: &support::Replica, room_id: &str) -> Option<(u64, u64, u64, bool
     ))
 }
 
+/// A room's unread count and messages outlast a restart: the device keeps
+/// what each room showed. It dies after the read of the room was stored by
+/// the SDK but before the record of it was written, and starts again with
+/// the homeserver out of reach: the room shows the 8 it showed, with its
+/// mentions, at once and for as long as no sync comes in. Back online, it
+/// counts again from what it holds and shows the room read.
+#[tokio::test(flavor = "multi_thread")]
+async fn unread_counts_outlast_a_restart_offline() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_dir = data_dir("kept-friend");
+    let friend_backend = start(&friend_dir).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = Proxy::start(&homeserver, {
+        let offline = offline.clone();
+        move |_| {
+            if offline.load(std::sync::atomic::Ordering::SeqCst) {
+                Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "unreachable" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        }
+    })
+    .await;
+    let dir = data_dir("kept");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Kept count", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // Six messages and two mentions.
+    let mut last = String::new();
+    for index in 0..8 {
+        let mut content = json!({ "msgtype": "m.text", "body": format!("kept {index}") });
+        if index >= 6 {
+            content["m.mentions"] = json!({ "user_ids": [me] });
+        }
+        let sent = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/kept-{index}"
+                    ),
+                    query: None,
+                    body: Some(content),
+                },
+            )
+            .await;
+        last = sent["event_id"].as_str().unwrap().to_owned();
+    }
+    let kept = ui
+        .wait(rooms, "the eight messages to count", |r| {
+            unread_of(r, &room_id).filter(|unread| unread.0 == 8 && unread.2 == 2)
+        })
+        .await;
+    // Long enough for the record to be written.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+    // Read on this device: the SDK stores the receipt, and the writer is
+    // held right before the record of the room read.
+    let held = dirac_core::test_hooks::hold_unread_record(
+        &matrix_sdk::ruma::RoomId::parse(&room_id).unwrap(),
+    );
+    let _: Value = ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/read_markers"),
+                query: None,
+                body: Some(json!({ "m.fully_read": last, "m.read": last })),
+            },
+        )
+        .await;
+    ui.wait(rooms, "the room to be read", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    tokio::time::timeout(PATIENCE, held.reached)
+        .await
+        .expect("the writer reaches the record")
+        .expect("the hold is there");
+    // The device ends there; the writer never goes on.
+    let never = held.go_on;
+    drop(ui);
+    tokio::time::timeout(PATIENCE, backend.shutdown())
+        .await
+        .expect("the backend shuts down");
+    drop(backend);
+
+    offline.store(true, std::sync::atomic::Ordering::SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|s| s["phase"] == "ready" && s["account"] == me.as_str())
+            .then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the kept count after the restart", |r| {
+        (unread_of(r, &room_id)? == kept).then_some(())
+    })
+    .await;
+    // It stays while the homeserver is out of reach.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Some(left) = until.checked_duration_since(std::time::Instant::now()) {
+        ui.pump(left).await;
+        assert_eq!(unread_of(ui.replica(rooms), &room_id), Some(kept));
+    }
+
+    offline.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(rooms, "the room read once back online", |r| {
+        (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
+    })
+    .await;
+    drop(never);
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&friend_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn unread_counts_follow_the_rules() {
     // More than a sync brings back, and more than a recent room is paged

@@ -84,7 +84,9 @@ use super::{
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
 
+mod checkpoint;
 mod samples;
+use checkpoint::{Checkpoint, Membership, Record, Stamp};
 use samples::{Sample, Samples, Slot, sliding_of};
 
 /// What a room's counts were made by. When any of it changes, what was
@@ -114,7 +116,7 @@ struct Candidate {
 /// The unknown counts of a room, by scope: the room's own timeline, and its
 /// threads together, as v1.9.3 added them up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Parts {
+pub(crate) struct Parts {
     main: Unknown,
     threads: Unknown,
 }
@@ -143,6 +145,13 @@ pub(crate) struct Memory {
     memo_redacted: u64,
     /// The unknown counts the last sample that counted for the room gave.
     last: Option<Parts>,
+    /// The account's membership the room is counted in
+    /// (`Membership::identity`).
+    membership: Option<OwnedEventId>,
+    /// The unread messages of the room's record, whose events were not
+    /// looked up yet: they count as the record says until they are found,
+    /// read, redacted, or the rules change.
+    placeholders: HashMap<OwnedEventId, Counted>,
 }
 
 /// What one count of a room gives.
@@ -462,6 +471,11 @@ struct Held {
 /// find them decrypted.
 const SEALED_LOOKUPS: usize = 16;
 
+/// How many unread messages of a room's record one count looks up at most
+/// in the event cache: the others count as the record says meanwhile, and
+/// the next count looks them up.
+const PLACEHOLDER_LOOKUPS: usize = 64;
+
 /// The rooms' counts, and what makes them.
 pub(crate) struct Book {
     /// What events were found to be by the rules, and the account's names.
@@ -483,6 +497,13 @@ pub(crate) struct Book {
     server_read: Mutex<HashMap<OwnedRoomId, HashSet<OwnedEventId>>>,
     /// Rooms to count again, for the driver.
     again: broadcast::Sender<OwnedRoomId>,
+    /// Where each room's published state is kept on the device, once the
+    /// account restored it (`restore`).
+    checkpoint: Mutex<Option<Arc<Checkpoint>>>,
+    /// The rooms whose published state is still their record's: until a
+    /// sync of this run is taken in whole, the stores may hold a response
+    /// in part, and the record stands (`count`).
+    restored: Mutex<HashSet<OwnedRoomId>>,
     /// Tests: holds the next count before it looks at the room.
     #[cfg(test)]
     pub hold: Mutex<Option<Arc<Hold>>>,
@@ -520,6 +541,8 @@ impl Default for Book {
             samples: Samples::default(),
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
+            checkpoint: Mutex::default(),
+            restored: Mutex::default(),
             #[cfg(test)]
             hold: Mutex::default(),
             #[cfg(test)]
@@ -650,7 +673,175 @@ impl Book {
         }
         self.samples.forget(&room_id.to_owned());
         self.server_read.lock().unwrap().remove(room_id);
-        self.published.lock().unwrap().remove(room_id);
+        self.restored.lock().unwrap().remove(room_id);
+        let mut published = self.published.lock().unwrap();
+        published.remove(room_id);
+        // Under the same lock as a publication queues its record.
+        if let Some(checkpoint) = self.checkpoint() {
+            checkpoint.remove(room_id);
+        }
+    }
+
+    /// Where the rooms' published states are kept, once restored.
+    pub(crate) fn checkpoint(&self) -> Option<Arc<Checkpoint>> {
+        self.checkpoint.lock().unwrap().clone()
+    }
+
+    /// Whether the room's published state is still its record's.
+    pub fn is_restored(&self, room_id: &RoomId) -> bool {
+        self.restored.lock().unwrap().contains(room_id)
+    }
+
+    /// Which of a restored room's unread messages (`rows`) nothing the
+    /// device holds now reads or removes, for a list of them: a record's
+    /// row is checked again before it shows. Its count stays the record's
+    /// until the room is counted again (`count`).
+    pub async fn still_unread(&self, room: &Room, rows: &[&Counted]) -> Vec<bool> {
+        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+            return vec![true; rows.len()];
+        };
+        let roots: HashSet<OwnedEventId> = rows.iter().filter_map(|row| row.root.clone()).collect();
+        let reads = Reads::load(room, &roots).await;
+        let server_read = self.server_read(room.room_id());
+        let me = room.own_user_id().as_str();
+        // The event each row stands for: an edit of a message read before
+        // by the edit.
+        let event_of = |row: &Counted| match (&row.edit, &row.revision) {
+            (Some(_), Some(revision)) => revision.clone(),
+            _ => row.id.clone(),
+        };
+        let wanted: HashSet<OwnedEventId> = rows.iter().map(|row| event_of(row)).collect();
+        let (mut all, mut main) = (false, false);
+        let mut threads: HashSet<OwnedEventId> = HashSet::new();
+        let mut placed: HashMap<OwnedEventId, bool> = HashMap::new();
+        let mut redacted: HashSet<OwnedEventId> = HashSet::new();
+        let _ = cache
+            .rfind_map_event_in_memory_by(|event| {
+                let peeked = peek(event)?;
+                if let Some(target) = redaction_target(&peeked) {
+                    redacted.insert(target);
+                }
+                let root = thread_root(&peeked);
+                if let Some(id) = event.event_id() {
+                    if reads.unthreaded.contains(id) {
+                        all = true;
+                    }
+                    if reads.main.contains(id) || reads.fully_read.as_deref() == Some(id) {
+                        main = true;
+                    }
+                    if let Some(root) = &root
+                        && reads.threads.get(root).is_some_and(|t| t.contains(id))
+                    {
+                        threads.insert(root.clone());
+                    }
+                }
+                if peeked.sender == me {
+                    if is_join(&peeked) {
+                        all = true;
+                    } else if let Some(root) = &root {
+                        threads.insert(root.clone());
+                    } else {
+                        main = true;
+                    }
+                }
+                if let Some(id) = event.event_id()
+                    && wanted.contains(id)
+                {
+                    let read = all
+                        || peeked.unsigned.redacted_because.is_some()
+                        || match &root {
+                            Some(root) => threads.contains(root),
+                            None => main,
+                        };
+                    placed.insert(id.to_owned(), read);
+                }
+                None::<()>
+            })
+            .await;
+        rows.iter()
+            .map(|row| {
+                let event = event_of(row);
+                let root = row.root.as_deref();
+                let removed = [&row.id, &event]
+                    .into_iter()
+                    .any(|id| redacted.contains(id) || server_read.contains(id));
+                let read = match placed.get(&event) {
+                    Some(read) => *read,
+                    None => {
+                        all || reads.names(&event, root)
+                            || match root {
+                                Some(root) => threads.contains(root),
+                                None => main,
+                            }
+                    }
+                };
+                !(read || removed)
+            })
+            .collect()
+    }
+
+    /// Shows each joined room as its record on the device says, where it
+    /// has one that counts (`checkpoint`), and keeps what is published from
+    /// here on. For an account starting, before anything counts or asks.
+    pub async fn restore(&self, client: &Client, rules: &Arc<Rules>) {
+        let checkpoint = Arc::new(Checkpoint::new(client.clone()));
+        *self.checkpoint.lock().unwrap() = Some(checkpoint.clone());
+        let rooms = client.joined_rooms();
+        let restored: Vec<_> = stream::iter(rooms)
+            .map(|room| async move {
+                let record = checkpoint::read(client, room.room_id()).await?;
+                let membership = Membership::of(&room).await?;
+                if membership.identity(Some(&record.membership)) != record.membership {
+                    // Joined again since.
+                    return None;
+                }
+                let name = self.matcher.name(&room).await;
+                let policy = checkpoint::policy(rules, room.room_id(), name.as_deref());
+                let restored = record.restore(policy, rules)?;
+                Some((room, name, restored))
+            })
+            .buffer_unordered(8)
+            .filter_map(std::future::ready)
+            .collect()
+            .await;
+        for (room, name, restored) in restored {
+            let room_id = room.room_id().to_owned();
+            checkpoint.known(&room_id);
+            let memory = Memory {
+                basis: Some(Basis {
+                    rules: rules.clone(),
+                    name,
+                    kind: restored.counting.kind,
+                }),
+                last: restored.parts,
+                membership: Some(restored.membership),
+                placeholders: restored
+                    .counting
+                    .entries
+                    .iter()
+                    .map(|counted| (counted.id.clone(), counted.clone()))
+                    .collect(),
+                ..Memory::default()
+            };
+            self.memories
+                .lock()
+                .unwrap()
+                .insert(room_id.clone(), Arc::new(tokio::sync::Mutex::new(memory)));
+            if !restored.server_read.is_empty() {
+                self.server_read
+                    .lock()
+                    .unwrap()
+                    .entry(room_id.clone())
+                    .or_default()
+                    .extend(restored.server_read);
+            }
+            self.restored.lock().unwrap().insert(room_id.clone());
+            self.published
+                .lock()
+                .unwrap()
+                .insert(room_id.clone(), restored.counting);
+            let _ = self.changed.send(room_id);
+        }
     }
 
     /// Follows the rules the account counts by.
@@ -730,6 +921,23 @@ impl Book {
                 }
             };
         }
+        if self.is_restored(room.room_id()) {
+            let published = self.published(room.room_id());
+            match published {
+                // No sync of this run is taken in yet: the stores may hold
+                // one of the run before in part (the event cache and the
+                // record lag behind the room infos when it ended between
+                // them), so the record stands until one is.
+                Some(counting)
+                    if applied.state.applied == 0 && Arc::ptr_eq(&counting.rules, rules) =>
+                {
+                    return counting;
+                }
+                _ => {
+                    self.restored.lock().unwrap().remove(room.room_id());
+                }
+            }
+        }
         let counting = self.count_into(room, rules, &mut memory).await;
         if self.forgotten.lock().unwrap().remove(room.room_id()) {
             // Gone while it was counted.
@@ -754,6 +962,26 @@ impl Book {
         {
             self.forget(room.room_id());
         }
+        let checkpoint = self.checkpoint();
+        let record = match (&checkpoint, &memory.membership) {
+            (Some(_), Some(membership)) => {
+                let name = memory
+                    .basis
+                    .as_ref()
+                    .and_then(|basis| basis.name.as_deref());
+                let server_read = self.server_read(room.room_id());
+                Some(Record::new(
+                    &counting,
+                    Stamp {
+                        membership,
+                        policy: checkpoint::policy(rules, room.room_id(), name),
+                        parts: memory.last,
+                        server_read: &server_read,
+                    },
+                ))
+            }
+            _ => None,
+        };
         let changed = {
             let mut published = self.published.lock().unwrap();
             // Forgotten since the check above: `forget` marks the room before
@@ -767,6 +995,9 @@ impl Book {
             #[cfg(test)]
             self.publications.lock().unwrap().push(counting.counts);
             let before = published.insert(room.room_id().to_owned(), counting.clone());
+            if let (Some(checkpoint), Some(record)) = (checkpoint, record) {
+                checkpoint.put(room.room_id(), record);
+            }
             before.is_none_or(|before| !before.same(&counting))
         };
         if changed {
@@ -786,13 +1017,29 @@ impl Book {
             return Counting::pending(kind, rules);
         };
         let room_id = room.room_id();
+        if let Some(membership) = Membership::of(room).await {
+            let identity = membership.identity(memory.membership.as_ref());
+            if memory
+                .membership
+                .as_ref()
+                .is_some_and(|known| *known != identity)
+            {
+                // Joined again while the device was off: what was kept is
+                // of the membership before.
+                *memory = Memory::default();
+            }
+            memory.membership = Some(identity);
+        }
         let name = self.matcher.name(room).await;
         let basis = Basis {
             rules: rules.clone(),
             name: name.clone(),
             kind,
         };
-        if !memory.basis.as_ref().is_some_and(|b| b.same(&basis)) {
+        // The record's unread messages counted by these rules: those not
+        // found again count as it says only then.
+        let same_basis = memory.basis.as_ref().is_some_and(|b| b.same(&basis));
+        if !same_basis {
             // Counted by other rules: what was worked out from the edits
             // holds no more. The unread messages stay unread.
             memory.edit_memo.clear();
@@ -815,6 +1062,12 @@ impl Book {
                 .values()
                 .filter_map(|candidate| candidate.root.clone()),
         );
+        roots.extend(
+            memory
+                .placeholders
+                .values()
+                .filter_map(|counted| counted.root.clone()),
+        );
         if let Some(sample) = &sample {
             roots.extend(sample.threads.keys().cloned());
             roots.extend(
@@ -830,6 +1083,81 @@ impl Book {
         self.hold_here().await;
         let walk = walk(&cache, user, &reads, &scan, &tally).await;
         let server_read = self.server_read(room_id);
+
+        // The record's unread messages: those held were decided by the walk;
+        // the others are looked up in the event cache (memory and store,
+        // never the homeserver), and found, they count as any unread
+        // message not held. One not found counts as the record says while
+        // nothing reads it, until it is found.
+        let mut unplaced: Vec<Counted> = Vec::new();
+        let mut looked_up = 0;
+        for (id, mut counted) in std::mem::take(&mut memory.placeholders) {
+            let edit = counted.edit.is_some();
+            let held = match (&counted.revision, edit) {
+                (Some(revision), true) => walk.at.contains_key(revision),
+                _ => walk.at.contains_key(&id),
+            };
+            if held || memory.candidates.contains_key(&id) || memory.intros.contains_key(&id) {
+                continue;
+            }
+            if looked_up < PLACEHOLDER_LOOKUPS {
+                looked_up += 1;
+                if edit {
+                    let found = match &counted.revision {
+                        Some(revision) => cache.find_event(revision).await.ok().flatten(),
+                        None => None,
+                    };
+                    let content = found
+                        .as_ref()
+                        .filter(|event| peek(event).is_some_and(|p| p.kind != "m.room.encrypted"))
+                        .and_then(unread::full_content);
+                    if let (Some(content), Some((author, _))) = (content, &counted.edit) {
+                        counted.edit = Some((author.clone(), content));
+                        memory.intros.insert(id, counted);
+                        continue;
+                    }
+                } else if let Ok(Some(event)) = cache.find_event(&id).await {
+                    let revision = match &counted.revision {
+                        Some(revision) => cache.find_event(revision).await.ok().flatten(),
+                        None => None,
+                    };
+                    memory.candidates.insert(
+                        id,
+                        Candidate {
+                            event,
+                            root: counted.root.clone(),
+                            revision,
+                        },
+                    );
+                    continue;
+                }
+            }
+            unplaced.push(counted);
+        }
+        // Not found: dropped when read or redacted, or counted by other
+        // rules than these, which only its event could tell.
+        unplaced.retain(|counted| {
+            let root = counted.root.as_deref();
+            let ids = std::iter::once(&counted.id).chain(&counted.revision);
+            let read = !same_basis
+                || walk.all_read
+                || ids.clone().any(|id| {
+                    reads.names(id, root) || scan.redacted.contains(id) || server_read.contains(id)
+                })
+                || match root {
+                    Some(root) => walk.thread_read.contains(root),
+                    None => {
+                        walk.main_read
+                            || reads.threads.contains_key(&counted.id)
+                            || scan.own_replies.contains(&counted.id)
+                    }
+                };
+            !read
+        });
+        memory.placeholders = unplaced
+            .iter()
+            .map(|counted| (counted.id.clone(), counted.clone()))
+            .collect();
 
         // The candidates the walk met were decided by it; the others are
         // older than everything held.
@@ -906,6 +1234,16 @@ impl Book {
                 },
             ));
             candidates.insert(id, candidate);
+        }
+        for counted in unplaced.iter().filter(|counted| counted.edit.is_none()) {
+            held.push((
+                counted.clone(),
+                Held {
+                    root: counted.root.clone(),
+                    encrypted: counted.encrypted,
+                    pushed: counted.pushed,
+                },
+            ));
         }
         for found in walk.found {
             if server_read.contains(&found.id) {
@@ -1179,6 +1517,13 @@ impl Book {
 
         let mut entries: Vec<Counted> = held.into_iter().map(|(counted, _)| counted).collect();
         entries.extend(edited);
+        let edited_ids: HashSet<OwnedEventId> =
+            entries.iter().map(|entry| entry.id.clone()).collect();
+        entries.extend(
+            unplaced
+                .into_iter()
+                .filter(|counted| counted.edit.is_some() && !edited_ids.contains(&counted.id)),
+        );
         entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
         let counts = entries
             .iter()
@@ -1449,8 +1794,24 @@ pub(super) async fn drive(
             Wake::All
         }
     };
+    // The rooms still shown as their records say, once a sync of this run
+    // is taken in whole: from then on they count from what the device holds.
+    let renewed = {
+        let client = client.clone();
+        let book = book.clone();
+        stream::once(async move {
+            let mut applied = client.sync_applied();
+            let _ = applied
+                .wait_for(|state| state.applied > 0 && state.settled())
+                .await;
+            let rooms: Vec<OwnedRoomId> = book.restored.lock().unwrap().iter().cloned().collect();
+            stream::iter(rooms.into_iter().map(Wake::Room))
+        })
+        .flatten()
+    };
     let wakes: Vec<BoxStream<Wake>> = vec![
         boxed(stream::once(settle)),
+        boxed(renewed),
         boxed(synced),
         boxed(notable),
         boxed(events),
@@ -1515,8 +1876,15 @@ pub(super) async fn drive(
         }
     };
     let sampling = book.samples.run(&client);
-    futures_util::pin_mut!(counting, sampling);
-    futures_util::future::select(counting, sampling).await;
+    let checkpoint = book.checkpoint();
+    let keeping = async move {
+        match checkpoint {
+            Some(checkpoint) => checkpoint.run().await,
+            None => std::future::pending().await,
+        }
+    };
+    futures_util::pin_mut!(counting, sampling, keeping);
+    futures_util::future::select(counting, futures_util::future::select(sampling, keeping)).await;
 }
 
 /// What a count shows after the room's rules: what the events give, and on

@@ -447,7 +447,17 @@ impl Active {
                 continue;
             };
             let counted: Vec<_> = indices.iter().map(|&index| &found[index].1).collect();
-            let read = super::unread::as_they_read(&cache, &counted).await;
+            let mut read = super::unread::as_they_read(&cache, &counted).await;
+            // A room still showing its record: a row nothing the device
+            // holds now reads or removes.
+            if self.book.is_restored(room.room_id()) {
+                let unread = self.book.still_unread(room, &counted).await;
+                for (read, unread) in read.iter_mut().zip(unread) {
+                    if !unread {
+                        *read = None;
+                    }
+                }
+            }
             let mut senders: HashMap<String, (Option<String>, Option<String>)> = HashMap::new();
             for (&index, read) in indices.iter().zip(read) {
                 let Some((sender, event)) = read else {
