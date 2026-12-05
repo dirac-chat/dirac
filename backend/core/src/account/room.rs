@@ -1758,13 +1758,34 @@ impl Active {
 
     pub(super) async fn user_rooms(&self, params: UserParams) -> Result<UserRooms> {
         let user_id = user_id(&params.user_id)?;
+        let mut rooms = self.stored_user_rooms(&user_id).await;
+        // The stored member lists are incomplete for rooms that were never
+        // opened. A homeserver that can tell fills the rest in.
+        match self.server_mutual_rooms(&user_id).await {
+            MutualRooms::Answered(room_ids) => self.add_server_rooms(&mut rooms, &room_ids),
+            MutualRooms::NotOffered => {}
+            // What the device holds is all there is. Rooms it knows of
+            // answer; knowing of none is no answer, the homeserver's would
+            // have been.
+            MutualRooms::Failed(error) => {
+                if rooms.shared.is_empty() && rooms.banned_in.is_empty() {
+                    return Err(error);
+                }
+            }
+        }
+        Ok(rooms)
+    }
+
+    /// Where the account has met a user by what the device stores: the
+    /// joined rooms where the user's stored membership is a join or a ban.
+    /// Never fetches a member list.
+    async fn stored_user_rooms(&self, user_id: &UserId) -> UserRooms {
         let mut rooms = UserRooms {
             shared: Vec::new(),
             banned_in: Vec::new(),
         };
         for room in self.client.joined_rooms() {
-            // Only what is stored: this must not fetch every member list.
-            let Ok(Some(member)) = room.get_member_no_sync(&user_id).await else {
+            let Ok(Some(member)) = room.get_member_no_sync(user_id).await else {
                 continue;
             };
             match member.membership() {
@@ -1773,62 +1794,182 @@ impl Active {
                 _ => {}
             }
         }
-        // The stored member lists are incomplete for rooms that were never
-        // opened. A homeserver that can tell fills the rest in.
-        for room_id in self.server_mutual_rooms(&user_id).await.unwrap_or_default() {
-            let joined = RoomId::parse(&room_id)
+        rooms
+    }
+
+    /// Adds the rooms a homeserver named that the account is joined to.
+    fn add_server_rooms(&self, rooms: &mut UserRooms, room_ids: &[String]) {
+        for room_id in room_ids {
+            let joined = RoomId::parse(room_id)
                 .ok()
                 .and_then(|id| self.client.get_room(&id))
                 .is_some_and(|room| room.state() == RoomState::Joined);
-            if joined && !rooms.shared.contains(&room_id) {
-                rooms.shared.push(room_id);
+            if joined && !rooms.shared.contains(room_id) {
+                rooms.shared.push(room_id.clone());
             }
         }
-        Ok(rooms)
+    }
+
+    /// `user.rooms`, again whenever what it rests on changes: a sync that
+    /// brings a membership of the user's or of the account's, or a room the
+    /// account left. The homeserver's lookup is asked once and its answer
+    /// kept while the stream runs; one that failed is asked again after a
+    /// while (10 s, doubling up to 5 min), and meanwhile the stream says
+    /// what the device stores. Nothing is fetched on a change.
+    pub(super) async fn user_rooms_stream(
+        &self,
+        params: UserParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        const FIRST_RETRY: Duration = Duration::from_secs(10);
+        const LAST_RETRY: Duration = Duration::from_secs(300);
+        let user_id = user_id(&params.user_id)?;
+        let own = self.client.user_id().map(ToOwned::to_owned);
+        let mut updates = self.client.subscribe_to_all_room_updates();
+        // The account's own joins and leaves, also those a sync does not
+        // bring (a leave found by reconciling the room list).
+        let mut memberships = self.client.room_info_notable_update_receiver();
+        // The homeserver's answer, once it gave one, or nothing to add when
+        // it offers no lookup.
+        let mut server: Option<Vec<String>> = None;
+        let mut retry = FIRST_RETRY;
+        let mut last: Option<(Vec<String>, Vec<String>)> = None;
+        loop {
+            let mut wait = None;
+            if server.is_none() {
+                match self.server_mutual_rooms(&user_id).await {
+                    MutualRooms::Answered(room_ids) => server = Some(room_ids),
+                    MutualRooms::NotOffered => server = Some(Vec::new()),
+                    MutualRooms::Failed(_) => {
+                        wait = Some(retry);
+                        retry = (retry * 2).min(LAST_RETRY);
+                    }
+                }
+            }
+            let mut rooms = self.stored_user_rooms(&user_id).await;
+            if let Some(room_ids) = &server {
+                self.add_server_rooms(&mut rooms, room_ids);
+            }
+            let now = (rooms.shared.clone(), rooms.banned_in.clone());
+            if last.as_ref() != Some(&now) {
+                emitter.snap(&rooms);
+                last = Some(now);
+            }
+            let changed = async {
+                loop {
+                    tokio::select! {
+                        update = updates.recv() => match update {
+                            Ok(update) => {
+                                if touches_membership(&update, &user_id, own.as_deref()) {
+                                    return true;
+                                }
+                            }
+                            Err(RecvError::Lagged(_)) => return true,
+                            Err(RecvError::Closed) => return false,
+                        },
+                        notable = memberships.recv() => match notable {
+                            Ok(notable) => {
+                                if notable.reasons.contains(
+                                    matrix_sdk_base::RoomInfoNotableUpdateReasons::MEMBERSHIP,
+                                ) {
+                                    return true;
+                                }
+                            }
+                            Err(RecvError::Lagged(_)) => return true,
+                            Err(RecvError::Closed) => return false,
+                        },
+                    }
+                }
+            };
+            match wait {
+                Some(wait) => {
+                    tokio::select! {
+                        open = changed => if !open { return Ok(()) },
+                        () = matrix_sdk::sleep::sleep(wait) => {}
+                    }
+                }
+                None => {
+                    if !changed.await {
+                        return Ok(());
+                    }
+                }
+            }
+        }
     }
 
     /// The rooms the homeserver knows the account to share with a user, from
-    /// a homeserver that offers the lookup (MSC2666).
-    async fn server_mutual_rooms(&self, user_id: &UserId) -> Option<Vec<String>> {
-        const FEATURE: &str = "uk.half-shot.msc2666.query_mutual_rooms.stable";
-        const PATH: &str = "/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms";
+    /// a homeserver that offers the lookup (MSC2666): the stable route where
+    /// it advertises it, else the earlier unstable one.
+    async fn server_mutual_rooms(&self, user_id: &UserId) -> MutualRooms {
+        const STABLE: &str = "uk.half-shot.msc2666.query_mutual_rooms.stable";
+        const UNSTABLE: &str = "uk.half-shot.msc2666.query_mutual_rooms";
+
+        let features = match self
+            .client
+            .unstable_features()
+            .await
+            .context("asking what the homeserver offers")
+        {
+            Ok(features) => features,
+            Err(error) => return MutualRooms::Failed(error),
+        };
+        let offers = |name: &str| features.iter().any(|feature| feature.as_str() == name);
+        let mut routes = Vec::new();
+        if offers(STABLE) {
+            routes.push(MutualRoute::STABLE);
+        }
+        if offers(UNSTABLE) {
+            routes.push(MutualRoute::UNSTABLE);
+        }
+        let mut failed = None;
+        for route in routes {
+            match self.mutual_rooms_on(route, user_id).await {
+                Ok(rooms) => return MutualRooms::Answered(rooms),
+                Err(error) => failed = Some(error),
+            }
+        }
+        match failed {
+            Some(error) => MutualRooms::Failed(error),
+            None => MutualRooms::NotOffered,
+        }
+    }
+
+    /// Every page of one route's answer.
+    async fn mutual_rooms_on(&self, route: MutualRoute, user_id: &UserId) -> Result<Vec<String>> {
         // More pages than any account needs; a homeserver that never stops
         // handing out tokens is not followed forever.
         const MAX_PAGES: usize = 20;
 
-        let features = self.client.unstable_features().await.ok()?;
-        if !features.iter().any(|feature| feature.as_str() == FEATURE) {
-            return None;
-        }
-
         let mut rooms = Vec::new();
-        let mut batch_token: Option<String> = None;
+        let mut from: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let mut query = vec![("user_id".to_owned(), user_id.to_string())];
-            if let Some(token) = batch_token.take() {
-                query.push(("batch_token".to_owned(), token));
+            if let Some(token) = from.take() {
+                query.push((route.from.to_owned(), token));
             }
             let page = self
                 .raw_request(RawRequestParams {
                     method: "GET".to_owned(),
-                    path: PATH.to_owned(),
+                    path: route.path.to_owned(),
                     query: Some(query),
                     body: None,
                 })
-                .await
-                .ok()?;
+                .await?;
+            let joined = page
+                .get("joined")
+                .and_then(Value::as_array)
+                .ok_or_else(|| BackendError::internal("the shared rooms answer has no rooms"))?;
             rooms.extend(
-                page.get("joined")?
-                    .as_array()?
+                joined
                     .iter()
                     .filter_map(|room_id| room_id.as_str().map(str::to_owned)),
             );
-            match page.get("next_batch_token").and_then(Value::as_str) {
-                Some(token) => batch_token = Some(token.to_owned()),
+            match page.get(route.next).and_then(Value::as_str) {
+                Some(token) => from = Some(token.to_owned()),
                 None => break,
             }
         }
-        Some(rooms)
+        Ok(rooms)
     }
 
     pub(super) async fn ignore(&self, params: UsersParams, ignore: bool) -> Result<()> {
@@ -2582,4 +2723,73 @@ mod tests {
         redact_state(&mut redacted, &json!({ "content": { "redacts": "$mine" } }));
         assert_eq!(echoes.over(redacted)[0]["content"], json!({}));
     }
+}
+
+/// Whether a sync's room updates touch where the account meets `user`: a
+/// membership of the user's or of the account's in a joined room, or a room
+/// the account left.
+fn touches_membership(
+    update: &matrix_sdk::sync::RoomUpdates,
+    user: &UserId,
+    own: Option<&UserId>,
+) -> bool {
+    if !update.left.is_empty() {
+        return true;
+    }
+    let names = |raw: &Raw<AnySyncTimelineEvent>| {
+        raw.get_field::<String>("type").ok().flatten().as_deref() == Some("m.room.member")
+            && raw
+                .get_field::<String>("state_key")
+                .ok()
+                .flatten()
+                .is_some_and(|key| {
+                    key == user.as_str() || own.is_some_and(|own| key == own.as_str())
+                })
+    };
+    update.joined.values().any(|joined| {
+        let state = match &joined.state {
+            matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
+                events
+            }
+        };
+        state.iter().any(|raw| names(raw.cast_ref_unchecked()))
+            || joined
+                .timeline
+                .events
+                .iter()
+                .any(|event| names(event.raw()))
+    })
+}
+
+/// What a homeserver's lookup of the rooms shared with a user said.
+enum MutualRooms {
+    /// It offers no lookup.
+    NotOffered,
+    Answered(Vec<String>),
+    /// It offers one, which did not answer.
+    Failed(BackendError),
+}
+
+/// One version of the shared rooms lookup: its path and the names of its
+/// pagination fields.
+#[derive(Clone, Copy)]
+struct MutualRoute {
+    path: &'static str,
+    /// The query parameter that asks for the next page.
+    from: &'static str,
+    /// The answer's field that names the next page.
+    next: &'static str,
+}
+
+impl MutualRoute {
+    const STABLE: MutualRoute = MutualRoute {
+        path: "/_matrix/client/v1/mutual_rooms",
+        from: "from",
+        next: "next_batch",
+    };
+    const UNSTABLE: MutualRoute = MutualRoute {
+        path: "/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms",
+        from: "batch_token",
+        next: "next_batch_token",
+    };
 }

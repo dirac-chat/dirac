@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -42,7 +42,12 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { RoomSummary, UserRooms } from '../../../../backend/protocol.gen';
 import { BackendError } from '../../../../backend/client';
-import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useStreamItems,
+  useStreamValuesOfMany,
+} from '../../../../backend/hooks';
 import { useAccountDataContent } from '../../../hooks/useRooms';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { memberName } from '../../../hooks/useMembers';
@@ -659,31 +664,25 @@ function SpamInvites({
 
 /**
  * Where the account has met the people who sent the invites, as far as this
- * device knows. `undefined` for a sender that is still being looked up.
+ * device knows, again whenever that changes: a member arriving in a shared
+ * room or the last one left files the card again, as v1.9.3 filed it from
+ * its room store on every render. `undefined` for a sender that is still
+ * being looked up.
  */
-const useSenderRooms = (senderIds: string[]): Map<string, UserRooms> => {
-  const command = useCommand();
-  const [known, setKnown] = useState<Map<string, UserRooms>>(() => new Map());
-  const asked = useRef(new Set<string>());
-
-  const key = senderIds.join(' ');
-  useEffect(() => {
-    let alive = true;
-    (key ? key.split(' ') : []).forEach((userId) => {
-      if (asked.current.has(userId)) return;
-      asked.current.add(userId);
-      command('user.rooms', { userId })
-        .catch((): UserRooms => ({ shared: [], bannedIn: [] }))
-        .then((rooms) => {
-          if (alive) setKnown((current) => new Map(current).set(userId, rooms));
-        });
+const useSenderRooms = (
+  senderIds: string[],
+  account: string | undefined
+): Map<string, UserRooms> => {
+  const paramsList = useMemo(() => senderIds.map((userId) => ({ userId })), [senderIds]);
+  const values = useStreamValuesOfMany('userRooms', paramsList, account);
+  return useMemo(() => {
+    const known = new Map<string, UserRooms>();
+    senderIds.forEach((userId, index) => {
+      const rooms = values[index];
+      if (rooms) known.set(userId, rooms);
     });
-    return () => {
-      alive = false;
-    };
-  }, [command, key]);
-
-  return known;
+    return known;
+  }, [senderIds, values]);
 };
 
 export function Invites() {
@@ -709,7 +708,7 @@ export function Invites() {
       ),
     [invitesData]
   );
-  const senderRooms = useSenderRooms(senderIds);
+  const senderRooms = useSenderRooms(senderIds, account);
   // Sorting the invites needs every sender looked up, or an invite would
   // jump from one list to another while the user looks at it.
   const sorting = senderIds.some((senderId) => !senderRooms.has(senderId));

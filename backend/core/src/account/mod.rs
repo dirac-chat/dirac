@@ -1858,6 +1858,7 @@ impl Inner {
             Subscribe::UserVerificationStream(p) => {
                 work(move || active.user_verification_stream(p, emitter))
             }
+            Subscribe::UserRoomsStream(p) => work(move || active.user_rooms_stream(p, emitter)),
             Subscribe::ReadersStream(p) => work(move || active.readers_stream(p, emitter)),
             Subscribe::AccountData(p) => work(move || active.account_data_stream(p, emitter)),
             Subscribe::AccountDataEvents(p) => {

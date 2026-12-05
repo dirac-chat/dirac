@@ -688,6 +688,10 @@ streams! {
     /// it, again whenever the user's identity or the account's own changes,
     /// and when a verification is done.
     "userVerification" => UserVerificationStream(UserParams) -> Shape::Value, UserVerification, Account;
+    /// Where the account has met a user, as `user.rooms` reads it, again
+    /// whenever a sync brings a membership of the user's or of the account's
+    /// or a room the account left.
+    "userRooms" => UserRoomsStream(UserParams) -> Shape::Value, UserRooms, Account;
     /// Everyone who has read an event or anything after it, the account
     /// included, in the timeline the event belongs to: a thread's own, or
     /// the room's live one. Again whenever that changes.
