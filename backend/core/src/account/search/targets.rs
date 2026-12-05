@@ -195,7 +195,10 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// redaction of this account's waiting for its answer that redacts one
     /// of them waits no more, as its sync brought it (its answer was lost)
     /// and the index deleted the event for good. Its room is released once
-    /// nothing else of it is pending.
+    /// nothing else of it is pending. Called before the targets are
+    /// acknowledged, and again if they are applied again: the release is
+    /// written down (see [`RELEASED`]), so that the send queue telling of
+    /// the same redaction again, now or at a later start, withholds nothing.
     async fn applied(&self, events: &[(String, String)]) -> Result<(), String>;
 
     /// The rooms withheld: those with targets not acknowledged, and those
@@ -239,6 +242,27 @@ const META: &[u8] = b"dirac.search.targets";
 /// The redactions of this account's waiting for their answer.
 const QUEUED: &[u8] = b"dirac.search.queued";
 
+/// The events of this account's redactions the index applied while they
+/// waited for their answer ([`TargetStore::applied`]), the newest last: the
+/// send queue may still hold such a redaction, and tell of it again, but
+/// it withholds nothing any more.
+const RELEASED: &[u8] = b"dirac.search.released";
+
+/// How many released events are kept, the oldest dropped first: enough for
+/// every redaction a send queue holds at once.
+const RELEASED_CAP: usize = 1000;
+
+/// Adds `event` to `released`, once, the oldest dropped past the cap.
+fn release_into(released: &mut Vec<(String, String)>, event: &(String, String)) {
+    if !released.contains(event) {
+        released.push(event.clone());
+    }
+    if released.len() > RELEASED_CAP {
+        let over = released.len() - RELEASED_CAP;
+        released.drain(..over);
+    }
+}
+
 fn place(seq: u64) -> Vec<u8> {
     format!("dirac.search.target.{seq}").into_bytes()
 }
@@ -273,6 +297,7 @@ struct Kept {
     places: HashMap<(String, What), u64>,
     counts: HashMap<String, usize>,
     queued: HashMap<String, (String, String)>,
+    released: Vec<(String, String)>,
 }
 
 impl Kept {
@@ -312,7 +337,8 @@ impl Kept {
         let Some((room_id, event_id)) = self.queued.remove(key) else {
             return false;
         };
-        !event_id.is_empty() && self.insert(&room_id, What::Event(event_id))
+        let applied = self.released.contains(&(room_id.clone(), event_id.clone()));
+        !applied && !event_id.is_empty() && self.insert(&room_id, What::Event(event_id))
     }
 
     /// Past [`CAP`], the room with the most targets has them replaced by
@@ -435,9 +461,17 @@ impl TargetStore for MemoryTargets {
 
     async fn applied(&self, events: &[(String, String)]) -> Result<(), String> {
         let mut kept = self.inner.lock().unwrap();
-        let before = kept.queued.len();
-        kept.queued.retain(|_, entry| !events.contains(entry));
-        if kept.queued.len() != before {
+        let gone: Vec<(String, String)> = kept
+            .queued
+            .values()
+            .filter(|entry| events.contains(entry))
+            .cloned()
+            .collect();
+        for event in &gone {
+            release_into(&mut kept.released, event);
+        }
+        kept.queued.retain(|_, entry| !gone.contains(entry));
+        if !gone.is_empty() {
             self.revision.widen();
         }
         Ok(())
@@ -453,6 +487,13 @@ impl TargetStore for MemoryTargets {
 
     async fn queue(&self, key: &str, room_id: &str, event_id: &str) -> Result<(), String> {
         let mut kept = self.inner.lock().unwrap();
+        // Applied already: it withholds nothing.
+        if kept
+            .released
+            .contains(&(room_id.to_owned(), event_id.to_owned()))
+        {
+            return Ok(());
+        }
         let fresh = kept
             .queued
             .insert(key.to_owned(), (room_id.to_owned(), event_id.to_owned()))
@@ -521,6 +562,8 @@ struct Waiting {
     /// What an earlier run wrote down as waiting was read into `queued`
     /// and `restored`: nothing writes `QUEUED` before.
     merged: bool,
+    /// See [`RELEASED`]; read with `queued`.
+    released: Vec<(String, String)>,
 }
 
 impl SdkTargets {
@@ -587,13 +630,37 @@ impl SdkTargets {
             },
             None => HashMap::new(),
         };
+        // Unreadable, it is as if empty: what it named is withheld again
+        // until the index applies it again, which only costs time.
+        let released: Vec<(String, String)> = match self
+            .client
+            .state_store()
+            .get_custom_value(RELEASED)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            Some(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(%error, "the redactions the search index released cannot be read");
+                Vec::new()
+            }),
+            None => Vec::new(),
+        };
         let mut waiting = self.waiting.lock().unwrap();
+        for event in &released {
+            release_into(&mut waiting.released, event);
+        }
         for (key, entry) in kept {
+            // Released before the run stopped, ahead of its removal here.
+            if waiting.released.contains(&entry) {
+                continue;
+            }
             if !waiting.queued.contains_key(&key) {
                 waiting.queued.insert(key.clone(), entry);
                 waiting.restored.insert(key);
             }
         }
+        let held = waiting.released.clone();
+        waiting.queued.retain(|_, entry| !held.contains(entry));
         waiting.merged = true;
         drop(waiting);
         Ok(writing)
@@ -610,17 +677,36 @@ impl SdkTargets {
             .map_err(|e| e.to_string())
     }
 
+    /// Writes what the index released. Called under `writing`.
+    async fn persist_released(&self, released: &[(String, String)]) -> Result<(), String> {
+        self.client
+            .state_store()
+            .set_custom_value(RELEASED, serde_json::to_vec(released).unwrap())
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
     /// The target of the redaction queued as `key`, written to the SDK's
-    /// table before it stops waiting. Called under `writing`.
+    /// table before it stops waiting. Called under `writing`. One whose
+    /// event the index applied already ([`RELEASED`]) only stops waiting.
     async fn accept_now(&self, key: &str) -> Result<bool, String> {
         let Some((room_id, event_id)) = self.waiting.lock().unwrap().queued.get(key).cloned()
         else {
             return Ok(false);
         };
-        if let (Ok(room_id), Ok(event_id)) = (
-            OwnedRoomId::try_from(room_id.as_str()),
-            OwnedEventId::try_from(event_id.as_str()),
-        ) {
+        let applied = self
+            .waiting
+            .lock()
+            .unwrap()
+            .released
+            .contains(&(room_id.clone(), event_id.clone()));
+        if !applied
+            && let (Ok(room_id), Ok(event_id)) = (
+                OwnedRoomId::try_from(room_id.as_str()),
+                OwnedEventId::try_from(event_id.as_str()),
+            )
+        {
             let mut write = RedactionTargetsWrite::default();
             write.events.entry(room_id).or_default().insert(event_id);
             self.sdk.record(write).await.map_err(|e| e.to_string())?;
@@ -863,25 +949,36 @@ impl TargetStore for SdkTargets {
 
     async fn applied(&self, events: &[(String, String)]) -> Result<(), String> {
         let _writing = Box::pin(self.write_lock()).await?;
-        let released = {
-            let mut waiting = self.waiting.lock().unwrap();
-            let gone: Vec<String> = waiting
+        let (gone, released) = {
+            let waiting = self.waiting.lock().unwrap();
+            let gone: Vec<(String, (String, String))> = waiting
                 .queued
                 .iter()
                 .filter(|(_, entry)| events.contains(entry))
-                .map(|(key, _)| key.clone())
+                .map(|(key, entry)| (key.clone(), entry.clone()))
                 .collect();
-            for key in &gone {
+            let mut released = waiting.released.clone();
+            for (_, event) in &gone {
+                release_into(&mut released, event);
+            }
+            (gone, released)
+        };
+        if gone.is_empty() {
+            return Ok(());
+        }
+        // The release first: a stop before the queue is written leaves an
+        // entry that the next start drops as released.
+        self.persist_released(&released).await?;
+        {
+            let mut waiting = self.waiting.lock().unwrap();
+            waiting.released = released;
+            for (key, _) in &gone {
                 waiting.queued.remove(key);
                 waiting.restored.remove(key);
             }
-            !gone.is_empty()
-        };
-        if released {
-            self.revision.widen();
-            self.persist_queued().await?;
         }
-        Ok(())
+        self.revision.widen();
+        self.persist_queued().await
     }
 
     fn pending_rooms(&self) -> Option<Pending> {
@@ -903,6 +1000,14 @@ impl TargetStore for SdkTargets {
         {
             let mut waiting = self.waiting.lock().unwrap();
             waiting.restored.remove(key);
+            // The index applied its event already: it withholds nothing,
+            // however often the send queue tells of it.
+            if waiting
+                .released
+                .contains(&(room_id.to_owned(), event_id.to_owned()))
+            {
+                return Ok(());
+            }
             let fresh = waiting
                 .queued
                 .insert(key.to_owned(), (room_id.to_owned(), event_id.to_owned()))
@@ -1178,6 +1283,94 @@ mod tests {
         assert!(again.pending_rooms().unwrap().is_empty());
         assert!(again.read(10).await.unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The release of a redaction whose target the index applied, in the
+    /// drainer's order (released, then acknowledged), survives a stop at
+    /// any point: before the acknowledgement, the target is applied again
+    /// and the release changes nothing; and the send queue, which still
+    /// holds the redaction whose answer was lost, telling of it again at
+    /// the next start or after missed updates withholds nothing.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test]
+    async fn a_release_survives_a_stop_and_the_queue_telling_again() {
+        let dir = temp_dir("targets-released");
+        let client = super::super::tests::stored_client(&dir.join("state")).await;
+        let synced = || {
+            let mut write = RedactionTargetsWrite::default();
+            write
+                .events
+                .entry(OwnedRoomId::try_from("!a:x").unwrap())
+                .or_default()
+                .insert(OwnedEventId::try_from("$1").unwrap());
+            write
+        };
+        let event = [("!a:x".to_owned(), "$1".to_owned())];
+        let first = SdkTargets::new(Arc::new(Revision::new()), client.clone());
+        first.load().await.unwrap();
+        first.queue_known().await.unwrap();
+        first.queue("txn", "!a:x", "$1").await.unwrap();
+        client.redaction_targets().record(synced()).await.unwrap();
+        assert_eq!(first.read(10).await.unwrap().len(), 1);
+        first.applied(&event).await.unwrap();
+        // Stopped before the acknowledgement.
+        drop(first);
+
+        let second = SdkTargets::new(Arc::new(Revision::new()), client.clone());
+        // The send queue still holds it, and says so at the start.
+        second.queue("txn", "!a:x", "$1").await.unwrap();
+        second.load().await.unwrap();
+        second.queue_known().await.unwrap();
+        // Withheld by the target alone, which is applied again.
+        let read = second.read(10).await.unwrap();
+        assert_eq!(read.len(), 1);
+        second.applied(&event).await.unwrap();
+        second.acknowledge(read[0].seq).await.unwrap();
+        assert!(second.pending_rooms().unwrap().is_empty());
+        // Updates of the queue were missed, and it tells of it again.
+        second.queue_unknown();
+        second.queue("txn", "!a:x", "$1").await.unwrap();
+        second.queue_known().await.unwrap();
+        assert!(second.pending_rooms().unwrap().is_empty());
+        // Its answer comes after all: nothing is applied again.
+        second.accepted("txn").await.unwrap();
+        assert!(second.read(10).await.unwrap().is_empty());
+        drop(second);
+
+        // A stop after the release was written and before the queue was:
+        // the entry left in the queue's record is dropped at the start.
+        client
+            .state_store()
+            .set_custom_value(QUEUED, br#"{"txn2":["!b:x","$2"]}"#.to_vec())
+            .await
+            .unwrap();
+        client
+            .state_store()
+            .set_custom_value(RELEASED, br#"[["!a:x","$1"],["!b:x","$2"]]"#.to_vec())
+            .await
+            .unwrap();
+        let third = SdkTargets::new(Arc::new(Revision::new()), client);
+        third.load().await.unwrap();
+        third.queue_known().await.unwrap();
+        assert!(third.pending_rooms().unwrap().is_empty());
+        assert!(third.read(10).await.unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The same for the targets counted in memory.
+    #[tokio::test]
+    async fn a_release_in_memory_is_kept_when_the_queue_tells_again() {
+        let targets = MemoryTargets::new(Arc::new(Revision::new()));
+        targets.queue("txn", "!a:x", "$1").await.unwrap();
+        targets
+            .applied(&[("!a:x".to_owned(), "$1".to_owned())])
+            .await
+            .unwrap();
+        assert!(targets.pending_rooms().unwrap().is_empty());
+        targets.queue("txn", "!a:x", "$1").await.unwrap();
+        assert!(targets.pending_rooms().unwrap().is_empty());
+        targets.accepted("txn").await.unwrap();
+        assert!(targets.read(10).await.unwrap().is_empty());
     }
 
     /// A redaction waiting at the end of a run outlasts it whichever comes

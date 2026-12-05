@@ -1112,18 +1112,23 @@ impl SearchIndex {
                         }
                         self.wake.notify_one();
                     }
-                    if let Err(error) = self.targets.acknowledge(last).await {
-                        tracing::warn!(%error, "could not acknowledge redactions the search index applied");
-                        return false;
-                    }
                     // A redaction of this account's whose answer was lost
                     // and whose sync brought it is done: the index deleted
                     // its event. Not waiting out `UNKNOWN_ANSWER` keeps the
-                    // rest of its room in the results.
+                    // rest of its room in the results. Written down before
+                    // the targets are acknowledged: a failure or a stop in
+                    // between leaves the targets, which are applied again
+                    // (the deletion and its release both change nothing the
+                    // second time).
                     if !events.is_empty()
                         && let Err(error) = self.targets.applied(&events).await
                     {
-                        tracing::warn!(%error, "could not release the redactions the search index applied");
+                        tracing::warn!(%error, "could not release the redactions the search index applied; tried again later");
+                        return false;
+                    }
+                    if let Err(error) = self.targets.acknowledge(last).await {
+                        tracing::warn!(%error, "could not acknowledge redactions the search index applied");
+                        return false;
                     }
                     self.changed.send_modify(|n| *n += 1);
                 }
