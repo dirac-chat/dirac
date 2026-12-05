@@ -358,10 +358,13 @@ const run = async (context, page) => {
     const retry = page.getByRole('button', { name: 'Retry', exact: true });
     await retry.waitFor(PATIENCE);
     await page.getByText('unanswered words', { exact: true }).waitFor(PATIENCE);
+    // Checking, or, once the room's history showed its encryption event,
+    // waiting for its encryption: either way, nothing goes.
     await page
-      .getByText('Not sent yet: checking whether this room is encrypted, trying again', {
-        exact: true,
-      })
+      .getByText(
+        /^Not sent yet: (checking whether this room is encrypted, trying again|waiting for this room's encryption)$/
+      )
+      .first()
       .waitFor(PATIENCE);
     assert.ok(
       !sends.some((sent) => sent.roomId === roomId),
