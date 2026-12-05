@@ -10,9 +10,14 @@
 //! lists rooms the account is no longer in, forever. So the backend asks the
 //! homeserver:
 //!
-//! - about every room, after startup and from time to time
-//!   (`reconcile_joined_rooms`): it compares with `GET /joined_rooms`, then
-//!   asks about each room that differs on its own;
+//! - about every room, after startup, from time to time, and at once when
+//!   the room list's count of rooms falls or comes below the rooms this
+//!   device has as joined, invited or knocking (`reconcile_task`): it
+//!   compares with `GET /joined_rooms`, then asks about each room that
+//!   differs on its own. Continuwuity sends nothing about a room the account
+//!   was kicked or banned from, but takes it out of that count in the same
+//!   moment, so the room closes as soon as a sync that says the leave would
+//!   have closed it;
 //! - about one room, when the homeserver refused something the account did
 //!   there as if it were not in it (`check_in_background`), and when the UI
 //!   asks (`room.checkMembership`, for the room on screen): `check_room`.
@@ -27,9 +32,9 @@
 //! invitation at startup.
 //!
 //! Every question goes the same way (`settle_membership`): the SDK asks the
-//! homeserver what the account's membership of the room is now, in one
-//! request every supported homeserver answers for every membership, and
-//! records the answer as the truth, under the lock the sync writes under,
+//! homeserver what the account's membership of the room is now, without a
+//! classic sync (`Client::ask_own_membership`), and records the answer as
+//! the truth, under the lock the sync writes under,
 //! unless the sync or this client changed the membership while the question
 //! was on its way; then it asks again. One question about a room is out at a
 //! time, whatever started it, none while the account is offline or the
@@ -70,6 +75,14 @@ const SETTLE: Duration = Duration::from_secs(20);
 /// where the homeserver refuses what the account does, and a room in doubt
 /// are asked about on their own and at once; this catches the others.
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How long after the room list's count of rooms says that rooms are missing
+/// a pass starts, so that changes that come together are compared together.
+/// (The SDK applies a response's rooms before its count: a leave that the
+/// homeserver does send is applied by then.)
+#[cfg(not(test))]
+const NUDGE: Duration = Duration::from_millis(100);
+#[cfg(test)]
+const NUDGE: Duration = Duration::from_millis(50);
 /// How long after a question about a room the next one may start, unless
 /// the room is in doubt.
 const APART: Duration = Duration::from_secs(30);
@@ -316,7 +329,8 @@ impl Active {
     }
 
     /// Notes that this client is changing, or changed, its own membership
-    /// of a room, before and after the change.
+    /// of a room, before and after the change: an odd count means that a
+    /// change is on its way.
     pub(crate) fn note_membership_action(&self, room_id: &RoomId) {
         let mut actions = self
             .membership_actions
@@ -346,10 +360,11 @@ impl Active {
 
     /// Starts a question about a room, if one may start now
     /// (`Checks::begin`): a room in doubt, or one asked about because the
-    /// account is back online (`swept`), whatever the last question was.
-    fn begin_check(&self, room: &Room, swept: bool) -> Option<Slot<'_>> {
+    /// account is back online or the room list's count says that rooms are
+    /// missing (`urgent`), whatever the last question was.
+    fn begin_check(&self, room: &Room, urgent: bool) -> Option<Slot<'_>> {
         let offline = self.offline();
-        let urgent = swept || room.membership_doubt().is_some();
+        let urgent = urgent || room.membership_doubt().is_some();
         self.checks()
             .begin(room.room_id(), offline, urgent)
             .then(|| Slot {
@@ -366,15 +381,16 @@ impl Active {
     /// way, up to [`ASKS`] times. Asks nothing when a question may not start
     /// (`Checks::begin`).
     pub(crate) async fn settle_membership(&self, room: &Room) -> Result<Settled> {
-        self.settle(room, false).await
+        self.settle(room, false, false).await
     }
 
     /// [`Self::settle_membership`], for a room `swept` at startup or when the
-    /// account comes back online: a question that got no answer while the
-    /// homeserver was away does not hold it back.
-    async fn settle(&self, room: &Room, swept: bool) -> Result<Settled> {
+    /// account comes back online, or one a pass asks about `urgent`ly because
+    /// the room list's count says that rooms are missing: a question asked a
+    /// moment ago does not hold it back.
+    async fn settle(&self, room: &Room, swept: bool, urgent: bool) -> Result<Settled> {
         let room_id = room.room_id();
-        let Some(_slot) = self.begin_check(room, swept) else {
+        let Some(_slot) = self.begin_check(room, swept || urgent) else {
             tracing::debug!(room = %room_id, "not asking about the room's membership now");
             return Ok(Settled::NotAsked);
         };
@@ -465,6 +481,12 @@ impl Active {
     /// or the homeserver limits these questions, and leaves out a room that
     /// is being asked about or was a moment ago (`Checks::begin`).
     pub(crate) async fn reconcile_joined_rooms(&self) -> Result<Pass> {
+        self.compare_joined_rooms(false).await
+    }
+
+    /// [`Self::reconcile_joined_rooms`], asking about each room that differs
+    /// even if it was asked about a moment ago when `urgent`.
+    async fn compare_joined_rooms(&self, urgent: bool) -> Result<Pass> {
         if self.offline() || self.checks().is_limited() {
             return Ok(Pass::default());
         }
@@ -493,7 +515,13 @@ impl Active {
             if !differs && room.membership_doubt().is_none() {
                 continue;
             }
-            match self.settle_membership(room).await {
+            // A join, leave or forget of this client's is on its way: its
+            // answer settles the room, and the list may predate it.
+            if self.membership_actions(room.room_id()) % 2 == 1 {
+                tracing::debug!(room = %room.room_id(), "leaving a room this client is changing to its answer");
+                continue;
+            }
+            match self.settle(room, false, urgent).await {
                 Ok(Settled::Recorded(before, after)) if before == after => {}
                 Ok(Settled::Recorded(RoomState::Joined, _)) => pass.marked += 1,
                 Ok(Settled::Recorded(_, RoomState::Joined)) => pass.restored += 1,
@@ -560,7 +588,7 @@ impl Active {
         };
         let mut waits = DOUBT_RETRIES.iter();
         while open(room) {
-            match self.settle(room, swept).await {
+            match self.settle(room, swept, false).await {
                 Ok(Settled::Recorded(..)) => return,
                 Ok(_) => {}
                 Err(error) => {
@@ -623,30 +651,96 @@ fn back_online(offline: &mut bool, state: &SyncState) -> bool {
     }
 }
 
+/// Whether the room list's count of rooms says that the homeserver no longer
+/// has the account in a room this device has it in: the count fell, or is
+/// below the rooms this device has as joined, invited or knocking. The
+/// homeserver counts those same rooms; one it stopped counting may have been
+/// left without a word, as Continuwuity does after a kick or a ban.
+fn rooms_missing(active: &Active, count: Option<u32>, before: Option<u32>) -> bool {
+    let Some(count) = count else {
+        return false;
+    };
+    if before.is_some_and(|before| count < before) {
+        return true;
+    }
+    let here = active
+        .client
+        .rooms()
+        .iter()
+        .filter(|room| {
+            matches!(
+                room.state(),
+                RoomState::Joined | RoomState::Invited | RoomState::Knocked
+            )
+        })
+        .count();
+    usize::try_from(count).is_ok_and(|count| count < here)
+}
+
+/// Compares this device's rooms with the homeserver's list of joined rooms
+/// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
+/// then every `INTERVAL`, and `NUDGE` after the room list's count of rooms
+/// says that rooms are missing (`rooms_missing`), then asking about each room
+/// that differs even if it was asked about a moment ago.
 pub(super) async fn reconcile_task(active: Arc<Active>) {
     let mut loading = active.room_list.loading_state();
-    while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
+    let mut count = loop {
+        if let RoomListLoadingState::Loaded {
+            maximum_number_of_rooms,
+        } = loading.get()
+        {
+            break maximum_number_of_rooms;
+        }
         if loading.next().await.is_none() {
             return;
         }
-    }
-    sleep(SETTLE).await;
+    };
+    let mut urgent = rooms_missing(&active, count, None);
+    let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
     loop {
-        let wait = match active.reconcile_joined_rooms().await {
-            Ok(pass) => {
-                if pass != Pass::default() {
-                    tracing::info!(?pass, "compared joined rooms with the homeserver");
+        let wait = next.saturating_duration_since(Instant::now());
+        tokio::select! {
+            () = sleep(wait) => {
+                let pass = if std::mem::take(&mut urgent) {
+                    active.compare_joined_rooms(true).await
+                } else {
+                    active.reconcile_joined_rooms().await
+                };
+                let wait = match pass {
+                    Ok(pass) => {
+                        if pass != Pass::default() {
+                            tracing::info!(?pass, "compared joined rooms with the homeserver");
+                        }
+                        INTERVAL
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error.message, "could not compare joined rooms with the homeserver");
+                        // The next interval, or the homeserver's delay if longer.
+                        let asked = error.matrix.and_then(|m| m.retry_after_ms).unwrap_or(0);
+                        INTERVAL.max(Duration::from_millis(asked.into()))
+                    }
+                };
+                next = Instant::now() + wait;
+            }
+            state = loading.next() => {
+                let Some(state) = state else {
+                    return;
+                };
+                let RoomListLoadingState::Loaded { maximum_number_of_rooms } = state else {
+                    continue;
+                };
+                let before = std::mem::replace(&mut count, maximum_number_of_rooms);
+                if rooms_missing(&active, count, before) {
+                    tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
+                    urgent = true;
+                    // A homeserver that limited the last pass asked to be
+                    // left alone until then.
+                    if !active.checks().is_limited() {
+                        next = next.min(Instant::now() + NUDGE);
+                    }
                 }
-                INTERVAL
             }
-            Err(error) => {
-                tracing::debug!(%error.message, "could not compare joined rooms with the homeserver");
-                // The next interval, or the homeserver's delay if longer.
-                let asked = error.matrix.and_then(|m| m.retry_after_ms).unwrap_or(0);
-                INTERVAL.max(Duration::from_millis(asked.into()))
-            }
-        };
-        sleep(wait).await;
+        }
     }
 }
 
@@ -799,8 +893,10 @@ mod tests {
         })
     }
 
-    /// The homeserver's answer to the question about a room: a `/sync` of
-    /// that room alone.
+    /// The homeserver's answer to the question about a room, written as a
+    /// classic `/sync` of that room alone would say it; the fake homeserver
+    /// gives it as the requests of the question say it now
+    /// (`member_read`, `subscription`).
     fn answer(rooms: Value) -> (u16, Value) {
         (200, json!({ "next_batch": "s1", "rooms": rooms }))
     }
@@ -828,6 +924,67 @@ mod tests {
     fn nothing() -> (u16, Value) {
         answer(json!({}))
     }
+
+    /// The account's own member event in a list of events, the last one.
+    fn own_event_in(events: &[&Value]) -> Option<Value> {
+        events
+            .iter()
+            .flat_map(|events| events.as_array().into_iter().flatten())
+            .rev()
+            .find(|event| event["type"] == "m.room.member" && event["state_key"] == ME)
+            .cloned()
+    }
+
+    /// The answer to the read of the account's own member event, for an
+    /// `answer`: the event of a joined room, and for any other room what
+    /// Continuwuity says, that it is not shown. A refusal stays a refusal.
+    fn member_read(said: &(u16, Value), room: &str) -> (u16, Value) {
+        if said.0 != 200 {
+            return said.clone();
+        }
+        let joined = &said.1["rooms"]["join"][room];
+        own_event_in(&[&joined["state"]["events"], &joined["timeline"]["events"]])
+            .map(|event| (200, event))
+            .unwrap_or_else(|| {
+                (
+                    404,
+                    json!({ "errcode": "M_NOT_FOUND", "error": "You don't have permission to view the room state." }),
+                )
+            })
+    }
+
+    /// The answer to the sliding sync of one room, for an `answer`, as
+    /// Synapse gives it: the room with its state and timeline, or its
+    /// stripped state, or nothing for a room the account has no membership
+    /// of. A refusal stays a refusal.
+    fn subscription(said: &(u16, Value), room: &str) -> (u16, Value) {
+        if said.0 != 200 {
+            return said.clone();
+        }
+        let rooms = &said.1["rooms"];
+        let served = if let Some(joined) = rooms["join"].get(room) {
+            Some(json!({
+                "required_state": joined["state"]["events"].as_array().cloned().unwrap_or_default(),
+                "timeline": joined["timeline"]["events"].as_array().cloned().unwrap_or_default(),
+            }))
+        } else if let Some(invited) = rooms["invite"].get(room) {
+            Some(json!({ "invite_state": invited["invite_state"]["events"] }))
+        } else if let Some(knocked) = rooms["knock"].get(room) {
+            Some(json!({ "invite_state": knocked["knock_state"]["events"] }))
+        } else {
+            rooms["leave"].get(room).map(|left| {
+                json!({
+                    "required_state": left["state"]["events"].as_array().cloned().unwrap_or_default(),
+                    "timeline": left["timeline"]["events"].as_array().cloned().unwrap_or_default(),
+                })
+            })
+        };
+        let rooms = served.map_or_else(|| json!({}), |served| json!({ room: served }));
+        (200, json!({ "pos": "q1", "rooms": rooms }))
+    }
+
+    /// The connection of the sliding sync that asks about one room.
+    const QUESTION: &str = "chat.dirac.membership";
 
     fn listing(rooms: &[&str]) -> (u16, Value) {
         (200, json!({ "joined_rooms": rooms }))
@@ -909,9 +1066,11 @@ mod tests {
         }
 
         /// What the account asked since the setup: "joined_rooms", "ask
-        /// <room>" for a question about its membership of a room, and every
-        /// request but a read, the sync, a key query or the search for emoji
-        /// journals, as it was sent.
+        /// <room>" for a question about its membership of a room (its first
+        /// request, the read of its own member event), "classic sync <room>"
+        /// for a classic sync about a room, which nothing may send, and every
+        /// request but a read, the sliding syncs, a key query or the search
+        /// for emoji journals, as it was sent.
         fn asked(&self) -> Vec<String> {
             self.log
                 .lock()
@@ -929,8 +1088,14 @@ mod tests {
                     if path == "/_matrix/client/v3/joined_rooms" {
                         return Some("joined_rooms".to_owned());
                     }
-                    if path == "/_matrix/client/v3/sync" && !about_no_room(target) {
+                    if path.contains("/state/m.room.member/") {
+                        if line.ends_with(" (join)") {
+                            return None;
+                        }
                         return Some(format!("ask {}", name_in(target).unwrap_or("?")));
+                    }
+                    if path == "/_matrix/client/v3/sync" && !about_no_room(target) {
+                        return Some(format!("classic sync {}", name_in(target).unwrap_or("?")));
                     }
                     None
                 })
@@ -1005,6 +1170,16 @@ mod tests {
         first: impl Fn(&Received) -> Option<(u16, Value)> + Send + Sync + 'static,
     ) -> Fixture {
         let lists = AtomicUsize::new(0);
+        // What `said` answered for each room's question under way: its first
+        // request asks, the others use the same answer.
+        let answers: Mutex<HashMap<String, (u16, Value)>> = Mutex::default();
+        // A join reads the account's own member event once it is answered,
+        // as the question does first: that read is no question. The rooms
+        // joined since the setup whose read is still to come, and the log,
+        // where such a read is marked " (join)".
+        let joining: Mutex<HashSet<String>> = Mutex::default();
+        let log_here: Arc<Mutex<Option<Log>>> = Arc::default();
+        let log_there = log_here.clone();
         let setting_up = Arc::new(AtomicBool::new(true));
         let set_up = setting_up.clone();
         let (account, active, dir, log) = signed_in(move |received: &Received| {
@@ -1017,12 +1192,50 @@ mod tests {
             Some(
                 if received.method == "POST" && (path.ends_with("/join") || path.contains("/join/"))
                 {
-                    (
-                        200,
-                        json!({ "room_id": format!("!{}:example.org", name_in(path)?) }),
-                    )
-                } else if received.method == "GET" && path == "/_matrix/client/v3/sync" {
-                    said(name_in(&received.target)?)
+                    let name = name_in(path)?;
+                    if !set_up.load(SeqCst) {
+                        joining.lock().unwrap().insert(name.to_owned());
+                    }
+                    (200, json!({ "room_id": format!("!{name}:example.org") }))
+                } else if received.method == "GET"
+                    && path.contains("/state/m.room.member/")
+                    && !set_up.load(SeqCst)
+                {
+                    // The question's first request. (A join reads the
+                    // account's own member event too: it is left
+                    // unanswered, and marked in the log.)
+                    let name = name_in(path)?;
+                    if joining.lock().unwrap().remove(name) {
+                        if let Some(log) = log_there.lock().unwrap().as_ref() {
+                            let line = format!("GET {}", received.target);
+                            let mut log = log.lock().unwrap();
+                            if let Some(entry) = log.iter_mut().rev().find(|entry| **entry == line)
+                            {
+                                entry.push_str(" (join)");
+                            }
+                        }
+                        return None;
+                    }
+                    let said = said(name);
+                    answers
+                        .lock()
+                        .unwrap()
+                        .insert(name.to_owned(), said.clone());
+                    member_read(&said, &format!("!{name}:example.org"))
+                } else if received.method == "POST" && received.body["conn_id"] == QUESTION {
+                    let room = received.body["room_subscriptions"]
+                        .as_object()?
+                        .keys()
+                        .next()?
+                        .clone();
+                    let name = name_in(&room)?;
+                    let said = answers
+                        .lock()
+                        .unwrap()
+                        .get(name)
+                        .cloned()
+                        .unwrap_or_else(|| said(name));
+                    subscription(&said, &room)
                 } else if path.contains("/state/m.room.encryption") {
                     (
                         404,
@@ -1057,6 +1270,7 @@ mod tests {
         // The sync has nothing to sync here; failing, it would take the
         // account offline and back every moment.
         assert!(crate::account::stop_sync(&active.sync).await);
+        *log_here.lock().unwrap() = Some(log.clone());
         log.lock().unwrap().clear();
         setting_up.store(false, SeqCst);
         active.membership_checks.lock().unwrap().apart = APART_HERE;
@@ -1128,13 +1342,108 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_room_the_homeserver_has_no_membership_of_is_forgotten() {
-        // Continuwuity after a kick it never sent, the room forgotten since:
-        // nothing stays of it that says another membership.
+    async fn a_room_the_homeserver_no_longer_serves_is_left_without_an_event() {
+        // Continuwuity after a kick or a ban it never sent, in a room whose
+        // history is shared: it neither shows the account its member event
+        // nor serves the room, and nothing tells a ban from a leave. The room
+        // is left, and keeps no member event of the account's that says it
+        // is in it.
         let f = account_in(&[HALL], |_| nothing(), |_| listing(&[])).await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
-        assert!(f.active.client.get_room(&hall()).is_none());
+        let room = f.room(HALL);
+        assert_eq!(room.state(), RoomState::Left);
+        assert!(
+            room.get_member_no_sync(&f.active.user_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(f.asked(), ["joined_rooms", "ask hall"]);
+        assert!(f.only_reads(), "{:?}", f.log);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_room_lists_count_tells_when_rooms_are_missing() {
+        let f = account_in(&[HALL, YARD], |_| nothing(), |_| listing(&[])).await;
+        // Two rooms joined here.
+        for (count, before, missing) in [
+            (None, None, false),
+            (None, Some(2), false),
+            (Some(2), None, false),
+            (Some(3), Some(2), false),
+            (Some(2), Some(2), false),
+            // The homeserver stopped counting a room: Continuwuity after a
+            // kick or a ban it sends nothing about.
+            (Some(2), Some(3), true),
+            (Some(1), None, true),
+            (Some(1), Some(1), true),
+        ] {
+            assert_eq!(
+                rooms_missing(&f.active, count, before),
+                missing,
+                "{count:?} after {before:?}"
+            );
+        }
+        left_here(&f, YARD).await;
+        assert!(!rooms_missing(&f.active, Some(1), None));
+        assert!(rooms_missing(&f.active, Some(0), None));
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pass_the_count_asks_for_does_not_wait_for_the_last_question() {
+        // The room on screen was checked a moment ago, joined; then the
+        // account is kicked, and the room list's count falls.
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    joined(HALL, "$j")
+                } else {
+                    nothing()
+                }
+            },
+            |_| listing(&[]),
+        )
+        .await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        // An ordinary pass leaves the room asked about a moment ago alone.
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        // The one the count asks for does not.
+        assert_eq!(
+            f.active.compare_joined_rooms(true).await.unwrap(),
+            marked(1)
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        assert_eq!(
+            f.asked(),
+            ["ask hall", "joined_rooms", "joined_rooms", "ask hall"]
+        );
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pass_leaves_a_room_this_client_is_changing_to_its_answer() {
+        // A leave of this client's is on its way, and the list already
+        // leaves the room out: the leave's answer settles it.
+        let f = account_in(&[HALL], |_| left(HALL, "leave", "$left"), |_| listing(&[])).await;
+        f.active.note_membership_action(&hall());
+        assert_eq!(
+            f.active.compare_joined_rooms(true).await.unwrap(),
+            marked(0)
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(f.asked(), ["joined_rooms"]);
+        // Once answered, a pass asks as ever.
+        f.active.note_membership_action(&hall());
+        assert_eq!(
+            f.active.compare_joined_rooms(true).await.unwrap(),
+            marked(1)
+        );
+        assert_eq!(f.asked(), ["joined_rooms", "joined_rooms", "ask hall"]);
         f.end().await;
     }
 
@@ -1218,8 +1527,9 @@ mod tests {
         for (said, state) in [
             (left(HALL, "leave", "$leave"), Some(RoomState::Left)),
             (left(HALL, "ban", "$ban"), Some(RoomState::Banned)),
-            // Forgotten on the homeserver: forgotten here too.
-            (nothing(), None),
+            // Neither shown nor served: left, as Continuwuity says of a room
+            // the account was kicked or banned from.
+            (nothing(), Some(RoomState::Left)),
             (
                 (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
                 Some(RoomState::Left),
@@ -1691,15 +2001,15 @@ mod tests {
         let mut someone_else = member("ban", "$ban");
         someone_else["state_key"] = json!("@other:example.org");
         let said = answer(json!({ "leave": { HALL: {
+            "state": { "events": [member("leave", "$left")] },
             "timeline": { "events": [someone_else] },
         } } }));
         let f = account_in(&[HALL], move |_| said.clone(), |_| listing(&[])).await;
-        let before = f.own_event_id(HALL).await;
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
-        // Left, as the answer's section says, but not banned by someone
-        // else's ban.
+        // Left, as the account's own event says, and not banned by someone
+        // else's ban that came after it.
         assert_eq!(f.room(HALL).state(), RoomState::Left);
-        assert_eq!(f.own_event_id(HALL).await, before);
+        assert_eq!(f.own_event_id(HALL).await.as_deref(), Some("$left"));
         f.end().await;
     }
 
@@ -2511,7 +2821,7 @@ mod tests {
         assert!(f.active.check_room(&hall()).await.unwrap());
         assert_eq!(room.state(), RoomState::Joined);
         assert!(matches!(
-            f.active.settle(&room, true).await.unwrap(),
+            f.active.settle(&room, true, false).await.unwrap(),
             Settled::NotAsked
         ));
         assert_eq!(f.asked(), ["ask hall"]);

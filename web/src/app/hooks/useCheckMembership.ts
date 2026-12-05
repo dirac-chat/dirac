@@ -4,12 +4,12 @@ import { useCommand } from '../../backend/hooks';
 /**
  * How long after the last check of the room on screen was answered the next
  * one starts. Some homeservers never tell the sync that the account was
- * kicked or banned, so the room would go on looking joined. The backend
- * hides it after a successful check that reads the account's leave or ban,
- * or after two successful checks at least half a minute apart that both find
- * the account out of it (refused, and missing from its list of joined rooms).
- * One or two small requests each time, at most 120 checks an hour, and none
- * while the app is in the background.
+ * kicked or banned. The backend closes such a room as soon as the room
+ * list's count of rooms falls; this check is for what that misses, such as
+ * a kick and a join in the same moment. The backend hides the room after a
+ * check that finds the account out of it. One small request each time for a
+ * room the account is in, at most 120 checks an hour, and none while the app
+ * is in the background.
  */
 export const CHECK_MS = 30_000;
 
