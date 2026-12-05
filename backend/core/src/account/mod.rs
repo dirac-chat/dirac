@@ -250,6 +250,9 @@ pub(crate) struct Active {
     pub own_typing: typing::OwnTyping,
     /// The rooms being got ready for an encrypted message now.
     pub preparing: Mutex<HashSet<OwnedRoomId>>,
+    /// The rooms kept ready to encrypt after a preparation, with when that
+    /// ends (milliseconds since the epoch), see `Active::keep_ready`.
+    pub keeping_ready: Arc<Mutex<HashMap<OwnedRoomId, u64>>>,
     /// The rooms opening now, see `Active::note_opening`.
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// When the user last wrote or sent, in milliseconds since the epoch,

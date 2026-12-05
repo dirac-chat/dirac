@@ -1764,8 +1764,73 @@ impl Active {
         Box::pin(room.prepare_to_encrypt())
             .await
             .context("getting the room ready to encrypt")?;
+        self.keep_ready(&room);
         Ok(true)
     }
+
+    /// Keeps the room ready for the message for `KEEP_READY` after its last
+    /// preparation: a sync that leaves its member list to be loaded again (a
+    /// gap, which a room list answer with one event per room says for every
+    /// room) has the preparation run again in the background, which loads
+    /// the list again and, if it finds the same members, keeps the room key
+    /// as it is. The message then does not wait for that reload.
+    fn keep_ready(&self, room: &Room) {
+        let until = now_ms() + KEEP_READY.as_millis() as u64;
+        let first = self
+            .keeping_ready
+            .lock()
+            .unwrap()
+            .insert(room.room_id().to_owned(), until)
+            .is_none();
+        if !first {
+            return;
+        }
+        let keeping = self.keeping_ready.clone();
+        let room = room.clone();
+        self.tasks.spawn_tracked(async move {
+            let mut updates = room.subscribe_to_updates();
+            loop {
+                // Ended only if no preparation moved the end on meanwhile.
+                let left = {
+                    let mut keeping = keeping.lock().unwrap();
+                    let until = keeping.get(room.room_id()).copied().unwrap_or(0);
+                    let left = until.saturating_sub(now_ms());
+                    if left == 0 {
+                        keeping.remove(room.room_id());
+                    }
+                    left
+                };
+                if left == 0 {
+                    return;
+                }
+                match matrix_sdk::timeout::timeout(updates.recv(), Duration::from_millis(left))
+                    .await
+                {
+                    Ok(Err(RecvError::Closed)) => {
+                        keeping.lock().unwrap().remove(room.room_id());
+                        return;
+                    }
+                    Err(_) => continue,
+                    Ok(_) => {}
+                }
+                if !room.are_members_synced()
+                    && let Err(error) = Box::pin(room.prepare_to_encrypt()).await
+                {
+                    tracing::debug!(room = %room.room_id(), %error, "could not keep the room ready to encrypt");
+                }
+            }
+        });
+    }
+}
+
+/// How long a room is kept ready to encrypt after its last preparation, see
+/// `Active::keep_ready`.
+const KEEP_READY: Duration = Duration::from_secs(60);
+
+fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into()
 }
 
 /// How long a room counts as opening at most, see `Active::note_opening`.

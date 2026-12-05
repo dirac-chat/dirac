@@ -1494,6 +1494,7 @@ impl Inner {
             emoji: Default::default(),
             own_typing: Default::default(),
             preparing: Default::default(),
+            keeping_ready: Default::default(),
             foreground: Default::default(),
             opening: Default::default(),
             tasks: Default::default(),
