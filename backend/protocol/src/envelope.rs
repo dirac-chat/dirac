@@ -69,6 +69,12 @@ pub enum Down {
     },
     /// The backend no longer needs the answer to an `ask`.
     Unask { id: u32 },
+    /// The command `id` is still at work: it got on since it began, or
+    /// since the last `working` about it. Sent at most every few seconds
+    /// (`WORKING_EVERY`), and only while the command gets on: a command
+    /// that waits on nothing that moves sends none. The UI gives up on a
+    /// command that is silent for longer than its bound.
+    Working { id: u32 },
     /// A one-off signal.
     Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +127,7 @@ export type Down =
   | { t: 'end'; sub: number; error: BackendError }
   | { t: 'ask'; id: number; req: number; kind: AskKind; data: unknown }
   | { t: 'unask'; id: number }
+  | { t: 'working'; id: number }
   | { t: 'event'; account?: string; kind: string; data: unknown };
 
 export type AskKind = keyof Asks;

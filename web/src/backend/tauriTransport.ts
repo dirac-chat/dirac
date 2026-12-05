@@ -143,6 +143,10 @@ export class TauriTransport implements Transport {
     this.flush();
   }
 
+  forget(id: number): void {
+    this.queue = this.queue.filter((up) => up.t !== 'req' || up.id !== id);
+  }
+
   // One backend serves every account, so the account does not matter here.
   // eslint-disable-next-line class-methods-use-this
   stage(_account: string | undefined, file: Blob): Promise<FileRef> {

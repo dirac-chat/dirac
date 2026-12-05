@@ -129,6 +129,53 @@ const run = async () => {
   await backup.getByRole('button', { name: 'Expand' }).click();
   await backup.locator('input[name="passwordInput"]').fill(FILE_PASSWORD);
   await backup.locator('input[name="confirmPasswordInput"]').fill(FILE_PASSWORD);
+
+  // An export that never answers is given up, and the page says so: once
+  // its key derivation never ends, once its answer never reaches the tab
+  // (faults the account's worker puts in its way, in a development build,
+  // with the page's bound on silence shortened). No file is saved, and the
+  // export that follows goes through.
+  const exportButton = backup.getByRole('button', { name: 'Export', exact: true });
+  let saved = 0;
+  const onDownload = () => {
+    saved += 1;
+  };
+  first.on('download', onDownload);
+  await first.evaluate(() => {
+    globalThis.diracTestSilenceMs = 3_000;
+  });
+  const arm = (t) =>
+    first.evaluate(
+      (fault) =>
+        new Promise((resolve) => {
+          const channel = new BroadcastChannel('dirac-test-faults');
+          channel.onmessage = (event) => {
+            if (event.data?.t !== 'armed' || event.data.what !== fault) return;
+            channel.close();
+            resolve();
+          };
+          channel.postMessage({ t: fault });
+        }),
+      t
+    );
+  const said = backup.getByText('This took too long and was stopped. Try again.');
+  const givenUp = async (fault) => {
+    await arm(fault);
+    await exportButton.click();
+    // A try under way shows no message of the one before.
+    await said.waitFor({ state: 'detached', ...PATIENCE });
+    await said.waitFor(PATIENCE);
+    assert.ok(await exportButton.isEnabled(), `${fault}: the export cannot be tried again`);
+    await arm('disarm');
+  };
+  await givenUp('stall-derive');
+  await givenUp('drop-export-answer');
+  await first.evaluate(() => {
+    delete globalThis.diracTestSilenceMs;
+  });
+  first.off('download', onDownload);
+  assert.equal(saved, 0, 'an export that was given up saved a file');
+
   const [download] = await Promise.all([
     first.waitForEvent('download', PATIENCE),
     backup.getByRole('button', { name: 'Export', exact: true }).click(),

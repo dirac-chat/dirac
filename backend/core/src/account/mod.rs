@@ -47,7 +47,10 @@ mod warm;
 #[cfg(all(test, debug_assertions, target_arch = "x86_64", target_os = "linux"))]
 mod frames;
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use dirac_protocol::{
     AccountSetData, AuthDiscover, AuthLoginPassword, AuthLoginSso, AuthLoginToken, AuthLogout,
@@ -89,7 +92,7 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::{
-    conn::{Asker, Connection, Emitter, to_json},
+    conn::{Asker, Beat, Connection, Emitter, to_json, watched},
     error::Result,
     host::Host,
 };
@@ -552,10 +555,38 @@ where
     spawn(task)
 }
 
+/// How long a command that only reads may get nowhere before it is given
+/// up: shorter than the UI's own bound on silence (60 s in
+/// `web/src/backend/client.ts`), so that the UI hears why. A command that
+/// changes something is never given up here: dropped part way, it could
+/// leave it half done.
+const READ_GIVEN_UP_AFTER: Duration = Duration::from_secs(50);
+
+/// The bound on silence of a command the backend gives up itself, if any:
+/// those that only read, and that a user waits for.
+fn given_up_when_idle(request: &Request) -> Option<Duration> {
+    matches!(request, Request::CryptoExportKeys(_)).then_some(READ_GIVEN_UP_AFTER)
+}
+
+/// What a command given up for its silence fails with.
+fn gave_up(request: &Request) -> BackendError {
+    let what = match request {
+        Request::CryptoExportKeys(_) => "the export of the room keys",
+        _ => "the command",
+    };
+    BackendError::new(
+        ErrorCode::Timeout,
+        format!("{what} got nowhere for {READ_GIVEN_UP_AFTER:?} and was stopped"),
+    )
+}
+
 /// Runs a command and answers it. The command's own future is on the heap
 /// ([`work`]); what stays inline is small (`spawned_command_futures_stay_small`).
+/// While it gets on, the UI hears so ([`watched`]).
 async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Request) {
     let asker = Asker::new(conn.clone(), id);
+    let idle = given_up_when_idle(&request);
+    let timeout = idle.map(|_| gave_up(&request));
     let room = reconcile::room_of(&request);
     // The session the command was accepted on, if it had one by then.
     let session = match &*inner.phase.borrow() {
@@ -563,7 +594,17 @@ async fn command(inner: Arc<Inner>, conn: Arc<Connection>, id: u32, request: Req
         _ => None,
     };
     let ends = ends_with_session(&request);
-    let dispatch = inner.dispatch(request, &asker);
+    let dispatch = watched(
+        Beat::new(conn.clone(), id),
+        idle,
+        inner.dispatch(request, &asker),
+    );
+    // Given up, the command's future is dropped, with what it held.
+    let dispatch = async move {
+        dispatch.await.unwrap_or_else(|| {
+            Err(timeout.unwrap_or_else(|| BackendError::internal("the command was given up")))
+        })
+    };
     let result = if ends {
         let (abort, registration) = futures_util::future::AbortHandle::new_pair();
         let number = inner.keep_command(abort);
@@ -694,9 +735,20 @@ impl AccountBackend {
                 .map(|name| inner.uploads.lock().unwrap().start(name.clone(), abort));
             spawn_small(async move {
                 let key = key.unwrap_or_else(|| inner.slot.clone());
+                let beat = Beat::new(conn.clone(), id);
                 // Stopping drops the upload, and with it its request.
                 let result = futures_util::future::Abortable::new(
-                    Box::pin(inner.upload(&conn, &key, request, attempt)),
+                    Box::pin(async {
+                        // Never given up for silence: an upload gets on by
+                        // its progress, which its request does not wake.
+                        watched(
+                            beat.clone(),
+                            None,
+                            inner.upload(&conn, &key, request, attempt, &beat),
+                        )
+                        .await
+                        .unwrap_or_else(|| Err(BackendError::internal("the upload was given up")))
+                    }),
                     registration,
                 )
                 .await
@@ -731,16 +783,21 @@ impl AccountBackend {
                 let asker = Asker::new(conn.clone(), id);
                 // Stopping drops the look, and with it its requests.
                 let result = futures_util::future::Abortable::new(
-                    inner.dispatch(request, &asker),
+                    watched(
+                        Beat::new(conn.clone(), id),
+                        None,
+                        inner.dispatch(request, &asker),
+                    ),
                     registration,
                 )
                 .await
                 .unwrap_or_else(|_| {
-                    Err(BackendError::new(
+                    Some(Err(BackendError::new(
                         ErrorCode::Cancelled,
                         "the look through the history was stopped",
-                    ))
-                });
+                    )))
+                })
+                .unwrap_or_else(|| Err(BackendError::internal("the look was given up")));
                 inner.scans.lock().unwrap().remove(&name);
                 conn.respond(id, result);
             });
@@ -918,6 +975,7 @@ impl Inner {
         key: &str,
         request: Request,
         attempt: Option<u64>,
+        beat: &Arc<Beat>,
     ) -> Result<Value> {
         let take = |id: String| async move {
             self.host
@@ -936,9 +994,12 @@ impl Inner {
             let conn = conn.clone();
             // Under the name the connection gave the account.
             let account = key.to_owned();
+            let beat = beat.clone();
             // Ends with the upload, which drops the last observable.
             spawn(async move {
                 while let Some(update) = updates.next().await {
+                    // The upload got on, though its request was not woken.
+                    beat.got_on();
                     let data = UploadProgress {
                         progress: name.clone(),
                         current: update.current as u64,

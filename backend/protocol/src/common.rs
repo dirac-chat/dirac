@@ -84,6 +84,10 @@ pub enum ErrorCode {
     /// This device could not store what the command needed: too large for
     /// its storage, or out of space.
     Storage,
+    /// The command got nowhere for longer than its bound, and was given up
+    /// (see `Down::Working`). One that changes something may or may not
+    /// have done it.
+    Timeout,
     Internal,
 }
 

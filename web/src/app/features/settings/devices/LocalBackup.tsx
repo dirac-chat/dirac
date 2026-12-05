@@ -16,6 +16,9 @@ import { ImportedKeys } from '../../../../backend/protocol.gen';
 
 /** What a failed export or import says to the user. */
 const failure = (error: unknown): string => {
+  if (error instanceof BackendError && error.code === 'timeout') {
+    return 'This took too long and was stopped. Try again.';
+  }
   if (error instanceof BackendError && error.code === 'bad_request') {
     return error.message.startsWith('wrong passphrase')
       ? 'That is not the password of this file.'

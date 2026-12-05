@@ -251,6 +251,7 @@ impl fmt::Debug for Down {
                 .field("data", data)
                 .finish(),
             Down::Unask { id } => f.debug_struct("Unask").field("id", id).finish(),
+            Down::Working { id } => f.debug_struct("Working").field("id", id).finish(),
             Down::Event { account, kind, .. } => f
                 .debug_struct("Event")
                 .field("account", account)
