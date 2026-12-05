@@ -14227,6 +14227,7 @@ async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
             ResetIdentityParams {
                 passphrase: None,
                 first_setup: Some(true),
+                ..Default::default()
             },
         )
         .await
@@ -14241,6 +14242,7 @@ async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
         ResetIdentityParams {
             passphrase: None,
             first_setup: Some(true),
+            ..Default::default()
         },
         &[password],
     )
@@ -14263,6 +14265,7 @@ async fn a_first_setup_whose_answer_was_lost_is_set_up_by_the_user() {
             ResetIdentityParams {
                 passphrase: None,
                 first_setup: Some(true),
+                ..Default::default()
             },
         )
         .await
