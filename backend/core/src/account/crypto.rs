@@ -203,17 +203,22 @@ impl IdentityReset {
         self.staged.is_some() && self.staged.as_deref() == default_key
     }
 
-    /// Whether the archive's latest attempt is this reset's: one made after
-    /// the reset was recorded, whose keys have the master key `master`. A
-    /// reset recorded before the archive told the attempt's master key is
-    /// taken to own any identity but the one it replaced.
+    /// Whether the archive's latest attempt is this reset's, the one right
+    /// after it was recorded: nothing else makes an attempt on this device
+    /// between the record and the reset's upload (see `reset_identity`), and
+    /// the archive numbers attempts one by one.
+    fn attempt_is_ours(&self, archive: &ArchiveState) -> bool {
+        self.attempts_before
+            .is_some_and(|before| archive.generation == before + 1)
+    }
+
+    /// Whether `master` is the master key of this reset's own identity: the
+    /// one its attempt carried, as the archive tells it. Never for a reset
+    /// recorded before the archive counted attempts, which nothing binds to
+    /// an identity: that one is shown as unconfirmed, see
+    /// `read_reset_progress`.
     fn owns(&self, archive: &ArchiveState, master: &str) -> bool {
-        match self.attempts_before {
-            Some(before) => {
-                archive.generation > before && archive.attempt_master.as_deref() == Some(master)
-            }
-            None => self.replaced.as_deref() != Some(master),
-        }
+        self.attempt_is_ours(archive) && archive.attempt_master.as_deref() == Some(master)
     }
 
     /// Whether no attempt to upload this reset's keys was made: the archive
@@ -518,6 +523,10 @@ impl Active {
         } else if reset.nothing_went_out(&archive) {
             // Its keys have not gone out yet.
             ResetProgress::Checking
+        } else if reset.new.is_none() && !reset.attempt_is_ours(&archive) {
+            // The archive's latest attempt is not this reset's, or nothing
+            // tells which one was: where the reset stands is not known.
+            ResetProgress::Unconfirmed
         } else {
             match archive.attempt {
                 Some(AttemptState::Ended {
@@ -901,6 +910,13 @@ impl Active {
                          Settings before starting another.",
                     ));
                 }
+                // Read once the setup a start runs is done: from here, under
+                // `resetting`, the reset's own upload is the next attempt
+                // the archive counts, which binds the record to it.
+                self.client
+                    .encryption()
+                    .wait_for_e2ee_initialization_tasks()
+                    .await;
                 let attempts_before = self
                     .client
                     .encryption()
@@ -931,7 +947,27 @@ impl Active {
                     self.reset_changed.notify_one();
                     return Err(error);
                 }
-                reset.new = self.own_master_key().await?;
+                // The identity in use now is the reset's only if it is the one
+                // its own attempt carried: another one is never taken for it.
+                let archive = self
+                    .client
+                    .encryption()
+                    .identity_archive_state()
+                    .await
+                    .context("reading the identity archive")?;
+                let Some(new) = self
+                    .own_master_key()
+                    .await?
+                    .filter(|current| reset.owns(&archive, current))
+                else {
+                    self.refresh_reset_progress().await;
+                    return Err(BackendError::new(
+                        ErrorCode::Conflict,
+                        "your identity was changed on another device meanwhile; verify this \
+                         device to go on",
+                    ));
+                };
+                reset.new = Some(new);
                 self.record_identity_reset(Some(&reset)).await?;
                 reset
             }
@@ -1316,13 +1352,22 @@ mod tests {
             "an attempt from before the reset"
         );
         assert!(!reset.owns(&archive(5, None), "new"), "no attempt master");
-        // A record from before the archive told the attempt's master key.
+        assert!(
+            !reset.owns(&archive(6, Some("new")), "new"),
+            "a later attempt, which made other keys or uploaded these again"
+        );
+        assert!(
+            !reset.owns(&archive(7, Some("other")), "other"),
+            "a later attempt's identity"
+        );
+        // A record from before the archive counted attempts: nothing binds it
+        // to an identity, so it owns none.
         let earlier = IdentityReset {
             attempts_before: None,
             ..reset.clone()
         };
-        assert!(earlier.owns(&archive(5, None), "new"));
-        assert!(!earlier.owns(&archive(5, None), "old"));
+        assert!(!earlier.owns(&archive(5, Some("new")), "new"));
+        assert!(!earlier.owns(&archive(5, None), "another device's"));
     }
 
     /// A reset none of whose keys went out has nothing to follow.
