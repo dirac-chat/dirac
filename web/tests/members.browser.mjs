@@ -63,9 +63,9 @@ appHomeserver = `http://127.0.0.1:${
 
 const loginUrl = `${base}/#/login/${encodeURIComponent(appHomeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
-// The app asks again about someone shown online every 30 seconds, and about
-// someone offline every two minutes.
-const PRESENCE_PATIENCE = { timeout: 150_000 };
+// The app asks again about someone shown about every second: a change of
+// theirs shows within seconds, as Dirac 1.9 showed what its sync brought.
+const PRESENCE_PATIENCE = { timeout: 5_000 };
 
 const errors = [];
 const consoleLines = [];
@@ -81,8 +81,10 @@ let friendPresence;
 const keepPresence = (account) => {
   let state = 'online';
   let timer;
+  let stopped = false;
   const tell = async (attempt = 0) => {
     clearTimeout(timer);
+    if (stopped) return;
     try {
       await account.put(`/presence/${encodeURIComponent(account.userId)}/status`, {
         presence: state,
@@ -95,14 +97,19 @@ const keepPresence = (account) => {
       await tell(attempt + 1);
       return;
     }
-    timer = setTimeout(() => tell().catch(() => undefined), 15_000);
+    // A tell under way when it is stopped sets no timer after it, which
+    // would keep the suite from ending.
+    if (!stopped) timer = setTimeout(() => tell().catch(() => undefined), 15_000);
   };
   return {
     set: (next) => {
       state = next;
       return tell();
     },
-    stop: () => clearTimeout(timer),
+    stop: () => {
+      stopped = true;
+      clearTimeout(timer);
+    },
   };
 };
 
@@ -203,8 +210,10 @@ const run = async (page) => {
   // A hidden page asks nothing about anyone else, and the account stays
   // online for as long as the app syncs, longer than a homeserver keeps a
   // device it does not hear from, as Dirac 1.9 stayed online while it ran.
-  // Tuwunel takes that from the sync after the first tell; elsewhere the
-  // app tells it again every 25 seconds, reading the status message first.
+  // Nothing is changed meanwhile, so a status message stays as it is:
+  // Tuwunel takes the state from the sync, and elsewhere an empty read
+  // marker every 10 seconds keeps it, the account's presence read after
+  // each.
   const setHidden = (hidden) =>
     page.evaluate((value) => {
       Object.defineProperty(document, 'visibilityState', {
@@ -246,27 +255,30 @@ const run = async (page) => {
   const seen = await myPresence();
   assert.equal(seen.presence, 'online', `the account while hidden: ${JSON.stringify(seen)}`);
   assert.equal(othersSince(hiddenFrom), 0, 'presence checks while hidden');
-  const told = requestsSince(hiddenFrom, 'PUT');
+  assert.equal(requestsSince(hiddenFrom, 'PUT'), 0, 'presence changed while hidden');
+  const ownReads = requestsSince(hiddenFrom, 'GET', me.userId);
   if (tuwunel) {
-    assert.equal(told, 0, 'presence told on Tuwunel');
+    assert.equal(ownReads, 0, 'own presence read on Tuwunel');
   } else {
-    assert.ok(told >= 1, 'the heartbeat while hidden');
+    assert.ok(ownReads >= 3 && ownReads <= 6, `own presence read once a beat: ${ownReads}`);
   }
-  assert.ok(
-    requestsSince(hiddenFrom, 'GET', me.userId) <= told + 1,
-    'own presence read once for each heartbeat'
-  );
   await setHidden(false);
 
-  // Their presence follows them: away from the keyboard, then gone, each
-  // in the list and on the profile.
+  // Their presence follows them within seconds: away from the keyboard,
+  // then gone, each in the list and on the profile.
   await friendPresence.set('unavailable');
+  let changed = Date.now();
   await presenceIn(row(friend.userId), 'unavailable').waitFor(PRESENCE_PATIENCE);
   await presenceIn(profile, 'unavailable').waitFor(PRESENCE_PATIENCE);
+  const shownAway = Date.now() - changed;
   await friendPresence.set('offline');
+  changed = Date.now();
   await eventually(
     async () => (await row(friend.userId).locator('[data-presence]').count()) === 0,
     PRESENCE_PATIENCE
+  );
+  console.log(
+    `presence shown after a change: away ${shownAway} ms, offline ${Date.now() - changed} ms`
   );
   // They alone are under "Offline": the account itself is still here.
   await drawer.getByText('Offline — 1').waitFor(PATIENCE);

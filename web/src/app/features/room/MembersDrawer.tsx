@@ -242,7 +242,11 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
     overscan: 10,
   });
   const virtualItems = virtualizer.getVirtualItems();
+  // The rows on screen, not the ones rendered beyond it: the backend asks
+  // about each row in view every second or so, as far as its pace allows.
+  const { range } = virtualizer;
   const inViewKey = virtualItems
+    .filter((vItem) => !range || (vItem.index >= range.startIndex && vItem.index <= range.endIndex))
     .map((vItem) => listItems[vItem.index])
     .flatMap((item) => (item && !isMemberListHeader(item) ? [item.userId] : []))
     .join('\n');
