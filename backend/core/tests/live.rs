@@ -17676,3 +17676,121 @@ async fn listed(
         tokio::time::sleep(std::time::Duration::from_millis(250)).await;
     }
 }
+
+/// Raw events sent from Developer Tools into an encrypted room go out as
+/// v1.9.3 sent them: a redaction as a redaction, and content that is already
+/// encrypted as it is, both through the room's send queue; anything else is
+/// encrypted.
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_tools_send_raw_redactions_and_envelopes_as_given() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("developer-tools-raw");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&account),
+            CreateRoomParams {
+                request: json!({
+                    "preset": "private_chat",
+                    "room_version": "11",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the new room", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    let raw = |event_type: &str, content: Value, txn_id: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content,
+        event_type: Some(event_type.to_owned()),
+        reply_to: None,
+        txn_id: Some(txn_id.to_owned()),
+    };
+    let stamp = dirac_core::util::random_id();
+
+    send_text_with_txn(
+        &mut ui,
+        &account,
+        &room_id,
+        "to be removed",
+        &format!("dt-target-{stamp}"),
+    )
+    .await;
+    let target = sent_event(&mut ui, &account, &room_id, &format!("dt-target-{stamp}")).await;
+    assert_eq!(r_str(&target, "type"), "m.room.encrypted");
+    let target_id = r_str(&target, "event_id").to_owned();
+
+    // A redaction: the homeserver sees one, in the clear, as the spec has it.
+    let reason = format!("removed from Developer Tools {stamp}");
+    let txn = format!("dt-redaction-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw(
+            "m.room.redaction",
+            json!({ "redacts": target_id, "reason": reason }),
+            &txn,
+        ),
+    )
+    .await;
+    let redaction = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&redaction, "type"), "m.room.redaction");
+    assert_eq!(redaction["content"]["redacts"], target_id);
+    assert_eq!(redaction["content"]["reason"], reason);
+
+    // Content that is already encrypted goes as it is, not in a second
+    // envelope.
+    let envelope = json!({
+        "algorithm": "m.megolm.v1.aes-sha2",
+        "ciphertext": format!("DevToolsCiphertext{stamp}"),
+        "device_id": "DEVTOOLSDEVICE",
+        "sender_key": "IlRMeOPX2e0MurIyfWEucYBRVOEEUMrOHqn8mLqMjA0",
+        "session_id": format!("devtools-session-{stamp}"),
+    });
+    let txn = format!("dt-envelope-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw("m.room.encrypted", envelope.clone(), &txn),
+    )
+    .await;
+    let sent = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&sent, "type"), "m.room.encrypted");
+    assert_eq!(sent["content"], envelope);
+
+    // Anything else is encrypted, a custom type too.
+    let txn = format!("dt-custom-{stamp}");
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        raw(
+            "org.example.devtools",
+            json!({ "secret": format!("never in the clear {stamp}") }),
+            &txn,
+        ),
+    )
+    .await;
+    let sent = sent_event(&mut ui, &account, &room_id, &txn).await;
+    assert_eq!(r_str(&sent, "type"), "m.room.encrypted");
+    assert!(!sent["content"].to_string().contains("never in the clear"));
+    assert_eq!(sent["content"]["algorithm"], "m.megolm.v1.aes-sha2");
+
+    ui.request::<p::RoomLeave>(Some(&account), RoomParams { room_id })
+        .await;
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
+}
