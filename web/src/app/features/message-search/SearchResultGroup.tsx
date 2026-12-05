@@ -202,7 +202,6 @@ function ResultReply({
   const { data: parent, isPending } = useQuery({
     queryKey: ['result-reply', account, roomId, eventId],
     queryFn: () => command('event.item', { roomId, eventId }),
-    retry: false,
   });
 
   return (
@@ -218,9 +217,7 @@ function ResultReply({
       senderColor={senderColor}
       onClick={(event) => {
         const target = event.currentTarget.getAttribute('data-event-id');
-        if (target) {
-          onOpen(roomId, target, target === threadRootId ? threadRootId : parent?.threadRoot);
-        }
+        if (target) onOpen(roomId, target);
       }}
     />
   );

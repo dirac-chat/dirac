@@ -3,6 +3,7 @@ import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRe
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -11,7 +12,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { roomUnread } from '../../../state/rooms';
-import { useRooms } from '../../../hooks/useRooms';
+import { VirtualTile } from '../../../components/virtualizer';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useMarkAsRead } from '../../../hooks/useMarkAsRead';
 import { ScrollTopContainer } from '../../../components/scroll-top-container';
@@ -20,9 +21,10 @@ import { SearchResultGroup } from '../../../features/message-search/SearchResult
 import { ResultItem } from '../../../features/message-search/useMessageSearch';
 import { SearchEvent } from '../../../features/message-search/searchIndex';
 import { BackendError } from '../../../../backend/client';
-import { useAccount, useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
 import { ListedNotification } from '../../../../backend/protocol.gen';
 import { markReadSince, mergeNotifications, notifiedSource, sourceKey } from './mergeNotifications';
+import { nextNotificationCursor } from './pagination';
 
 const PAGE_SIZE = 30;
 
@@ -77,7 +79,16 @@ const groupByRoom = (notifications: ListedNotification[]): NotificationGroup[] =
 export function Notifications() {
   const account = useAccount();
   const command = useCommand();
-  const rooms = useRooms();
+  const roomSnapshots = useStreamItems('rooms', {}, account);
+  const rooms = useMemo(
+    () =>
+      new Map(
+        roomSnapshots
+          .filter((room) => room.membership === 'joined' && !room.unread.muted)
+          .map((room) => [room.roomId, room])
+      ),
+    [roomSnapshots]
+  );
   const mDirects = useAtomValue(mDirectAtom);
   const { navigateRoom } = useRoomNavigate();
   const markAsRead = useMarkAsRead();
@@ -85,7 +96,6 @@ export function Notifications() {
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
   const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
@@ -119,60 +129,33 @@ export function Notifications() {
         onlyHighlights,
       }),
     initialPageParam: '',
-    getNextPageParam: (lastPage) => lastPage.nextToken,
+    getNextPageParam: (lastPage, _pages, _lastPageParam, pageParams) =>
+      nextNotificationCursor(lastPage.nextToken, pageParams),
   });
 
-  useEffect(() => {
-    const bottom = bottomRef.current;
-    if (!bottom || !hasNextPage || isFetching || isFetchNextPageError) return undefined;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) fetchNextPage({ cancelRefetch: false });
-      },
-      { root: scrollRef.current }
-    );
-    observer.observe(bottom);
-    return () => observer.disconnect();
-  }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError, data]);
-
-  // Fetched again whenever the messages a room counts change, or how they
-  // read, under one key: earlier lists are not kept.
+  // The ledger publishes this revision when receipts or the rows they
+  // cover change. Use it for both queries so a fetch started before a sync
+  // cannot leave an older result in use, including on local-only servers.
   const listed = useMemo(
-    () =>
-      rooms
-        .all()
-        .filter((room) => room.unread.notifications > 0 || room.unread.dot)
-        .map((room) => `${room.roomId}:${room.unread.listed}`)
-        .join(' '),
+    () => Array.from(rooms.values(), (room) => `${room.roomId}:${room.unread.listed}`).join(' '),
     [rooms]
   );
-  const local = useQuery({
-    queryKey: ['inbox-local-notifications', account],
+  const { data: local, refetch: refetchLocal } = useQuery({
+    queryKey: ['inbox-local-notifications', account, listed],
     queryFn: () => command('notifications.local', {}),
+    placeholderData: keepPreviousData,
+    gcTime: 0,
   });
-  const { refetch: refetchLocal } = local;
-  const firstListed = useRef(listed);
-  useEffect(() => {
-    if (firstListed.current === listed) return;
-    firstListed.current = listed;
-    refetchLocal();
-  }, [listed, refetchLocal]);
 
   const server = useMemo(
     () =>
       (data?.pages ?? [])
         .flatMap((page) => page.notifications)
-        .filter(
-          (notification) =>
-            // Messages only: an invitation, say, is a notification too, and
-            // the invites have a page of their own.
-            !isStateEvent(notification) &&
-            rooms.get(notification.roomId) !== undefined &&
-            // The backend applies this device's mutes.
-            rooms.get(notification.roomId)?.unread.muted !== true
-        ),
+        // Invitations and other state events have their own UI.
+        .filter((notification) => !isStateEvent(notification) && rooms.has(notification.roomId)),
     [data, rooms]
   );
+
   // Whether each of the homeserver's unread rows is still unread, as the
   // rooms' counts have it: asked again whenever a count changes (`listed`),
   // without fetching the homeserver's list again.
@@ -185,7 +168,7 @@ export function Notifications() {
     [server]
   );
   const askedKey = asked.map(sourceKey).join(' ');
-  const stillUnread = useQuery({
+  const { data: stillUnread, refetch: refetchStillUnread } = useQuery({
     queryKey: ['inbox-still-unread', account, listed, askedKey],
     queryFn: async () => {
       const unread = await command('notifications.stillUnread', { messages: asked });
@@ -193,17 +176,31 @@ export function Notifications() {
     },
     enabled: asked.length > 0,
     placeholderData: keepPreviousData,
+    gcTime: 0,
   });
 
   const groups = useMemo(() => {
-    const readNow = stillUnread.data ?? new Set<string>();
-    const own = (local.data ?? []).filter(
-      (notification) =>
-        rooms.get(notification.roomId) !== undefined &&
-        rooms.get(notification.roomId)?.unread.muted !== true
-    );
+    const readNow = stillUnread ?? new Set<string>();
+    const own = (local ?? []).filter((notification) => rooms.has(notification.roomId));
     return groupByRoom(mergeNotifications(markReadSince(server, readNow), own, onlyHighlights));
-  }, [server, stillUnread.data, local.data, rooms, onlyHighlights]);
+  }, [server, stillUnread, local, rooms, onlyHighlights]);
+
+  const virtualizer = useVirtualizer({
+    count: groups.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 40,
+    overscan: 4,
+  });
+  const virtualItems = virtualizer.getVirtualItems();
+  const pages = data?.pages;
+  const nextCursor = hasNextPage && pages ? pages[pages.length - 1].nextToken : undefined;
+  const lastGroupInRange =
+    groups.length === 0 || virtualItems[virtualItems.length - 1]?.index === groups.length - 1;
+  useEffect(() => {
+    if (lastGroupInRange && nextCursor && !isFetching && !isFetchNextPageError) {
+      fetchNextPage({ cancelRefetch: false });
+    }
+  }, [lastGroupInRange, nextCursor, isFetching, isFetchNextPageError, fetchNextPage]);
 
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 
@@ -212,6 +209,7 @@ export function Notifications() {
     if (failed.length > 0) return;
     if (!unsupported) refetch();
     refetchLocal();
+    if (asked.length > 0) refetchStillUnread();
   };
 
   return (
@@ -235,7 +233,8 @@ export function Notifications() {
             <IconButton
               onClick={() => {
                 refetch();
-                local.refetch();
+                refetchLocal();
+                if (asked.length > 0) refetchStillUnread();
               }}
               aria-label="Refresh"
             >
@@ -330,42 +329,54 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {groups.map((group) => {
-                  const room = rooms.get(group.roomId);
-                  if (!room) return null;
-                  const first = group.items[0]?.event.event_id ?? 'empty';
-                  return (
-                    <SearchResultGroup
-                      key={`${group.roomId}:${first}`}
-                      room={room}
-                      direct={mDirects.has(group.roomId)}
-                      highlights={[]}
-                      items={group.items}
-                      headerAction={
-                        roomUnread(room) && (
-                          <Chip
-                            variant="Primary"
-                            radii="Pill"
-                            onClick={() => markGroupRead(group.roomId)}
-                            before={<Icon size="100" src={Icons.CheckTwice} />}
-                          >
-                            <Text size="T200">Mark as Read</Text>
-                          </Chip>
-                        )
-                      }
-                      showReplyContext
-                      onOpen={(roomId, eventId, threadRootId) =>
-                        navigateRoom(roomId, eventId, undefined, threadRootId)
-                      }
-                      legacyUsernameColor={legacyUsernameColor || mDirects.has(group.roomId)}
-                      hour24Clock={hour24Clock}
-                      dateFormatString={dateFormatString}
-                    />
-                  );
-                })}
+                {groups.length > 0 && (
+                  <div style={{ position: 'relative', height: virtualizer.getTotalSize() }}>
+                    {virtualItems.map((virtualItem) => {
+                      const group = groups[virtualItem.index];
+                      const room = rooms.get(group.roomId);
+                      if (!room) return null;
+                      const first = group.items[0]?.event.event_id ?? 'empty';
+                      return (
+                        <VirtualTile
+                          key={virtualItem.key}
+                          virtualItem={virtualItem}
+                          ref={virtualizer.measureElement}
+                          style={{ paddingBottom: config.space.S700 }}
+                        >
+                          <SearchResultGroup
+                            key={`${group.roomId}:${first}`}
+                            room={room}
+                            direct={mDirects.has(group.roomId)}
+                            highlights={[]}
+                            items={group.items}
+                            headerAction={
+                              roomUnread(room) && (
+                                <Chip
+                                  variant="Primary"
+                                  radii="Pill"
+                                  onClick={() => markGroupRead(group.roomId)}
+                                  before={<Icon size="100" src={Icons.CheckTwice} />}
+                                >
+                                  <Text size="T200">Mark as Read</Text>
+                                </Chip>
+                              )
+                            }
+                            showReplyContext
+                            onOpen={(roomId, eventId, threadRootId) =>
+                              navigateRoom(roomId, eventId, undefined, threadRootId)
+                            }
+                            legacyUsernameColor={legacyUsernameColor || mDirects.has(group.roomId)}
+                            hour24Clock={hour24Clock}
+                            dateFormatString={dateFormatString}
+                          />
+                        </VirtualTile>
+                      );
+                    })}
+                  </div>
+                )}
 
                 {hasNextPage && (
-                  <Box ref={bottomRef} justifyContent="Center" style={{ minHeight: toRem(24) }}>
+                  <Box justifyContent="Center" style={{ minHeight: toRem(24) }}>
                     {isFetchingNextPage && <Spinner size="300" variant="Secondary" />}
                   </Box>
                 )}

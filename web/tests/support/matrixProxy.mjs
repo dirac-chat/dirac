@@ -2,7 +2,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 
 /** Replaces selected answers, keeping the browser's worker connected to a real homeserver. */
-export const matrixProxy = async (upstream, answer) => {
+export const matrixProxy = async (upstream, answer, beforeResponse = undefined) => {
   const server = http.createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url, upstream);
     let mock;
@@ -28,9 +28,15 @@ export const matrixProxy = async (upstream, answer) => {
     const request = http.request(
       url,
       { method: incoming.method, headers: { ...incoming.headers, host: url.host } },
-      (response) => {
-        outgoing.writeHead(response.statusCode, response.headers);
-        response.pipe(outgoing);
+      async (response) => {
+        try {
+          if (beforeResponse) await beforeResponse(incoming.method, url);
+          if (outgoing.destroyed) return;
+          outgoing.writeHead(response.statusCode, response.headers);
+          response.pipe(outgoing);
+        } catch (error) {
+          outgoing.destroy(error);
+        }
       }
     );
     request.on('error', () => outgoing.destroy());

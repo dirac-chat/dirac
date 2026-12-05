@@ -5,6 +5,7 @@
 // `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
@@ -31,23 +32,53 @@ const consoleLines = [];
 let page;
 let kept = true;
 let listNotifications;
+let syncGate;
+let coldParentPath;
+let parentRequests = 0;
 const pageRequests = [];
-const proxy = await matrixProxy(homeserver, (method, url) => {
-  if (!listNotifications || method !== 'GET' || url.pathname !== '/_matrix/client/v3/notifications')
-    return undefined;
-  const from = url.searchParams.get('from') ?? '';
-  pageRequests.push(from);
-  return listNotifications(from);
-});
+const proxy = await matrixProxy(
+  homeserver,
+  (method, url) => {
+    if (method !== 'GET') return undefined;
+    if (coldParentPath && decodeURIComponent(url.pathname).endsWith(coldParentPath)) {
+      parentRequests += 1;
+      if (parentRequests === 1) {
+        return { status: 404, body: { errcode: 'M_NOT_FOUND', error: 'Try again shortly' } };
+      }
+    }
+    if (!listNotifications || url.pathname !== '/_matrix/client/v3/notifications') return undefined;
+    const from = url.searchParams.get('from') ?? '';
+    pageRequests.push(from);
+    return listNotifications(from);
+  },
+  (_method, url) => (url.pathname.endsWith('/sync') ? syncGate : undefined)
+);
+
+const pauseSync = () => {
+  let resume = () => {};
+  syncGate = new Promise((resolve) => {
+    resume = () => {
+      syncGate = undefined;
+      resolve(undefined);
+    };
+  });
+  return resume;
+};
+
+const roomGroup = (list, roomId) =>
+  list.locator(`[data-testid="search-result-group"][data-room-id="${roomId}"]`).first();
+
+const readMarker = (me, roomId) =>
+  me
+    .get(
+      `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
+        roomId
+      )}/account_data/m.fully_read`
+    )
+    .catch(() => undefined);
 
 const checkGroupActions = async (me, friend) => {
   const room = await friend.createRoom({ name: 'Ferry updates', preset: 'public_chat' });
-  await me.join(room);
-  const roomPath = `/rooms/${encodeURIComponent(room)}`;
-  const readMarker = () =>
-    me
-      .get(`/user/${encodeURIComponent(me.userId)}${roomPath}/account_data/m.fully_read`)
-      .catch(() => undefined);
   const notify = (body, relation = undefined) =>
     friend.sendEvent(room, 'm.room.message', {
       msgtype: 'm.text',
@@ -56,14 +87,16 @@ const checkGroupActions = async (me, friend) => {
       ...(relation && { 'm.relates_to': relation }),
     });
 
+  await me.join(room);
   const thread = await friend.send(room, 'Which boat are we taking?');
   const older = await notify('The oldest ferry update');
-  // Enough rows to put the paging trigger below the first screen.
+  // The first page is one group taller than the viewport.
   let latestMain;
   for (let i = 0; i < 12; i += 1) {
     // eslint-disable-next-line no-await-in-loop
     latestMain = await notify(`Ferry update ${i + 1}`);
   }
+  const mainTail = await friend.send(room, 'Boarding has started');
   const reply = await notify('The blue boat', {
     rel_type: 'm.thread',
     event_id: thread,
@@ -82,11 +115,12 @@ const checkGroupActions = async (me, friend) => {
   const messages = (await friend.latest(room, 30)).filter((event) =>
     event.content?.['m.mentions']?.user_ids?.includes(me.userId)
   );
+  let lastCursor = 'older';
   listNotifications = async (from) => {
-    const mainRead = (await readMarker())?.event_id === latestMain;
+    const mainRead = (await readMarker(me, room))?.event_id === mainTail;
     return {
       body: {
-        next_token: from ? undefined : 'older',
+        next_token: from ? lastCursor : 'older',
         notifications: messages
           .filter((event) => (from ? event.event_id === older : event.event_id !== older))
           .map((event) => ({
@@ -108,7 +142,7 @@ const checkGroupActions = async (me, friend) => {
   await page.getByTestId('inbox-tab').click();
   const list = page.getByTestId('inbox-notifications');
   await list.waitFor(PATIENCE);
-  const group = list.locator(`[data-testid="search-result-group"][data-room-id="${room}"]`).first();
+  const group = roomGroup(list, room);
   const row = (id) => group.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
   await row(reply)
     .getByRole('button', { name: /Which boat are we taking/ })
@@ -120,21 +154,46 @@ const checkGroupActions = async (me, friend) => {
       .count(),
     0
   );
-  await eventually(() => pageRequests.includes(''), PATIENCE);
-  assert.equal(pageRequests.includes('older'), false);
-
+  // One group spans more than the viewport. The next page starts while the
+  // group is visible and the user is still at the top.
+  await eventually(() => pageRequests.includes('older'), PATIENCE);
   const filter = list.getByText('Filter', { exact: true });
+  assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
+  // The repeated token is used once. A different filter starts its own
+  // list and stops when the second page returns an empty token.
+  assert.deepEqual(pageRequests, ['', 'older']);
+  lastCursor = '';
+  await list.getByText('Highlighted', { exact: true }).click();
+  await eventually(() => pageRequests.length >= 4, PATIENCE);
+
   await filter.hover();
   await page.mouse.wheel(0, 10_000);
-  await eventually(() => pageRequests.includes('older'), PATIENCE);
   await row(older).waitFor(PATIENCE);
   const top = page.getByRole('button', { name: 'Scroll to Top' });
   await top.click();
   await top.waitFor({ state: 'hidden', ...PATIENCE });
   assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
 
+  assert.deepEqual(pageRequests, ['', 'older', '', 'older']);
+
+  const checkQuotedRoot = async (button) => {
+    await button.click();
+    await page
+      .getByTestId('room-title')
+      .getByText('Ferry updates', { exact: true })
+      .waitFor(PATIENCE);
+    const [path, query] = new URL(page.url()).hash.split('?');
+    assert.ok(decodeURIComponent(path).includes(thread));
+    assert.equal(new URLSearchParams(query).has('thread'), false);
+    await page.getByTestId('thread-header').waitFor({ state: 'hidden', ...PATIENCE });
+    await page.getByTestId('inbox-tab').click();
+    await list.waitFor(PATIENCE);
+  };
+  await checkQuotedRoot(row(reply).getByRole('button', { name: 'Thread', exact: true }));
+  await checkQuotedRoot(row(reply).getByRole('button', { name: /Which boat are we taking/ }));
+
   await group.getByRole('button', { name: 'Mark as Read' }).click();
-  await eventually(async () => (await readMarker())?.event_id === latestMain, PATIENCE);
+  await eventually(async () => (await readMarker(me, room))?.event_id === mainTail, PATIENCE);
   await row(latestMain).waitFor({ state: 'detached', ...PATIENCE });
   await row(reply).getByRole('button', { name: 'Open' }).click();
   await page
@@ -148,6 +207,156 @@ const checkGroupActions = async (me, friend) => {
       new URLSearchParams(query).get('thread') === thread
     );
   }, PATIENCE);
+};
+
+const checkColdQuote = async (me, friend) => {
+  const room = await friend.createRoom({
+    name: 'Ferry notices',
+    preset: 'public_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  const withheldSession = {
+    algorithm: 'm.megolm.v1.aes-sha2',
+    sender_key: Buffer.alloc(32, 1).toString('base64url'),
+    session_id: Buffer.alloc(32, 2).toString('base64url'),
+  };
+  // A parseable Megolm envelope with a dummy body, MAC, and signature.
+  // The missing session is checked before the payload could be decrypted.
+  const ciphertext = Buffer.concat([Buffer.from([3, 8, 0, 18, 16]), Buffer.alloc(16 + 8 + 64)])
+    .toString('base64')
+    .replace(/=+$/, '');
+  const withheld = await friend.sendEvent(room, 'm.room.encrypted', {
+    ...withheldSession,
+    device_id: friend.deviceId,
+    ciphertext,
+  });
+  // Put the parent behind the initial sync window before this device joins.
+  const { event_id: stateParent } = await friend.setState(room, 'org.example.dock', '', {
+    body: 'The old dock is closed',
+  });
+  await friend.setState(room, 'org.example.dock', '', { body: 'The new dock is open' });
+  for (let i = 0; i < 64; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(room, `Dock log ${i + 1}`);
+  }
+  await me.join(room);
+  await page.getByTestId('home-tab').click();
+  await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+
+  const browserDevice = (await me.get('/devices')).devices.find(
+    (entry) => entry.device_id !== me.deviceId
+  );
+  assert.ok(browserDevice);
+  await friend.put('/sendToDevice/m.room_key.withheld/ferry-key', {
+    messages: {
+      [me.userId]: {
+        [browserDevice.device_id]: {
+          ...withheldSession,
+          room_id: room,
+          code: 'm.unverified',
+          reason: 'Unverified device',
+          from_device: friend.deviceId,
+        },
+      },
+    },
+  });
+  await delay(500);
+
+  try {
+    coldParentPath = `/rooms/${room}/event/${stateParent}`;
+    const reply = await friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body: 'We will use the west dock',
+      'm.mentions': { user_ids: [me.userId] },
+      'm.relates_to': { 'm.in_reply_to': { event_id: stateParent } },
+    });
+    const withheldReply = await friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body: 'Can you resend the boarding details?',
+      'm.mentions': { user_ids: [me.userId] },
+      'm.relates_to': { 'm.in_reply_to': { event_id: withheld } },
+    });
+    const events = (await friend.latest(room)).filter((candidate) =>
+      [reply, withheldReply].includes(candidate.event_id)
+    );
+    assert.equal(events.length, 2);
+    listNotifications = () => ({
+      body: {
+        notifications: events.map((event) => ({
+          room_id: room,
+          ts: event.origin_server_ts,
+          event,
+          read: false,
+        })),
+      },
+    });
+
+    await page.getByTestId('inbox-tab').click();
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    const group = roomGroup(page.getByTestId('inbox-notifications'), room);
+    await group.getByRole('button', { name: /The old dock is closed/ }).waitFor(PATIENCE);
+    assert.ok(parentRequests >= 2, `Expected a retried parent request, got ${parentRequests}`);
+    await group
+      .getByRole('button', {
+        name: /Sender withheld the room key because this device is unverified/,
+      })
+      .waitFor(PATIENCE);
+  } finally {
+    coldParentPath = undefined;
+  }
+};
+
+const checkLocalReceipts = async (me, friend) => {
+  listNotifications = () => ({
+    status: 404,
+    body: { errcode: 'M_UNRECOGNIZED', error: 'This server does not list notifications' },
+  });
+  const room = await friend.createRoom({
+    name: 'Local ferry dispatch',
+    preset: 'public_chat',
+  });
+  await me.join(room);
+  await page.getByTestId('home-tab').click();
+  const nav = page.locator(`[data-room-id="${room}"]`);
+  await nav.waitFor(PATIENCE);
+  const notify = (body) =>
+    friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+
+  const first = await notify('A local notification before a delayed sync');
+  await nav.getByText('1', { exact: true }).waitFor(PATIENCE);
+  await page.getByTestId('inbox-tab').click();
+  const list = page.getByTestId('inbox-notifications');
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await list.getByText('does not keep a list of notifications').waitFor(PATIENCE);
+  const group = roomGroup(list, room);
+  await group.getByText('A local notification before a delayed sync').waitFor(PATIENCE);
+
+  const resumeSync = pauseSync();
+  const markRead = group.getByRole('button', { name: 'Mark as Read' });
+  try {
+    await markRead.click();
+    await eventually(async () => (await readMarker(me, room))?.event_id === first, PATIENCE);
+    // Let the command's immediate list refresh finish before releasing the
+    // room update. The group disappears only when the receipt sync lands.
+    await delay(500);
+    assert.equal(await markRead.count(), 1);
+  } finally {
+    resumeSync();
+  }
+  await group.waitFor({ state: 'detached', ...PATIENCE });
+
+  // While the inbox stays open, a message arrives and another device reads
+  // it. Both changes are visible through the room stream on this server.
+  const second = await notify('A local notification read on another device');
+  await group.getByText('A local notification read on another device').waitFor(PATIENCE);
+  await me.readUpTo(room, second);
+  await group.waitFor({ state: 'detached', ...PATIENCE });
 };
 
 const run = async () => {
@@ -240,6 +449,8 @@ const run = async () => {
   }
 
   await checkGroupActions(me, friend);
+  await checkColdQuote(me, friend);
+  await checkLocalReceipts(me, friend);
   assert.deepEqual(errors, []);
 };
 
