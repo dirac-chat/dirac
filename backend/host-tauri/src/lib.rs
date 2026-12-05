@@ -145,6 +145,10 @@ struct HostState {
     /// The connection of each window, by the label of its webview.
     connections: Mutex<HashMap<String, Attached>>,
     next_connection: AtomicU64,
+    /// The account whose Developer Tools page each window connection shows
+    /// with the switch on, by the label of its webview: the one account and
+    /// connection whose access token the window may copy.
+    developer_tools: Mutex<HashMap<String, (u64, String)>>,
     /// Files that are still arriving, by the ID they will have.
     partial: Mutex<HashMap<String, Partial>>,
     /// The window connection that staged each file the host holds, which
@@ -265,6 +269,7 @@ impl HostState {
             .lock()
             .unwrap()
             .insert(label.to_owned(), Attached { number, connection });
+        self.developer_tools.lock().unwrap().remove(label);
         self.drop_partial(label);
         self.drop_staged(label);
         self.saves.drop_window(label);
@@ -277,11 +282,37 @@ impl HostState {
 
     fn disconnect(&self, label: &str) {
         let old = self.connections.lock().unwrap().remove(label);
+        self.developer_tools.lock().unwrap().remove(label);
         self.drop_partial(label);
         self.drop_staged(label);
         self.saves.drop_window(label);
         if let Some(old) = old {
             old.connection.close();
+        }
+    }
+
+    /// Records which account's Developer Tools page the window's current
+    /// connection shows with the switch on, or that it shows none: only the
+    /// settings page tells, as it opens, as the switch turns, and as it
+    /// closes. A reload or a new connection forgets it.
+    fn show_developer_tools(&self, label: &str, account: Option<String>) -> Result<(), String> {
+        let number = self.owner(label)?.connection;
+        let mut shown = self.developer_tools.lock().unwrap();
+        match account {
+            Some(account) => shown.insert(label.to_owned(), (number, account)),
+            None => shown.remove(label),
+        };
+        Ok(())
+    }
+
+    /// Whether the window may have this account's access token copied: only
+    /// while its current connection shows that account's Developer Tools
+    /// page with the switch on.
+    fn may_copy_access_token(&self, label: &str, account: &str) -> Result<(), String> {
+        let number = self.owner(label)?.connection;
+        match self.developer_tools.lock().unwrap().get(label) {
+            Some((shown, shown_account)) if *shown == number && shown_account == account => Ok(()),
+            _ => Err("Developer Tools is not open for this account".to_owned()),
         }
     }
 
@@ -430,6 +461,7 @@ impl HostState {
             backend: OnceCell::new(),
             connections: Mutex::new(HashMap::new()),
             next_connection: AtomicU64::new(1),
+            developer_tools: Mutex::new(HashMap::new()),
             partial: Mutex::new(HashMap::new()),
             staged: Mutex::new(HashMap::new()),
             media: media::Cache::default(),
@@ -562,7 +594,21 @@ fn reserve_file<R: Runtime>(
     Ok(state.reserve_file(state.owner(webview.label())?))
 }
 
-/// Copies the current account's access token without returning it to the page.
+/// The settings page tells which account's Developer Tools page it shows
+/// with the switch on (`None`: none). Its own permission, with
+/// `copy_access_token`, outside the plugin's default set.
+#[tauri::command]
+fn show_developer_tools<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+    account: Option<String>,
+) -> Result<(), String> {
+    state.show_developer_tools(webview.label(), account)
+}
+
+/// Copies an account's access token to the system clipboard without
+/// returning it to the page: only the account whose Developer Tools page
+/// the window shows with the switch on (`show_developer_tools`).
 #[tauri::command]
 async fn copy_access_token<R: Runtime>(
     webview: tauri::Webview<R>,
@@ -570,7 +616,7 @@ async fn copy_access_token<R: Runtime>(
     account: String,
 ) -> Result<(), String> {
     let backend = state.backend().await?;
-    state.owner(webview.label())?;
+    state.may_copy_access_token(webview.label(), &account)?;
     let app = webview.app_handle();
     backend
         .copy_access_token(&account, |token| {
@@ -817,6 +863,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             send,
             stage,
             reserve_file,
+            show_developer_tools,
             copy_access_token,
             begin_download,
             download,
@@ -1321,6 +1368,47 @@ mod tests {
         assert!(state.connection("other", second).is_err());
         state.disconnect("main");
         assert!(state.connection("main", second).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn only_the_account_whose_developer_tools_are_shown_has_its_token_copied() {
+        let (state, dir) = state();
+        let backend = Backend::start(state.host.clone()).await.unwrap();
+        let alice = "@alice:example.org";
+        let bob = "@bob:example.org";
+        // Nothing before the window connects, nor before it shows the page.
+        assert!(
+            state
+                .show_developer_tools("main", Some(alice.into()))
+                .is_err()
+        );
+        state.attach("main", backend.connect(Arc::new(|_| {})));
+        assert!(state.may_copy_access_token("main", alice).is_err());
+        // The page shows Alice's Developer Tools with the switch on.
+        state
+            .show_developer_tools("main", Some(alice.into()))
+            .unwrap();
+        assert!(state.may_copy_access_token("main", alice).is_ok());
+        // Another account, or another window, gets nothing.
+        assert!(state.may_copy_access_token("main", bob).is_err());
+        assert!(state.may_copy_access_token("other", alice).is_err());
+        state.attach("other", backend.connect(Arc::new(|_| {})));
+        assert!(state.may_copy_access_token("other", alice).is_err());
+        // The page closes, or the switch turns off.
+        state.show_developer_tools("main", None).unwrap();
+        assert!(state.may_copy_access_token("main", alice).is_err());
+        // A reload forgets it: the new page has to show it again.
+        state
+            .show_developer_tools("main", Some(alice.into()))
+            .unwrap();
+        state.attach("main", backend.connect(Arc::new(|_| {})));
+        assert!(state.may_copy_access_token("main", alice).is_err());
+        state
+            .show_developer_tools("main", Some(alice.into()))
+            .unwrap();
+        state.disconnect("main");
+        assert!(state.may_copy_access_token("main", alice).is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

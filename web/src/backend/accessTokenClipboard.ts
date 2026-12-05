@@ -26,6 +26,16 @@ const readMediaToken = (slot: string): Promise<string> =>
     };
   });
 
+/**
+ * Tells the native host which account's Developer Tools page is open with
+ * the switch on (`null`: none). The host copies only that account's token,
+ * and only for this page load. The browser has nothing to tell.
+ */
+export const showDeveloperTools = async (account: string | null): Promise<void> => {
+  if (!nativeHostAvailable()) return;
+  await invoke('plugin:dirac-host-tauri|show_developer_tools', { account });
+};
+
 export const copyAccessToken = async (account: string, slot: string): Promise<void> => {
   if (nativeHostAvailable()) {
     await invoke('plugin:dirac-host-tauri|copy_access_token', { account });

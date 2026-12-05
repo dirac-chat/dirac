@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-show-developer-tools"
+description = "Enables the show_developer_tools command without any pre-configured scope."
+commands.allow = ["show_developer_tools"]
+
+[[permission]]
+identifier = "deny-show-developer-tools"
+description = "Denies the show_developer_tools command without any pre-configured scope."
+commands.deny = ["show_developer_tools"]

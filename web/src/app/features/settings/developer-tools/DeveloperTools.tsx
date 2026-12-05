@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Box, Text, Scroll, Switch, Button } from 'folds';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
@@ -12,7 +12,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { AccountDataList } from '../../common-settings/developer-tools/AccountDataList';
 import { useDeveloperAccountData } from '../../common-settings/developer-tools/useDeveloperAccountData';
 import { AccountDataEditor } from '../../common-settings/developer-tools/AccountDataEditor';
-import { copyAccessToken } from '../../../../backend/accessTokenClipboard';
+import { copyAccessToken, showDeveloperTools } from '../../../../backend/accessTokenClipboard';
 
 type DeveloperToolsProps = {
   requestClose: () => void;
@@ -29,6 +29,15 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
     developerTools && expand
   );
   const data = accountData.status === AsyncStatus.Success ? accountData.data : undefined;
+  // The native host copies a token only while this page shows the account
+  // with the switch on.
+  useEffect(() => {
+    if (!developerTools) return undefined;
+    showDeveloperTools(account).catch(() => undefined);
+    return () => {
+      showDeveloperTools(null).catch(() => undefined);
+    };
+  }, [developerTools, account]);
   const [copyState, copy] = useAsyncCallback(
     useCallback(async () => {
       if (!slot) throw new Error('The active session is unavailable.');

@@ -8,7 +8,6 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-send`
 - `allow-stage`
 - `allow-reserve-file`
-- `allow-copy-access-token`
 - `allow-begin-download`
 - `allow-download`
 - `allow-save`
@@ -235,6 +234,32 @@ Denies the send command without any pre-configured scope.
 <tr>
 <td>
 
+`dirac-host-tauri:allow-show-developer-tools`
+
+</td>
+<td>
+
+Enables the show_developer_tools command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-show-developer-tools`
+
+</td>
+<td>
+
+Denies the show_developer_tools command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
 `dirac-host-tauri:allow-stage`
 
 </td>
@@ -280,6 +305,19 @@ Enables the stage_share command without any pre-configured scope.
 <td>
 
 Denies the stage_share command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:developer-tools`
+
+</td>
+<td>
+
+Lets the window copy the access token of the account whose Developer Tools page it shows with the switch on, to the system clipboard, without the token reaching the page. Apart from the default set, so that a window is given it on purpose.
 
 </td>
 </tr>
