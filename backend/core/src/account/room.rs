@@ -1210,14 +1210,18 @@ impl Active {
         } else {
             None
         };
-        let response = match room
-            .send_state_event_raw(
-                &params.event_type,
-                &params.state_key,
-                params.content.clone(),
-            )
-            .await
-        {
+        let mut sending = room.send_state_event_raw(
+            &params.event_type,
+            &params.state_key,
+            params.content.clone(),
+        );
+        if writing.is_some() {
+            // Sent once, also across a token refresh: what became of it is
+            // then known, and a write that may not have arrived is finished
+            // by `finish_encryption_writes`, never repeated blindly.
+            sending = sending.with_request_config(self.client.request_config().no_replay());
+        }
+        let response = match sending.await {
             Ok(response) => {
                 if let Some(writing) = writing {
                     writing.succeeded().await;
