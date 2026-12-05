@@ -77,22 +77,25 @@ const item = eventItem({
 }) as EventItem;
 // The event as the homeserver serves it, which View Source shows. It differs
 // from the timeline item in its field names and its timestamp.
-backend.handle(
-  'event.raw',
-  async (params): Promise<RawEvent> => ({
-    event_id: params.eventId,
-    room_id: params.roomId,
-    sender: '@other:example.org',
-    type: 'm.room.message',
-    origin_server_ts: 1_600_000_000_000,
-    content: { msgtype: 'm.text', body: 'Original message' },
-  })
-);
+const served = (eventId: string): RawEvent => ({
+  event_id: eventId,
+  room_id: roomId,
+  sender: '@other:example.org',
+  type: 'm.room.message',
+  origin_server_ts: 1_600_000_000_000,
+  content: { msgtype: 'm.text', body: 'Original message' },
+});
+backend.handle('event.raw', async (params): Promise<RawEvent> => served(params.eventId));
+// View Source also asks the homeserver for the event as it was sent.
+const eventPath = `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/event/`;
 // Reporting goes to the homeserver as a raw request, recorded here.
 const reports: unknown[] = [];
 backend.handle('raw.request', async (request) => {
   if (request.method === 'GET' && request.path === '/_matrix/client/v3/joined_rooms') {
     return { joined_rooms: [roomId] };
+  }
+  if (request.method === 'GET' && request.path.startsWith(eventPath)) {
+    return served(decodeURIComponent(request.path.slice(eventPath.length)));
   }
   // The pack sweep reads the user's own pack from the homeserver.
   if (request.method === 'GET' && request.path.endsWith('/account_data/im.ponies.user_emotes')) {
