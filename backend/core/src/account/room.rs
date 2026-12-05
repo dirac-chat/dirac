@@ -497,6 +497,7 @@ impl Active {
             }
             emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
         }
+        self.learn_member_devices(&room);
 
         loop {
             // The stored list falls behind in two ways: a sync with a gap
@@ -513,10 +514,13 @@ impl Active {
             if behind {
                 room.mark_members_missing();
             }
-            if !room.are_members_synced()
-                && let Err(error) = room.sync_members().await
-            {
-                tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+            if !room.are_members_synced() {
+                match room.sync_members().await {
+                    Ok(_) => self.learn_member_devices(&room),
+                    Err(error) => {
+                        tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+                    }
+                }
             }
             emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
         }
@@ -1680,6 +1684,22 @@ impl Active {
             .context("changing the ignored users")?;
         }
         Ok(())
+    }
+
+    /// Learns, in the background, the devices of the members of an
+    /// encrypted room whose members were just loaded, as v1.9.3 did: a
+    /// message written there, or the preparation for it, then does not wait
+    /// for that. Shares no key.
+    fn learn_member_devices(&self, room: &Room) {
+        if !room.encryption_state().is_encrypted() {
+            return;
+        }
+        let room = room.clone();
+        self.tasks.spawn_tracked(async move {
+            if let Err(error) = room.query_member_devices().await {
+                tracing::debug!(room = %room.room_id(), %error, "could not learn the members' devices");
+            }
+        });
     }
 
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {
