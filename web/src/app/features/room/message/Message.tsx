@@ -44,6 +44,7 @@ import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import * as css from './styles.css';
 import { messageViewerAtom } from './messageViewer';
+import { readEventSource } from './eventSource';
 import { EncryptionHeld } from './EncryptionHeld';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
@@ -244,15 +245,9 @@ export const MessageSourceCodeItem = as<'button', ItemProps>(
     const command = useCommand();
 
     const handleClick = () => {
-      const { eventId } = item;
       onClose?.();
-      // The event as the server has it. A local echo has no such thing yet,
-      // so what this device knows about it stands in.
-      const source: Promise<unknown> = eventId
-        ? command('event.raw', { roomId, eventId }).catch(() => item)
-        : Promise.resolve(item);
-      source.then((event) =>
-        setTimeout(() => setViewer({ kind: 'source', text: JSON.stringify(event, null, 2) }), 100)
+      readEventSource(command, roomId, item).then((text) =>
+        setTimeout(() => setViewer({ kind: 'source', text }), 100)
       );
     };
 

@@ -96,6 +96,14 @@ try {
     await sendEvent.click();
   };
 
+  const roomIndexMessage = 'Diagnostic Café lantern';
+  const editDraft = (eventId, body) => ({
+    msgtype: 'm.text',
+    body: `* ${body}`,
+    'm.new_content': { msgtype: 'm.text', body },
+    'm.relates_to': { event_id: eventId, rel_type: 'm.replace' },
+  });
+
   await page.goto(`${base}/#/login/${enc(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
@@ -226,6 +234,57 @@ try {
   await editData('Account Data', roomDataType, 'room before', 'room after');
   assert.equal((await me.get(roomDataPath)).value, 'room after');
 
+  await submitEvent('m.room.message', { msgtype: 'm.text', body: 'Original diagnostic message' });
+  await sendEvent.waitFor({ ...patience, state: 'detached' });
+  const encrypted = await eventually(
+    async () => (await me.latest(room)).find((event) => event.type === 'm.room.encrypted'),
+    patience
+  );
+  const sendReplacement = async (body) => {
+    await submitEvent('m.room.message', editDraft(encrypted.event_id, body));
+    await sendEvent.waitFor({ ...patience, state: 'detached' });
+  };
+  await sendReplacement('First diagnostic replacement');
+  await sendReplacement(roomIndexMessage);
+  const encryptedEdits = (await me.latest(room)).filter(
+    (event) => event.content?.['m.relates_to']?.event_id === encrypted.event_id
+  );
+  assert.equal(encryptedEdits.length, 2);
+
+  await page.keyboard.press('Escape');
+  const encryptedRow = page
+    .getByTestId('timeline')
+    .locator(`[data-message-id="${encrypted.event_id}"]`);
+  await encryptedRow.filter({ hasText: roomIndexMessage }).hover(patience);
+  await encryptedRow.getByRole('button', { name: 'Message options', exact: true }).click();
+  await button('View Source').click();
+  await expectSource('<== REPLACEMENT_EVENT_2 ==>');
+  const source = JSON.parse(await code.last().innerText());
+  assert.equal(source['<== MAIN_EVENT ==>']['<== ORIGINAL_EVENT ==>'].event_id, encrypted.event_id);
+  assert.equal(source['<== MAIN_EVENT ==>']['<== ORIGINAL_EVENT ==>'].type, 'm.room.encrypted');
+  assert.equal(
+    source['<== MAIN_EVENT ==>']['<== DECRYPTED_EVENT ==>'].content.body,
+    'Original diagnostic message'
+  );
+  const replacementSources = [
+    source['<== REPLACEMENT_EVENT_1 ==>'],
+    source['<== REPLACEMENT_EVENT_2 ==>'],
+  ];
+  assert.deepEqual(
+    replacementSources.map((entry) => entry['<== ORIGINAL_EVENT ==>'].event_id).sort(),
+    encryptedEdits.map((entry) => entry.event_id).sort()
+  );
+  assert.deepEqual(
+    replacementSources
+      .map((entry) => entry['<== DECRYPTED_EVENT ==>'].content['m.new_content'].body)
+      .sort(),
+    ['First diagnostic replacement', roomIndexMessage].sort()
+  );
+  await page.keyboard.press('Escape');
+
+  console.log('Encrypted source and both replacements verified');
+  await button('More options').click();
+  await button('Room Settings').click();
   await button('Search Index').click();
   await button('Copy Debug JSON').click(patience);
   await eventually(
@@ -300,6 +359,33 @@ try {
   await expectSource(sent.event_id);
   await expectSource('"event_id"');
   await expectSource('"type": "m.room.message"');
+
+  await page.keyboard.press('Escape');
+  await page.goto(`${base}/#/home/${enc(restricted)}/`);
+  await page.getByTestId('room-title').getByText('Restricted Diagnostics Room').waitFor(patience);
+  const malformedKey = 'malformed-pins';
+  const malformed = await owner.setState(restricted, 'm.room.pinned_events', malformedKey, {
+    pinned: [42],
+  });
+  const unknown = await me.sendEvent(restricted, `${marker}.hidden`, { value: 'hidden event' });
+  const hiddenSetting = (developerTools) =>
+    page.evaluate((enabled) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      localStorage.setItem(
+        'settings',
+        JSON.stringify({ ...settings, developerTools: enabled, showHiddenEvents: true })
+      );
+      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+    }, developerTools);
+  await hiddenSetting(true);
+  await timeline
+    .locator(`button[title*="${malformed.event_id}"][title*="state key: ${malformedKey}"]`)
+    .waitFor(patience);
+  await hiddenSetting(false);
+  const rawLine = timeline.getByRole('button', { name: `${marker}.hidden`, exact: true });
+  await rawLine.waitFor(patience);
+  assert.equal(await rawLine.isEnabled(), false);
+  assert.ok(!(await rawLine.getAttribute('title')).includes(unknown));
 
   assert.deepEqual(errors, []);
   console.log(
