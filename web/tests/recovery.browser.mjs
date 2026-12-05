@@ -201,7 +201,10 @@ const run = async () => {
     .getByTestId('backup-details')
     .getByText(/Keys: [1-9]/)
     .waitFor(PATIENCE);
-  await second.getByRole('button', { name: 'Restore Backup' }).click();
+  // Offered once the restore this device started by itself is over.
+  await second
+    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
+    .click(PATIENCE);
   await second
     .getByTestId('backup-restored')
     .getByText(

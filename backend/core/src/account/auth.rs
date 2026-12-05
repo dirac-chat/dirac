@@ -1621,6 +1621,7 @@ impl Inner {
         let settling = active.clone();
         active.keep(spawn(async move { settling.settle_identity_reset().await }));
         active.keep(spawn(super::crypto::reset_progress_task(active.clone())));
+        active.keep(spawn(super::backup::auto_restore_task(active.clone())));
         active.verifications.attach(&active);
 
         // Published under the lock shutdown takes to say it is closing, so
