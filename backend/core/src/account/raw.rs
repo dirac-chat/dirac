@@ -27,7 +27,9 @@ fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
 }
 
 /// Whether a request is a classic sync (`GET /_matrix/client/v3/sync`, or
-/// an older version of it), which this device must never make.
+/// an older version of it), which `raw.request` never sends: the device's
+/// only classic sync is the one named in `classic_sync`, sent only where
+/// that allows one.
 ///
 /// Only the endpoint itself: the whole path is `/_matrix/client/`, one
 /// version (`v1`, `v3`, ..., `r0`, or `api/v1`), then `sync`. Other paths
