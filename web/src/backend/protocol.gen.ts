@@ -104,7 +104,7 @@ export type AttachmentThumbnail = { file: FileRef, mimeType: string, width: numb
 /**
  * Why an account wants the user's attention.
  */
-export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished";
+export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished" | "clearUnfinished";
 
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 

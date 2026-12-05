@@ -550,6 +550,11 @@ impl Uploads {
         false
     }
 
+    /// Whether any upload is in flight.
+    fn any(&self) -> bool {
+        !self.by_name.is_empty()
+    }
+
     /// Takes the handle of the upload under `name`, to stop it.
     fn cancel(&mut self, name: &str) -> Option<futures_util::future::AbortHandle> {
         self.by_name.remove(name).map(|(_, abort)| abort)
@@ -1051,6 +1056,52 @@ impl Inner {
             .collect();
         for abort in commands {
             abort.abort();
+        }
+    }
+
+    /// Waits for the commands in flight that work on the session to finish,
+    /// for `patience` at most, then stops those still running: a clear of the
+    /// cache lets what they write reach the stores before it goes on. Those
+    /// that come meanwhile are not waited for: they wait for the account to
+    /// run again.
+    pub(super) async fn finish_commands(&self, patience: Duration) {
+        let running: std::collections::HashSet<u64> = self
+            .commands
+            .lock()
+            .unwrap()
+            .running
+            .keys()
+            .copied()
+            .collect();
+        let pending = || {
+            let commands = self.commands.lock().unwrap();
+            running
+                .iter()
+                .any(|number| commands.running.contains_key(number))
+        };
+        let finished = async {
+            while pending() {
+                matrix_sdk::sleep::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        if matrix_sdk::timeout::timeout(finished, patience)
+            .await
+            .is_err()
+        {
+            let stopped: Vec<_> = {
+                let mut commands = self.commands.lock().unwrap();
+                running
+                    .iter()
+                    .filter_map(|number| commands.running.remove(number))
+                    .collect()
+            };
+            tracing::warn!(
+                commands = stopped.len(),
+                "stopping the commands that did not finish in time"
+            );
+            for abort in stopped {
+                abort.abort();
+            }
         }
     }
 

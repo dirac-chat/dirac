@@ -414,11 +414,17 @@ commands! {
     "account.setData" => AccountSetData(SetAccountDataParams) -> (), Account;
     /// Clears the account's cache, as Clear Cache & Reload does: stops the
     /// account, drops what its stores keep that the homeserver gives again
-    /// (where the sync stands, the rooms and their state, the event cache,
-    /// the media cache) and starts it again to sync from nothing, keeping
-    /// the session, the device's keys and identity, the send queue with its
-    /// files, and what the backend keeps of its own. The account's streams
+    /// (where the sync stands, the rooms and their state, the event cache)
+    /// and starts it again to sync from nothing, keeping the session, the
+    /// device's keys and identity, the send queue with its files, the media
+    /// cache, and what the backend keeps of its own. The account's streams
     /// end meanwhile and commands wait; answers once it runs again.
+    ///
+    /// Refused, with nothing cleared and the account running, while a file
+    /// is being uploaded (`conflict`), when the homeserver cannot be reached
+    /// (`network`), or when the account could not be stopped. A clear that
+    /// fails once it has started leaves the account `failed` with the
+    /// `clearUnfinished` attention; asking again finishes it.
     "account.clearCache" => AccountClearCache(Empty) -> (), Account;
     /// Opens the account's recovery with its key or passphrase: this device
     /// becomes verified and can read the encrypted history. The `session`

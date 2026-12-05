@@ -78,6 +78,11 @@ pub enum Attention {
     /// signed out, but some of what this device stored for it is still
     /// there. Removing the account again finishes it.
     TeardownUnfinished,
+    /// Clearing the cache stopped past the point where it could be undone,
+    /// and the account could not start again. Its session, keys and send
+    /// queue are kept: `account.clearCache` again, or the next start of the
+    /// app, finishes the clear and starts it.
+    ClearUnfinished,
 }
 
 /// How a logout or a removal went.

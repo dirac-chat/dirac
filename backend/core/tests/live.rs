@@ -5739,6 +5739,247 @@ async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Clear Cache & Reload stops at the right places: refused while the
+/// homeserver cannot be reached, with nothing cleared and the account
+/// running; a message on its way when the clear starts goes out once, and
+/// the clear waits for it; and a clear stopped part way, past the point where
+/// it could be undone (the backend shut down while it ran, and marked as a
+/// kill would leave it), is finished by the next start, the account running
+/// again with its room, and sending.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
+    use std::{
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    /// The host's stored values whose key starts with `prefix`, as files
+    /// (`DirHost` names each `values/<key, with _ for / and :>.json`).
+    fn values(dir: &Path, prefix: &str) -> Vec<PathBuf> {
+        fn walk(path: &Path, prefix: &str, found: &mut Vec<PathBuf>) {
+            let Ok(entries) = std::fs::read_dir(path) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, prefix, found);
+                } else if path.parent().and_then(Path::file_name) == Some("values".as_ref())
+                    && entry.file_name().to_string_lossy().starts_with(prefix)
+                {
+                    found.push(path);
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(dir, prefix, &mut found);
+        found
+    }
+    /// Whether the host records a clear to finish.
+    fn clear_marked(dir: &Path) -> bool {
+        !values(dir, "clearing_").is_empty()
+    }
+    /// Marks a clear to finish, as the backend does at its point of no
+    /// return: a value beside the stored session.
+    fn mark_clear(dir: &Path) {
+        let sessions = values(dir, "session_");
+        assert_eq!(sessions.len(), 1, "{sessions:?}");
+        let name =
+            sessions[0]
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .replacen("session_", "clearing_", 1);
+        std::fs::write(sessions[0].with_file_name(name), "1").unwrap();
+    }
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    const IN_FLIGHT: &str = "on its way during the clear";
+    let hang_whoami = Arc::new(AtomicBool::new(false));
+    let hold_send = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let (hang_whoami, hold_send) = (hang_whoami.clone(), hold_send.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.ends_with("/account/whoami") && hang_whoami.load(Ordering::SeqCst) {
+                Verdict::Hang
+            } else if seen.method == "PUT"
+                && seen.path.contains("/send/")
+                && hold_send.load(Ordering::SeqCst)
+            {
+                Verdict::Hold(Duration::from_secs(3))
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-stops");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Courtyard" }),
+            },
+        )
+        .await
+        .room_id;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            let found: Vec<_> = messages(&r.list)
+                .into_iter()
+                .filter(|(_, text)| *text == body)
+                .collect();
+            (found.len() == 1 && found[0].0["eventId"].is_string()).then_some(())
+        }
+    };
+    let the_room = |r: &support::Replica| r.keyed.get(&room_id).map(|_| ());
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("before the clear"))
+        .await;
+    ui.wait(timeline, "the first message sent", sent("before the clear"))
+        .await;
+
+    // The homeserver does not answer: nothing is cleared, the account runs
+    // on, and what it showed goes on.
+    hang_whoami.store(true, Ordering::SeqCst);
+    let refused = ui
+        .try_request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await
+        .expect_err("a clear the homeserver could not be asked about");
+    assert_eq!(refused.code, ErrorCode::Network, "{refused:?}");
+    hang_whoami.store(false, Ordering::SeqCst);
+    assert!(ui.replica(timeline).ended.is_none(), "the timeline ended");
+    ui.request::<p::TimelineSend>(Some(&alice), send("after the refusal"))
+        .await;
+    ui.wait(
+        timeline,
+        "a message after the refusal",
+        sent("after the refusal"),
+    )
+    .await;
+
+    // A message on its way when the clear starts: the clear waits for it,
+    // and it goes out once.
+    let sends = |proxy: &Proxy| proxy.count("/send/");
+    let before = sends(&proxy);
+    hold_send.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&alice), send(IN_FLIGHT))
+        .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while sends(&proxy) == before {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the message on its way");
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    hold_send.store(false, Ordering::SeqCst);
+    // The room comes back with the first sync after the clear.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room after the clear", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    if sent(IN_FLIGHT)(ui.replica(timeline)).is_none() {
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        timeline,
+        "the message that was on its way, once",
+        sent(IN_FLIGHT),
+    )
+    .await;
+    assert_eq!(
+        sends(&proxy),
+        before + 1,
+        "the message went out more than once"
+    );
+
+    // Shut down while a clear runs, and left as a kill past the point of no
+    // return leaves it: marked as a clear to finish, whatever it got to.
+    // The next start finishes the clear before the account runs.
+    let clear = async {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(20),
+            ui.try_request::<p::AccountClearCache>(Some(&alice), Empty {}),
+        )
+        .await;
+    };
+    let stop = async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        backend.shutdown().await;
+    };
+    tokio::join!(clear, stop);
+    drop(ui);
+    drop(backend);
+    if !clear_marked(&dir) {
+        mark_clear(&dir);
+    }
+    assert!(clear_marked(&dir), "no clear to finish");
+
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account running again", |r| {
+        (r.keyed.get(&alice)?["phase"] == "ready").then_some(())
+    })
+    .await;
+    assert!(
+        ui.replica(accounts_sub).keyed[&alice]
+            .get("attention")
+            .is_none_or(Value::is_null),
+        "{}",
+        ui.replica(accounts_sub).keyed[&alice]
+    );
+    assert!(!clear_marked(&dir), "the clear is still to finish");
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room again", the_room).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("after the restart"))
+        .await;
+    ui.wait(
+        timeline,
+        "a message after the restart",
+        sent("after the restart"),
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {
