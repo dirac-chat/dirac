@@ -1010,30 +1010,39 @@ mod tests {
     }
 
     /// The answer to the sliding sync of one room, for an `answer`, as
-    /// Synapse gives it: the room with its state and timeline, or its
-    /// stripped state, or nothing for a room the account has no membership
-    /// of. A refusal stays a refusal.
+    /// Synapse gives it: the room with its current state (the account's own
+    /// latest member event among it) and timeline, or its stripped state, or
+    /// nothing for a room the account has no membership of. A refusal stays
+    /// a refusal.
     fn subscription(said: &(u16, Value), room: &str) -> (u16, Value) {
         if said.0 != 200 {
             return said.clone();
         }
         let rooms = &said.1["rooms"];
+        let with_state = |section: &Value| {
+            let state = &section["state"]["events"];
+            let timeline = &section["timeline"]["events"];
+            let mut required: Vec<Value> = state
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|event| !(event["type"] == "m.room.member" && event["state_key"] == ME))
+                .cloned()
+                .collect();
+            required.extend(own_event_in(&[state, timeline]));
+            json!({
+                "required_state": required,
+                "timeline": timeline.as_array().cloned().unwrap_or_default(),
+            })
+        };
         let served = if let Some(joined) = rooms["join"].get(room) {
-            Some(json!({
-                "required_state": joined["state"]["events"].as_array().cloned().unwrap_or_default(),
-                "timeline": joined["timeline"]["events"].as_array().cloned().unwrap_or_default(),
-            }))
+            Some(with_state(joined))
         } else if let Some(invited) = rooms["invite"].get(room) {
             Some(json!({ "invite_state": invited["invite_state"]["events"] }))
         } else if let Some(knocked) = rooms["knock"].get(room) {
             Some(json!({ "invite_state": knocked["knock_state"]["events"] }))
         } else {
-            rooms["leave"].get(room).map(|left| {
-                json!({
-                    "required_state": left["state"]["events"].as_array().cloned().unwrap_or_default(),
-                    "timeline": left["timeline"]["events"].as_array().cloned().unwrap_or_default(),
-                })
-            })
+            rooms["leave"].get(room).map(with_state)
         };
         let rooms = served.map_or_else(|| json!({}), |served| json!({ room: served }));
         (200, json!({ "pos": "q1", "rooms": rooms }))
@@ -1421,8 +1430,36 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
-        assert_eq!(f.asked(), ["joined_rooms", "ask hall"]);
+        // Neither served nor shown, and, asked last, not listed as joined.
+        assert_eq!(f.asked(), ["joined_rooms", "ask hall", "joined_rooms"]);
         assert!(f.only_reads(), "{:?}", f.log);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_check_of_the_room_on_screen_closes_it_only_on_a_certain_answer() {
+        // Continuwuity hides the account's own member event when it cannot
+        // read the room's state, and leaves a joined room out of a sliding
+        // sync when it cannot read its timeline: the room is still on the
+        // list of joined rooms, so it stays open.
+        let f = account_in(&[HALL], |_| nothing(), |_| listing(&[HALL])).await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(f.asked(), ["ask hall", "joined_rooms"]);
+        f.end().await;
+        // Served without the account's membership (Tuwunel when it cannot
+        // read a ban), and not listed: nothing settles it, the question
+        // fails and the room stays as it is, to be asked again.
+        let served_without = answer(json!({ "join": { HALL: {
+            "timeline": { "events": [{
+                "type": "m.room.message", "sender": "@frank:example.org",
+                "event_id": "$m", "origin_server_ts": 2,
+                "content": { "msgtype": "m.text", "body": "hi" },
+            }] },
+        } } }));
+        let f = account_in(&[HALL], move |_| served_without.clone(), |_| listing(&[])).await;
+        f.active.check_room(&hall()).await.unwrap_err();
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
         f.end().await;
     }
 
@@ -1487,7 +1524,13 @@ mod tests {
         assert_eq!(f.room(HALL).state(), RoomState::Left);
         assert_eq!(
             f.asked(),
-            ["ask hall", "joined_rooms", "joined_rooms", "ask hall"]
+            [
+                "ask hall",
+                "joined_rooms",
+                "joined_rooms",
+                "ask hall",
+                "joined_rooms"
+            ]
         );
         f.end().await;
     }
@@ -1706,9 +1749,10 @@ mod tests {
                 marked(0),
                 Some(RoomState::Banned),
             ),
-            // Neither shown nor served: left, as Continuwuity says of a room
-            // the account was kicked or banned from.
-            (nothing(), marked(0), Some(RoomState::Left)),
+            // Neither shown nor served, but on the list of joined rooms, asked
+            // last: joined (Continuwuity can leave a joined room out of a
+            // sliding sync when it cannot read its timeline).
+            (nothing(), restored(1), Some(RoomState::Joined)),
             // No answer: as it was, and asked again soon.
             (
                 (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
