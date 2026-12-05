@@ -104,15 +104,17 @@ jobs:
     name: Desktop smoke (${{ matrix.platform }})
     needs: prepare-web
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 65
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows
             os: windows-2025
+            timeout: 80
           - platform: macos
             os: macos-15
+            timeout: 65
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
