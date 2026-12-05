@@ -53,8 +53,39 @@ impl Active {
                 "messages are sent with the timeline commands",
             ));
         }
+        // Nor does a room's encryption, or a room created encrypted: their
+        // commands record what this device asked for before it is asked.
+        if method == Method::PUT && writes_room_encryption(&params.path) {
+            return Err(BackendError::bad_request(
+                "a room's encryption is turned on with room.setState",
+            ));
+        }
+        if method == Method::POST
+            && params.path.trim_end_matches('/').ends_with("/createRoom")
+            && params
+                .body
+                .as_ref()
+                .is_some_and(super::room::creates_encrypted)
+        {
+            return Err(BackendError::bad_request(
+                "a room is created encrypted with room.create",
+            ));
+        }
         let upgraded = (method == Method::POST)
             .then(|| upgraded_room(&params.path))
+            .flatten();
+        // Whether the room being upgraded must be encrypted, from what the
+        // store keeps of it too, read before the upgrade is asked for.
+        let upgraded_protected = match &upgraded {
+            Some(old) => self
+                .client
+                .room_requires_encryption(old)
+                .await
+                .context("reading whether the room must be encrypted")?,
+            None => false,
+        };
+        let state_read = (method == Method::GET)
+            .then(|| state_read(&params.path))
             .flatten();
         let body = match &params.body {
             Some(body) => Some((
@@ -68,20 +99,41 @@ impl Active {
             .send_raw(method, &params.path, params.query.as_deref(), body)
             .await?;
         // The replacement of a room that must be encrypted must be encrypted
-        // too, from the moment its ID is known.
-        if let Some(old) = upgraded
+        // too, from the moment its ID is known, and the upgrade is reported
+        // only once the store keeps that (memory holds it either way).
+        if upgraded_protected
             && let Some(new) = answer
                 .get("replacement_room")
                 .and_then(Json::as_str)
                 .and_then(|id| matrix_sdk::ruma::RoomId::parse(id).ok())
         {
-            let protected = self
-                .client
-                .get_room(&old)
-                .is_some_and(|room| room.encryption_ever_seen())
-                || self.client.requires_room_encryption(&old);
-            if protected && let Err(error) = self.client.require_room_encryption(&new).await {
-                tracing::warn!(room = %new, %error, "could not store that the new room must be encrypted");
+            self.client
+                .require_room_encryption(&new)
+                .await
+                .map_err(|error| {
+                    BackendError::new(
+                        ErrorCode::Storage,
+                        format!(
+                            "the room was upgraded, but this device could not record that its \
+                         replacement must be encrypted: {error}"
+                        ),
+                    )
+                })?;
+        }
+        // A room's encryption state read here counts as one sync brought.
+        if let Some((room_id, full)) = state_read {
+            let encrypted = if full {
+                answer.as_array().is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event.get("type").and_then(Json::as_str) == Some("m.room.encryption")
+                            && event.get("state_key").and_then(Json::as_str) == Some("")
+                    })
+                })
+            } else {
+                true
+            };
+            if encrypted && let Err(error) = self.client.require_room_encryption(&room_id).await {
+                tracing::warn!(room = %room_id, %error, "could not store that the room must be encrypted");
             }
         }
         Ok(answer)
@@ -220,6 +272,40 @@ fn sends_message(path: &str) -> bool {
     false
 }
 
+/// Whether `path` writes a room's `m.room.encryption` state event with the
+/// empty state key.
+fn writes_room_encryption(path: &str) -> bool {
+    let Some(rest) = path.split("/rooms/").nth(1) else {
+        return false;
+    };
+    let mut parts = rest.split('/');
+    parts.next();
+    parts.next() == Some("state")
+        && parts.next().and_then(percent_decoded).as_deref() == Some("m.room.encryption")
+        && parts.next().unwrap_or("").is_empty()
+        && parts.next().is_none()
+}
+
+/// The room whose state `path` reads, and whether it reads all of it
+/// (`/rooms/{roomId}/state`) rather than its encryption event alone
+/// (`/rooms/{roomId}/state/m.room.encryption/`).
+fn state_read(path: &str) -> Option<(matrix_sdk::ruma::OwnedRoomId, bool)> {
+    let rest = path.split("/rooms/").nth(1)?;
+    let mut parts = rest.split('/');
+    let room_id = matrix_sdk::ruma::RoomId::parse(percent_decoded(parts.next()?)?).ok()?;
+    if parts.next()? != "state" {
+        return None;
+    }
+    match parts.next() {
+        None | Some("") => Some((room_id, true)),
+        Some(kind) if percent_decoded(kind).as_deref() == Some("m.room.encryption") => {
+            (parts.next().unwrap_or("").is_empty() && parts.next().is_none())
+                .then_some((room_id, false))
+        }
+        Some(_) => None,
+    }
+}
+
 /// The room that `path` upgrades (`/rooms/{roomId}/upgrade`), if it does.
 fn upgraded_room(path: &str) -> Option<matrix_sdk::ruma::OwnedRoomId> {
     let rest = path.strip_suffix("/upgrade")?;
@@ -251,7 +337,7 @@ fn percent_decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod path_tests {
-    use super::{sends_message, upgraded_room};
+    use super::{sends_message, state_read, upgraded_room, writes_room_encryption};
 
     #[test]
     fn message_sends_and_upgrades_are_told_from_their_paths() {
@@ -272,5 +358,28 @@ mod path_tests {
             "!old:b.c"
         );
         assert!(upgraded_room("/_matrix/client/v3/rooms/%21old%3Ab.c/state").is_none());
+        assert!(writes_room_encryption(
+            "/_matrix/client/v3/rooms/%21a%3Ab.c/state/m.room.encryption/"
+        ));
+        assert!(writes_room_encryption(
+            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption"
+        ));
+        assert!(!writes_room_encryption(
+            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/x"
+        ));
+        assert!(!writes_room_encryption(
+            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/"
+        ));
+        assert_eq!(
+            state_read("/_matrix/client/v3/rooms/%21a%3Ab.c/state")
+                .map(|(r, f)| (r.to_string(), f)),
+            Some(("!a:b.c".to_owned(), true))
+        );
+        assert_eq!(
+            state_read("/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/")
+                .map(|(r, f)| (r.to_string(), f)),
+            Some(("!a:b.c".to_owned(), false))
+        );
+        assert!(state_read("/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/").is_none());
     }
 }

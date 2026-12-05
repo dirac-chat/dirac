@@ -401,7 +401,7 @@ passphrase?: string, };
  * user anything, and none ever sends in plaintext to a room that must be
  * encrypted.
  */
-export type EncryptionHold = "storage" | "checking" | "waiting" | "refused";
+export type EncryptionHold = "storage" | "checking" | "waiting" | "refused" | "reattach";
 
 /**
  * What another device of the account did with a request this device

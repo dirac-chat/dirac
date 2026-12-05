@@ -111,20 +111,22 @@ export const movesToRestore = (account: string): MovedText[] => {
 };
 
 /**
- * What was in the room's composer has left it: the moves into it are done.
- * No room (a thread's composer) ends none.
+ * The room's composer sent `sent`: the moves into it whose text that holds
+ * are done. A move whose text was not in it (another message, a command)
+ * stays. No room (a thread's composer) ends none.
  */
-export const composerSent = (account: string, roomId: string | undefined): void => {
+export const composerSent = (account: string, roomId: string | undefined, sent: string): void => {
   if (!roomId) return;
   const records = read();
-  if (!records.some((record) => record.account === account && record.to === roomId && !record.sent))
-    return;
+  const done = (record: MovedText) =>
+    record.account === account &&
+    record.to === roomId &&
+    !record.sent &&
+    record.text.trim() !== '' &&
+    sent.includes(record.text.trim());
+  if (!records.some(done)) return;
   try {
-    write(
-      records.map((record) =>
-        record.account === account && record.to === roomId ? { ...record, sent: true } : record
-      )
-    );
+    write(records.map((record) => (done(record) ? { ...record, sent: true } : record)));
   } catch {
     // Kept as it was: at worst the text comes back once more after a reload.
   }
@@ -136,10 +138,11 @@ export type HeldMessageCancel = 'cancelled' | 'sending' | 'gone' | 'unknown';
 /**
  * Puts the text of each move back in its composer, after finishing the moves
  * cut off before their held message was cancelled: the message is cancelled
- * first. One already on its way stays where it was, and the move is dropped;
- * one no longer queued (sent, or cancelled before the record said so) cannot
- * be told apart, so its text is put back too; one whose fate is not known
- * is left for the next start, its record kept.
+ * first. One no longer queued (sent, cancelled by another tab, or before the
+ * record said so) cannot be told apart, so its text is put back; one being
+ * sent right now, or whose fate is not known, keeps its record and is looked
+ * at again at the next start: the record is never dropped here, so the text
+ * survives until it has left a composer.
  */
 export const reconcileMoves = async (
   account: string,
@@ -152,8 +155,7 @@ export const reconcileMoves = async (
     if (!move.cancelled && move.txnId) {
       // eslint-disable-next-line no-await-in-loop
       fate = await cancel(move).catch((): HeldMessageCancel => 'unknown');
-      if (fate === 'sending') forgetMove(move.id);
-      else if (fate !== 'unknown') moveCancelled(move.id);
+      if (fate === 'cancelled' || fate === 'gone') moveCancelled(move.id);
     }
     if (fate === 'cancelled' || fate === 'gone') stage(move);
   }

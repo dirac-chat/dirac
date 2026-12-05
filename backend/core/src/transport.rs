@@ -231,7 +231,11 @@ pub(crate) fn client_where(
         .http2_keep_alive_timeout(std::time::Duration::from_secs(5))
         .http2_keep_alive_while_idle(true)
         .timeout(std::time::Duration::from_secs(30))
-        .redirect(redirects(https_only, bodies));
+        .redirect(redirects(https_only, bodies))
+        // A request goes again only when the SDK decides so, never by
+        // reqwest's own retry of a refused HTTP/2 stream: a message in
+        // plaintext must not go again once its room is known encrypted.
+        .retry(reqwest::retry::never());
     if https_only {
         client = client.no_proxy().resolve_to_addrs(
             "localhost",

@@ -36,9 +36,12 @@ test('a moved text comes back after a reload until it has left the composer', as
   );
   assert.deepEqual(movesToRestore('@other:example.org'), []);
   // Sent from another room's composer: still there.
-  composerSent(ME, '!elsewhere:example.org');
+  composerSent(ME, '!elsewhere:example.org', 'meet at the north gate');
   assert.equal(movesToRestore(ME).length, 1);
-  composerSent(ME, '!sealed:example.org');
+  // Another message from that composer: still there.
+  composerSent(ME, '!sealed:example.org', 'something else');
+  assert.equal(movesToRestore(ME).length, 1);
+  composerSent(ME, '!sealed:example.org', 'meet at the north gate');
   assert.deepEqual(movesToRestore(ME), []);
   assert.equal(stored.size, 0);
 });
@@ -53,7 +56,7 @@ test('a move cut off before the held message was cancelled is found by its trans
   assert.equal(movesToRestore(ME).length, 1);
   assert.equal(unfinishedMoveOf(ME, 'txn1')?.id, move.id);
   // Sent from the composer before the row showed: the row still cancels it.
-  composerSent(ME, '!sealed:example.org');
+  composerSent(ME, '!sealed:example.org', 'meet at the north gate');
   assert.equal(unfinishedMoveOf(ME, 'txn1')?.id, move.id);
   moveCancelled(move.id);
   assert.equal(unfinishedMoveOf(ME, 'txn1'), undefined);
@@ -116,12 +119,10 @@ test('a move cut off before its message was cancelled cancels it before the text
     'stage gone',
   ]);
   const left = movesToRestore(ME);
-  // The message on its way stays where it was; the one whose fate is not
-  // known waits for the next start, uncancelled.
-  assert.equal(
-    left.find((move) => move.id === sending.id),
-    undefined
-  );
+  // The message on its way, and the one whose fate is not known, keep their
+  // record for the next start, uncancelled and not staged: nothing is lost
+  // if this tab closes.
+  assert.equal(left.find((move) => move.id === sending.id)?.cancelled, false);
   assert.equal(left.find((move) => move.id === unknown.id)?.cancelled, false);
   assert.equal(left.find((move) => move.id === cut.id)?.cancelled, true);
   assert.equal(left.find((move) => move.id === gone.id)?.cancelled, true);

@@ -166,6 +166,10 @@ pub enum EncryptionHold {
     /// The room must be encrypted, and the homeserver refused to turn its
     /// encryption on: it goes once the room is encrypted.
     Refused,
+    /// The room must be encrypted, and the message's file went up
+    /// unencrypted before that was known here: it never goes; the file is
+    /// attached again. The only one not tried again by itself.
+    Reattach,
 }
 
 /// What a room's queue waits for after a failure it tries again by itself

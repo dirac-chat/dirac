@@ -291,6 +291,22 @@ fn turns_encryption_on(event_type: Option<&str>, state_key: Option<&str>) -> boo
     event_type == Some("m.room.encryption") && state_key.unwrap_or_default().is_empty()
 }
 
+/// Whether a `createRoom` request body asks for the room's encryption in its
+/// initial state.
+pub(super) fn creates_encrypted(request: &Value) -> bool {
+    request
+        .get("initial_state")
+        .and_then(Value::as_array)
+        .is_some_and(|state| {
+            state.iter().any(|event| {
+                turns_encryption_on(
+                    event.get("type").and_then(Value::as_str),
+                    event.get("state_key").and_then(Value::as_str),
+                )
+            })
+        })
+}
+
 fn state_key_of(event: &Value) -> Option<&str> {
     event.get("state_key").and_then(Value::as_str)
 }
@@ -948,18 +964,7 @@ impl Active {
             } else {
                 Vec::new()
             };
-        let encrypted = params
-            .request
-            .get("initial_state")
-            .and_then(Value::as_array)
-            .is_some_and(|state| {
-                state.iter().any(|event| {
-                    turns_encryption_on(
-                        event.get("type").and_then(Value::as_str),
-                        event.get("state_key").and_then(Value::as_str),
-                    )
-                })
-            });
+        let encrypted = creates_encrypted(&params.request);
         // Sent once; a lost answer is never sent again to find the room it
         // made, which could make a second room.
         let response = self
@@ -979,9 +984,23 @@ impl Active {
         // from the moment its ID is known, before anything else is done with
         // it; any room created here is given its settle time before the
         // homeserver's "not encrypted" counts (`Client::room_created_here`).
-        if encrypted && let Err(error) = self.client.require_room_encryption(&id).await {
-            // Held in memory; stored again before the next send.
-            tracing::warn!(room = %id, %error, "could not store that the new room must be encrypted");
+        // The creation is reported only once the store keeps that: a room
+        // reported created and not kept could get plaintext after a
+        // restart. Memory holds it either way, and stores it again before
+        // each send.
+        if encrypted {
+            self.client
+                .require_room_encryption(&id)
+                .await
+                .map_err(|error| {
+                    BackendError::new(
+                        ErrorCode::Storage,
+                        format!(
+                            "the room was created, but this device could not record that it \
+                             is encrypted: {error}"
+                        ),
+                    )
+                })?;
         }
         if let Err(error) = self.client.room_created_here(&id).await {
             tracing::warn!(room = %id, %error, "could not store when the new room was created");
@@ -1221,19 +1240,29 @@ impl Active {
             // by `finish_encryption_writes`, never repeated blindly.
             sending = sending.with_request_config(self.client.request_config().no_replay());
         }
+        // However this ends, also cut off, a write that may not have arrived
+        // is finished by `finish_encryption_writes`, which is woken for it.
+        struct Wake<'a>(&'a tokio::sync::Notify, bool);
+        impl Drop for Wake<'_> {
+            fn drop(&mut self) {
+                if self.1 {
+                    self.0.notify_one();
+                }
+            }
+        }
+        let mut wake = Wake(&self.encryption_writes, writing.is_some());
         let response = match sending.await {
             Ok(response) => {
                 if let Some(writing) = writing {
                     writing.succeeded().await;
                 }
+                wake.1 = false;
                 response
             }
             Err(error) => {
                 if let Some(writing) = writing {
                     writing.failed(&error).await;
-                    if !matrix_sdk::encryption_write_refused(&error) {
-                        self.encryption_writes.notify_one();
-                    }
+                    wake.1 = !matrix_sdk::encryption_write_refused(&error);
                 }
                 return Err(error).context("sending the state event");
             }
@@ -1325,6 +1354,15 @@ impl Active {
         };
         if let Some(raw) = &raw {
             self.search_saw(room.room_id().as_str(), raw).await;
+            // The room's encryption event, read here, counts as one sync
+            // brought.
+            if turns_encryption_on(
+                raw.get("type").and_then(Value::as_str),
+                Some(raw.get("state_key").and_then(Value::as_str).unwrap_or("-")),
+            ) && let Err(error) = self.client.require_room_encryption(room.room_id()).await
+            {
+                tracing::warn!(room = %room.room_id(), %error, "could not store that the room must be encrypted");
+            }
         }
         let rows = params.rows.clone().unwrap_or_default();
         if raw.is_some_and(|raw| row_shown(&raw, &rules, &rows)) {

@@ -14,6 +14,8 @@ export const encryptionHoldText = (hold: EncryptionHold): string => {
       return "Not sent yet: waiting for this room's encryption";
     case 'refused':
       return 'Not sent yet: this room must be encrypted, and only a room administrator can turn encryption on';
+    case 'reattach':
+      return 'Not sent: this room is encrypted now, and the file went up unencrypted. Delete this and attach it again';
     default:
       return 'Not sent yet';
   }

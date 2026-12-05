@@ -904,7 +904,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         customHtml = `${UNFLIP} ${customHtml}`;
       } else if (commandName === Command.Poll) {
         setPollDialog(true);
-        composerSent(ownUserId, movedTextsRoom);
+        composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
@@ -918,7 +918,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
         commandContent.exe(plainText);
-        composerSent(ownUserId, movedTextsRoom);
+        composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
         sendTypingStatus(false);
@@ -946,7 +946,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           };
         }
         enqueueAttachments(caption);
-        composerSent(ownUserId, movedTextsRoom);
+        composerSent(ownUserId, movedTextsRoom, plainText);
         resetEditor(editor);
         resetEditorHistory(editor);
         setReplyDraft(undefined);
@@ -983,7 +983,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         content.formatted_body = formattedBody;
       }
       sendMessage(content, replyDraft, undefined, editor.children);
-      composerSent(ownUserId, movedTextsRoom);
+      composerSent(ownUserId, movedTextsRoom, plainText);
       resetEditor(editor);
       resetEditorHistory(editor);
       setReplyDraft(undefined);

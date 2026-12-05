@@ -65,6 +65,13 @@ const REMEMBERED: usize = 64;
 /// How long an edit waits for the homeserver, and for the message it edits
 /// to be sent.
 const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The pauses between tries of an edit held for its room's encryption.
+const EDIT_PAUSES: [std::time::Duration; 4] = [
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(5),
+    std::time::Duration::from_secs(10),
+    std::time::Duration::from_secs(20),
+];
 
 type SdkTimeline = matrix_sdk_ui::Timeline;
 type SdkItem = matrix_sdk_ui::timeline::TimelineItem;
@@ -1504,6 +1511,21 @@ impl Active {
             .upload_attachment(&params.filename, &mime_type, data, config, progress)
             .await
             .context("uploading the attachment")?;
+        // Uploaded unencrypted, but the room must be encrypted by now (this
+        // device turned it on, or saw it on, meanwhile): the file is never
+        // published so. Nothing is queued; the caller still has it, and
+        // trying again uploads it encrypted.
+        if raw.get_field::<Value>("file").ok().flatten().is_none()
+            && (timeline.room().encryption_ever_seen()
+                || self
+                    .client
+                    .requires_room_encryption(timeline.room().room_id()))
+        {
+            return Err(BackendError::new(
+                ErrorCode::EncryptionPending,
+                "the room turned encrypted while the file went up; it goes up again encrypted",
+            ));
+        }
         if !claim() {
             return Err(BackendError::new(
                 ErrorCode::Cancelled,
@@ -1664,19 +1686,48 @@ impl Active {
         // The last moment the edit can be cancelled: past it, it is on its
         // way.
         cancel.check()?;
-        let sent = timeline
-            .room()
-            .send_raw(&event_type, to_raw(&replacement)?)
-            .with_request_config(
-                matrix_sdk::config::RequestConfig::default()
-                    .retry_limit(3)
-                    .timeout(EDIT_WAIT),
-            )
-            .await
-            .context("sending the edit")?;
-        Ok(Edited {
-            event_id: Some(sent.response.event_id.to_string()),
-        })
+        // Held for the room's encryption, or not sent again after a token
+        // refresh: decided and sent anew after a pause, as the queue would,
+        // until it goes or is cancelled.
+        let mut pauses = EDIT_PAUSES.iter();
+        loop {
+            let sent = timeline
+                .room()
+                .send_raw(&event_type, to_raw(&replacement)?)
+                .with_request_config(
+                    matrix_sdk::config::RequestConfig::default()
+                        .retry_limit(3)
+                        .timeout(EDIT_WAIT),
+                )
+                .await;
+            let error = match sent {
+                Ok(sent) => {
+                    return Ok(Edited {
+                        event_id: Some(sent.response.event_id.to_string()),
+                    });
+                }
+                Err(error) => error,
+            };
+            let again = match &error {
+                matrix_sdk::Error::EncryptionHeld(hold) => hold.is_recoverable(),
+                matrix_sdk::Error::Http(http) => {
+                    matches!(**http, matrix_sdk::HttpError::RefreshedNotReplayed)
+                }
+                _ => false,
+            };
+            match pauses.next() {
+                Some(pause) if again => {
+                    cancel
+                        .unless(async {
+                            matrix_sdk::sleep::sleep(*pause).await;
+                            Ok(())
+                        })
+                        .await?;
+                    cancel.check()?;
+                }
+                _ => return Err(error).context("sending the edit"),
+            }
+        }
     }
 
     /// The event ID of a message of the account's that is being sent, once
@@ -2185,6 +2236,7 @@ fn encryption_hold(error: &matrix_sdk::Error) -> Option<EncryptionHold> {
         Held::Checking => EncryptionHold::Checking,
         Held::Waiting => EncryptionHold::Waiting,
         Held::Refused => EncryptionHold::Refused,
+        Held::Reattach => EncryptionHold::Reattach,
     })
 }
 
