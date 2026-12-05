@@ -143,6 +143,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          cache-on-failure: true
       - name: Install dependencies
         run: |
           npm ci
@@ -151,17 +152,22 @@ jobs:
         with:
           name: desktop-smoke-wasm-${{ github.run_attempt }}
           path: web/backend-pkg
-      - name: Build and install NSIS
+      - name: Build the NSIS installer
         if: runner.os == 'Windows'
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Install the Windows smoke bundle
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        run: |
           $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
           if ($installer.Count -ne 1) { throw 'Expected one NSIS installer' }
           $dir = Join-Path $env:RUNNER_TEMP 'Dirac-smoke'
-          $setup = Start-Process $installer[0].FullName -ArgumentList "/S /D=$dir" -Wait -PassThru
+          $setup = Start-Process $installer[0].FullName -ArgumentList "/S /D=$dir" -PassThru
+          if (!$setup.WaitForExit(180000)) { Stop-Process -Id $setup.Id; throw 'NSIS installation timed out' }
           if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed' }
           $app = Join-Path $dir 'Dirac.exe'
           if (!(Test-Path -LiteralPath $app)) { throw 'Installed Dirac.exe is missing' }
@@ -181,7 +187,7 @@ jobs:
           trap 'hdiutil detach "$mount"' EXIT
           app="$RUNNER_TEMP/Dirac.app"
           ditto "$mount/Dirac.app" "$app"
-          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Dirac"
+          lipo "$app/Contents/MacOS/Dirac" -verify_arch x86_64 arm64
           codesign --verify --deep --strict "$app"
           echo "SMOKE_APP=$app" >> "$GITHUB_ENV"
       - name: Install the matching Windows WebView2 driver
