@@ -51,13 +51,6 @@ export const initClient = async (session: Session): Promise<MatrixClient> => {
   return mx;
 };
 
-export const startClient = async (mx: MatrixClient) => {
-  await mx.startClient({
-    lazyLoadMembers: true,
-    threadSupport: true,
-  });
-};
-
 export const clearCacheAndReload = async (mx: MatrixClient) => {
   invalidateAvatarSession(mx, false);
   await Promise.all([clearAvatarMediaStore(), clearPackMediaStore()]);

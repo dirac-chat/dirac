@@ -26,6 +26,57 @@ fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
     }
 }
 
+/// Whether a request is a classic sync (`GET /_matrix/client/v3/sync`, or
+/// an older version of it), which this device must never make.
+///
+/// The SDK's sliding syncs read what the homeserver holds for this device:
+/// the encryption sync takes the room keys and verification requests sent
+/// to it. A classic sync without `since` hands the same to whoever asked,
+/// and Continuwuity deletes them from the device's inbox once it answered,
+/// so the room keys never reach the SDK and the messages they open stay
+/// unreadable for good. The sliding syncs are POSTs to another path.
+pub(crate) fn is_classic_sync(method: &Method, url: &matrix_sdk::reqwest::Url) -> bool {
+    if *method != Method::GET {
+        return false;
+    }
+    let segments: Vec<String> = url
+        .path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|segment| !segment.is_empty())
+        .map(percent_decoded)
+        .collect();
+    segments.len() >= 3
+        && segments[0] == "_matrix"
+        && segments[1] == "client"
+        && segments.last().is_some_and(|last| last == "sync")
+}
+
+/// A path segment with its `%XX` escapes decoded, as the homeserver reads
+/// it.
+fn percent_decoded(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = (bytes[at] == b'%')
+            .then(|| segment.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                decoded.push(byte);
+                at += 3;
+            }
+            None => {
+                decoded.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
 impl Active {
     /// The SDK keeps the homeserver's `/versions` answer, so this asks the
     /// homeserver at most once.
@@ -71,6 +122,11 @@ impl Active {
         url.set_path(path);
         if let Some(query) = query {
             url.query_pairs_mut().extend_pairs(query);
+        }
+        if is_classic_sync(&method, &url) {
+            return Err(BackendError::bad_request(
+                "a sync of its own would take what this device's sync is to read",
+            ));
         }
 
         let token = self
@@ -156,6 +212,32 @@ mod tests {
             versions: versions.iter().copied().collect(),
             features: features.iter().map(|f| FeatureFlag::from(*f)).collect(),
         }
+    }
+
+    #[test]
+    fn a_classic_sync_is_never_sent() {
+        let classic = |method: Method, path: &str| {
+            let mut url = matrix_sdk::reqwest::Url::parse("https://hs.example.org").unwrap();
+            url.set_path(path);
+            is_classic_sync(&method, &url)
+        };
+        for path in [
+            "/_matrix/client/v3/sync",
+            "/_matrix/client/r0/sync",
+            "/_matrix/client/api/v1/sync",
+            "/_matrix/client/v3/sync/",
+            "//_matrix/client/v3//sync",
+            "/_matrix/client/v3/%73ync",
+        ] {
+            assert!(classic(Method::GET, path), "{path}");
+        }
+        // The SDK's sliding syncs, and other requests.
+        let sliding = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
+        assert!(!classic(Method::POST, sliding));
+        assert!(!classic(Method::POST, "/_matrix/client/v3/sync"));
+        assert!(!classic(Method::GET, "/_matrix/client/v3/devices"));
+        assert!(!classic(Method::GET, "/_matrix/client/v3/sync/extra"));
+        assert!(!classic(Method::GET, "/_matrix/media/v3/sync"));
     }
 
     #[test]
