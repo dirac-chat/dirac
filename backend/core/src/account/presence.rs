@@ -6,19 +6,20 @@
 //! `presence` stream are the demand, and without one nothing is sent. Every
 //! UI of the account shares one schedule:
 //!
-//! - **Filling**: users never asked about yet are asked about at most
-//!   [`FILL`] times a second, the users shown first (a profile, the rows of a
-//!   list in view), then the members of the open lists, recent senders
+//! - **Users shown** (a profile, the rows of a list in view) are asked about
+//!   again every [`DUE_SHOWN`], at most [`SHOWN`] times a second in all, so
+//!   that a change shows within about a second, as Dirac 1.9 showed what
+//!   its classic `/sync` brought.
+//! - **Filling**: users never asked about yet are asked about first, the
+//!   users shown first, then the members of the open lists, recent senders
 //!   first and then by power.
-//! - **Rechecking**: users already known are asked about again at most
-//!   [`RECHECK`] times a minute, the most overdue first. A user is due again
-//!   sooner while shown and sooner while last seen online or idle, so that a
-//!   list sees them leave; members of an open list who are not shown are due
-//!   too, only less often.
+//! - **Members of an open list who are not shown** are asked about again
+//!   too, less often and at most [`LISTED`] times a second, those last seen
+//!   online or idle sooner, so that a list sees them leave.
 //! - **Activity first**: a member who sends a message, a receipt or a typing
 //!   notice in an open list's room, and a user whose profile opens, goes
-//!   ahead of the other rechecks once their answer is older than
-//!   [`NUDGE_AFTER`], within the same pace of a minute.
+//!   ahead of every other check once their answer is older than
+//!   [`NUDGE_AFTER`].
 //!
 //! Checks of every kind together never exceed [`FILL`] a second.
 //!
@@ -35,15 +36,25 @@
 //! pausing it in the background), nothing more is told, and the
 //! homeserver's own timeout takes the account offline, as it did for 1.9.
 //!
-//! Simplified sliding sync carries the presence parameter too, but only
-//! Tuwunel applies it; the account's sync says online while a window shows
-//! the account (offline for an account signed in beside the one in view).
-//! On Tuwunel (it names itself at `/_tuwunel/server_version`) the state is
-//! told once, because the sync's parameter takes effect only from its next
-//! request and the first ones went out before a window showed the account;
-//! the sync keeps it from then on. Elsewhere the state is told again every
-//! [`HEARTBEAT`]: Synapse marks a device offline about half a minute after
-//! it last heard from it outside a classic `/sync`.
+//! Dirac 1.9's classic `/sync` never touched the user's status message, and
+//! neither does Dirac where the homeserver allows it:
+//!
+//! - Tuwunel takes the presence from simplified sliding sync's parameter,
+//!   keeping the status message, as it did from the classic `/sync`: the
+//!   account's sync says online while a window shows the account (offline
+//!   for an account signed in beside the one in view), and a change is sent
+//!   at once (the SDK sends the request under way again). Nothing else is
+//!   told. Tuwunel names itself at `/_tuwunel/server_version`.
+//! - Elsewhere, every [`OWN_BEAT`], an empty read marker in one of the
+//!   account's rooms keeps it online: Continuwuity takes the account online
+//!   from it, keeping the status message, and Synapse counts it as the
+//!   device being active, which keeps a device online (Synapse marks one
+//!   offline about half a minute after it last heard from it outside a
+//!   classic `/sync`). Then the account's presence is read, and only where
+//!   it is not online (Synapse, the first time in a session or after a
+//!   lapse) is it changed, with the status message just read: the API has
+//!   no conditional change, so a status message set elsewhere between the
+//!   read and the change would be put back.
 //!
 //! While the app is in the background ([`set_in_background`]: Android
 //! pauses the activity, and its frozen page may never say it is hidden),
@@ -79,44 +90,51 @@ use matrix_sdk_ui::sync_service::State as SyncState;
 use super::Active;
 use crate::conn::Emitter;
 
-/// How many checks may be sent in a second, of every kind: users never
+/// How many requests may be sent in a second, of every kind: users never
 /// asked about, users asked about again, and the account's own.
 pub(crate) const FILL: Pace = Pace {
-    max: 5,
+    max: 12,
     per: Duration::from_secs(1),
     // Evenly spread, with room for the network to bunch them up a little:
-    // a homeserver never sees more than five in a second.
-    gap: Duration::from_millis(220),
+    // a homeserver never sees more than twelve in a second.
+    gap: Duration::from_millis(90),
 };
-/// How many users already known may be asked about again in a minute.
-pub(crate) const RECHECK: Pace = Pace {
+/// How many times in a second users shown, or active lately, may be asked
+/// about again; the rest of [`FILL`] is left to filling and to the members
+/// of a list who are not shown.
+pub(crate) const SHOWN: Pace = Pace {
     max: 6,
-    per: Duration::from_secs(60),
+    per: Duration::from_secs(1),
+    gap: Duration::ZERO,
+};
+/// How many times in a second members of an open list who are not shown
+/// may be asked about again.
+pub(crate) const LISTED: Pace = Pace {
+    max: 1,
+    per: Duration::from_secs(1),
     gap: Duration::ZERO,
 };
 /// Checks under way at once.
-const IN_FLIGHT: usize = 2;
+const IN_FLIGHT: usize = 4;
 /// How long one check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
-/// How long after its last answer a user shown is due again, by what that
-/// answer said.
-const DUE_ACTIVE: Duration = Duration::from_secs(30);
-const DUE_OFFLINE: Duration = Duration::from_secs(2 * 60);
-const DUE_UNKNOWN: Duration = Duration::from_secs(10 * 60);
+/// How long after its last answer a user shown is due again: about as soon
+/// as Dirac 1.9's classic `/sync` brought a change. One the homeserver
+/// keeps no presence for, or will not tell about, is due less often.
+const DUE_SHOWN: Duration = Duration::from_secs(1);
+const DUE_SHOWN_UNKNOWN: Duration = Duration::from_secs(10);
 /// The same for a member of an open list who is not shown. A member the
 /// homeserver keeps no presence for is not asked again.
-const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(2 * 60);
-const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(10 * 60);
+const DUE_LISTED_ACTIVE: Duration = Duration::from_secs(30);
+const DUE_LISTED_OFFLINE: Duration = Duration::from_secs(60);
 /// Activity puts a member first in line once their answer is this old.
-pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(30);
+pub(crate) const NUDGE_AFTER: Duration = Duration::from_secs(10);
 /// Checks that go unanswered this long, failing or waiting out a limit,
 /// leave every answer `stale`: nothing shows as current that could not be
 /// asked again.
 const OUTAGE: Duration = Duration::from_secs(2 * 60);
-/// How long an answer shows as current: older ones go `stale` until they
-/// are answered again, so that a list opened again, or one too large to
-/// keep up with, shows nothing old as current.
-const CURRENT_FOR: Duration = Duration::from_secs(15 * 60);
+/// A user asked about this lately is kept past [`KEPT`].
+const ASKED_LATELY: Duration = Duration::from_secs(60);
 /// A subscription with no more users shown than this is a profile, or the
 /// like: its users go first in line.
 const PROFILE_USERS: usize = 3;
@@ -138,9 +156,13 @@ const RECENT_EVENTS: usize = 100;
 /// How often an open list reads its room's members again, at most.
 const ROSTER_EVERY: Duration = Duration::from_secs(10);
 
-/// The account's own presence is told again this often while it is
-/// online (Synapse forgets a device it has not heard from in 30 s).
-pub(crate) const HEARTBEAT: Duration = Duration::from_secs(25);
+/// How often the account's own presence is kept up while it is online,
+/// where the sync does not do it (Synapse forgets a device it has not heard
+/// from in 30 s; three beats fit in that).
+pub(crate) const OWN_BEAT: Duration = Duration::from_secs(10);
+/// How long one of the account's own requests may take: a beat that hangs
+/// does not hold the next one.
+const OWN_TIMEOUT: Duration = Duration::from_secs(8);
 /// How long a change of windows or of the sync waits before it is looked
 /// at, so that a window replacing another (a reload) changes nothing.
 const OWN_SETTLE: Duration = Duration::from_millis(500);
@@ -212,7 +234,7 @@ struct Entry {
     /// When the last answer came.
     answered: Option<Instant>,
     /// When the user was last asked about, answered or not: any later look
-    /// is a repeat, held to [`RECHECK`].
+    /// is a repeat, held to [`SHOWN`] or [`LISTED`].
     attempted: Option<Instant>,
     /// The last attempt failed for this user alone, so many times in a row;
     /// it is not tried again before `retry`.
@@ -234,9 +256,11 @@ impl Entry {
     fn interval(&self, shown: bool) -> Option<Duration> {
         let state = self.known.as_ref().map(|k| k.presence);
         Some(match (state, shown) {
-            (Some(PresenceState::Online | PresenceState::Unavailable), true) => DUE_ACTIVE,
-            (Some(PresenceState::Offline), true) => DUE_OFFLINE,
-            (_, true) => DUE_UNKNOWN,
+            (
+                Some(PresenceState::Online | PresenceState::Unavailable | PresenceState::Offline),
+                true,
+            ) => DUE_SHOWN,
+            (_, true) => DUE_SHOWN_UNKNOWN,
             (Some(PresenceState::Online | PresenceState::Unavailable), false) => DUE_LISTED_ACTIVE,
             (Some(PresenceState::Offline), false) => DUE_LISTED_OFFLINE,
             (_, false) => return None,
@@ -269,8 +293,11 @@ struct Schedule {
     in_flight: HashSet<OwnedUserId>,
     /// Every check sent, held to [`FILL`].
     fill: Window,
-    /// Checks of users asked about before, also held to [`RECHECK`].
-    recheck: Window,
+    /// Checks of users shown, or active lately, asked about before, also
+    /// held to [`SHOWN`].
+    shown: Window,
+    /// Checks of other members asked about before, also held to [`LISTED`].
+    listed: Window,
     /// No presence request is sent before this, the account's own
     /// included: the homeserver limited us, or failed.
     paused_until: Option<Instant>,
@@ -302,8 +329,12 @@ enum Next {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Kind {
+    /// A user never asked about.
     Fill,
+    /// A user shown, or active lately, asked about again.
     Recheck,
+    /// A member of an open list, not shown, asked about again.
+    Listed,
 }
 
 impl Schedule {
@@ -327,7 +358,6 @@ impl Schedule {
         if self.disabled || own.background || self.demands.is_empty() {
             return Next::Idle;
         }
-        let aged_at = self.age(now);
         if own.hold {
             return Next::Until(now + Duration::from_millis(250));
         }
@@ -340,10 +370,9 @@ impl Schedule {
         }
         if let Some(until) = self.paused_until {
             if until > now {
-                let wake = [outage_at.filter(|at| *at > now), aged_at]
-                    .into_iter()
-                    .flatten()
-                    .fold(until, Instant::min);
+                let wake = outage_at
+                    .filter(|at| *at > now)
+                    .map_or(until, |at| at.min(until));
                 return Next::Until(wake);
             }
             self.paused_until = None;
@@ -359,13 +388,16 @@ impl Schedule {
             return Next::Probe;
         }
 
-        // Users never answered for are filled in, the nudged first. Users
-        // answered for are rechecked, the nudged first, then the most
-        // overdue for how often they are due: when there are more due than
-        // the pace allows, everyone waits the same multiple of their
+        // Users never answered for are filled in, the nudged and the shown
+        // first. Users answered for are asked about again, the nudged and
+        // the shown at one pace and the other members at another, the most
+        // overdue for how often they are due first: when there are more due
+        // than a pace allows, everyone waits the same multiple of their
         // interval, and nobody waits for good.
-        let mut fill: Option<(bool, &OwnedUserId)> = None;
-        let mut recheck: Option<((bool, std::cmp::Reverse<u128>), &OwnedUserId)> = None;
+        type Rank = (bool, std::cmp::Reverse<u128>);
+        let mut fill: Option<(bool, bool, &OwnedUserId)> = None;
+        let mut shown_pick: Option<(Rank, &OwnedUserId)> = None;
+        let mut listed_pick: Option<(Rank, &OwnedUserId)> = None;
         let mut later: Option<Instant> = None;
         let mut seen = HashSet::new();
         for (user, shown) in self.wanted() {
@@ -378,10 +410,22 @@ impl Schedule {
                 continue;
             }
             let nudged = entry.is_some_and(|e| e.nudged);
+            let mut offer = |rank: Rank| {
+                let pick = if nudged || shown {
+                    &mut shown_pick
+                } else {
+                    &mut listed_pick
+                };
+                if pick.is_none_or(|(best, _)| rank < best) {
+                    *pick = Some((rank, user));
+                }
+            };
             match entry.filter(|e| e.attempted.is_some()) {
                 None => {
-                    if fill.is_none_or(|(first, _)| nudged && !first) {
-                        fill = Some((nudged, user));
+                    // The shown come first in `wanted`; a nudged member
+                    // goes before them.
+                    if fill.is_none_or(|(first, _, _)| nudged && !first) {
+                        fill = Some((nudged, shown, user));
                     }
                 }
                 // Asked about before and never answered (the look failed):
@@ -390,22 +434,16 @@ impl Schedule {
                     let since = now
                         .saturating_duration_since(entry.attempted.expect("attempted"))
                         .as_millis();
-                    let overdue = since * 1000 / DUE_ACTIVE.as_millis();
-                    let rank = (!nudged, std::cmp::Reverse(overdue));
-                    if recheck.is_none_or(|(best, _)| rank < best) {
-                        recheck = Some((rank, user));
-                    }
+                    let interval = entry.interval(shown).unwrap_or(DUE_LISTED_OFFLINE);
+                    let overdue = since * 1000 / interval.as_millis().max(1);
+                    offer((!nudged, std::cmp::Reverse(overdue)));
                 }
                 Some(entry) => {
                     let answered = entry.answered.expect("answered");
                     let Some(interval) = entry.interval(shown) else {
-                        if !nudged {
-                            continue;
-                        }
-                        // Not due by itself, but active lately.
-                        let rank = (false, std::cmp::Reverse(u128::MAX));
-                        if recheck.is_none_or(|(best, _)| rank < best) {
-                            recheck = Some((rank, user));
+                        if nudged {
+                            // Not due by itself, but active lately.
+                            offer((false, std::cmp::Reverse(u128::MAX)));
                         }
                         continue;
                     };
@@ -416,36 +454,45 @@ impl Schedule {
                     }
                     let overdue = now.saturating_duration_since(answered).as_millis() * 1000
                         / interval.as_millis().max(1);
-                    let rank = (!nudged, std::cmp::Reverse(overdue));
-                    if recheck.is_none_or(|(best, _)| rank < best) {
-                        recheck = Some((rank, user));
-                    }
+                    offer((!nudged, std::cmp::Reverse(overdue)));
                 }
             }
         }
-        let fill = fill.map(|(_, user)| user.clone());
-        let recheck = recheck.map(|(_, user)| user.clone());
 
-        // A recheck goes first whenever the pace of a minute allows one, so
-        // that both make progress: behind a long first sweep, a member
-        // active in the room is not left as they were.
-        let mut wait = [later, aged_at].into_iter().flatten().min();
-        if let Some(user) = recheck {
-            let free = self
-                .recheck
-                .free_at(RECHECK, now)
-                .max(self.fill.free_at(FILL, now));
-            if free <= now {
-                return Next::Check(user, Kind::Recheck);
-            }
+        // In this order, each as soon as its pace allows: the nudged (at the
+        // pace of every check), the shown never asked about, the shown asked about again, the other
+        // members asked about again, and the other members never asked
+        // about, so that a long first sweep of a large room neither holds
+        // the rows in view nor is held by them for good.
+        let fill = fill.map(|(nudged, shown, user)| (nudged || shown, user.clone()));
+        let shown_pick = shown_pick.map(|((not_nudged, _), user)| (!not_nudged, user.clone()));
+        let listed_pick = listed_pick.map(|(_, user)| user.clone());
+        let all_free = self.fill.free_at(FILL, now);
+        let shown_free = self.shown.free_at(SHOWN, now).max(all_free);
+        let listed_free = self.listed.free_at(LISTED, now).max(all_free);
+        let mut wait = later;
+        let mut consider = |free: Instant| {
             wait = Some(wait.map_or(free, |w| w.min(free)));
-        }
-        if let Some(user) = fill {
-            let free = self.fill.free_at(FILL, now);
-            if free <= now {
-                return Next::Check(user, Kind::Fill);
+            free <= now
+        };
+        let order = [
+            // At the pace of every check alone: a member active lately, or
+            // a profile just opened, does not wait for the rows in view.
+            shown_pick
+                .clone()
+                .filter(|(nudged, _)| *nudged)
+                .map(|(_, user)| (user, Kind::Recheck, all_free)),
+            fill.clone()
+                .filter(|(first, _)| *first)
+                .map(|(_, user)| (user, Kind::Fill, all_free)),
+            shown_pick.map(|(_, user)| (user, Kind::Recheck, shown_free)),
+            listed_pick.map(|user| (user, Kind::Listed, listed_free)),
+            fill.map(|(_, user)| (user, Kind::Fill, all_free)),
+        ];
+        for (user, kind, free) in order.into_iter().flatten() {
+            if consider(free) {
+                return Next::Check(user, kind);
             }
-            wait = Some(wait.map_or(free, |w| w.min(free)));
         }
         wait.map_or(Next::Idle, Next::Until)
     }
@@ -454,8 +501,10 @@ impl Schedule {
         self.entries.entry(user.to_owned()).or_default().attempted = Some(now);
         self.in_flight.insert(user.to_owned());
         self.fill.record(now);
-        if kind == Kind::Recheck {
-            self.recheck.record(now);
+        match kind {
+            Kind::Fill => {}
+            Kind::Recheck => self.shown.record(now),
+            Kind::Listed => self.listed.record(now),
         }
     }
 
@@ -555,28 +604,6 @@ impl Schedule {
         self.unanswered_since.get_or_insert(now);
     }
 
-    /// Marks the answers older than [`CURRENT_FOR`] stale, and returns when
-    /// the next one will be.
-    fn age(&mut self, now: Instant) -> Option<Instant> {
-        let mut next: Option<Instant> = None;
-        for (user, entry) in &mut self.entries {
-            let (Some(answered), Some(_)) = (entry.answered, &entry.known) else {
-                continue;
-            };
-            if entry.stale {
-                continue;
-            }
-            let old_at = answered + CURRENT_FOR;
-            if old_at <= now {
-                entry.stale = true;
-                self.pending.extend(shown(user, entry));
-            } else {
-                next = Some(next.map_or(old_at, |n| n.min(old_at)));
-            }
-        }
-        next
-    }
-
     /// When the pause under way ends, if one is.
     fn paused(&self, now: Instant) -> Option<Instant> {
         self.paused_until.filter(|until| *until > now)
@@ -655,7 +682,7 @@ impl Schedule {
             .filter(|(u, e)| {
                 !wanted.contains(*u)
                     && !self.in_flight.contains(*u)
-                    && e.attempted.is_none_or(|at| at + RECHECK.per <= now)
+                    && e.attempted.is_none_or(|at| at + ASKED_LATELY <= now)
             })
             .map(|(u, e)| (e.used, u.clone()))
             .collect();
@@ -795,6 +822,24 @@ async fn presence_request(
     user: &UserId,
     body: Option<serde_json::Value>,
 ) -> Result<Vec<u8>, BackendError> {
+    let method = if body.is_some() {
+        matrix_sdk::reqwest::Method::PUT
+    } else {
+        matrix_sdk::reqwest::Method::GET
+    };
+    let path = ["presence", user.as_str(), "status"];
+    client_request(client, method, &path, body, CHECK_TIMEOUT).await
+}
+
+/// A request of the backend's own to `/_matrix/client/v3/<path>`, as
+/// [`presence_request`] describes, limited to `timeout`.
+async fn client_request(
+    client: &Client,
+    method: matrix_sdk::reqwest::Method,
+    path: &[&str],
+    body: Option<serde_json::Value>,
+    timeout: Duration,
+) -> Result<Vec<u8>, BackendError> {
     let token = client
         .access_token()
         .ok_or_else(|| BackendError::internal("no access token for a presence request"))?;
@@ -802,21 +847,14 @@ async fn presence_request(
     url.path_segments_mut()
         .map_err(|()| BackendError::internal("the homeserver's URL takes no path"))?
         .pop_if_empty()
-        .extend([
-            "_matrix",
-            "client",
-            "v3",
-            "presence",
-            user.as_str(),
-            "status",
-        ]);
-    let raw = client.http_client().raw();
+        .extend(["_matrix", "client", "v3"])
+        .extend(path);
+    let request = client.http_client().raw().request(method, url);
     let request = match body {
-        Some(body) => raw
-            .put(url)
+        Some(body) => request
             .header("Content-Type", "application/json")
             .body(body.to_string()),
-        None => raw.get(url),
+        None => request,
     }
     .bearer_auth(token);
     let send = async {
@@ -840,7 +878,7 @@ async fn presence_request(
         }
     };
     futures_util::pin_mut!(send);
-    let timeout = sleep(CHECK_TIMEOUT);
+    let timeout = sleep(timeout);
     futures_util::pin_mut!(timeout);
     match futures_util::future::select(send, timeout).await {
         Either::Left((result, _)) => result,
@@ -886,7 +924,11 @@ fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> Backend
 
 async fn fetch(client: &Client, user: &UserId) -> Result<get_presence::v3::Response, BackendError> {
     let bytes = presence_request(client, user, None).await?;
-    let json: serde_json::Value = serde_json::from_slice(&bytes)
+    response_of(&bytes)
+}
+
+fn response_of(bytes: &[u8]) -> Result<get_presence::v3::Response, BackendError> {
+    let json: serde_json::Value = serde_json::from_slice(bytes)
         .map_err(|e| BackendError::internal(format!("a presence answer: {e}")))?;
     let state = json["presence"]
         .as_str()
@@ -917,6 +959,20 @@ enum Probe {
     Done,
 }
 
+/// How a homeserver takes the account's presence without its status
+/// message being touched, as it took it from Dirac 1.9's classic `/sync`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Teller {
+    /// From simplified sliding sync's parameter (Tuwunel).
+    Sync,
+    /// From an empty read marker, which takes the account online
+    /// (Continuwuity).
+    Marker,
+    /// Only from a change, which sets the status message too (Synapse, and
+    /// any homeserver not known): once, then kept by the read markers.
+    Change,
+}
+
 /// What the schedule needs to know of the account's own presence.
 #[derive(Clone, Copy, Debug, Default)]
 struct OwnView {
@@ -938,11 +994,18 @@ struct Own {
     /// Reading the account's own presence back, once, to find a homeserver
     /// that keeps none.
     probe: Probe,
-    /// Whether the account's sync tells the homeserver its presence by
-    /// itself (Tuwunel), once that is known.
-    sync_tells: Option<bool>,
+    /// How the account is kept online on this homeserver, once known.
+    teller: Option<Teller>,
+    /// Whether this backend's own device is online on the homeserver by its
+    /// change, kept by the beats since: until then, and after a beat failed
+    /// or the account was not to be told for a while, a homeserver that
+    /// takes the state only from a change ([`Teller::Change`]) is told.
+    kept: bool,
     paused_until: Option<Instant>,
     failures: u32,
+    /// Which of the account's rooms the read marker that keeps it online
+    /// goes to: the next one after a room refused it.
+    beat_room: usize,
 }
 
 impl Own {
@@ -1071,9 +1134,7 @@ impl Presence {
 
     /// What is known about these users, for a snapshot.
     fn known<'u>(&self, users: impl IntoIterator<Item = &'u OwnedUserId>) -> Vec<UserPresence> {
-        let mut schedule = self.schedule.lock().unwrap();
-        // Nothing old shows as current, in a list opened again too.
-        schedule.age(Instant::now());
+        let schedule = self.schedule.lock().unwrap();
         let mut seen = HashSet::new();
         users
             .into_iter()
@@ -1387,7 +1448,7 @@ pub(crate) async fn own_task(active: Arc<Active>) {
                 .await;
         }
         let now = Instant::now();
-        let (wanted, told, paused, disabled, sync_tells) = {
+        let (wanted, told, paused, disabled, teller) = {
             let own = presence.own.lock().unwrap();
             let schedule = presence.schedule.lock().unwrap();
             let paused = own
@@ -1399,12 +1460,17 @@ pub(crate) async fn own_task(active: Arc<Active>) {
                 own.told,
                 paused,
                 schedule.disabled,
-                own.sync_tells,
+                own.teller,
             )
         };
-        // Where the sync tells the state (Tuwunel), it is told once, until
-        // that succeeds, and left to the sync afterwards.
-        let due = if disabled || (sync_tells == Some(true) && told.is_some()) {
+        if wanted == PresenceState::Offline {
+            // Nothing told for a while: the device may be gone by the time
+            // it is again.
+            presence.own.lock().unwrap().kept = false;
+        }
+        // Where the sync tells the state (Tuwunel), the state is read once,
+        // to find a homeserver that keeps none, and left to the sync.
+        let due = if disabled || (teller == Some(Teller::Sync) && told.is_some()) {
             None
         } else {
             own_due(told, wanted, now)
@@ -1416,9 +1482,9 @@ pub(crate) async fn own_task(active: Arc<Active>) {
         if let Some(due) = due
             && due <= now
         {
-            match sync_tells {
-                None => learn_sync_tells(&active).await,
-                Some(_) => tell(&active, wanted).await,
+            match teller {
+                None => learn_teller(&active).await,
+                Some(teller) => tell(&active, teller).await,
             }
             continue;
         }
@@ -1439,8 +1505,8 @@ pub(crate) async fn own_task(active: Arc<Active>) {
     }
 }
 
-/// When the account's state is to be told next, if at all: at once the
-/// first time, and again every [`HEARTBEAT`]. With no window open, or the
+/// When the account's state is to be kept up next, if at all: at once the
+/// first time, and again every [`OWN_BEAT`]. With no window open, or the
 /// sync stopped, nothing is told at all: the homeserver's own timeout takes
 /// the account offline, as it did when Dirac 1.9 stopped syncing.
 fn own_due(
@@ -1451,7 +1517,7 @@ fn own_due(
     match told {
         _ if wanted == PresenceState::Offline => None,
         None => Some(now),
-        Some((_, at)) => Some(at + HEARTBEAT),
+        Some((_, at)) => Some(at + OWN_BEAT),
     }
 }
 
@@ -1467,30 +1533,57 @@ fn sync_presence(windows: usize) -> PresenceState {
     }
 }
 
-/// Whether a homeserver's answer at `/_tuwunel/server_version` names
-/// Tuwunel, whose sliding sync applies the presence it carries.
-fn names_tuwunel(answer: &serde_json::Value) -> bool {
+/// Whether a homeserver's answer at its own `server_version` endpoint
+/// names `name`.
+fn names(answer: &serde_json::Value, name: &str) -> bool {
     answer
         .get("name")
         .and_then(serde_json::Value::as_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case("tuwunel"))
+        .is_some_and(|named| named.eq_ignore_ascii_case(name))
 }
 
-/// Learns, once, whether the account's sync tells its presence by itself:
-/// Tuwunel's does (it names itself at `/_tuwunel/server_version`, which
-/// other homeservers do not have). Then the state is told once, and the
-/// heartbeat is left to the sync. A limit (429) pauses every presence
-/// request, and the question is asked again after it; any other answer or
-/// failure leaves it to the heartbeat.
-async fn learn_sync_tells(active: &Active) {
+/// Learns, once, how the homeserver takes the account's presence without
+/// touching its status message ([`Teller`]): Tuwunel and Continuwuity name
+/// themselves at `/_tuwunel/server_version` and
+/// `/_continuwuity/server_version`, which other homeservers do not have. A
+/// limit (429) pauses every presence request, and the question is asked
+/// again after it; any other answer or failure leaves the homeserver one
+/// that takes a change.
+async fn learn_teller(active: &Active) {
     let presence = &active.presence;
-    turn(presence).await;
-    let mut url = active.client.homeserver();
-    url.set_path("/_tuwunel/server_version");
-    enum Learned {
-        Tells(bool),
-        Limited(Duration),
+    let mut teller = Teller::Change;
+    for (path, name, named) in [
+        ("/_tuwunel/server_version", "tuwunel", Teller::Sync),
+        (
+            "/_continuwuity/server_version",
+            "continuwuity",
+            Teller::Marker,
+        ),
+    ] {
+        turn(presence).await;
+        match server_named(active, path, name).await {
+            Ok(true) => {
+                teller = named;
+                break;
+            }
+            Ok(false) => {}
+            Err(pause) => {
+                let now = Instant::now();
+                presence.schedule.lock().unwrap().limited(now + pause, now);
+                presence.wake.notify_one();
+                return;
+            }
+        }
     }
+    presence.own.lock().unwrap().teller = Some(teller);
+    tracing::info!(?teller, "how the homeserver takes the account's presence");
+}
+
+/// Whether the homeserver answers at `path` with its `name`, or how long it
+/// asked to wait.
+async fn server_named(active: &Active, path: &str, name: &str) -> Result<bool, Duration> {
+    let mut url = active.client.homeserver();
+    url.set_path(path);
     let ask = async {
         match active.client.http_client().raw().get(url).send().await {
             Ok(response) if response.status().as_u16() == 429 => {
@@ -1500,34 +1593,24 @@ async fn learn_sync_tells(active: &Active) {
                     .map(|value| value.as_bytes().to_vec());
                 let body = response.bytes().await.unwrap_or_default();
                 match outcome_of_error(error_answer(429, retry_after.as_deref(), &body)) {
-                    Outcome::Limited(pause) => Learned::Limited(pause),
-                    _ => Learned::Limited(LIMITED),
+                    Outcome::Limited(pause) => Err(pause),
+                    _ => Err(LIMITED),
                 }
             }
             Ok(response) if response.status().is_success() => {
-                Learned::Tells(response.bytes().await.is_ok_and(|bytes| {
-                    serde_json::from_slice(&bytes).is_ok_and(|answer| names_tuwunel(&answer))
+                Ok(response.bytes().await.is_ok_and(|bytes| {
+                    serde_json::from_slice(&bytes).is_ok_and(|answer| names(&answer, name))
                 }))
             }
-            _ => Learned::Tells(false),
+            _ => Ok(false),
         }
     };
     futures_util::pin_mut!(ask);
     let timeout = sleep(CHECK_TIMEOUT);
     futures_util::pin_mut!(timeout);
-    let tells = match futures_util::future::select(ask, timeout).await {
-        Either::Left((Learned::Tells(tells), _)) => tells,
-        Either::Left((Learned::Limited(pause), _)) => {
-            let now = Instant::now();
-            presence.schedule.lock().unwrap().limited(now + pause, now);
-            presence.wake.notify_one();
-            return;
-        }
-        Either::Right(_) => false,
-    };
-    presence.own.lock().unwrap().sync_tells = Some(tells);
-    if tells {
-        tracing::info!("the homeserver takes the account's presence from its sync");
+    match futures_util::future::select(ask, timeout).await {
+        Either::Left((learned, _)) => learned,
+        Either::Right(_) => Ok(false),
     }
 }
 
@@ -1546,56 +1629,112 @@ fn still_wanted(active: &Active) -> bool {
     active.presence.own.lock().unwrap().wanted(syncing) == PresenceState::Online
 }
 
-/// Tells the homeserver `state`, reading the account's presence first so
-/// that its status message stays as it is now (Synapse and Continuwuity
-/// clear one a change leaves out, and another client may have set it), and
-/// afterwards reads the state back once to find a homeserver that keeps no
-/// presence.
+/// Keeps the account online, never changing its status message where the
+/// homeserver allows it, and reads its presence.
 ///
-/// Whether the state is still wanted is looked at again right before the
-/// read, which may have waited out a pause, and right before the change:
-/// once the last window is gone, the sync stopped or the app went to the
-/// background, nothing more is sent. A read that fails sends no change,
-/// and neither does a pause the homeserver asked for while the read was
-/// out; no status is kept from one tell to the next.
+/// - Tuwunel takes the state from the sync (see the module): nothing is
+///   told, the presence is only read, once, to find a homeserver that keeps
+///   none.
+/// - Elsewhere an empty read marker in one of the account's rooms keeps it
+///   online first: Continuwuity takes the account online from it, keeping
+///   its status message; Synapse counts it as the device being active,
+///   which keeps a device online but takes none there. Then the presence is
+///   read, and only if it is `offline` or `unavailable` (Synapse, the first
+///   time in a session or after a lapse) is it changed, with the status
+///   message just read, and read back once to find a homeserver that keeps
+///   no presence. A busy state, or another of the homeserver's own, is left
+///   as it is, as Dirac 1.9's sync left it.
+///
+/// Whether the state is still wanted is looked at again before each
+/// request, which may have waited out a pause: once the last window is
+/// gone, the sync stopped or the app went to the background, nothing more
+/// is sent. A read that fails, or answers 404, is followed by no change, and
+/// so is a pause the homeserver asked for while the read was out. In no room
+/// nothing is told: nobody can see the account's presence.
 ///
 /// The API has no conditional change, and a change that leaves the status
-/// out clears it, so what is left is the time between the homeserver
-/// answering the read and taking the change, about one round trip: a
-/// status set elsewhere in that time is put back to the one read.
-async fn tell(active: &Active, state: PresenceState) {
+/// out clears it, so what is left, on Synapse alone, is the time between
+/// the homeserver answering the read and taking the change, about one
+/// round trip, once a session and after each lapse: a status set elsewhere
+/// in that time is put back to the one read.
+async fn tell(active: &Active, teller: Teller) {
     let presence = &active.presence;
     let client = &active.client;
+    let sync_tells = teller == Teller::Sync;
+    // The next beat is due from this one's start: one that waits or takes
+    // long does not push the next one past Synapse's half minute.
+    let began = Instant::now();
     turn(presence).await;
     if !still_wanted(active) {
         return;
     }
-    let status_msg = match fetch(client, &active.user_id).await {
-        // Synapse answers a bare `offline` both when it keeps no presence
-        // and for an account that never had any: telling and reading back
-        // decides.
-        #[allow(deprecated)]
-        Ok(response) => response.status_msg.filter(|s| !s.is_empty()),
+    if !sync_tells {
+        let rooms = client.joined_rooms();
+        if rooms.is_empty() {
+            tracing::debug!("the account is in no room: no presence told");
+            presence.own.lock().unwrap().paused_until = Some(Instant::now() + OWN_BEAT);
+            return;
+        }
+        let index = presence.own.lock().unwrap().beat_room % rooms.len();
+        let room_id = rooms[index].room_id().to_owned();
+        let path = ["rooms", room_id.as_str(), "read_markers"];
+        let kept = client_request(
+            client,
+            matrix_sdk::reqwest::Method::POST,
+            &path,
+            Some(serde_json::json!({})),
+            OWN_TIMEOUT,
+        )
+        .await;
+        if let Err(error) = kept {
+            if error.matrix.as_ref().is_some_and(|m| m.status == 403) {
+                // Left since the list was read: another room next time.
+                presence.own.lock().unwrap().beat_room += 1;
+            }
+            own_failed(presence, error);
+            return;
+        }
+        // The read marker answered: the beat is not to be done again at
+        // once, whatever the read says.
+        turn(presence).await;
+        if !still_wanted(active) {
+            return;
+        }
+    }
+    let path = ["presence", active.user_id.as_str(), "status"];
+    let read = client_request(
+        client,
+        matrix_sdk::reqwest::Method::GET,
+        &path,
+        None,
+        OWN_TIMEOUT,
+    )
+    .await
+    .and_then(|bytes| response_of(&bytes));
+    let response = match read {
+        Ok(response) => response,
         Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 403) => {
             presence.disabled();
             return;
         }
-        // Continuwuity's answer both for an account that never had presence
-        // and for one that shares no room, its own included. In a room it
-        // can only be the first, with no status to keep, and the change
-        // gives the account a presence at last (its sliding sync never
-        // does). In no room nobody can see the account's presence, and a
-        // change would clear a status set elsewhere: nothing is told, and
-        // it is looked at again a heartbeat later.
-        Err(error)
-            if error.matrix.as_ref().is_some_and(|m| m.status == 404)
-                && !client.joined_rooms().is_empty() =>
-        {
-            None
-        }
+        // Continuwuity's answer for an account that never had presence or
+        // shares no room, and Tuwunel's for a read that crosses the sync's
+        // own change: nothing is known, so nothing is changed, which would
+        // clear a status message set elsewhere. The sync tells the state on
+        // Tuwunel; elsewhere it is looked at again a beat later.
         Err(error) if error.matrix.as_ref().is_some_and(|m| m.status == 404) => {
-            tracing::debug!("the account's own presence is not found, in no room: nothing told");
-            presence.own.lock().unwrap().paused_until = Some(Instant::now() + HEARTBEAT);
+            tracing::debug!("the account's own presence is not found: nothing changed");
+            let mut own = presence.own.lock().unwrap();
+            if sync_tells {
+                own.told = Some((PresenceState::Online, began));
+                drop(own);
+                presence
+                    .own_shown
+                    .send_modify(|own| own.presence = PresenceState::Online);
+                presence.wake.notify_one();
+            } else {
+                own.paused_until = Some(Instant::now() + OWN_BEAT);
+            }
             return;
         }
         Err(error) => {
@@ -1603,18 +1742,67 @@ async fn tell(active: &Active, state: PresenceState) {
             return;
         }
     };
+    let away = matches!(
+        response.presence,
+        SdkPresence::Offline | SdkPresence::Unavailable
+    );
+    // Only a homeserver that takes a change is changed: the first time, or
+    // after a lapse, so that this device is online there, kept by the read
+    // markers after; or when the account reads as away (its device went).
+    let change = teller == Teller::Change && (away || !presence.own.lock().unwrap().kept);
+    if !change {
+        // Online already, or left to the sync: nothing is changed, and the
+        // answer is the account's presence, as any user's. A bare `offline`
+        // on Tuwunel is a read before the sync's change landed: Tuwunel
+        // refuses with 403 when it keeps no presence.
+        {
+            let mut own = presence.own.lock().unwrap();
+            own.told = Some((PresenceState::Online, began));
+            own.failures = 0;
+            // Anything but Synapse's bare `offline` after a change shows the
+            // homeserver keeps presence; a bare one before any change
+            // decides nothing.
+            let bare =
+                response.presence == SdkPresence::Offline && response.last_active_ago.is_none();
+            if !bare || teller == Teller::Sync {
+                own.probe = Probe::Done;
+            } else if own.probe == Probe::NotDone {
+                own.probe = Probe::Undecided;
+            }
+        }
+        own_answer(
+            presence,
+            &active.user_id,
+            Outcome::Known(known_of(response)),
+        );
+        presence
+            .own_shown
+            .send_modify(|own| own.presence = PresenceState::Online);
+        presence.wake.notify_one();
+        return;
+    }
+
+    #[allow(deprecated)]
+    let status_msg = response.status_msg.filter(|s| !s.is_empty());
     let read = Instant::now();
     if presence.schedule.lock().unwrap().paused(read).is_some() || !still_wanted(active) {
         // A limit came while the read was out, or the account is no longer
         // shown: the read is not followed by a change.
         return;
     }
-
+    let state = PresenceState::Online;
     let mut body = serde_json::json!({ "presence": sdk_state(state).as_str() });
     if let Some(status_msg) = &status_msg {
         body["status_msg"] = status_msg.clone().into();
     }
-    let result = presence_request(client, &active.user_id, Some(body)).await;
+    let result = client_request(
+        client,
+        matrix_sdk::reqwest::Method::PUT,
+        &path,
+        Some(body),
+        OWN_TIMEOUT,
+    )
+    .await;
     tracing::debug!(
         window_ms = read.elapsed().as_millis(),
         "own presence read, then changed"
@@ -1623,8 +1811,9 @@ async fn tell(active: &Active, state: PresenceState) {
         Ok(_) => {
             let probe = {
                 let mut own = presence.own.lock().unwrap();
-                own.told = Some((state, Instant::now()));
+                own.told = Some((state, began));
                 own.failures = 0;
+                own.kept = true;
                 let probe = own.probes_after(state);
                 if probe {
                     own.probe = Probe::InFlight;
@@ -1632,7 +1821,7 @@ async fn tell(active: &Active, state: PresenceState) {
                 probe
             };
             // Lists show the account as the homeserver answers for it, read
-            // back right after the first tell: nothing made up here.
+            // back right after the first change: nothing made up here.
             presence.own_shown.send_modify(|own| own.presence = state);
             tracing::debug!(?state, "own presence told");
             if probe {
@@ -1648,6 +1837,18 @@ async fn tell(active: &Active, state: PresenceState) {
                 own_failed(presence, error);
             }
         }
+    }
+}
+
+/// Records an answer about the account's own presence, as for any user's.
+fn own_answer(presence: &Presence, user: &UserId, outcome: Outcome) {
+    let changed = {
+        let mut schedule = presence.schedule.lock().unwrap();
+        schedule.in_flight.insert(user.to_owned());
+        schedule.answered(user, outcome, Instant::now())
+    };
+    if let Some(changed) = changed {
+        let _ = presence.answers.send(changed);
     }
 }
 
@@ -1688,14 +1889,7 @@ async fn probe(active: &Active) {
         tracing::info!("the homeserver keeps no presence; not asking again");
         presence.disabled();
     } else {
-        let changed = {
-            let mut schedule = presence.schedule.lock().unwrap();
-            schedule.in_flight.insert(active.user_id.clone());
-            schedule.answered(&active.user_id, outcome, Instant::now())
-        };
-        if let Some(changed) = changed {
-            let _ = presence.answers.send(changed);
-        }
+        own_answer(presence, &active.user_id, outcome);
     }
     presence.own.lock().unwrap().probe = after;
 }
@@ -1746,13 +1940,16 @@ fn read_back(
 fn own_failed(presence: &Presence, error: BackendError) {
     let now = Instant::now();
     tracing::debug!(%error, "could not tell the own presence");
+    presence.own.lock().unwrap().kept = false;
     if let Outcome::Limited(pause) = outcome_of_error(error) {
         presence.schedule.lock().unwrap().limited(now + pause, now);
         presence.wake.notify_one();
     } else {
         let mut own = presence.own.lock().unwrap();
         own.failures = own.failures.saturating_add(1);
-        own.paused_until = Some(now + backoff(own.failures, FIRST_BACKOFF));
+        // Never longer than a beat: a pause past Synapse's half minute would
+        // let the account go offline for as long.
+        own.paused_until = Some(now + backoff(own.failures, FIRST_BACKOFF).min(OWN_BEAT));
     }
 }
 
@@ -1892,6 +2089,16 @@ mod tests {
 
     fn most_in_any(sent: &[(Duration, OwnedUserId, Kind)], kind: Kind, span: Duration) -> usize {
         let times: Vec<Duration> = sent.iter().filter(|s| s.2 == kind).map(|s| s.0).collect();
+        most_of(&times, span)
+    }
+
+    /// The most checks of any kind in any span of `span`.
+    fn most_in_all(sent: &[(Duration, OwnedUserId, Kind)], span: Duration) -> usize {
+        let times: Vec<Duration> = sent.iter().map(|s| s.0).collect();
+        most_of(&times, span)
+    }
+
+    fn most_of(times: &[Duration], span: Duration) -> usize {
         times
             .iter()
             .map(|start| {
@@ -1929,13 +2136,23 @@ mod tests {
         assert_eq!(fills.len(), 300, "every member is asked about once");
         let first: Vec<_> = fills[..10].iter().map(|s| s.1.clone()).collect();
         assert_eq!(first, shown, "the users shown come first");
-        assert!(most_in_any(&sent, Kind::Fill, Duration::from_secs(1)) <= FILL.max);
-        // 300 at most five a second, 220 ms apart, take a little over a
-        // minute.
-        assert!(fills.last().unwrap().0 >= Duration::from_secs(65));
-        assert!(fills.last().unwrap().0 <= Duration::from_secs(67));
-        let gaps = fills.windows(2).map(|w| w[1].0 - w[0].0);
+        assert!(most_in_all(&sent, Duration::from_secs(1)) <= FILL.max);
+        let gaps = sent.windows(2).map(|w| w[1].0 - w[0].0);
         assert!(gaps.min().unwrap() >= FILL.gap);
+        // The rows in view are asked about again every second, as far as
+        // their pace allows, beside the sweep, which takes the rest: 300 in
+        // well under a minute.
+        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max);
+        assert!(
+            fills.last().unwrap().0 <= Duration::from_secs(60),
+            "{:?}",
+            fills.last().unwrap().0
+        );
+        let shown_rechecks = sent
+            .iter()
+            .filter(|s| s.2 == Kind::Recheck && s.1 == user(295))
+            .count();
+        assert!(shown_rechecks >= 60, "{shown_rechecks}");
     }
 
     #[test]
@@ -1944,8 +2161,9 @@ mod tests {
         let roster: Vec<_> = (0..40).map(user).collect();
         let shown: Vec<_> = (0..20).map(user).collect();
         demand(&mut schedule, shown, roster);
-        // Even users are online: ten online rows in view are due every
-        // 30 s, more than the pace allows on their own.
+        // Even users are online. Twenty rows in view are due every second,
+        // more than their pace allows: each waits about as long as the
+        // others.
         let answer = |u: &UserId| {
             state(if number(u).is_multiple_of(2) {
                 PresenceState::Online
@@ -1954,38 +2172,27 @@ mod tests {
             })
         };
         let start = Instant::now();
-        // Due together 31 times a minute, against 6 allowed: everyone waits
-        // about five times their interval, the offline members out of view
-        // most (10 min, so about 50).
-        let sent = run(&mut schedule, start, Duration::from_secs(90 * 60), answer);
-        let rechecks: Vec<_> = sent.iter().filter(|s| s.2 == Kind::Recheck).collect();
-        assert!(most_in_any(&sent, Kind::Recheck, Duration::from_secs(60)) <= RECHECK.max);
-        // Rechecks and fills together keep to the pace of a second.
-        let all: Vec<_> = sent
-            .iter()
-            .map(|(at, user, _)| (*at, user.clone(), Kind::Fill))
-            .collect();
-        assert!(most_in_any(&all, Kind::Fill, Duration::from_secs(1)) <= FILL.max);
-        assert!(
-            rechecks.len() <= 540 && rechecks.len() >= 520,
-            "{}",
-            rechecks.len()
-        );
-        // Every user is rechecked, shown or not, online or not; users shown
-        // and online the most.
-        let count = |n: usize| rechecks.iter().filter(|s| number(&s.1) == n).count();
-        for n in 0..40 {
-            assert!(count(n) >= 1, "user {n} was never rechecked");
+        let span = Duration::from_secs(10 * 60);
+        let sent = run(&mut schedule, start, span, answer);
+        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max);
+        assert!(most_in_any(&sent, Kind::Listed, LISTED.per) <= LISTED.max);
+        assert!(most_in_all(&sent, Duration::from_secs(1)) <= FILL.max);
+        let count = |n: usize| sent.iter().filter(|s| number(&s.1) == n).count();
+        // A row in view: about 6 a second shared by 20, every 3.3 s.
+        for n in 0..20 {
+            let c = count(n);
+            assert!((170..=190).contains(&c), "row {n}: {c}");
         }
-        assert!(count(0) > count(1), "{} {}", count(0), count(1));
-        assert!(count(1) > count(21), "{} {}", count(1), count(21));
-        assert!(count(20) > count(21), "{} {}", count(20), count(21));
-        // Users seen online are rechecked before those seen offline.
-        let first_round: Vec<usize> = rechecks[..6].iter().map(|s| number(&s.1)).collect();
-        assert!(
-            first_round.iter().all(|n| n.is_multiple_of(2)),
-            "{first_round:?}"
-        );
+        // Members out of view: online ones every 30 s, offline ones every
+        // minute, well within their pace.
+        for n in 20..40 {
+            let expected = if n % 2 == 0 { 20 } else { 10 };
+            let c = count(n);
+            assert!(
+                (expected - 1..=expected + 1).contains(&c),
+                "member {n}: {c}"
+            );
+        }
     }
 
     #[test]
@@ -2004,21 +2211,24 @@ mod tests {
         let start = Instant::now();
         let sent = run(&mut schedule, start, Duration::from_secs(5 * 60), answer);
         let later = start + sent.last().unwrap().0 + Duration::from_millis(1);
-        // The profile of a member answered for minutes ago, out of view.
-        schedule.open(vec![user(250)], vec![], later);
+        // The profile of the member out of view answered for longest ago.
+        let target = (20..300)
+            .map(user)
+            .min_by_key(|u| schedule.entries[u].answered)
+            .unwrap();
+        schedule.open(vec![target.clone()], vec![], later);
         let sent = run(&mut schedule, later, Duration::from_secs(60), answer);
-        // First of the rechecks, counted with them: no sooner than the pace
-        // of a minute allows.
+        // First of every check, counted with the rows in view.
         let first = sent.first().expect("something is checked");
-        assert_eq!(first.1, user(250));
+        assert_eq!(first.1, target);
         assert_eq!(first.2, Kind::Recheck);
-        assert!(first.0 <= RECHECK.per, "{:?}", first.0);
-        assert!(most_in_any(&sent, Kind::Recheck, RECHECK.per) <= RECHECK.max);
-        // Opened again at once, it costs nothing.
+        assert!(first.0 <= SHOWN.per, "{:?}", first.0);
+        // The profile's one check comes on top of the rows' pace.
+        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max + 1);
+        // Opened again at once, it does not go first again.
         let again = later + first.0 + Duration::from_secs(5);
-        schedule.open(vec![user(250)], vec![], again);
-        let sent = run(&mut schedule, again, Duration::from_secs(5), answer);
-        assert!(sent.iter().all(|s| s.1 != user(250)), "{sent:?}");
+        schedule.open(vec![target.clone()], vec![], again);
+        assert!(!schedule.entries[&target].nudged);
     }
 
     #[test]
@@ -2042,9 +2252,9 @@ mod tests {
         assert!(schedule.nudge([user(200)], at));
         let sent = run(&mut schedule, at, Duration::from_secs(60), answer);
         let first = sent.first().expect("something is checked");
-        // First of the rechecks, as soon as the pace of a minute allows.
+        // First of every check, at once.
         assert_eq!(first.1, user(200));
-        assert!(first.0 <= RECHECK.per, "{:?}", first.0);
+        assert!(first.0 <= SHOWN.per, "{:?}", first.0);
         assert_eq!(
             schedule.entries[&user(200)]
                 .known
@@ -2068,9 +2278,10 @@ mod tests {
             state(PresenceState::Offline)
         });
         schedule.demands.retain(|(id, _)| *id != before);
-        // A list of 300 opens: a sweep of more than a minute. Member 5
-        // writes a minute later, while it is under way.
-        let opened = start + Duration::from_secs(60);
+        // A list of 300 opens half a minute later, before member 5 is due
+        // again: a sweep of half a minute. Member 5 writes while it is
+        // under way.
+        let opened = start + Duration::from_secs(30);
         demand(&mut schedule, vec![], (0..300).map(user).collect());
         let early = run(&mut schedule, opened, Duration::from_secs(2), |_| {
             state(PresenceState::Offline)
@@ -2163,16 +2374,17 @@ mod tests {
         });
         schedule.demands.retain(|(id, _)| *id != first);
         // The list opens again eleven minutes later: everyone is overdue,
-        // and rechecked at the pace of a minute, still shown meanwhile.
+        // and asked about again at the pace of members out of view, still
+        // shown meanwhile.
         let later = start + Duration::from_secs(11 * 60);
         schedule.open(vec![], roster, later);
         assert!(schedule.entries[&user(7)].known.is_some());
         let sent = run(&mut schedule, later, Duration::from_secs(90), |_| {
             state(PresenceState::Offline)
         });
-        assert!(sent.iter().all(|s| s.2 == Kind::Recheck), "{sent:?}");
-        assert!(sent.len() >= RECHECK.max, "{sent:?}");
-        assert!(most_in_any(&sent, Kind::Recheck, RECHECK.per) <= RECHECK.max);
+        assert!(sent.iter().all(|s| s.2 == Kind::Listed), "{sent:?}");
+        assert!(sent.len() >= 50, "{sent:?}");
+        assert!(most_in_any(&sent, Kind::Listed, LISTED.per) <= LISTED.max);
     }
 
     #[test]
@@ -2297,7 +2509,7 @@ mod tests {
         );
         schedule.sent(&alice, Kind::Fill, start);
         schedule.answered(&alice, state(PresenceState::Online), start);
-        let later = start + DUE_ACTIVE;
+        let later = start + DUE_SHOWN;
         assert_eq!(
             schedule.next(later, OwnView::default()),
             Next::Check(alice.clone(), Kind::Recheck)
@@ -2336,7 +2548,7 @@ mod tests {
 
         // The recheck crosses her change: she still shows as she was, and
         // is asked again within seconds, not minutes.
-        let later = start + DUE_ACTIVE;
+        let later = start + DUE_SHOWN;
         assert_eq!(
             schedule.next(later, OwnView::default()),
             Next::Check(alice.clone(), Kind::Recheck)
@@ -2362,7 +2574,7 @@ mod tests {
 
         // A 404 that persists is nothing known after a few tries, a
         // bounded number, and she is then due as anyone unknown.
-        let mut now = again + DUE_ACTIVE;
+        let mut now = again + DUE_SHOWN;
         let mut tries = 0;
         let cleared = loop {
             match schedule.next(now, OwnView::default()) {
@@ -2382,12 +2594,12 @@ mod tests {
         assert_eq!(tries, NOT_FOUND_RETRIES + 1);
         assert_eq!(cleared.presence, PresenceState::Unknown);
         assert!(
-            now <= again + DUE_ACTIVE + Duration::from_secs(20),
+            now <= again + DUE_SHOWN + Duration::from_secs(20),
             "{:?}",
             now - again
         );
         match schedule.next(now, OwnView::default()) {
-            Next::Until(at) => assert_eq!(at, now + DUE_UNKNOWN),
+            Next::Until(at) => assert_eq!(at, now + DUE_SHOWN_UNKNOWN),
             other => panic!("{other:?}"),
         }
     }
@@ -2401,9 +2613,21 @@ mod tests {
         let sent = run(&mut schedule, start, Duration::from_secs(9 * 60), |_| {
             not_found()
         });
-        // Each asked once: a 404 for someone who never had presence is
-        // Continuwuity's answer for someone who never set any.
-        assert_eq!(sent.len(), 2, "{sent:?}");
+        // A 404 for someone who never had presence is Continuwuity's answer
+        // for someone who never set any: nothing known at once, and asked
+        // about again only every ten seconds while shown, never while only
+        // listed.
+        assert_eq!(
+            sent.iter().filter(|s| s.1 == user(2)).count(),
+            1,
+            "{sent:?}"
+        );
+        let asked: Vec<_> = sent.iter().filter(|s| s.1 == alice).map(|s| s.0).collect();
+        assert!((54..=55).contains(&asked.len()), "{asked:?}");
+        assert!(
+            asked.windows(2).all(|w| w[1] - w[0] >= DUE_SHOWN_UNKNOWN),
+            "{asked:?}"
+        );
         let shown = schedule.entries[&alice].known.clone().unwrap();
         assert_eq!(shown.presence, PresenceState::Unknown);
     }
@@ -2524,8 +2748,11 @@ mod tests {
         let online = Some((PresenceState::Online, now - Duration::from_secs(2)));
         assert_eq!(
             own_due(online, PresenceState::Online, now),
-            Some(now + Duration::from_secs(23))
+            Some(now + OWN_BEAT - Duration::from_secs(2))
         );
+        // Three beats in the half minute after which Synapse takes a device
+        // it has not heard from offline.
+        assert!(OWN_BEAT * 3 <= Duration::from_secs(30));
         // No window, or the sync stopped: nothing is told, neither offline
         // nor the heartbeat; the homeserver's own timeout decides.
         assert_eq!(own_due(online, PresenceState::Offline, now), None);
@@ -2542,12 +2769,19 @@ mod tests {
     }
 
     #[test]
-    fn only_tuwunel_takes_the_presence_from_the_sync() {
-        let answer = |json: &str| names_tuwunel(&serde_json::from_str(json).unwrap());
-        assert!(answer(r#"{"name":"Tuwunel","version":"2.1.0"}"#));
-        assert!(!answer(r#"{"name":"continuwuity","version":"26.11.0"}"#));
-        assert!(!answer(r#"{"errcode":"M_UNRECOGNIZED"}"#));
-        assert!(!answer("null"));
+    fn homeservers_are_known_by_the_name_they_give() {
+        let answer = |json: &str, name| names(&serde_json::from_str(json).unwrap(), name);
+        assert!(answer(r#"{"name":"Tuwunel","version":"2.1.0"}"#, "tuwunel"));
+        assert!(!answer(
+            r#"{"name":"continuwuity","version":"26.11.0"}"#,
+            "tuwunel"
+        ));
+        assert!(answer(
+            r#"{"name":"continuwuity","version":"26.11.0"}"#,
+            "continuwuity"
+        ));
+        assert!(!answer(r#"{"errcode":"M_UNRECOGNIZED"}"#, "tuwunel"));
+        assert!(!answer("null", "continuwuity"));
     }
 
     #[test]
@@ -2681,7 +2915,7 @@ mod tests {
     }
 
     #[test]
-    fn a_look_after_a_failed_first_one_is_a_repeat_held_to_the_minute() {
+    fn a_look_after_a_failed_first_one_is_a_repeat_held_to_its_pace() {
         let mut schedule = Schedule::default();
         let users: Vec<_> = (0..8).map(user).collect();
         demand(&mut schedule, users.clone(), vec![]);
@@ -2707,7 +2941,7 @@ mod tests {
             }
         }
         assert!(sent.len() > users.len(), "{sent:?}");
-        assert!(most_in_any(&sent, Kind::Recheck, Duration::from_secs(60)) <= RECHECK.max);
+        assert!(most_in_any(&sent, Kind::Recheck, SHOWN.per) <= SHOWN.max);
     }
 
     #[test]
@@ -2733,7 +2967,7 @@ mod tests {
         assert!(schedule.entries.contains_key(&user(0)));
         // A minute on, it is the first to go.
         schedule.entries.insert(user(KEPT + 1), later());
-        schedule.trim(start + RECHECK.per);
+        schedule.trim(start + ASKED_LATELY);
         assert!(!schedule.entries.contains_key(&user(0)));
     }
 
@@ -2796,34 +3030,32 @@ mod tests {
     }
 
     #[test]
-    fn answers_stop_being_current_after_a_quarter_hour() {
-        let mut schedule = Schedule::default();
+    fn an_old_answer_stays_current() {
+        // Dirac 1.9 showed the last presence the sync brought for as long
+        // as nothing newer came: an answer is not shown as offline for its
+        // age, in a list too large to ask everyone about often, or in one
+        // opened again hours later, where the rows in view are asked about
+        // again at once.
+        let presence = Presence::default();
         let start = Instant::now();
-        let id = demand(&mut schedule, vec![user(1)], vec![]);
-        run(&mut schedule, start, Duration::from_secs(1), |_| {
-            state(PresenceState::Online)
-        });
-        // The list closes; the answer is kept, current for a while.
-        schedule.demands.retain(|(d, _)| *d != id);
-        assert_eq!(
-            schedule.age(start + Duration::from_secs(60)),
-            Some(start + CURRENT_FOR)
-        );
-        assert!(!schedule.entries[&user(1)].stale);
-        // Opened again later, it shows the answer as old.
-        schedule.age(start + CURRENT_FOR + Duration::from_secs(1));
-        assert!(schedule.entries[&user(1)].stale);
-        assert!(schedule.pending.iter().any(|p| p.stale));
-        // An open list is woken to show it.
-        let mut schedule = Schedule::default();
-        demand(&mut schedule, vec![], vec![user(1)]);
-        run(&mut schedule, start, Duration::from_secs(1), |_| {
-            state(PresenceState::Offline)
-        });
-        match schedule.next(start + Duration::from_secs(2), OwnView::default()) {
-            Next::Until(at) => assert!(at <= start + CURRENT_FOR, "{:?}", at - start),
-            other => panic!("{other:?}"),
+        {
+            let mut schedule = presence.schedule.lock().unwrap();
+            let id = demand(&mut schedule, vec![user(1)], vec![]);
+            run(&mut schedule, start, Duration::from_millis(500), |_| {
+                state(PresenceState::Online)
+            });
+            schedule.demands.retain(|(d, _)| *d != id);
+            demand(&mut schedule, vec![], vec![user(1)]);
+            match schedule.next(start + Duration::from_secs(2), OwnView::default()) {
+                Next::Until(at) => assert!(at >= start + DUE_LISTED_ACTIVE, "{:?}", at - start),
+                other => panic!("{other:?}"),
+            }
+            assert!(schedule.pending.is_empty());
         }
+        let shown = presence.known([&user(1)]);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].presence, PresenceState::Online);
+        assert!(!shown[0].stale);
     }
 
     #[test]
