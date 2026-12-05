@@ -1042,6 +1042,9 @@ pub(crate) async fn read_target_in(
     let order: Vec<OwnedEventId> = held.iter().map(|(event_id, _)| event_id.clone()).collect();
     let placer = super::placement::Placer::new(&known);
     let mut main = None;
+    // The newest event that cannot be placed (a relation of an event not
+    // held): the target only where nothing else is (below).
+    let mut unplaced = None;
     // The latest event of each thread considered, in the timeline's order.
     let mut tails: Vec<(OwnedEventId, OwnedEventId, u64)> = Vec::new();
     let mut consider = |event_id: OwnedEventId, ts: u64, lives: super::placement::Lives| match lives
@@ -1058,7 +1061,11 @@ pub(crate) async fn read_target_in(
                 tails.push((root, event_id, ts));
             }
         }
-        super::placement::Lives::Nowhere => {}
+        super::placement::Lives::Nowhere => {
+            if unplaced.is_none() {
+                unplaced = Some((event_id, ts));
+            }
+        }
     };
     // Sent from here and newer than anything held: the end of its
     // timeline, as v1.9.3's sent local echo was.
@@ -1082,7 +1089,11 @@ pub(crate) async fn read_target_in(
     // Across timelines by time, as v1.9.3 did: the latest event of each
     // timeline is found in its own order above.
     let found_main = main.is_some();
-    let mut latest = main;
+    // Where nothing of the room's own timeline is held, its newest event
+    // that cannot be placed stands for it, as before relations were placed:
+    // a room not known to be read is still read up to what it holds. The
+    // caller looks further back for the room's own first.
+    let mut latest = main.or(unplaced);
     for (_, event_id, ts) in tails {
         if latest.as_ref().is_none_or(|(_, newest_ts)| ts > *newest_ts) {
             latest = Some((event_id, ts));
