@@ -58,7 +58,11 @@ const outage = async (upstream) => {
       outgoing.end();
       return;
     }
-    switchboard.seen.push(`${incoming.method} ${target.pathname}`);
+    // An empty read marker (a body of `{}`, two bytes) moves no receipt or
+    // marker: the account's presence heartbeat (Synapse, Continuwuity). It
+    // is noted as such, apart from the ones that mark something read.
+    const empty = incoming.headers['content-length'] === '2' ? ' (empty)' : '';
+    switchboard.seen.push(`${incoming.method} ${target.pathname}${empty}`);
     const request = http.request(
       target,
       { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
@@ -514,7 +518,13 @@ const run = async () => {
   await away(kept);
   assert.deepEqual(await badgeOn(kept, porch), lastLineUnread);
   const receipts = () =>
-    cut.seen.filter((line) => line.includes('/read_markers') || line.includes('/receipt/'));
+    cut.seen.filter(
+      (line) =>
+        // A browser's preflight (OPTIONS) goes with the request it precedes.
+        !line.startsWith('OPTIONS ') &&
+        ((line.includes('/read_markers') && !line.endsWith(' (empty)')) ||
+          line.includes('/receipt/'))
+    );
   cut.seen.length = 0;
   await kept.locator(`[data-room-id="${porch}"]`).getByText('Porch', { exact: true }).click();
   await kept.getByTestId('room-title').getByText('Porch', { exact: true }).waitFor(PATIENCE);
