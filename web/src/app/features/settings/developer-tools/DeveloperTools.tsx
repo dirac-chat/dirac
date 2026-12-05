@@ -49,7 +49,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
     return (
       <AccountDataEditor
         type={accountDataType ?? undefined}
-        content={accountDataType ? data?.get(accountDataType) : undefined}
+        entries={data}
         submitChange={submitAccountData}
         requestClose={() => setAccountDataType(undefined)}
       />

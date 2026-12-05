@@ -40,6 +40,7 @@ try {
   });
   const enc = encodeURIComponent;
   const globalType = `${marker}.global`;
+  const globalFromOtherDevice = `${marker}.other-device`;
   const roomDataType = `${marker}.room-data`;
   const roomDataPath = `/user/${enc(me.userId)}/rooms/${enc(room)}/account_data/${roomDataType}`;
   await me.setAccountData(globalType, { value: 'global before' });
@@ -126,6 +127,34 @@ try {
   assert.equal((await me.getAccountData(newType)).value, 'added');
   await closeEditor();
   await button(newType).waitFor(patience);
+
+  // The list is already open when a second device changes an existing value
+  // and adds a type. Seeing the new type confirms sync delivered both.
+  await me.setAccountData(globalType, { value: 'global from other device' });
+  await me.setAccountData(globalFromOtherDevice, { value: 'new from other device' });
+  await button(globalFromOtherDevice).click(patience);
+  await expectSource('new from other device');
+  await closeEditor();
+  await button(globalType).click(patience);
+  await expectSource('global from other device');
+  await button('Edit').click();
+  assert.match(await content.inputValue(), /global from other device/);
+  await button('Cancel').click();
+  await closeEditor();
+
+  await context.setOffline(true);
+  try {
+    await tile('Global').getByRole('button', { name: 'Collapse', exact: true }).click();
+    await expand('Global').click();
+    await button('Add New').waitFor(patience);
+    await button(newType).click();
+    await expectSource('added');
+    await closeEditor();
+  } finally {
+    await context.setOffline(false);
+  }
+
+  console.log('Global account data stayed live across edits and reopened offline');
 
   const editState = async (roomId, from) => {
     await expand('Room State').click(patience);

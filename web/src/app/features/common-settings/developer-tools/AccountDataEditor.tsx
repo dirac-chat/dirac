@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { FormEventHandler, useCallback, useEffect, useRef, useState } from 'react';
 import {
   Box,
   Text,
@@ -244,40 +244,35 @@ function AccountDataView({ type, defaultContent, onEdit }: AccountDataViewProps)
 
 export type AccountDataEditorProps = {
   type?: string;
-  content?: EventContent;
+  entries?: ReadonlyMap<string, EventContent>;
   submitChange: AccountDataSubmitCallback;
   requestClose: () => void;
 };
 
 export function AccountDataEditor({
   type,
-  content,
+  entries,
   submitChange,
   requestClose,
 }: AccountDataEditorProps) {
-  const [data, setData] = useState<AccountDataInfo>({
-    type: type ?? '',
-    content: content ?? {},
-  });
-
-  const [edit, setEdit] = useState(!type);
+  const [saved, setSaved] = useState<AccountDataInfo & { previous?: EventContent }>();
+  const [draft, setDraft] = useState<string | undefined>(() => (type ? undefined : '{}'));
+  const currentType = type ?? saved?.type ?? '';
+  const latest = entries?.get(currentType);
+  const currentContent = saved && latest === saved.previous ? saved.content : latest;
+  const contentJSONStr = JSON.stringify(currentContent ?? {}, null, EDITOR_INTENT_SPACE_COUNT);
 
   const closeEdit = useCallback(() => {
-    if (!type) {
-      requestClose();
-      return;
-    }
-    setEdit(false);
-  }, [type, requestClose]);
+    if (!currentType) requestClose();
+    else setDraft(undefined);
+  }, [currentType, requestClose]);
 
-  const handleSave = useCallback((info: AccountDataInfo) => {
-    setData(info);
-    setEdit(false);
-  }, []);
-
-  const contentJSONStr = useMemo(
-    () => JSON.stringify(data.content, null, EDITOR_INTENT_SPACE_COUNT),
-    [data.content]
+  const handleSave = useCallback(
+    (info: AccountDataInfo) => {
+      setSaved({ ...info, previous: entries?.get(info.type) });
+      setDraft(undefined);
+    },
+    [entries]
   );
 
   return (
@@ -302,19 +297,19 @@ export function AccountDataEditor({
         </Box>
       </PageHeader>
       <Box grow="Yes" direction="Column">
-        {edit ? (
+        {draft !== undefined ? (
           <AccountDataEdit
-            type={data.type}
-            defaultContent={contentJSONStr}
+            type={currentType}
+            defaultContent={draft}
             submitChange={submitChange}
             onCancel={closeEdit}
             onSave={handleSave}
           />
         ) : (
           <AccountDataView
-            type={data.type}
+            type={currentType}
             defaultContent={contentJSONStr}
-            onEdit={() => setEdit(true)}
+            onEdit={() => setDraft(contentJSONStr)}
           />
         )}
       </Box>
