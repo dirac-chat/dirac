@@ -554,15 +554,16 @@ impl Book {
         };
         // Not waiting for a response being taken in now: a large one keeps
         // its rooms' events coming for a second or more after their infos,
-        // and the list would wait for all of it.
-        let Some(applied) = room.client().try_hold_applied_sync() else {
-            // The room's info may be ahead of its events: nothing to go by.
-            return Counting::pending(kind, rules);
-        };
+        // and the list would wait for all of it. A response being taken in
+        // is a sync not settled: the one rule below decides for both, and
+        // the count is pending (provisional, nothing read from it) until the
+        // book counts the room.
+        let applied = room.client().try_hold_applied_sync();
         if let Some(counting) = self.published(room.room_id()) {
             return counting;
         }
-        if !applied.state.settled() {
+        let settled = applied.as_ref().is_some_and(|applied| applied.state.settled());
+        if !settled {
             // The room's info may be ahead of its events: nothing to go by.
             return Counting::pending(kind, rules);
         }

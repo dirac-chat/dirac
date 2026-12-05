@@ -253,6 +253,11 @@ pub(crate) struct Active {
     /// The rooms kept ready to encrypt after a preparation, with when that
     /// ends (milliseconds since the epoch), see `Active::keep_ready`.
     pub keeping_ready: Arc<Mutex<HashMap<OwnedRoomId, u64>>>,
+    /// Whether preparations may run, and the guard every one runs under, see
+    /// `Active::preparation_gate`.
+    pub preparations: Arc<tokio::sync::RwLock<bool>>,
+    /// Whether the app is in the background, see `Inner::set_background`.
+    pub background_now: watch::Receiver<bool>,
     /// The rooms opening now, see `Active::note_opening`.
     pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
     /// When the user last wrote or sent, in milliseconds since the epoch,

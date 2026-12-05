@@ -1725,7 +1725,13 @@ impl Active {
             return;
         }
         let room = room.clone();
+        let gate = self.preparations.clone();
         self.tasks.spawn_tracked(async move {
+            // Under the preparations' gate, see `Active::close_preparations`.
+            let gate = gate.read_owned().await;
+            if !*gate {
+                return;
+            }
             if let Err(error) = room.query_member_devices().await {
                 tracing::debug!(room = %room.room_id(), %error, "could not learn the members' devices");
             }
@@ -1745,7 +1751,7 @@ impl Active {
     /// focus. Before the first sync of this session the room's members and
     /// devices are those an earlier session left, so nothing is done then;
     /// nor while a preparation of the room runs.
-    pub(super) async fn prepare_to_encrypt(&self, params: RoomParams) -> Result<bool> {
+    pub(super) async fn prepare_to_encrypt(self: &Arc<Self>, params: RoomParams) -> Result<bool> {
         let room = self.room(&params.room_id)?;
         self.note_foreground();
         // Not while the room opens: its member list is being loaded and
@@ -1758,23 +1764,63 @@ impl Active {
         ) {
             return Ok(false);
         }
+        // Only for a room still open in a window shown, the app in front.
+        if !self.keeps_ready(room.room_id()).await {
+            return Ok(false);
+        }
+        let Some(_gate) = self.preparation_gate().await else {
+            return Ok(false);
+        };
         let Some(_turn) = Preparing::start(&self.preparing, room.room_id()) else {
             return Ok(false);
         };
-        Box::pin(room.prepare_to_encrypt())
+        // Whether the SDK did prepare: not for a room it does not know as
+        // joined and encrypted, which the composer then asks about again.
+        let prepared = Box::pin(room.prepare_to_encrypt())
             .await
             .context("getting the room ready to encrypt")?;
-        self.keep_ready(&room);
-        Ok(true)
+        if prepared {
+            self.keep_ready(&room);
+        }
+        Ok(prepared)
+    }
+
+    /// Whether a room may be kept ready for a message now: it is open in a
+    /// view (its live timeline held), a window shows the account, and the
+    /// app is not in the background.
+    pub(super) async fn keeps_ready(&self, room_id: &RoomId) -> bool {
+        !*self.background_now.borrow()
+            && self.shown_in_a_window()
+            && self.timelines.live_held(room_id).await
+    }
+
+    /// The guard a preparation runs under, or nothing once the account is
+    /// being signed out (see `Active::close_preparations`).
+    pub(super) async fn preparation_gate(
+        &self,
+    ) -> Option<tokio::sync::OwnedRwLockReadGuard<bool>> {
+        let gate = self.preparations.clone().read_owned().await;
+        (*gate).then_some(gate)
+    }
+
+    /// Stops preparations for the sign-out: waits for those running (for a
+    /// while at most) and lets none start after.
+    pub(super) async fn close_preparations(&self) {
+        match matrix_sdk::timeout::timeout(self.preparations.write(), CLOSE_PATIENCE).await {
+            Ok(mut open) => *open = false,
+            Err(_) => tracing::warn!("preparations still running at sign-out, going on without them"),
+        }
     }
 
     /// Keeps the room ready for the message for `KEEP_READY` after its last
-    /// preparation: whatever leaves its member list to be loaded again (a
-    /// sync gap, which a room list answer with one event per room says for
-    /// every room) has the preparation run again in the background, which loads
-    /// the list again and, if it finds the same members, keeps the room key
-    /// as it is. The message then does not wait for that reload.
-    fn keep_ready(&self, room: &Room) {
+    /// preparation, while it is open in a view shown, the app in front (see
+    /// `Active::keeps_ready`): whatever leaves its member list to be loaded
+    /// again (a sync gap, which a room list answer with one event per room
+    /// says for every room) has the preparation run again in the
+    /// background. That loads the list again and, as the list cannot show
+    /// who came and went in a gap, gives the room a new key, which goes out
+    /// before the message rather than with it.
+    fn keep_ready(self: &Arc<Self>, room: &Room) {
         let until = now_ms() + KEEP_READY.as_millis() as u64;
         let first = self
             .keeping_ready
@@ -1785,7 +1831,7 @@ impl Active {
         if !first {
             return;
         }
-        let keeping = self.keeping_ready.clone();
+        let active = self.clone();
         let room = room.clone();
         // The room's info is watched, not its sync updates: the flag that
         // says the member list is complete can also go back with a room info
@@ -1794,40 +1840,46 @@ impl Active {
         // is missed.
         let mut info = room.subscribe_info();
         self.tasks.spawn_tracked(async move {
-            if !room.are_members_synced()
-                && let Err(error) = Box::pin(room.prepare_to_encrypt()).await
-            {
-                tracing::debug!(room = %room.room_id(), %error, "could not keep the room ready to encrypt");
-            }
+            let keeping = active.keeping_ready.clone();
+            let mut first = true;
             loop {
-                // Ended only if no preparation moved the end on meanwhile.
-                let left = {
-                    let mut keeping = keeping.lock().unwrap();
-                    let until = keeping.get(room.room_id()).copied().unwrap_or(0);
-                    let left = until.saturating_sub(now_ms());
+                if !first {
+                    // Ended only if no preparation moved the end on meanwhile.
+                    let left = {
+                        let mut keeping = keeping.lock().unwrap();
+                        let until = keeping.get(room.room_id()).copied().unwrap_or(0);
+                        let left = until.saturating_sub(now_ms());
+                        if left == 0 {
+                            keeping.remove(room.room_id());
+                        }
+                        left
+                    };
                     if left == 0 {
-                        keeping.remove(room.room_id());
-                    }
-                    left
-                };
-                if left == 0 {
-                    return;
-                }
-                match matrix_sdk::timeout::timeout(info.next(), Duration::from_millis(left)).await
-                {
-                    Ok(None) => {
-                        keeping.lock().unwrap().remove(room.room_id());
                         return;
                     }
-                    Err(_) => continue,
-                    Ok(Some(_)) => {}
+                    match matrix_sdk::timeout::timeout(info.next(), Duration::from_millis(left))
+                        .await
+                    {
+                        Ok(None) => break,
+                        Err(_) => continue,
+                        Ok(Some(_)) => {}
+                    }
                 }
-                if !room.are_members_synced()
-                    && let Err(error) = Box::pin(room.prepare_to_encrypt()).await
-                {
+                first = false;
+                if room.are_members_synced() {
+                    continue;
+                }
+                // Not for a room no longer open in a view shown, nor once
+                // the account is being signed out.
+                if !active.keeps_ready(room.room_id()).await {
+                    break;
+                }
+                let Some(_gate) = active.preparation_gate().await else { break };
+                if let Err(error) = Box::pin(room.prepare_to_encrypt()).await {
                     tracing::debug!(room = %room.room_id(), %error, "could not keep the room ready to encrypt");
                 }
             }
+            keeping.lock().unwrap().remove(room.room_id());
         });
     }
 }
@@ -1835,6 +1887,10 @@ impl Active {
 /// How long a room is kept ready to encrypt after its last preparation, see
 /// `Active::keep_ready`.
 const KEEP_READY: Duration = Duration::from_secs(60);
+
+/// How long a sign-out waits for the preparations running, see
+/// `Active::close_preparations`.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(15);
 
 fn now_ms() -> u64 {
     matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()

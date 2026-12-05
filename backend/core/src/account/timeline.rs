@@ -96,6 +96,16 @@ pub(crate) struct Timelines {
     admitting: Admitting,
 }
 
+impl Timelines {
+    /// Whether something outside this cache holds the room's live timeline:
+    /// the room is open in a view.
+    pub(super) async fn live_held(&self, room_id: &matrix_sdk::ruma::RoomId) -> bool {
+        self.built.lock().await.iter().any(|(key, timeline)| {
+            &*key.room_id == room_id && key.focus == Focus::Live && Arc::strong_count(timeline) > 1
+        })
+    }
+}
+
 type Admitting =
     Arc<Mutex<HashMap<(OwnedRoomId, OwnedTransactionId), Arc<tokio::sync::Mutex<()>>>>>;
 
@@ -981,6 +991,11 @@ impl Active {
         if show_hidden {
             builder = builder.event_filter(|_, _| true);
         }
+        // A room shown from a sync response's room infos may still lack its
+        // events from that response: the timeline is built once no response
+        // is half taken in, so that it starts from them and nothing is read
+        // (or marked read) from a history missing them.
+        drop(self.client.hold_applied_sync().await);
         let timeline = Arc::new(builder.build().await.context("opening the timeline")?);
 
         built.push_back((

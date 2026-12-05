@@ -1495,6 +1495,8 @@ impl Inner {
             own_typing: Default::default(),
             preparing: Default::default(),
             keeping_ready: Default::default(),
+            preparations: Arc::new(tokio::sync::RwLock::new(true)),
+            background_now: self.background.subscribe(),
             foreground: Default::default(),
             opening: Default::default(),
             tasks: Default::default(),
@@ -1750,6 +1752,9 @@ impl Inner {
             // homeserver without delayed leaves.
             active.end_calls(super::LEAVE_PATIENCE).await;
             super::stop_sync(&active.sync).await;
+            // No preparation runs on into the sign-out: those running are
+            // waited for, and none starts after.
+            active.close_preparations().await;
             // Before the stores go: nothing queued goes out after this.
             super::send_queue::purge(&active.client, &active.queue_gate).await;
             // Files going up straight away, past the queue, are stopped too.

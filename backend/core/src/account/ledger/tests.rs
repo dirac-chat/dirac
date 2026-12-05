@@ -2106,6 +2106,24 @@ async fn a_count_waits_for_the_sync_being_taken_in() {
     );
 }
 
+/// A room not counted yet, shown while a sync is taken in, is shown at once
+/// and pending (nothing read from it, no count to go by), through the same
+/// rule as a room whose sync is not settled: the count that follows decides.
+#[tokio::test]
+async fn a_room_shown_while_a_sync_is_taken_in_is_pending() {
+    let lab = Lab::new().await;
+    let held = lab.client.applying_sync().await;
+    let shown = tokio::time::timeout(
+        Duration::from_millis(500),
+        lab.book.shown(&lab.room(), &lab.rules),
+    )
+    .await
+    .expect("shown without waiting for the sync");
+    assert!(shown.pending, "pending while the sync is taken in");
+    assert_eq!(shown.counts, counts(0, 0));
+    held.commit();
+}
+
 /// The account's name in the room is the display name of its member event
 /// there: a message that says it counts as a mention.
 #[tokio::test]
