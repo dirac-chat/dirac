@@ -58,7 +58,8 @@ export const seedLegacyReply = async (
   replyTo: string
 ): Promise<boolean> => {
   const db = await new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open('dirac-submissions', 2);
+    // At the version the journal has made it, whichever that is.
+    const request = indexedDB.open('dirac-submissions');
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
