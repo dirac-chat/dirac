@@ -298,6 +298,7 @@ pub(crate) fn room_of(request: &dirac_protocol::Request) -> Option<OwnedRoomId> 
         R::RoomSetState(p) => &p.room_id,
         R::RoomGetState(p) => &p.room_id,
         R::RoomSetTyping(p) => &p.room_id,
+        R::RoomPrepareToEncrypt(p) => &p.room_id,
         R::RoomMarkRead(p) => &p.room_id,
         R::RawRequest(p) => return room_in_path(&p.path),
         _ => return None,
@@ -840,15 +841,20 @@ pub(super) async fn doubt_task(active: Arc<Active>) {
 }
 
 impl Active {
+    /// Whether the room knows the account as joined. A member event that
+    /// says another membership is stale: an invitation the homeserver's
+    /// answer did not replace, say.
+    async fn own_membership_known(&self, room: &Room) -> bool {
+        matches!(
+            room.get_member_no_sync(&self.user_id).await,
+            Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
+        )
+    }
+
     /// Fetches the member list of a room that does not know the account's
     /// own membership.
     async fn ensure_own_membership(&self, room: &Room) {
-        // A member event that says another membership is stale: an
-        // invitation the homeserver's answer did not replace, say.
-        if matches!(
-            room.get_member_no_sync(&self.user_id).await,
-            Ok(Some(member)) if *member.membership() == matrix_sdk::ruma::events::room::member::MembershipState::Join
-        ) {
+        if self.own_membership_known(room).await {
             return;
         }
         room.mark_members_missing();
@@ -874,8 +880,14 @@ pub(super) async fn own_membership_task(active: Arc<Active>) {
 
     let mut updates = active.client.subscribe_to_all_room_updates();
     loop {
-        // Every room first, and again after falling behind the updates.
+        // Every room first, and again after falling behind the updates; a
+        // whole member list each, so not while the user writes or sends.
         for room in active.client.joined_rooms() {
+            // Only a room that needs its member list waits for a pause.
+            if active.own_membership_known(&room).await {
+                continue;
+            }
+            active.after_foreground().await;
             active.ensure_own_membership(&room).await;
         }
         loop {

@@ -22634,3 +22634,771 @@ async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
         .collect();
     assert_eq!(notifications.len(), 3);
 }
+
+/// What a [`KeyShares`] proxy saw of one account's room keys and messages.
+#[derive(Default)]
+struct KeyTraffic {
+    /// The devices each to-device message with a room key went to, in order.
+    shares: Vec<std::collections::BTreeSet<(String, String)>>,
+    /// The Megolm session of each encrypted message sent, in order.
+    sessions: Vec<String>,
+    /// The members fetched, by room.
+    member_fetches: Vec<String>,
+    /// How many encryption sync answers named each user's changed devices.
+    device_changes: BTreeMap<String, usize>,
+    /// How many encryption sync requests went out.
+    encryption_syncs: usize,
+    /// How many `/keys/query` and `/keys/claim` requests went out.
+    key_requests: usize,
+}
+
+/// A proxy that records [`KeyTraffic`].
+async fn key_shares(homeserver: &str) -> (Proxy, Arc<std::sync::Mutex<KeyTraffic>>) {
+    let traffic = Arc::new(std::sync::Mutex::new(KeyTraffic::default()));
+    let seen_traffic = traffic.clone();
+    let proxy = Proxy::start(homeserver, move |seen| {
+        let mut traffic = seen_traffic.lock().unwrap();
+        if seen.method == "PUT" && seen.path.contains("/sendToDevice/m.room.encrypted/") {
+            let devices = seen.body["messages"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .flat_map(|(user, devices)| {
+                    devices
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(move |(device, _)| (user.clone(), device.clone()))
+                })
+                .collect();
+            traffic.shares.push(devices);
+        } else if seen.method == "PUT" && seen.path.contains("/send/m.room.encrypted/") {
+            traffic.sessions.push(
+                seen.body["session_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        } else if seen.method == "GET" && seen.path.ends_with("/members") {
+            traffic.member_fetches.push(seen.path.to_owned());
+        } else if seen.method == "POST"
+            && (seen.path.ends_with("/keys/query") || seen.path.ends_with("/keys/claim"))
+        {
+            traffic.key_requests += 1;
+        } else if seen.method == "POST"
+            && seen.path.ends_with("/sync")
+            && (seen.body["conn_id"] == "encryption"
+                || seen.body["extensions"]["e2ee"]["enabled"] == true)
+        {
+            traffic.encryption_syncs += 1;
+            let traffic = seen_traffic.clone();
+            return Verdict::Edit(Box::new(move |status, body| {
+                let changed = body["extensions"]["e2ee"]["device_lists"]["changed"].clone();
+                let mut traffic = traffic.lock().unwrap();
+                for user in changed.as_array().into_iter().flatten() {
+                    if let Some(user) = user.as_str() {
+                        *traffic.device_changes.entry(user.to_owned()).or_default() += 1;
+                    }
+                }
+                (status, body)
+            }));
+        }
+        Verdict::Forward
+    })
+    .await;
+    (proxy, traffic)
+}
+
+/// Waits until `done` holds of what the proxy saw.
+async fn until_traffic(
+    traffic: &std::sync::Mutex<KeyTraffic>,
+    what: &str,
+    done: impl Fn(&KeyTraffic) -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !done(&traffic.lock().unwrap()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Waits until the encryption sync told the account that `user`'s devices
+/// changed (more than `before` times) and the account went on to its next
+/// request, so that it has taken the change in.
+async fn until_devices_changed(traffic: &std::sync::Mutex<KeyTraffic>, user: &str, before: usize) {
+    until_traffic(traffic, "the change of devices to reach the sender", |t| {
+        t.device_changes.get(user).copied().unwrap_or_default() > before
+    })
+    .await;
+    let syncs = traffic.lock().unwrap().encryption_syncs;
+    until_traffic(traffic, "the next encryption sync", |t| {
+        t.encryption_syncs > syncs
+    })
+    .await;
+}
+
+async fn device_id_of(ui: &mut Ui, account: &str) -> String {
+    let whoami = raw_get(ui, account, "/_matrix/client/v3/account/whoami".to_owned()).await;
+    whoami["device_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no device in {whoami}"))
+        .to_owned()
+}
+
+/// The user writing in an encrypted room gets it ready for the message, as
+/// v1.9.3 did: the members' devices have the room key before the message is
+/// sent, and the message goes out with that key and nothing shared first.
+/// The message still goes by the room as it is when it is sent: a device
+/// that appeared since gets the key, a member who left or a device deleted
+/// since makes the key change. A room not known to be encrypted is left
+/// alone, and preparing again changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_room_is_ready_before_the_first_message() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Accounts whose devices no other test signs out: a device signed out
+    // of a member's account would change the room key on its own.
+    assert!(accounts.len() >= 16, "this test needs a sixteenth account");
+    let (proxy, traffic) = key_shares(&homeserver).await;
+    let dir = data_dir("prepare-to-encrypt");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[15]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[12]).await;
+    let carol = login(&mut ui, &homeserver, &accounts[7]).await;
+    for account in [&alice, &bob, &carol] {
+        let session = ui
+            .subscribe::<p::SessionStream>(Some(account), Empty {})
+            .await;
+        ui.wait(session, "the first sync", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+        ui.unsubscribe(session);
+    }
+    let bob_device = device_id_of(&mut ui, &bob).await;
+    let carol_device = device_id_of(&mut ui, &carol).await;
+    let prepare = |room_id: &str| RoomParams {
+        room_id: room_id.to_owned(),
+    };
+
+    // A room that is not encrypted: preparing it asks the homeserver
+    // nothing about its members and shares nothing.
+    let plain = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Notice board", "invite": [bob.clone()] }),
+            },
+        )
+        .await
+        .room_id;
+    let alice_rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(alice_rooms, "the plain room", |r| {
+        r.keyed
+            .get(&plain)
+            .filter(|room| room["encrypted"] == false && room["encryptionKnown"] == true)
+            .map(|_| ())
+    })
+    .await;
+    assert!(
+        !ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&plain))
+            .await,
+        "nothing prepared in a room not encrypted"
+    );
+    {
+        let traffic = traffic.lock().unwrap();
+        assert!(
+            !traffic
+                .shares
+                .iter()
+                .any(|share| share.iter().any(|(user, _)| *user == bob)),
+            "{:?}",
+            traffic.shares
+        );
+        let encoded = plain.replace('!', "%21").replace(':', "%3A");
+        assert!(
+            !traffic
+                .member_fetches
+                .iter()
+                .any(|path| path.contains(&plain) || path.contains(&encoded)),
+            "{:?}",
+            traffic.member_fetches
+        );
+    }
+
+    // The encrypted room, with Bob and Carol in it.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Night shift",
+                    "preset": "private_chat",
+                    "invite": [bob.clone(), carol.clone()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    for account in [&bob, &carol] {
+        ui.request::<p::RoomJoin>(
+            Some(account),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+    }
+    let members = ui
+        .subscribe::<p::Members>(Some(&alice), prepare(&room_id))
+        .await;
+    ui.wait(members, "Bob and Carol in the room", |r| {
+        [&bob, &carol]
+            .iter()
+            .all(|user| {
+                r.keyed
+                    .get(*user)
+                    .is_some_and(|m| m["membership"] == "joined")
+            })
+            .then_some(())
+    })
+    .await;
+    ui.wait(alice_rooms, "the encrypted room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let shared_with = |traffic: &KeyTraffic, from: usize, user: &str, device: &str| {
+        traffic.shares[from..]
+            .iter()
+            .any(|share| share.contains(&(user.to_owned(), device.to_owned())))
+    };
+
+    // A window shows Alice's account, as the app's does: a room is kept
+    // ready for a message only then.
+    let _shown = ui
+        .subscribe::<p::OwnPresenceStream>(Some(&alice), Empty {})
+        .await;
+    // Alice has the room open, as the app has before anyone writes: her
+    // timeline subscribes to the room, and its first answer, which leaves
+    // the member list to be loaded again, comes before the preparation. A
+    // message Bob sends after she opened it shows that it came.
+    let alice_timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&bob),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            content: json!({ "msgtype": "m.text", "body": "Bob is in" }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(alice_timeline, "Alice to see Bob's message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "Bob is in")
+            .then_some(())
+    })
+    .await;
+
+    // Preparing gives Bob's and Carol's devices the room key.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    let prepared = traffic.lock().unwrap().shares.len();
+    {
+        let traffic = traffic.lock().unwrap();
+        assert!(
+            shared_with(&traffic, 0, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            shared_with(&traffic, 0, &carol, &carol_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(traffic.sessions.is_empty());
+    }
+    // Preparing again shares nothing more.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    assert_eq!(traffic.lock().unwrap().shares.len(), prepared);
+
+    // The message goes out with the key already shared, and Bob reads it.
+    // Unless a member's devices changed meanwhile (another test may sign in
+    // to one of these accounts), it goes on what the preparation found: the
+    // homeserver is asked nothing about the members or their devices.
+    let bob_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    let asked = |t: &KeyTraffic| {
+        (
+            t.member_fetches.len(),
+            t.key_requests,
+            t.device_changes.values().sum::<usize>(),
+        )
+    };
+    let before = asked(&traffic.lock().unwrap());
+    ui.request::<p::TimelineSend>(Some(&alice), send("the first round"))
+        .await;
+    until_traffic(&traffic, "the first message", |t| t.sessions.len() == 1).await;
+    {
+        let traffic = traffic.lock().unwrap();
+        assert_eq!(
+            traffic.shares.len(),
+            prepared,
+            "nothing is shared for the message"
+        );
+        let after = asked(&traffic);
+        if after.2 == before.2 {
+            assert_eq!(after, before, "nothing asked after the preparation");
+        }
+    }
+    ui.wait(bob_timeline, "Bob to read the first message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the first round")
+            .then_some(())
+    })
+    .await;
+    let first_session = traffic.lock().unwrap().sessions[0].clone();
+
+    // Bob signs in on a phone after another preparation: the next message
+    // gives it the key, the same key, and it reads the message.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    let phone_dir = data_dir("prepare-to-encrypt-phone");
+    let phone_backend = start(&phone_dir).await;
+    let mut phone = Ui::connect(&phone_backend);
+    let changes = traffic
+        .lock()
+        .unwrap()
+        .device_changes
+        .get(&bob)
+        .copied()
+        .unwrap_or_default();
+    let bob_phone = login(&mut phone, &homeserver, &accounts[12]).await;
+    let phone_device = device_id_of(&mut phone, &bob_phone).await;
+    until_devices_changed(&traffic, &bob, changes).await;
+    let phone_timeline = phone
+        .subscribe::<p::Timeline>(Some(&bob_phone), live_timeline(&room_id))
+        .await;
+    let before = traffic.lock().unwrap().shares.len();
+    ui.request::<p::TimelineSend>(Some(&alice), send("the second round"))
+        .await;
+    until_traffic(&traffic, "the second message", |t| t.sessions.len() == 2).await;
+    {
+        let traffic = traffic.lock().unwrap();
+        assert!(
+            shared_with(&traffic, before, &bob, &phone_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            !shared_with(&traffic, before, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert_eq!(traffic.sessions[1], first_session, "the same key");
+    }
+    phone
+        .wait(
+            phone_timeline,
+            "the phone to read the second message",
+            |r| {
+                messages(&r.list)
+                    .iter()
+                    .any(|(_, body)| *body == "the second round")
+                    .then_some(())
+            },
+        )
+        .await;
+
+    // Carol leaves after another preparation: the next message has a new
+    // key, which her device does not get.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    ui.request::<p::RoomLeave>(Some(&carol), prepare(&room_id))
+        .await;
+    ui.wait(members, "Carol to have left", |r| {
+        r.keyed
+            .get(&carol)
+            .is_none_or(|m| m["membership"] == "left")
+            .then_some(())
+    })
+    .await;
+    let before = traffic.lock().unwrap().shares.len();
+    ui.request::<p::TimelineSend>(Some(&alice), send("the third round"))
+        .await;
+    until_traffic(&traffic, "the third message", |t| t.sessions.len() == 3).await;
+    let third_session = {
+        let traffic = traffic.lock().unwrap();
+        assert_ne!(traffic.sessions[2], first_session, "a new key");
+        assert!(
+            shared_with(&traffic, before, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            !shared_with(&traffic, before, &carol, &carol_device),
+            "{:?}",
+            traffic.shares
+        );
+        traffic.sessions[2].clone()
+    };
+    ui.wait(bob_timeline, "Bob to read the third message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the third round")
+            .then_some(())
+    })
+    .await;
+
+    // Bob's phone is signed out after another preparation: the next message
+    // has a new key, which the phone does not get.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    let changes = traffic
+        .lock()
+        .unwrap()
+        .device_changes
+        .get(&bob)
+        .copied()
+        .unwrap_or_default();
+    phone
+        .request::<p::AuthLogout>(Some(&bob_phone), Empty {})
+        .await;
+    until_devices_changed(&traffic, &bob, changes).await;
+    let before = traffic.lock().unwrap().shares.len();
+    ui.request::<p::TimelineSend>(Some(&alice), send("the fourth round"))
+        .await;
+    until_traffic(&traffic, "the fourth message", |t| t.sessions.len() == 4).await;
+    {
+        let traffic = traffic.lock().unwrap();
+        assert_ne!(traffic.sessions[3], third_session, "a new key");
+        assert!(
+            shared_with(&traffic, before, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            !shared_with(&traffic, before, &bob, &phone_device),
+            "{:?}",
+            traffic.shares
+        );
+    }
+    ui.wait(bob_timeline, "Bob to read the fourth message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the fourth round")
+            .then_some(())
+    })
+    .await;
+
+    drop(phone);
+    phone_backend.shutdown().await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&phone_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A device that signs in looks for verification requests behind a join of
+/// the account only if the join is recent enough for a request sent before
+/// it to be still open: a new device's first sync brings many old joins, and
+/// looking behind each one held back its room list and its first message.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_recent_joins_are_looked_behind() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let dir = data_dir("old-joins");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[2]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[3]).await;
+    let mut chats = Vec::new();
+    for name in ["Old chat", "New chat"] {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&alice),
+                CreateRoomParams {
+                    request: json!({ "name": name, "invite": [bob.clone()] }),
+                },
+            )
+            .await
+            .room_id;
+        let bob_rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+        ui.wait(bob_rooms, "the invitation", |r| {
+            r.keyed
+                .get(&room_id)
+                .filter(|room| room["membership"] == "invited")
+                .map(|_| ())
+        })
+        .await;
+        ui.unsubscribe(bob_rooms);
+        ui.request::<p::RoomJoin>(
+            Some(&bob),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+        chats.push(room_id);
+    }
+    let (old_chat, new_chat) = (chats[0].clone(), chats[1].clone());
+
+    // Bob's new device sees his join of the old chat stamped an hour ago.
+    let looked_behind = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let aged = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let proxy = {
+        let (looked_behind, aged) = (looked_behind.clone(), aged.clone());
+        let (old_chat, bob) = (old_chat.clone(), bob.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "GET"
+                && seen.path.ends_with("/messages")
+                && seen.query.contains("limit=20")
+                && !seen.query.contains("from=")
+            {
+                looked_behind.lock().unwrap().push(seen.path.to_owned());
+            }
+            // The room list's requests, which bring the rooms' latest events.
+            if seen.method == "POST"
+                && seen.path.ends_with("/sync")
+                && seen.body["lists"].is_object()
+            {
+                let (old_chat, bob, aged) = (old_chat.clone(), bob.clone(), aged.clone());
+                return Verdict::Edit(Box::new(move |status, mut body| {
+                    let an_hour_ago =
+                        u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
+                            - 3_600_000;
+                    if let Some(room) = body["rooms"].get_mut(&old_chat) {
+                        for list in ["timeline", "required_state"] {
+                            for event in room[list].as_array_mut().into_iter().flatten() {
+                                if event["type"] == "m.room.member" && event["state_key"] == bob {
+                                    event["origin_server_ts"] = json!(an_hour_ago);
+                                    aged.lock().unwrap().push(format!(
+                                        "{list} {}",
+                                        event["event_id"].as_str().unwrap_or_default()
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let phone_dir = data_dir("old-joins-phone");
+    let phone_backend = start(&phone_dir).await;
+    let mut phone = Ui::connect(&phone_backend);
+    let bob_phone = login(&mut phone, &proxy.url, &accounts[3]).await;
+    let session = phone
+        .subscribe::<p::SessionStream>(Some(&bob_phone), Empty {})
+        .await;
+    phone
+        .wait(session, "the first sync", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+
+    // The new chat's join is looked behind, the old chat's is not.
+    let encoded = |room_id: &str| room_id.replace('!', "%21").replace(':', "%3A");
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !looked_behind
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|path| path.contains(&new_chat) || path.contains(&encoded(&new_chat)))
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the new chat was not looked behind: {:?}",
+            looked_behind.lock().unwrap()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !looked_behind
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|path| path.contains(&old_chat) || path.contains(&encoded(&old_chat))),
+        "looked behind: {:?}, aged: {:?}",
+        looked_behind.lock().unwrap(),
+        aged.lock().unwrap()
+    );
+
+    drop(phone);
+    phone_backend.shutdown().await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&phone_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the room list's sliding sync asked and was answered, in order.
+#[derive(Default)]
+struct ListTraffic {
+    /// For each request: whether it subscribed to a room, and the end of its
+    /// range.
+    requests: Vec<(bool, u64)>,
+    /// For each answer: the request it answers, and the number of rooms.
+    answers: Vec<(usize, u64)>,
+}
+
+/// The recent rooms are readied only once the whole room list is there:
+/// readying subscribes to a room, which cancels the request that would grow
+/// the list, and held back the last rooms of a new device's list.
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_rooms_are_readied_after_the_whole_list() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let dir = data_dir("warm-after-list");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let lena = login(&mut ui, &homeserver, &accounts[2]).await;
+    // More rooms than the first part of the list holds, so that it grows.
+    let mut made = Vec::new();
+    for shelf in 0..25 {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&lena),
+                CreateRoomParams {
+                    request: json!({ "name": format!("Shelf {shelf}") }),
+                },
+            )
+            .await
+            .room_id;
+        made.push(room_id);
+    }
+    let rooms = ui.subscribe::<p::Rooms>(Some(&lena), Empty {}).await;
+    ui.wait(rooms, "the new rooms", |r| {
+        made.iter()
+            .all(|room_id| r.keyed.contains_key(room_id))
+            .then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+
+    let traffic = Arc::new(std::sync::Mutex::new(ListTraffic::default()));
+    let proxy = {
+        let traffic = traffic.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let Some(lists) = seen.body["lists"].as_object() else {
+                return Verdict::Forward;
+            };
+            if !(seen.method == "POST" && seen.path.ends_with("/sync")) {
+                return Verdict::Forward;
+            }
+            let end = lists
+                .values()
+                .flat_map(|list| list["ranges"].as_array().into_iter().flatten())
+                .filter_map(|range| range[1].as_u64())
+                .max()
+                .unwrap_or_default();
+            let subscribes = seen.body["room_subscriptions"]
+                .as_object()
+                .is_some_and(|subscriptions| !subscriptions.is_empty());
+            let index = {
+                let mut traffic = traffic.lock().unwrap();
+                traffic.requests.push((subscribes, end));
+                traffic.requests.len() - 1
+            };
+            let traffic = traffic.clone();
+            Verdict::Edit(Box::new(move |status, body| {
+                if let Some(count) = body["lists"]
+                    .as_object()
+                    .and_then(|lists| lists.values().filter_map(|l| l["count"].as_u64()).max())
+                {
+                    traffic.lock().unwrap().answers.push((index, count));
+                }
+                (status, body)
+            }))
+        })
+        .await
+    };
+    let dir = data_dir("warm-after-list-new");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    login(&mut ui, &proxy.url, &accounts[2]).await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let first_subscribing = loop {
+        if let Some(index) = traffic
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .position(|(subscribes, _)| *subscribes)
+        {
+            break index;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no room was readied: {:?}",
+            traffic.lock().unwrap().requests
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    let (requests, answers) = {
+        let traffic = traffic.lock().unwrap();
+        (traffic.requests.clone(), traffic.answers.clone())
+    };
+    let whole_list_before = answers.iter().any(|(answered, count)| {
+        *answered < first_subscribing && requests[*answered].1 + 1 >= *count
+    });
+    assert!(
+        whole_list_before,
+        "a room was readied before the whole list was there: requests {requests:?}, answers {answers:?}"
+    );
+    drop(ui);
+    backend.shutdown().await;
+}

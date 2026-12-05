@@ -1446,6 +1446,11 @@ impl Active {
         }
     }
 
+    /// Whether a window shows the account now.
+    pub(super) fn shown_in_a_window(&self) -> bool {
+        self.presence.own.lock().unwrap().windows > 0
+    }
+
     pub(super) async fn own_presence_stream(&self, emitter: &Emitter) -> crate::error::Result<()> {
         let presence = &self.presence;
         let _window = {

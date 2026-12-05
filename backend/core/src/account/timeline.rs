@@ -1246,17 +1246,29 @@ impl Active {
         show_hidden: Option<bool>,
     ) -> Result<Arc<SdkTimeline>> {
         let room_id = Self::room_id(room_id)?;
-        let mut built = self.timelines.built.lock().await;
-        let found = built.iter().position(|(key, ..)| {
-            key.room_id == room_id
-                && &key.focus == focus
-                && show_hidden.is_none_or(|h| key.show_hidden == h)
-        });
-        if let Some(index) = found {
+        let find = |built: &mut VecDeque<Built>| {
+            let found = built.iter().position(|(key, ..)| {
+                key.room_id == room_id
+                    && &key.focus == focus
+                    && show_hidden.is_none_or(|h| key.show_hidden == h)
+            })?;
             // Most recently used last.
-            let entry = built.remove(index).expect("index was just found");
+            let entry = built.remove(found).expect("index was just found");
             let timeline = entry.1.clone();
             built.push_back(entry);
+            Some(timeline)
+        };
+        if let Some(timeline) = find(&mut *self.timelines.built.lock().await) {
+            return Ok(timeline);
+        }
+        // A room shown from a sync response's room infos may still lack its
+        // events from that response: a new timeline is built once no
+        // response is half taken in, so that it starts from them and nothing
+        // is read (or marked read) from a history missing them. Waited for
+        // with the cache unlocked, which others read meanwhile.
+        drop(self.client.hold_applied_sync().await);
+        let mut built = self.timelines.built.lock().await;
+        if let Some(timeline) = find(&mut built) {
             return Ok(timeline);
         }
 
@@ -1693,6 +1705,7 @@ impl Active {
     }
 
     async fn queue_event(&self, params: SendParams) -> Result<(Sent, Option<SendHandle>)> {
+        self.note_foreground();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let event_type = params
             .event_type
@@ -1852,6 +1865,7 @@ impl Active {
         data: Vec<u8>,
         thumbnail: Option<Vec<u8>>,
     ) -> Result<Sent> {
+        self.note_foreground();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type

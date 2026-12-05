@@ -53,7 +53,7 @@ mod warm;
 mod frames;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -71,13 +71,13 @@ use dirac_protocol::{
     NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
     RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
     RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
-    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
+    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
+    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
+    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
@@ -305,6 +305,21 @@ pub(crate) struct Active {
     pub own_typing: typing::OwnTyping,
     /// The asks for the account's own profile.
     pub profile_asks: session::ProfileAsks,
+    /// The rooms being got ready for an encrypted message now.
+    pub preparing: Mutex<HashSet<OwnedRoomId>>,
+    /// The rooms kept ready to encrypt after a preparation, with when that
+    /// ends (milliseconds since the epoch), see `Active::keep_ready`.
+    pub keeping_ready: Arc<Mutex<HashMap<OwnedRoomId, u64>>>,
+    /// Whether preparations may run, and the guard every one runs under, see
+    /// `Active::preparation_gate`.
+    pub preparations: Arc<tokio::sync::RwLock<bool>>,
+    /// Whether the app is in the background, see `Inner::set_background`.
+    pub background_now: watch::Receiver<bool>,
+    /// The rooms opening now, see `Active::note_opening`.
+    pub opening: Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
+    /// When the user last wrote or sent, in milliseconds since the epoch,
+    /// see `Active::note_foreground`.
+    pub foreground: Mutex<u64>,
     tasks: Tasks,
 }
 
@@ -1579,6 +1594,9 @@ impl Inner {
             )),
             Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
                 self.bound(bound).await?.set_typing(p).await?
+            )),
+            Request::RoomPrepareToEncrypt(p) => op!(reply::<RoomPrepareToEncrypt>(
+                self.bound(bound).await?.prepare_to_encrypt(p).await?
             )),
             Request::RoomVia(p) => op!(reply::<RoomVia>(self.bound(bound).await?.via(p).await?)),
             Request::RoomEventAt(p) => op!(reply::<RoomEventAt>(

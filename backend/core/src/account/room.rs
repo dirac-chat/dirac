@@ -39,6 +39,7 @@ use matrix_sdk::{
     sync::RoomUpdate,
 };
 use matrix_sdk_base::store::redaction_targets::targets_of_json;
+use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 use matrix_sdk_ui::timeline::default_event_filter;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -545,10 +546,18 @@ impl Active {
         emitter.snap(&members);
 
         if !room.are_members_synced() {
+            // The room is opening while its member list is fetched and
+            // stored, and the members' devices asked for (see
+            // `Active::note_opening`); not while the list is shown.
+            let opening = self.note_opening(room.room_id());
             if let Err(error) = room.sync_members().await {
                 tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
             }
+            self.learn_member_devices(&room);
+            drop(opening);
             emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
+        } else {
+            self.learn_member_devices(&room);
         }
 
         loop {
@@ -566,10 +575,13 @@ impl Active {
             if behind {
                 room.mark_members_missing();
             }
-            if !room.are_members_synced()
-                && let Err(error) = room.sync_members().await
-            {
-                tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+            if !room.are_members_synced() {
+                match room.sync_members().await {
+                    Ok(_) => self.learn_member_devices(&room),
+                    Err(error) => {
+                        tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
+                    }
+                }
             }
             emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
         }
@@ -1833,9 +1845,276 @@ impl Active {
         Ok(())
     }
 
+    /// Notes that the room is opening, until the returned mark is dropped:
+    /// its member list is being fetched for the first time in this view.
+    pub(super) fn note_opening(&self, room_id: &RoomId) -> Opening<'_> {
+        let (opened, watch) = tokio::sync::watch::channel(false);
+        self.opening
+            .lock()
+            .unwrap()
+            .insert(room_id.to_owned(), watch.clone());
+        Opening {
+            rooms: &self.opening,
+            room_id: room_id.to_owned(),
+            opened,
+            watch,
+        }
+    }
+
+    /// Waits until the room is not opening, see `Active::note_opening`, for
+    /// `OPENING_PATIENCE` at most.
+    async fn after_opening(&self, room_id: &RoomId) {
+        let watch = self.opening.lock().unwrap().get(room_id).cloned();
+        if let Some(mut watch) = watch {
+            let _ =
+                matrix_sdk::timeout::timeout(watch.wait_for(|opened| *opened), OPENING_PATIENCE)
+                    .await;
+        }
+    }
+
+    /// Learns, in the background, the devices of the members of an
+    /// encrypted room whose members were just loaded, as v1.9.3 did: a
+    /// message written there, or the preparation for it, then does not wait
+    /// for that. Shares no key.
+    fn learn_member_devices(&self, room: &Room) {
+        if !room.encryption_state().is_encrypted() {
+            return;
+        }
+        let room = room.clone();
+        let gate = self.preparations.clone();
+        self.tasks.spawn_tracked(async move {
+            // Under the preparations' gate, see `Active::close_preparations`.
+            let gate = gate.read_owned().await;
+            if !*gate {
+                return;
+            }
+            if let Err(error) = room.query_member_devices().await {
+                tracing::debug!(room = %room.room_id(), %error, "could not learn the members' devices");
+            }
+        });
+    }
+
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
+        if params.typing {
+            self.note_foreground();
+            self.note_writing_in(room.room_id());
+        }
         self.own_typing.set(&room, params.typing, &self.tasks).await
+    }
+
+    /// Gets an encrypted room ready for the message the user is writing
+    /// (`room.prepareToEncrypt`), as v1.9.3 did when its composer got the
+    /// focus. Before the first sync of this session the room's members and
+    /// devices are those an earlier session left, so nothing is done then;
+    /// nor while a preparation of the room runs.
+    pub(super) async fn prepare_to_encrypt(self: &Arc<Self>, params: RoomParams) -> Result<bool> {
+        let room = self.room(&params.room_id)?;
+        self.note_foreground();
+        // Not while the room opens: its member list is being loaded and
+        // their devices learned, which the preparation would wait for or
+        // slow; once they are, it finds them done.
+        self.after_opening(room.room_id()).await;
+        if !matches!(
+            self.room_list.loading_state().get(),
+            RoomListLoadingState::Loaded { .. }
+        ) {
+            return Ok(false);
+        }
+        // Only with a window shown and the app in front; the request itself
+        // comes from the room's view, its composer.
+        if !self.keeps_ready() {
+            return Ok(false);
+        }
+        let Some(_gate) = self.preparation_gate().await else {
+            return Ok(false);
+        };
+        let Some(_turn) = Preparing::start(&self.preparing, room.room_id()) else {
+            return Ok(false);
+        };
+        // Whether the SDK did prepare: not for a room it does not know as
+        // joined and encrypted, which the composer then asks about again.
+        let prepared = Box::pin(room.prepare_to_encrypt())
+            .await
+            .context("getting the room ready to encrypt")?;
+        if prepared {
+            self.keep_ready(&room);
+        }
+        Ok(prepared)
+    }
+
+    /// Whether rooms may be kept ready for a message now: a window shows the
+    /// account and the app is not in the background. A room itself is kept
+    /// ready only while the user writes in it, see `Active::keep_ready`.
+    pub(super) fn keeps_ready(&self) -> bool {
+        !*self.background_now.borrow() && self.shown_in_a_window()
+    }
+
+    /// Notes that the user writes in the room: a room kept ready stays so for
+    /// `KEEP_READY_IDLE` more, see `Active::keep_ready`.
+    pub(super) fn note_writing_in(&self, room_id: &RoomId) {
+        if let Some(until) = self.keeping_ready.lock().unwrap().get_mut(room_id) {
+            *until = (*until).max(now_ms() + KEEP_READY_IDLE.as_millis() as u64);
+        }
+    }
+
+    /// The guard a preparation runs under, or nothing once the account is
+    /// being signed out (see `Active::close_preparations`).
+    pub(super) async fn preparation_gate(&self) -> Option<tokio::sync::OwnedRwLockReadGuard<bool>> {
+        let gate = self.preparations.clone().read_owned().await;
+        (*gate).then_some(gate)
+    }
+
+    /// Stops preparations for the sign-out: waits for those running (for a
+    /// while at most) and lets none start after.
+    pub(super) async fn close_preparations(&self) {
+        match matrix_sdk::timeout::timeout(self.preparations.write(), CLOSE_PATIENCE).await {
+            Ok(mut open) => *open = false,
+            Err(_) => {
+                tracing::warn!("preparations still running at sign-out, going on without them")
+            }
+        }
+    }
+
+    /// Keeps the room ready for the message for `KEEP_READY_IDLE` after its
+    /// last preparation or the user's last typing in it (leaving the room's
+    /// view, or hiding it, ends that), with a window shown and the app in
+    /// front (see `Active::keeps_ready`): whatever leaves its member list to be loaded
+    /// again (a sync gap, which a room list answer with one event per room
+    /// says for every room) has the preparation run again in the
+    /// background. That loads the list again and, as the list cannot show
+    /// who came and went in a gap, gives the room a new key, which goes out
+    /// before the message rather than with it.
+    fn keep_ready(self: &Arc<Self>, room: &Room) {
+        let until = now_ms() + KEEP_READY_IDLE.as_millis() as u64;
+        let first = self
+            .keeping_ready
+            .lock()
+            .unwrap()
+            .insert(room.room_id().to_owned(), until)
+            .is_none();
+        if !first {
+            return;
+        }
+        let active = self.clone();
+        let room = room.clone();
+        // The room's info is watched, not its sync updates: the flag that
+        // says the member list is complete can also go back with a room info
+        // saved from an older copy. Subscribed to before the task runs, and
+        // the member list looked at once first, so that nothing in between
+        // is missed.
+        let mut info = room.subscribe_info();
+        self.tasks.spawn_tracked(async move {
+            let keeping = active.keeping_ready.clone();
+            let mut first = true;
+            loop {
+                if !first {
+                    // Ended only if no preparation moved the end on meanwhile.
+                    let left = {
+                        let mut keeping = keeping.lock().unwrap();
+                        let until = keeping.get(room.room_id()).copied().unwrap_or(0);
+                        let left = until.saturating_sub(now_ms());
+                        if left == 0 {
+                            keeping.remove(room.room_id());
+                        }
+                        left
+                    };
+                    if left == 0 {
+                        return;
+                    }
+                    match matrix_sdk::timeout::timeout(info.next(), Duration::from_millis(left))
+                        .await
+                    {
+                        Ok(None) => break,
+                        Err(_) => continue,
+                        Ok(Some(_)) => {}
+                    }
+                }
+                first = false;
+                if room.are_members_synced() {
+                    continue;
+                }
+                // Not with no window shown or the app in the background,
+                // nor once the account is being signed out.
+                if !active.keeps_ready() {
+                    break;
+                }
+                let Some(_gate) = active.preparation_gate().await else { break };
+                if let Err(error) = Box::pin(room.prepare_to_encrypt()).await {
+                    tracing::debug!(room = %room.room_id(), %error, "could not keep the room ready to encrypt");
+                }
+            }
+            keeping.lock().unwrap().remove(room.room_id());
+        });
+    }
+}
+
+/// How long after its last preparation, or the user's last typing in it, a
+/// room is still kept ready, see `Active::keep_ready`.
+const KEEP_READY_IDLE: Duration = Duration::from_secs(30);
+
+/// How long a sign-out waits for the preparations running, see
+/// `Active::close_preparations`.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(15);
+
+fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into()
+}
+
+/// How long a room counts as opening at most, see `Active::note_opening`.
+const OPENING_PATIENCE: Duration = Duration::from_secs(5);
+
+/// A room opening, see `Active::note_opening`: when dropped, whatever waits
+/// for the room's opening goes on.
+pub(super) struct Opening<'a> {
+    rooms: &'a std::sync::Mutex<HashMap<OwnedRoomId, tokio::sync::watch::Receiver<bool>>>,
+    room_id: OwnedRoomId,
+    opened: tokio::sync::watch::Sender<bool>,
+    watch: tokio::sync::watch::Receiver<bool>,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let _ = self.opened.send(true);
+        let mut rooms = self.rooms.lock().unwrap();
+        if rooms
+            .get(&self.room_id)
+            .is_some_and(|watch| watch.same_channel(&self.watch))
+        {
+            rooms.remove(&self.room_id);
+        }
+    }
+}
+
+/// A room's place among those being got ready for an encrypted message,
+/// given up when the preparation ends or is dropped.
+struct Preparing<'a> {
+    rooms: &'a std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>,
+    room_id: OwnedRoomId,
+}
+
+impl<'a> Preparing<'a> {
+    /// The room's place, unless a preparation of it runs already.
+    fn start(
+        rooms: &'a std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>,
+        room_id: &RoomId,
+    ) -> Option<Self> {
+        rooms
+            .lock()
+            .unwrap()
+            .insert(room_id.to_owned())
+            .then(|| Self {
+                rooms,
+                room_id: room_id.to_owned(),
+            })
+    }
+}
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.rooms.lock().unwrap().remove(&self.room_id);
     }
 }
 

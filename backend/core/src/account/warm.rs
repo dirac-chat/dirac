@@ -29,8 +29,58 @@ const RECENT_ROOMS: usize = 8;
 /// How long a timeline is given to take in a sync that skipped history
 /// before it is paged back.
 const AFTER_GAP: Duration = Duration::from_millis(500);
+/// How long readying waits at most for the whole room list after its first
+/// part.
+const LIST_PATIENCE: Duration = Duration::from_secs(15);
+/// How long after the user last wrote or sent background work waits: a
+/// message is usually sent within seconds of the last keystroke.
+const AFTER_FOREGROUND: Duration = Duration::from_secs(5);
+
+fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into()
+}
+
+/// How long background work waits at most for foreground work to pause:
+/// a user who keeps writing does not hold it back for longer.
+const FOREGROUND_DEFER_MAX: Duration = Duration::from_secs(20);
+
+/// How much longer readying waits at `now` after foreground work at `last`,
+/// having waited since `started`: never past `FOREGROUND_DEFER_MAX` after
+/// `started`, also when the clock went back.
+fn foreground_wait(now: u64, last: u64, started: u64) -> Option<Duration> {
+    let quiet = u64::try_from(AFTER_FOREGROUND.as_millis()).unwrap_or(u64::MAX);
+    let max = u64::try_from(FOREGROUND_DEFER_MAX.as_millis()).unwrap_or(u64::MAX);
+    let waited = now.saturating_sub(started);
+    if waited >= max || now < started {
+        return None;
+    }
+    let since = now.saturating_sub(last);
+    (since < quiet).then(|| Duration::from_millis((quiet - since).min(max - waited)))
+}
 
 impl Active {
+    /// Notes that the user writes or sends now: readying in the background
+    /// steps aside for a while, so that the work for the message, on the
+    /// same worker, does not wait behind it.
+    pub(super) fn note_foreground(&self) {
+        *self.foreground.lock().unwrap() = now_ms();
+    }
+
+    /// Waits until the user has not written or sent for `AFTER_FOREGROUND`.
+    /// Never for more than `FOREGROUND_DEFER_MAX` in all.
+    pub(super) async fn after_foreground(&self) {
+        let started = now_ms();
+        loop {
+            let last = *self.foreground.lock().unwrap();
+            match foreground_wait(now_ms(), last, started) {
+                Some(wait) => sleep(wait).await,
+                None => return,
+            }
+        }
+    }
+
     /// Builds the room's live timeline and pages it back to a screenful.
     pub(super) async fn warm(&self, params: WarmParams) -> Result<()> {
         let timeline = self
@@ -74,6 +124,12 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         }
     }
     let mut updates = active.client.subscribe_to_all_room_updates();
+    // The list grows in steps after its first answer, and readying a room
+    // subscribes to it, which cancels the request that would grow the list:
+    // readying waits for the whole list, or for `LIST_PATIENCE`.
+    let room_list_service = active.sync.room_list_service();
+    let whole_list = room_list_service.wait_until_all_rooms_fully_loaded();
+    let _ = matrix_sdk::timeout::timeout(whole_list, LIST_PATIENCE).await;
     super::ledger::syncs_settled(&active.client).await;
 
     // Newest activity first; a room without any known comes last.
@@ -86,6 +142,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         .collect();
     rooms.sort_by_key(|room| std::cmp::Reverse(room.0));
     for (_, room_id) in rooms.into_iter().take(RECENT_ROOMS) {
+        active.after_foreground().await;
         active.warm_quietly(room_id.as_str(), false).await;
     }
 
@@ -107,8 +164,53 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         sleep(AFTER_GAP).await;
         for room_id in gapped {
             for show_hidden in active.timelines.live_of(&room_id).await {
+                active.after_foreground().await;
                 active.warm_quietly(room_id.as_str(), show_hidden).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readying_waits_after_the_user_wrote_or_sent() {
+        let quiet = u64::try_from(AFTER_FOREGROUND.as_millis()).unwrap();
+        // Nothing written yet.
+        assert_eq!(foreground_wait(10 * quiet, 0, 10 * quiet), None);
+        // Just written: the whole pause.
+        assert_eq!(foreground_wait(5_000, 5_000, 5_000), Some(AFTER_FOREGROUND));
+        // Part way through.
+        assert_eq!(
+            foreground_wait(5_000 + 1_000, 5_000, 5_000),
+            Some(AFTER_FOREGROUND - Duration::from_millis(1_000))
+        );
+        assert_eq!(foreground_wait(5_000 + quiet, 5_000, 5_000), None);
+        // A clock that went back waits the whole pause, not forever.
+        assert_eq!(foreground_wait(4_000, 5_000, 4_000), Some(AFTER_FOREGROUND));
+    }
+
+    #[test]
+    fn a_user_who_keeps_writing_holds_background_work_back_for_a_while_only() {
+        let max = u64::try_from(FOREGROUND_DEFER_MAX.as_millis()).unwrap();
+        let start = 100_000;
+        // Writing again and again: the wait goes on, up to the bound.
+        assert_eq!(
+            foreground_wait(start + 1_000, start + 1_000, start),
+            Some(AFTER_FOREGROUND)
+        );
+        assert_eq!(
+            foreground_wait(start + max - 1_000, start + max - 1_000, start),
+            Some(Duration::from_millis(1_000))
+        );
+        assert_eq!(
+            foreground_wait(start + max, start + max, start),
+            None,
+            "the bound"
+        );
+        // A clock that went back before the wait started ends it.
+        assert_eq!(foreground_wait(start - 10, start - 10, start), None);
     }
 }
