@@ -591,7 +591,11 @@ const run = async () => {
   const keptTexts = () => page.evaluate(() => localStorage.getItem('dirac_message_cache') ?? '');
   await eventually(async () => (await keptTexts()).includes('meet at the north gate'));
   await me.post('/logout/all', {});
-  await page.getByText('Log in again', { exact: true }).waitFor(PATIENCE);
+  const ended = page.getByTestId('session-left-notice');
+  await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
+  await ended
+    .getByText('was ended on its homeserver, so it was signed out of this device.')
+    .waitFor(PATIENCE);
   await eventually(async () => !(await keptTexts()).includes('meet at the north gate'));
   done.sessionEnded = true;
 
