@@ -360,7 +360,8 @@ struct Marks {
     room_id: OwnedRoomId,
     user_id: OwnedUserId,
     name: Option<String>,
-    /// Who may notify the whole room.
+    /// The room's power levels, for who may end a poll someone else made;
+    /// `None` while they are not known.
     power: Option<Arc<matrix_sdk::ruma::events::room::power_levels::RoomPowerLevels>>,
 }
 
@@ -368,9 +369,8 @@ impl PartialEq for Marks {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.rules, &other.rules)
             && self.name == other.name
-            // By what they say about notifying the room: power levels looked
-            // up again after a sync that carried them are mostly the same.
-            && super::matching::same_room_notifiers(self.power.as_deref(), other.power.as_deref())
+            // By what they say about ending polls: power levels looked up
+            // again after a sync that carried them are mostly the same.
             && same_poll_enders(self.power.as_deref(), other.power.as_deref())
     }
 }
@@ -417,8 +417,6 @@ impl Marks {
             display_name: self.name.as_deref(),
         };
         let traits = super::matching::traits(&event_type, content, None, &me, &self.rules)?;
-        let traits =
-            super::matching::from_sender(traits, item.sender().as_str(), self.power.as_deref());
         super::matching::matched(&self.rules, &self.room_id, &traits)
     }
 }

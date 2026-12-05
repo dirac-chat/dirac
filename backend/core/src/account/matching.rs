@@ -218,47 +218,6 @@ pub(crate) fn retained(mut traits: Traits, current: &Value, me: &Me<'_>, rules: 
     traits
 }
 
-/// The traits less a mention of the whole room, for a sender who may not
-/// notify the room: the `notifications.room` power level, as the push rule
-/// `.m.rule.roomnotif` of the specification asks of `@room`, and as the
-/// homeserver's push rules ask of it too. `power` is `None` while the room's
-/// state has not arrived: nobody is known to be allowed then, and the room
-/// is counted again once it arrives.
-pub(crate) fn from_sender(
-    mut traits: Traits,
-    sender: &str,
-    power: Option<&RoomPowerLevels>,
-) -> Traits {
-    let may = match (power, UserId::parse(sender)) {
-        (Some(power), Ok(sender)) => power.user_can_trigger_room_notification(&sender),
-        _ => false,
-    };
-    if !may {
-        traits
-            .kinds
-            .retain(|kind| !matches!(kind, MatchKind::RoomMention | MatchKind::AtRoom));
-    }
-    traits
-}
-
-/// Whether two sets of power levels let the same senders notify the whole
-/// room.
-pub(crate) fn same_room_notifiers(
-    a: Option<&RoomPowerLevels>,
-    b: Option<&RoomPowerLevels>,
-) -> bool {
-    match (a, b) {
-        (Some(a), Some(b)) => {
-            a.users == b.users
-                && a.users_default == b.users_default
-                && a.notifications.room == b.notifications.room
-                && a.rules.privileged_creators == b.rules.privileged_creators
-        }
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 /// What an event does in a room, by the rules.
 pub(crate) fn effect(rules: &Rules, room_id: &RoomId, kind: RoomKind, traits: &Traits) -> Effect {
     let rule = rules.room(room_id.as_str());
@@ -706,7 +665,7 @@ pub(crate) struct Matcher {
     /// traits.
     traits: Mutex<HashMap<OwnedEventId, (u64, Option<Traits>)>>,
     /// The power levels of each room looked at, kept until a sync brings new
-    /// ones.
+    /// ones: who may end a poll someone else made.
     powers: Mutex<HashMap<OwnedRoomId, Option<Arc<RoomPowerLevels>>>>,
     /// The state events of the account's member, the power levels and the
     /// creation that syncs brought.
@@ -752,8 +711,24 @@ impl Matcher {
     /// the room, unless it has none there (or only its user ID), and then
     /// its own display name.
     pub async fn name(&self, room: &matrix_sdk::Room) -> Option<String> {
+        let name = self.name_in_room(room).await;
+        chosen_name(
+            name.as_deref(),
+            room.own_user_id(),
+            &self.global.lock().unwrap(),
+        )
+    }
+
+    /// Whether the account's own display name, which rooms without a name
+    /// of their own for it go by, is known.
+    pub fn global_name_known(&self) -> bool {
+        self.global.lock().unwrap().is_some()
+    }
+
+    /// The account's name in the room, where it has one of its own there.
+    pub async fn name_in_room(&self, room: &matrix_sdk::Room) -> Option<String> {
         let known = self.names.lock().unwrap().get(room.room_id()).cloned();
-        let name = match known {
+        match known {
             Some(name) => name,
             None => {
                 // The account's member event alone: one read, where the
@@ -777,12 +752,7 @@ impl Matcher {
                     .insert(room.room_id().to_owned(), name.clone());
                 name
             }
-        };
-        chosen_name(
-            name.as_deref(),
-            room.own_user_id(),
-            &self.global.lock().unwrap(),
-        )
+        }
     }
 
     pub fn forget_name(&self, room_id: &RoomId) {
@@ -798,9 +768,8 @@ impl Matcher {
 
     /// The room's power levels, looked up when not known; `None` while its
     /// state has not arrived. A room without a power levels event has the
-    /// defaults of the specification (`notifications.room` at 50, its
-    /// creators above everyone in room version 12): its state has arrived
-    /// once its creation is known.
+    /// defaults of the specification (its creators above everyone in room
+    /// version 12): its state has arrived once its creation is known.
     pub async fn power(&self, room: &matrix_sdk::Room) -> Option<Arc<RoomPowerLevels>> {
         if let Some(power) = self.powers.lock().unwrap().get(room.room_id()) {
             return power.clone();
@@ -827,13 +796,16 @@ impl Matcher {
         }
     }
 
-    /// Tests: whether the room's name and power levels are known.
+    /// Tests: whether the room's name is known.
     #[cfg(test)]
-    pub fn knows(&self, room_id: &RoomId) -> (bool, bool) {
-        (
-            self.names.lock().unwrap().contains_key(room_id),
-            self.powers.lock().unwrap().contains_key(room_id),
-        )
+    pub fn knows(&self, room_id: &RoomId) -> bool {
+        self.names.lock().unwrap().contains_key(room_id)
+    }
+
+    /// Tests: whether the room's power levels are known.
+    #[cfg(test)]
+    pub fn knows_power(&self, room_id: &RoomId) -> bool {
+        self.powers.lock().unwrap().contains_key(room_id)
     }
 
     pub fn forget_power(&self, room_id: &RoomId) {
@@ -1271,59 +1243,5 @@ mod tests {
             global
         );
         assert_eq!(chosen_name(None, user_id, &None), None);
-    }
-
-    #[test]
-    fn only_a_sender_who_may_notify_the_room_mentions_it() {
-        use matrix_sdk::ruma::{
-            events::room::power_levels::RoomPowerLevelsEventContent,
-            room_version_rules::AuthorizationRules,
-        };
-        let content: RoomPowerLevelsEventContent = serde_json::from_value(json!({
-            "users": { "@mod:example.org": 50 },
-            "notifications": { "room": 50 },
-        }))
-        .unwrap();
-        let power =
-            RoomPowerLevels::new(content.into(), &AuthorizationRules::V1, std::iter::empty());
-        let traits = || Traits {
-            message: true,
-            kinds: vec![
-                MatchKind::UserMention,
-                MatchKind::RoomMention,
-                MatchKind::AtRoom,
-            ],
-            keywords: vec!["tea".to_owned()],
-        };
-        let anyone = from_sender(traits(), "@guest:example.org", Some(&power));
-        assert_eq!(anyone.kinds, vec![MatchKind::UserMention]);
-        assert_eq!(anyone.keywords, vec!["tea".to_owned()]);
-        let moderator = from_sender(traits(), "@mod:example.org", Some(&power));
-        assert_eq!(moderator.kinds, traits().kinds);
-        // Before the room's state arrives, nobody is known to be allowed.
-        let unknown = from_sender(traits(), "@guest:example.org", None);
-        assert_eq!(unknown.kinds, vec![MatchKind::UserMention]);
-        // Without a power levels event, the defaults apply: only the
-        // creators may in room version 12, at 100 or above everyone.
-        let creator = matrix_sdk::ruma::owned_user_id!("@creator:example.org");
-        let absent = RoomPowerLevels::new(
-            matrix_sdk::ruma::events::room::power_levels::RoomPowerLevelsSource::None,
-            &AuthorizationRules::V12,
-            [creator.clone()],
-        );
-        let guest = from_sender(traits(), "@guest:example.org", Some(&absent));
-        assert_eq!(guest.kinds, vec![MatchKind::UserMention]);
-        let creates = from_sender(traits(), creator.as_str(), Some(&absent));
-        assert_eq!(creates.kinds, traits().kinds);
-        let older = RoomPowerLevels::new(
-            matrix_sdk::ruma::events::room::power_levels::RoomPowerLevelsSource::None,
-            &AuthorizationRules::V1,
-            [creator.clone()],
-        );
-        assert_eq!(i64::from(older.notifications.room), 50);
-        let first = from_sender(traits(), creator.as_str(), Some(&older));
-        assert_eq!(first.kinds, traits().kinds);
-        let guest = from_sender(traits(), "@guest:example.org", Some(&older));
-        assert_eq!(guest.kinds, vec![MatchKind::UserMention]);
     }
 }

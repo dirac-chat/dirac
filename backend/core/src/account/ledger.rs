@@ -64,10 +64,7 @@ use matrix_sdk::{
     event_cache::{PaginationStatus, RoomEventCache},
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        events::{
-            receipt::{ReceiptThread, ReceiptType},
-            room::power_levels::RoomPowerLevels,
-        },
+        events::receipt::{ReceiptThread, ReceiptType},
     },
     sync::RoomUpdates,
 };
@@ -78,7 +75,7 @@ use tokio::sync::{
 
 use super::{
     Active,
-    matching::{Matcher, Me, same_room_notifiers},
+    matching::{Matcher, Me},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, Tallied, Tally, Unknown,
         is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek, pushed,
@@ -87,7 +84,9 @@ use super::{
 };
 use crate::util::{BoxStream, boxed, clamp_u32};
 
+mod checkpoint;
 mod samples;
+use checkpoint::{Checkpoint, Membership, Now, Policy, Record, Seen, Stamp, Stored};
 use samples::{Sample, Samples, Slot, sliding_of};
 
 /// What a room's counts were made by. When any of it changes, what was
@@ -96,16 +95,12 @@ use samples::{Sample, Samples, Slot, sliding_of};
 struct Basis {
     rules: Arc<Rules>,
     name: Option<String>,
-    power: Option<Arc<RoomPowerLevels>>,
     kind: RoomKind,
 }
 
 impl Basis {
     fn same(&self, other: &Basis) -> bool {
-        Arc::ptr_eq(&self.rules, &other.rules)
-            && self.name == other.name
-            && same_room_notifiers(self.power.as_deref(), other.power.as_deref())
-            && self.kind == other.kind
+        Arc::ptr_eq(&self.rules, &other.rules) && self.name == other.name && self.kind == other.kind
     }
 }
 
@@ -121,7 +116,7 @@ struct Candidate {
 /// The unknown counts of a room, by scope: the room's own timeline, and its
 /// threads together, as v1.9.3 added them up.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Parts {
+pub(crate) struct Parts {
     main: Unknown,
     threads: Unknown,
 }
@@ -150,6 +145,26 @@ pub(crate) struct Memory {
     memo_redacted: u64,
     /// The unknown counts the last sample that counted for the room gave.
     last: Option<Parts>,
+    /// The account's membership the room is counted in
+    /// (`Membership::follow`).
+    membership: Option<Seen>,
+    /// Restored before the account's own display name was known, by a
+    /// record made with it: the first count of this run takes the name as
+    /// the one the record was made by.
+    name_unconfirmed: bool,
+    /// The unread messages of the room's record that no event held has
+    /// decided yet: a count that keeps any of them uses the record, and is
+    /// provisional.
+    saved: HashSet<OwnedEventId>,
+    /// `last` is the record's, or made from it.
+    last_saved: bool,
+    /// The receipts the record was counted against, while anything of it
+    /// is used (`Counting::frontier`).
+    frontier: Option<Arc<BTreeSet<Slot>>>,
+    /// The unread messages of the room's record, whose events were not
+    /// looked up yet: they count as the record says until they are found,
+    /// read, redacted, or the rules change.
+    placeholders: HashMap<OwnedEventId, Counted>,
 }
 
 /// What one count of a room gives.
@@ -176,6 +191,25 @@ pub(crate) struct Counting {
     pub through: Through,
     /// The rules it was counted by.
     pub rules: Arc<Rules>,
+    /// Not this run's count of the room: the room's record from the run
+    /// before (`Book::restore`), what the SDK counted before the room was
+    /// (`Book::shown`), or nothing to go by yet. It shows, but nothing reads
+    /// the room on its say, and it is never kept as the room's record.
+    pub provisional: bool,
+    /// A record's: whether the user had marked the room unread then. Read
+    /// from the room as it is now otherwise.
+    pub marked_unread: Option<bool>,
+    /// A record's: how many times what the device holds was looked at again
+    /// while the record stands, so that a list of its messages is fetched
+    /// again and checked again (`Book::still_unread`).
+    pub checked: u64,
+    /// The account's receipts and fully-read marker it was counted against.
+    pub receipts: Arc<BTreeSet<Slot>>,
+    /// While the count uses anything of the room's record: the receipts and
+    /// marker the record was counted against. A receipt not among them, on
+    /// an event not held, came after the record, and may read what the
+    /// record has unread (`Book::evidence`).
+    pub frontier: Option<Arc<BTreeSet<Slot>>>,
 }
 
 /// What the receipts whose events the device holds read of everything
@@ -271,6 +305,18 @@ impl Reads {
                 None => self.main.contains(id) || self.fully_read.as_deref() == Some(id),
             }
     }
+}
+
+/// What the device holds says of an unread message (`Book::evidence`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Evidence {
+    Unread,
+    Read,
+    /// Redacted: it never shows, read or not.
+    Removed,
+    /// What the device holds cannot place it against a receipt that came
+    /// after the record: it does not show until the room is counted again.
+    Uncertain,
 }
 
 /// What the first pass over the events held finds.
@@ -469,6 +515,11 @@ struct Held {
 /// find them decrypted.
 const SEALED_LOOKUPS: usize = 16;
 
+/// How many unread messages of a room's record one count looks up at most
+/// in the event cache: the others count as the record says meanwhile, and
+/// the next count looks them up.
+const PLACEHOLDER_LOOKUPS: usize = 64;
+
 /// The rooms' counts, and what makes them.
 pub(crate) struct Book {
     /// What events were found to be by the rules, and the account's names.
@@ -490,6 +541,24 @@ pub(crate) struct Book {
     server_read: Mutex<HashMap<OwnedRoomId, HashSet<OwnedEventId>>>,
     /// Rooms to count again, for the driver.
     again: broadcast::Sender<OwnedRoomId>,
+    /// Where each room's published state is kept on the device, once the
+    /// account restored it (`restore`).
+    checkpoint: Mutex<Option<Arc<Checkpoint>>>,
+    /// The rooms whose published state is still their record's: until a
+    /// sync of this run is taken in whole, the stores may hold a response
+    /// in part, and the record stands (`count`).
+    restored: Mutex<HashSet<OwnedRoomId>>,
+    /// The rooms a sync of this run brought, taken from `brought`: only
+    /// their counts are kept as their records. A room's state from the run
+    /// before may be in the stores in part, and only the room's own news
+    /// shows it is current again.
+    fresh: Mutex<Fresh>,
+    /// The book keeps records (`keep_records`): nothing counts from the
+    /// stores before a sync of this run is taken in whole, since they may
+    /// hold one of the run before in part, which only a record covers.
+    /// Without records, the rooms count from the stores at once as before,
+    /// provisional until that sync.
+    strict: std::sync::atomic::AtomicBool,
     /// Tests: holds the next count before it looks at the room.
     #[cfg(test)]
     pub hold: Mutex<Option<Arc<Hold>>>,
@@ -503,6 +572,40 @@ pub(crate) struct Book {
     /// check before it publishes.
     #[cfg(test)]
     pub forget_before_publishing: std::sync::atomic::AtomicBool,
+    /// Tests: runs once the next count has made every check before it
+    /// publishes, right before it takes the lock it publishes under.
+    #[cfg(test)]
+    pub before_publishing: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+/// The rooms the syncs of this run brought (`Book::fresh`).
+#[derive(Default)]
+struct Fresh {
+    brought: Option<broadcast::Receiver<RoomUpdates>>,
+    rooms: HashSet<OwnedRoomId>,
+    /// Some were missed: every room counts as brought.
+    all: bool,
+}
+
+impl Fresh {
+    /// Takes in the syncs sent so far. Called while what the syncs applied
+    /// is held whole, so every sync taken in here is applied.
+    fn take(&mut self) {
+        let Some(brought) = &mut self.brought else {
+            return;
+        };
+        loop {
+            match brought.try_recv() {
+                Ok(updates) => self.rooms.extend(updates.joined.into_keys()),
+                Err(broadcast::error::TryRecvError::Lagged(_)) => self.all = true,
+                Err(_) => return,
+            }
+        }
+    }
+
+    fn has(&self, room_id: &RoomId) -> bool {
+        self.all || self.rooms.contains(room_id)
+    }
 }
 
 /// Tests: where a held count waits, and what lets it go on.
@@ -527,6 +630,10 @@ impl Default for Book {
             samples: Samples::default(),
             server_read: Mutex::default(),
             again: broadcast::channel(1024).0,
+            checkpoint: Mutex::default(),
+            restored: Mutex::default(),
+            fresh: Mutex::default(),
+            strict: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             hold: Mutex::default(),
             #[cfg(test)]
@@ -535,6 +642,8 @@ impl Default for Book {
             panic_once: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             forget_before_publishing: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            before_publishing: Mutex::default(),
         }
     }
 }
@@ -556,8 +665,9 @@ impl Book {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
         };
-        if !applied.state.settled() {
-            // The room's info may be ahead of its events: nothing to go by.
+        if !applied.state.settled() || (applied.state.applied == 0 && self.strict()) {
+            // The room's info may be ahead of its events, or hold a sync of
+            // the run before in part: nothing to go by.
             return Counting::pending(kind, rules);
         }
         let counts = sdk_counts(room);
@@ -577,6 +687,11 @@ impl Book {
             notifying: Arc::default(),
             through: Through::default(),
             rules: rules.clone(),
+            provisional: true,
+            marked_unread: None,
+            checked: 0,
+            receipts: Arc::default(),
+            frontier: None,
         }
     }
 
@@ -600,10 +715,15 @@ impl Book {
     }
 
     /// The room's state: as last published, or counted now when it was not
-    /// counted yet, or counted by other rules.
+    /// counted yet, or counted by other rules while nothing follows the
+    /// rules. Where the driver follows them, a room counted by other rules
+    /// is counted again by it: every consumer shows the same publication
+    /// until then, the room list (`shown`) as much as this.
     pub async fn get(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         match self.published(room.room_id()) {
-            Some(counting) if Arc::ptr_eq(&counting.rules, rules) => counting,
+            Some(counting) if Arc::ptr_eq(&counting.rules, rules) || self.follows_rules() => {
+                counting
+            }
             // Boxed: a count is a large future, and the commands and streams
             // that ask for it keep theirs small (`WORK_BUDGET`).
             _ => Box::pin(self.count(room, rules)).await,
@@ -620,13 +740,10 @@ impl Book {
             .entry(room_id.to_owned())
             .or_default()
             .insert(event_id.to_owned());
-        let unread = added
-            && self.published(room_id).is_some_and(|counting| {
-                counting.entries.iter().any(|entry| {
-                    entry.id == event_id || entry.revision.as_deref() == Some(event_id)
-                })
-            });
-        if unread {
+        // Counted again whether it was unread or not: the room's record
+        // keeps it, so that a stale page cannot bring it back after a
+        // restart either.
+        if added {
             let _ = self.again.send(room_id.to_owned());
         }
     }
@@ -657,12 +774,472 @@ impl Book {
         }
         self.samples.forget(&room_id.to_owned());
         self.server_read.lock().unwrap().remove(room_id);
-        self.published.lock().unwrap().remove(room_id);
+        self.restored.lock().unwrap().remove(room_id);
+        let mut published = self.published.lock().unwrap();
+        published.remove(room_id);
+        // Under the same lock as a publication queues its record.
+        if let Some(checkpoint) = self.checkpoint() {
+            checkpoint.remove(room_id);
+        }
+    }
+
+    /// Where the rooms' published states are kept, once restored.
+    pub(crate) fn checkpoint(&self) -> Option<Arc<Checkpoint>> {
+        self.checkpoint.lock().unwrap().clone()
+    }
+
+    /// Whether the room's published state is still its record's.
+    pub fn is_restored(&self, room_id: &RoomId) -> bool {
+        self.restored.lock().unwrap().contains(room_id)
+    }
+
+    /// Which of a room's unread messages (`rows`) nothing the device holds
+    /// now reads or removes, for a list of them (`evidence`).
+    #[cfg(test)]
+    pub async fn still_unread(&self, room: &Room, rows: &[&Counted]) -> Vec<bool> {
+        let recorded = match self.published(room.room_id()) {
+            Some(counting) => counting.frontier,
+            _ => None,
+        };
+        self.evidence(room, rows, recorded.as_deref())
+            .await
+            .into_iter()
+            .map(|evidence| evidence == Evidence::Unread)
+            .collect()
+    }
+
+    /// What the device holds now says of each of a room's unread messages
+    /// (`rows`): a record's row is checked again before it shows, and so is
+    /// a row of the homeserver's list. A row is read by a receipt in its
+    /// scope at it or after it, by the account's own message after it in
+    /// its scope or its join, a thread's by a reply of the account's own in
+    /// the thread, a message by a receipt or own reply in the thread it
+    /// starts; removed by a redaction; read by the homeserver's list. Of a
+    /// room still showing its record (`recorded`: the receipts it was
+    /// counted against), a row not held that a receipt the record did not
+    /// know may read, the device cannot place: uncertain.
+    pub async fn evidence(
+        &self,
+        room: &Room,
+        rows: &[&Counted],
+        recorded: Option<&BTreeSet<Slot>>,
+    ) -> Vec<Evidence> {
+        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+            return vec![Evidence::Uncertain; rows.len()];
+        };
+        // The event each row stands for: an edit of a message read before
+        // by the edit.
+        let event_of = |row: &Counted| match (&row.edit, &row.revision) {
+            (Some(_), Some(revision)) => revision.clone(),
+            _ => row.id.clone(),
+        };
+        // The threads of the rows, and the threads a row may start.
+        let roots: HashSet<OwnedEventId> = rows
+            .iter()
+            .flat_map(|row| match &row.root {
+                Some(root) => vec![root.clone()],
+                None => vec![row.id.clone(), event_of(row)],
+            })
+            .collect();
+        let reads = Reads::load(room, &roots).await;
+        let server_read = self.server_read(room.room_id());
+        let me = room.own_user_id().as_str();
+        let wanted: HashSet<OwnedEventId> = rows.iter().map(|row| event_of(row)).collect();
+        let (mut all, mut main) = (false, false);
+        let mut threads: HashSet<OwnedEventId> = HashSet::new();
+        let mut own_replies: HashSet<OwnedEventId> = HashSet::new();
+        let mut held: HashSet<OwnedEventId> = HashSet::new();
+        let mut placed: HashMap<OwnedEventId, bool> = HashMap::new();
+        let mut redacted: HashSet<OwnedEventId> = HashSet::new();
+        let _ = cache
+            .rfind_map_event_in_memory_by(|event| {
+                if let Some(id) = event.event_id() {
+                    held.insert(id.to_owned());
+                }
+                let peeked = peek(event)?;
+                if let Some(target) = redaction_target(&peeked) {
+                    redacted.insert(target);
+                }
+                let root = thread_root(&peeked);
+                if let Some(id) = event.event_id() {
+                    if reads.unthreaded.contains(id) {
+                        all = true;
+                    }
+                    if reads.main.contains(id) || reads.fully_read.as_deref() == Some(id) {
+                        main = true;
+                    }
+                    if let Some(root) = &root
+                        && reads.threads.get(root).is_some_and(|t| t.contains(id))
+                    {
+                        threads.insert(root.clone());
+                    }
+                }
+                if peeked.sender == me {
+                    if is_join(&peeked) {
+                        all = true;
+                    } else if let Some(root) = &root {
+                        threads.insert(root.clone());
+                        own_replies.insert(root.clone());
+                    } else {
+                        main = true;
+                    }
+                }
+                if let Some(id) = event.event_id()
+                    && wanted.contains(id)
+                {
+                    let read = all
+                        || peeked.unsigned.redacted_because.is_some()
+                        || match &root {
+                            Some(root) => threads.contains(root),
+                            None => main,
+                        };
+                    placed.insert(id.to_owned(), read);
+                }
+                None::<()>
+            })
+            .await;
+        // A receipt in a scope that the record was not counted against, on
+        // an event not held: it may be after the row, or not.
+        let unknown_receipt = |scope: &str, events: &HashSet<OwnedEventId>| {
+            let Some(recorded) = recorded else {
+                return false;
+            };
+            events.iter().any(|event| {
+                !held.contains(event)
+                    && !["m.read", "m.read.private", "m.fully_read"]
+                        .iter()
+                        .any(|kind| {
+                            recorded.contains(&(
+                                (*kind).to_owned(),
+                                scope.to_owned(),
+                                event.clone(),
+                            ))
+                        })
+            })
+        };
+        let mut evidence = Vec::with_capacity(rows.len());
+        for row in rows {
+            let event = event_of(row);
+            let root = row.root.as_deref();
+            // A message that starts a thread is read by its thread.
+            let by_thread = |id: &OwnedEventId| {
+                root.is_none() && (reads.threads.contains_key(id) || own_replies.contains(id))
+            };
+            let mut removed = [&row.id, &event]
+                .into_iter()
+                .any(|id| redacted.contains(id));
+            for id in [&row.id, &event] {
+                if !removed && !held.contains(id) {
+                    // Removed while it was not held: the event cache keeps
+                    // it redacted.
+                    removed = matches!(
+                        cache.find_event(id).await,
+                        Ok(Some(found)) if peek(&found).is_some_and(|p| p.unsigned.redacted_because.is_some())
+                    );
+                }
+            }
+            if removed {
+                evidence.push(Evidence::Removed);
+                continue;
+            }
+            let read = [&row.id, &event]
+                .into_iter()
+                .any(|id| server_read.contains(id) || by_thread(id))
+                || match placed.get(&event) {
+                    Some(read) => *read,
+                    None => {
+                        all || reads.names(&event, root)
+                            || match root {
+                                Some(root) => threads.contains(root),
+                                None => main,
+                            }
+                    }
+                };
+            if read {
+                evidence.push(Evidence::Read);
+                continue;
+            }
+            // Held or not: a receipt not held is older than everything held
+            // or newer than it (not come yet), and nothing tells which.
+            let uncertain = unknown_receipt("", &reads.unthreaded)
+                || match root {
+                    Some(root) => reads
+                        .threads
+                        .get(root)
+                        .is_some_and(|events| unknown_receipt(root.as_str(), events)),
+                    None => {
+                        let mut events = reads.main.clone();
+                        events.extend(reads.fully_read.clone());
+                        unknown_receipt("main", &events)
+                    }
+                };
+            evidence.push(if uncertain {
+                Evidence::Uncertain
+            } else {
+                Evidence::Unread
+            });
+        }
+        evidence
+    }
+
+    /// What each message the homeserver's list says is unread (`room`,
+    /// `source` as the list has it, `root`) is now. Read when the room's
+    /// count has it read: it is not counted unread there, and held here or
+    /// read by a receipt held (`Counting::may_be_unread`); a room not counted
+    /// yet says nothing against the list. Whatever the count, what the
+    /// device holds decides first (`Book::evidence`): a message redacted is
+    /// removed, one a receipt, an own message or the list itself read is
+    /// read, and one the device cannot place against a receipt that came
+    /// after a room's record is taken as read until the room is counted.
+    pub async fn server_rows(
+        &self,
+        rules: &Arc<Rules>,
+        rows: &[(Room, OwnedEventId, Option<OwnedEventId>)],
+    ) -> Vec<Evidence> {
+        let mut verdicts = vec![Evidence::Unread; rows.len()];
+        let mut by_room: HashMap<OwnedRoomId, Vec<usize>> = HashMap::new();
+        for (index, (room, _, _)) in rows.iter().enumerate() {
+            by_room
+                .entry(room.room_id().to_owned())
+                .or_default()
+                .push(index);
+        }
+        for indices in by_room.into_values() {
+            let room = &rows[indices[0]].0;
+            let counting = self.get(room, rules).await;
+            let counted = self.published(room.room_id()).is_some();
+            let asked: Vec<Counted> = indices
+                .iter()
+                .map(|&index| Counted {
+                    id: rows[index].1.clone(),
+                    root: rows[index].2.clone(),
+                    ts: 0,
+                    counts: Counts::default(),
+                    revision: None,
+                    edit: None,
+                    unknown_author: false,
+                    encrypted: false,
+                    pushed: Counts::default(),
+                })
+                .collect();
+            let refs: Vec<&Counted> = asked.iter().collect();
+            let recorded = counting.frontier.clone();
+            let evidence = self.evidence(room, &refs, recorded.as_deref()).await;
+            let cache = crate::util::room_event_cache(room).await;
+            for ((&index, evidence), asked) in indices.iter().zip(evidence).zip(&asked) {
+                verdicts[index] = match evidence {
+                    Evidence::Removed => Evidence::Removed,
+                    Evidence::Read | Evidence::Uncertain => Evidence::Read,
+                    Evidence::Unread if !counted => Evidence::Unread,
+                    Evidence::Unread => {
+                        let held = match &cache {
+                            Some((cache, _handles)) => unread::holds(cache, &asked.id).await,
+                            None => false,
+                        };
+                        if counting.may_be_unread(&asked.id, asked.root.as_deref(), held) {
+                            Evidence::Unread
+                        } else {
+                            Evidence::Read
+                        }
+                    }
+                };
+            }
+        }
+        verdicts
+    }
+
+    /// A room's unread messages (`rows`) as they read now, for a list of
+    /// them (`unread::as_they_read`); `None` for one that cannot be read
+    /// here. A row shows only where nothing the device holds now reads or
+    /// removes it, by the evidence the count goes by, nor, for a count that
+    /// uses the room's record (`recorded`: the receipts the record was
+    /// counted against), cannot place it (`evidence`); and as it reads by
+    /// the latest edit the device holds. A record's rows wait for a sync of
+    /// this run. Decided by the count the rows came from, whatever was
+    /// published since.
+    pub async fn rows(
+        &self,
+        room: &Room,
+        cache: &RoomEventCache,
+        rows: &[&Counted],
+        recorded: Option<&BTreeSet<Slot>>,
+    ) -> Vec<Option<(String, serde_json::Value)>> {
+        // A record's rows wait for a sync of this run: what became of them
+        // while the device was off comes with it.
+        if recorded.is_some() && room.client().sync_applied().borrow().applied == 0 {
+            return vec![None; rows.len()];
+        }
+        let mut read = unread::as_they_read(cache, rows).await;
+        let evidence = self.evidence(room, rows, recorded).await;
+        for ((read, evidence), row) in read.iter_mut().zip(evidence).zip(rows) {
+            // Shown only as it reads by the latest edit the device holds: a
+            // later one than the row was counted by may count otherwise, and
+            // the row waits for the room to be counted again.
+            let author = row.edit.as_ref().map(|(author, _)| author.as_str());
+            let edited_since = unread::latest_edit_id(cache, &row.id, author)
+                .await
+                .is_some_and(|latest| latest != row.revision);
+            if evidence != Evidence::Unread || edited_since {
+                *read = None;
+            }
+        }
+        read
+    }
+
+    /// Keeps the rooms' published states on the device from here on
+    /// (`checkpoint`). For an account starting, before its sync starts, and
+    /// only where the backend runs the account alone.
+    pub fn keep_records(&self, client: &Client) {
+        if self.checkpoint().is_some() {
+            return;
+        }
+        self.fresh.lock().unwrap().brought = Some(client.subscribe_to_all_room_updates());
+        self.strict.store(true, std::sync::atomic::Ordering::SeqCst);
+        *self.checkpoint.lock().unwrap() = Some(Arc::new(Checkpoint::new(client.clone())));
+    }
+
+    /// Shows each joined room as its record on the device says, where it
+    /// has one that counts (`checkpoint`), and removes the records that do
+    /// not. Nothing waits for it: a room counted meanwhile, or any room once
+    /// a sync of this run is taken in, keeps what it has. Keeps the records
+    /// from here on too (`keep_records`).
+    pub async fn restore(&self, client: &Client, rules: &Arc<Rules>) {
+        self.keep_records(client);
+        let Some(checkpoint) = self.checkpoint() else {
+            return;
+        };
+        stream::iter(client.joined_rooms())
+            .for_each_concurrent(8, |room| {
+                let checkpoint = checkpoint.clone();
+                async move {
+                    if let Some(rejected) = self.restore_room(client, &room, rules).await {
+                        tracing::debug!(room_id = %room.room_id(), rejected, "unread record not restored");
+                        // Removed, unless the room was counted meanwhile:
+                        // its own record is on its way then.
+                        let published = self.published.lock().unwrap();
+                        if !published.contains_key(room.room_id()) {
+                            checkpoint.remove(room.room_id());
+                        }
+                    }
+                }
+            })
+            .await;
+    }
+
+    /// Restores one room's record; what was wrong with a record there that
+    /// is not restored.
+    async fn restore_room(
+        &self,
+        client: &Client,
+        room: &Room,
+        rules: &Arc<Rules>,
+    ) -> Option<&'static str> {
+        let checkpoint = self.checkpoint()?;
+        let room_id = room.room_id();
+        let record = match checkpoint::stored(client, room_id).await {
+            Stored::Nothing => return None,
+            Stored::Unreadable => {
+                checkpoint.known(room_id);
+                return Some("unreadable");
+            }
+            Stored::Record(record) => *record,
+        };
+        // From here the room has a record: a leave removes it.
+        checkpoint.known(room_id);
+        let Some(membership) = Membership::of(room).await else {
+            return Some("no membership");
+        };
+        let (membership, same) = membership.follow(Some(&record.seen()));
+        if !same {
+            return Some("another membership");
+        }
+        let name = self.matcher.name(room).await;
+        let own = self.matcher.name_in_room(room).await.is_some();
+        let kind = RoomKind {
+            direct: room.is_direct().await.unwrap_or(false),
+            encrypted: room.encryption_state().is_encrypted(),
+        };
+        let Some(mut restored) = record.restore(Now {
+            rules,
+            policy: Policy::of(rules, room_id, name.as_deref(), own),
+            name_known: self.matcher.global_name_known(),
+            kind,
+        }) else {
+            return Some("other rules, name or kind");
+        };
+        restored.membership = membership;
+        // Under the room's lock and what the syncs applied, as a count: a
+        // count of this run, or a sync of it taken in, comes first.
+        let memory = self.memory(room_id);
+        let mut memory = memory.lock().await;
+        let applied = client.hold_applied_sync().await;
+        if applied.state.applied > 0
+            || self.outdated(rules)
+            || room.state() != RoomState::Joined
+            || self.forgotten.lock().unwrap().contains(room_id)
+        {
+            return None;
+        }
+        *memory = Memory {
+            basis: Some(Basis {
+                rules: rules.clone(),
+                name,
+                kind: restored.counting.kind,
+            }),
+            last: restored.parts,
+            membership: Some(restored.membership),
+            name_unconfirmed: restored.name_unconfirmed,
+            saved: restored
+                .counting
+                .entries
+                .iter()
+                .map(|counted| counted.id.clone())
+                .collect(),
+            last_saved: restored.parts.is_some(),
+            frontier: restored.counting.frontier.clone(),
+            placeholders: restored
+                .counting
+                .entries
+                .iter()
+                .map(|counted| (counted.id.clone(), counted.clone()))
+                .collect(),
+            ..Memory::default()
+        };
+        {
+            let mut published = self.published.lock().unwrap();
+            if published.contains_key(room_id) {
+                return None;
+            }
+            if !restored.server_read.is_empty() {
+                self.server_read
+                    .lock()
+                    .unwrap()
+                    .entry(room_id.to_owned())
+                    .or_default()
+                    .extend(restored.server_read);
+            }
+            self.restored.lock().unwrap().insert(room_id.to_owned());
+            published.insert(room_id.to_owned(), restored.counting);
+        }
+        drop(applied);
+        let _ = self.changed.send(room_id.to_owned());
+        None
     }
 
     /// Follows the rules the account counts by.
     fn follow_rules(&self, rules: watch::Receiver<Arc<Rules>>) {
         *self.rules.lock().unwrap() = Some(rules);
+    }
+
+    /// Whether the book keeps records (`strict`).
+    fn strict(&self) -> bool {
+        self.strict.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether the driver follows the rules the account counts by: it
+    /// counts every room again when they change.
+    fn follows_rules(&self) -> bool {
+        self.rules.lock().unwrap().is_some()
     }
 
     /// Whether the account counts by other rules than these now.
@@ -686,22 +1263,26 @@ impl Book {
     /// Counts the room and publishes what it found.
     pub async fn count(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
         tracing::trace!(target: "dirac::cost", "room counted");
+        let kind_now = async || RoomKind {
+            direct: room.is_direct().await.unwrap_or(false),
+            encrypted: room.encryption_state().is_encrypted(),
+        };
         if self.outdated(rules) {
             // By rules that have changed: worked out on the side, with
             // nothing kept or published, from whole syncs all the same.
             let applied = room.client().hold_applied_sync().await;
-            if !applied.state.settled() {
+            if !applied.state.settled() || (applied.state.applied == 0 && self.strict()) {
                 drop(applied);
-                let kind = RoomKind {
-                    direct: room.is_direct().await.unwrap_or(false),
-                    encrypted: room.encryption_state().is_encrypted(),
-                };
-                return Counting::pending(kind, rules);
+                return Counting::pending(kind_now().await, rules);
             }
             let mut aside = Memory::default();
-            let counting = self.count_into(room, rules, &mut aside).await;
+            let server_read = self.server_read(room.room_id());
+            let counting = self.count_into(room, rules, &mut aside, &server_read).await;
             drop(applied);
-            return counting;
+            return match counting {
+                Some(counting) => counting,
+                None => Counting::pending(kind_now().await, rules),
+            };
         }
         let memory = self.memory(room.room_id());
         let mut memory = memory.lock().await;
@@ -728,30 +1309,79 @@ impl Book {
             drop(applied);
             return match self.published(room.room_id()) {
                 Some(counting) => counting,
-                None => {
-                    let kind = RoomKind {
-                        direct: room.is_direct().await.unwrap_or(false),
-                        encrypted: room.encryption_state().is_encrypted(),
-                    };
-                    Counting::pending(kind, rules)
-                }
+                None => Counting::pending(kind_now().await, rules),
             };
         }
-        let counting = self.count_into(room, rules, &mut memory).await;
-        if self.forgotten.lock().unwrap().remove(room.room_id()) {
+        let room_id = room.room_id();
+        let fresh = {
+            let mut fresh = self.fresh.lock().unwrap();
+            fresh.take();
+            fresh.has(room_id)
+        };
+        if applied.state.applied == 0 && self.strict() {
+            // No sync of this run is taken in yet: the stores may hold one
+            // of the run before in part (the event cache and the record lag
+            // behind the room infos when it ended between them). A room
+            // shows its record until one is, and a room without one shows
+            // nothing yet.
+            let (kept, ended) = {
+                let mut published = self.published.lock().unwrap();
+                match published.get_mut(room_id) {
+                    Some(counting) if self.is_restored(room_id) => {
+                        if Arc::ptr_eq(&counting.rules, rules) {
+                            // Something came in that may read or remove its
+                            // rows: the lists of them look again.
+                            counting.checked += 1;
+                            (Some(counting.clone()), false)
+                        } else {
+                            // The rules changed: the record no longer counts.
+                            self.restored.lock().unwrap().remove(room_id);
+                            published.remove(room_id);
+                            (None, true)
+                        }
+                    }
+                    _ => (None, false),
+                }
+            };
+            if let Some(counting) = kept {
+                let _ = self.changed.send(room_id.to_owned());
+                return counting;
+            }
+            if ended {
+                *memory = Memory::default();
+                let _ = self.changed.send(room_id.to_owned());
+            }
+            drop(applied);
+            return Counting::pending(kind_now().await, rules);
+        }
+        let server_read = self.server_read(room_id);
+        let Some(mut counting) = self
+            .count_into(room, rules, &mut memory, &server_read)
+            .await
+        else {
+            // Nothing to count from (the event cache could not be opened):
+            // what was published stays.
+            drop(applied);
+            return match self.published(room_id) {
+                Some(counting) => counting,
+                None => Counting::pending(kind_now().await, rules),
+            };
+        };
+        if applied.state.applied == 0 {
+            // Without records, counted from the stores before a sync of
+            // this run is in, as before them: shown, but provisional.
+            counting.provisional = true;
+        }
+        if self.forgotten.lock().unwrap().remove(room_id) {
             // Gone while it was counted.
             *memory = Memory::default();
-            return counting;
-        }
-        if self.outdated(rules) {
-            // Counted by rules that have since changed.
             return counting;
         }
         if room.state() != RoomState::Joined {
             // Left meanwhile, after a count that waited for the memory as
             // well had seen it forgotten.
             *memory = Memory::default();
-            self.published.lock().unwrap().remove(room.room_id());
+            self.published.lock().unwrap().remove(room_id);
             return counting;
         }
         #[cfg(test)]
@@ -759,49 +1389,116 @@ impl Book {
             .forget_before_publishing
             .swap(false, std::sync::atomic::Ordering::SeqCst)
         {
-            self.forget(room.room_id());
+            self.forget(room_id);
+        }
+        let checkpoint = self.checkpoint();
+        // Kept as the room's record only when whole: what the homeserver
+        // counted is known, and a sync of this run brought the room. Until
+        // then the record kept last stays as it is.
+        let record = match (&checkpoint, &memory.membership) {
+            (Some(_), Some(membership)) if fresh && !counting.pending && !counting.provisional => {
+                let name = memory
+                    .basis
+                    .as_ref()
+                    .and_then(|basis| basis.name.as_deref());
+                let own = self.matcher.name_in_room(room).await.is_some();
+                Some(Record::new(
+                    &counting,
+                    Stamp {
+                        membership,
+                        policy: Policy::of(rules, room_id, name, own),
+                        parts: memory.last,
+                        server_read: &server_read,
+                        receipts: &counting.receipts,
+                        marked_unread: room.is_marked_unread(),
+                    },
+                ))
+            }
+            _ => None,
+        };
+        #[cfg(test)]
+        if let Some(before) = self.before_publishing.lock().unwrap().take() {
+            before();
         }
         let changed = {
             let mut published = self.published.lock().unwrap();
             // Forgotten since the check above: `forget` marks the room before
             // it clears what was published under this lock, so a count that
             // finds no mark here publishes before that clearing.
-            if self.forgotten.lock().unwrap().remove(room.room_id()) {
+            if self.forgotten.lock().unwrap().remove(room_id) {
                 drop(published);
                 *memory = Memory::default();
                 return counting;
             }
+            // Counted by rules that have since changed: checked under the
+            // lock the publication and its record are made under, so that
+            // nothing by the old rules is published or kept after the
+            // change has every room counted again.
+            if self.outdated(rules) {
+                return counting;
+            }
             #[cfg(test)]
             self.publications.lock().unwrap().push(counting.counts);
-            let before = published.insert(room.room_id().to_owned(), counting.clone());
+            let before = published.insert(room_id.to_owned(), counting.clone());
+            // From here the room shows this run's count: the record no more.
+            self.restored.lock().unwrap().remove(room_id);
+            if let (Some(checkpoint), Some(record)) = (checkpoint, record) {
+                checkpoint.put(room_id, record);
+            }
             before.is_none_or(|before| !before.same(&counting))
         };
         if changed {
-            let _ = self.changed.send(room.room_id().to_owned());
+            let _ = self.changed.send(room_id.to_owned());
         }
         drop(applied);
         counting
     }
 
     /// Counts the room into its memory.
-    async fn count_into(&self, room: &Room, rules: &Arc<Rules>, memory: &mut Memory) -> Counting {
+    async fn count_into(
+        &self,
+        room: &Room,
+        rules: &Arc<Rules>,
+        memory: &mut Memory,
+        server_read: &HashSet<OwnedEventId>,
+    ) -> Option<Counting> {
         let kind = RoomKind {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
         };
-        let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-            return Counting::pending(kind, rules);
-        };
+        let (cache, _handles) = crate::util::room_event_cache(room).await?;
         let room_id = room.room_id();
+        match Membership::of(room).await {
+            Some(membership) => {
+                let (seen, same) = membership.follow(memory.membership.as_ref());
+                if !same {
+                    // Joined again, or nothing tells it was not: what was
+                    // kept is of the membership before.
+                    *memory = Memory::default();
+                }
+                memory.membership = Some(seen);
+            }
+            // Not known: nothing is kept as the room's record.
+            None => memory.membership = None,
+        }
         let name = self.matcher.name(room).await;
-        let power = self.matcher.power(room).await;
         let basis = Basis {
             rules: rules.clone(),
             name: name.clone(),
-            power: power.clone(),
             kind,
         };
-        if !memory.basis.as_ref().is_some_and(|b| b.same(&basis)) {
+        // The record's unread messages counted by these rules: those not
+        // found again count as it says only then.
+        let same_basis = memory.basis.as_ref().is_some_and(|b| {
+            b.same(&basis)
+                // Restored before the account's own display name was known:
+                // the record was made by the name the rules read now.
+                || (memory.name_unconfirmed
+                    && Arc::ptr_eq(&b.rules, &basis.rules)
+                    && b.kind == basis.kind)
+        });
+        memory.name_unconfirmed = false;
+        if !same_basis {
             // Counted by other rules: what was worked out from the edits
             // holds no more. The unread messages stay unread.
             memory.edit_memo.clear();
@@ -813,7 +1510,7 @@ impl Book {
         };
         let user = room.own_user_id().as_str();
         let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
-        let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted, power);
+        let tally = Tally::new(rules, kind, me, room_id, &self.matcher, muted);
 
         let scan = scan(&cache, user).await;
         let sample = self.samples.get(&room_id.to_owned());
@@ -823,6 +1520,12 @@ impl Book {
                 .candidates
                 .values()
                 .filter_map(|candidate| candidate.root.clone()),
+        );
+        roots.extend(
+            memory
+                .placeholders
+                .values()
+                .filter_map(|counted| counted.root.clone()),
         );
         if let Some(sample) = &sample {
             roots.extend(sample.threads.keys().cloned());
@@ -838,7 +1541,109 @@ impl Book {
         #[cfg(test)]
         self.hold_here().await;
         let walk = walk(&cache, user, &reads, &scan, &tally).await;
-        let server_read = self.server_read(room_id);
+        let mut receipts = reads.slots.clone();
+        if let Some(marker) = &reads.fully_read {
+            receipts.insert(("m.fully_read".to_owned(), "main".to_owned(), marker.clone()));
+        }
+        // A message of the room's record not held, against a receipt in its
+        // scope that came after the record, on an event not held: nothing
+        // places the two, and the record no longer justifies it. It is read,
+        // as its row is (`Book::evidence`).
+        let saved = memory.saved.clone();
+        let frontier = memory.frontier.clone();
+        let unplaceable = |id: &EventId, root: Option<&EventId>| {
+            let Some(frontier) = &frontier else {
+                return false;
+            };
+            if !saved.contains(id) {
+                return false;
+            }
+            receipts.iter().any(|slot| {
+                let (_, scope, event) = slot;
+                let in_scope = scope.is_empty()
+                    || match root {
+                        Some(root) => scope == root.as_str(),
+                        None => scope == "main",
+                    };
+                in_scope && !walk.at.contains_key(event) && !frontier.contains(slot)
+            })
+        };
+
+        // The record's unread messages: those held were decided by the walk;
+        // the others are looked up in the event cache (memory and store,
+        // never the homeserver), and found, they count as any unread
+        // message not held. One not found counts as the record says while
+        // nothing reads it, until it is found.
+        let mut unplaced: Vec<Counted> = Vec::new();
+        let mut looked_up = 0;
+        for (id, mut counted) in std::mem::take(&mut memory.placeholders) {
+            let edit = counted.edit.is_some();
+            let held = match (&counted.revision, edit) {
+                (Some(revision), true) => walk.at.contains_key(revision),
+                _ => walk.at.contains_key(&id),
+            };
+            if held || memory.candidates.contains_key(&id) || memory.intros.contains_key(&id) {
+                continue;
+            }
+            if looked_up < PLACEHOLDER_LOOKUPS {
+                looked_up += 1;
+                if edit {
+                    let found = match &counted.revision {
+                        Some(revision) => cache.find_event(revision).await.ok().flatten(),
+                        None => None,
+                    };
+                    let content = found
+                        .as_ref()
+                        .filter(|event| peek(event).is_some_and(|p| p.kind != "m.room.encrypted"))
+                        .and_then(unread::full_content);
+                    if let (Some(content), Some((author, _))) = (content, &counted.edit) {
+                        counted.edit = Some((author.clone(), content));
+                        memory.intros.insert(id, counted);
+                        continue;
+                    }
+                } else if let Ok(Some(event)) = cache.find_event(&id).await {
+                    let revision = match &counted.revision {
+                        Some(revision) => cache.find_event(revision).await.ok().flatten(),
+                        None => None,
+                    };
+                    memory.candidates.insert(
+                        id,
+                        Candidate {
+                            event,
+                            root: counted.root.clone(),
+                            revision,
+                        },
+                    );
+                    continue;
+                }
+            }
+            unplaced.push(counted);
+        }
+        // Not found: dropped when read or redacted, or counted by other
+        // rules than these, which only its event could tell.
+        unplaced.retain(|counted| {
+            let root = counted.root.as_deref();
+            let ids = std::iter::once(&counted.id).chain(&counted.revision);
+            let read = !same_basis
+                || walk.all_read
+                || unplaceable(&counted.id, root)
+                || ids.clone().any(|id| {
+                    reads.names(id, root) || scan.redacted.contains(id) || server_read.contains(id)
+                })
+                || match root {
+                    Some(root) => walk.thread_read.contains(root),
+                    None => {
+                        walk.main_read
+                            || reads.threads.contains_key(&counted.id)
+                            || scan.own_replies.contains(&counted.id)
+                    }
+                };
+            !read
+        });
+        memory.placeholders = unplaced
+            .iter()
+            .map(|counted| (counted.id.clone(), counted.clone()))
+            .collect();
 
         // The candidates the walk met were decided by it; the others are
         // older than everything held.
@@ -861,7 +1666,8 @@ impl Book {
                     }
                 }
                 || scan.redacted.contains(&id)
-                || server_read.contains(&id);
+                || server_read.contains(&id)
+                || unplaceable(&id, root);
             if read {
                 continue;
             }
@@ -915,6 +1721,16 @@ impl Book {
                 },
             ));
             candidates.insert(id, candidate);
+        }
+        for counted in unplaced.iter().filter(|counted| counted.edit.is_none()) {
+            held.push((
+                counted.clone(),
+                Held {
+                    root: counted.root.clone(),
+                    encrypted: counted.encrypted,
+                    pushed: counted.pushed,
+                },
+            ));
         }
         for found in walk.found {
             if server_read.contains(&found.id) {
@@ -975,7 +1791,8 @@ impl Book {
                 || server_read.contains(&edit_id)
                 || server_read.contains(&intro.id)
                 || scan.redacted.contains(&edit_id)
-                || scan.redacted.contains(&intro.id);
+                || scan.redacted.contains(&intro.id)
+                || unplaceable(&intro.id, None);
             if !read && let Some(edit) = Edit::kept(&intro) {
                 edits.push(edit);
             }
@@ -1009,6 +1826,26 @@ impl Book {
             .iter()
             .map(|intro| (intro.id.clone(), intro.clone()))
             .collect();
+        // What of the record no event held has decided yet.
+        let still_saved: HashSet<OwnedEventId> = memory
+            .saved
+            .iter()
+            .filter(|id| {
+                memory.placeholders.contains_key(*id)
+                    || memory
+                        .candidates
+                        .get(*id)
+                        .is_some_and(|_| !walk.at.contains_key(*id))
+                    || memory.intros.get(*id).is_some_and(|intro| {
+                        intro
+                            .revision
+                            .as_ref()
+                            .is_none_or(|revision| !walk.at.contains_key(revision))
+                    })
+            })
+            .cloned()
+            .collect();
+        memory.saved = still_saved;
 
         // Where the history of each scope is held back to where it was read.
         let main_covered = walk.all_read || walk.main_read || walk.start;
@@ -1072,6 +1909,8 @@ impl Book {
             self.samples.want(&room_id.to_owned(), wish, true);
         }
         let mut pending = false;
+        // The record's unknown counts were used.
+        let mut used_saved_last = false;
         let parts = match &sample {
             _ if !needs => Parts::default(),
             Some(sample) if agrees => {
@@ -1107,7 +1946,10 @@ impl Book {
                     _ if !main_applies => Unknown::default(),
                     Some(given) => beyond(given, known_main),
                     // Given no counts for it: the last ones stand.
-                    None => memory.last.map(|last| last.main).unwrap_or_default(),
+                    None => {
+                        used_saved_last = memory.last.is_some() && memory.last_saved;
+                        memory.last.map(|last| last.main).unwrap_or_default()
+                    }
                 };
                 let threads = if split {
                     let given = sample
@@ -1123,6 +1965,7 @@ impl Book {
                 };
                 let parts = Parts { main, threads };
                 memory.last = Some(parts);
+                memory.last_saved = used_saved_last;
                 parts
             }
             _ => {
@@ -1188,6 +2031,13 @@ impl Book {
 
         let mut entries: Vec<Counted> = held.into_iter().map(|(counted, _)| counted).collect();
         entries.extend(edited);
+        let edited_ids: HashSet<OwnedEventId> =
+            entries.iter().map(|entry| entry.id.clone()).collect();
+        entries.extend(
+            unplaced
+                .into_iter()
+                .filter(|counted| counted.edit.is_some() && !edited_ids.contains(&counted.id)),
+        );
         entries.sort_by(|a, b| (a.ts, &a.id).cmp(&(b.ts, &b.id)));
         let counts = entries
             .iter()
@@ -1208,7 +2058,14 @@ impl Book {
             }
             None => ServerUnread::default(),
         };
-        Counting {
+        // A count is this run's own only when it uses nothing of the record:
+        // no message of it that no event held decided, none of its unknown
+        // counts, and nothing that waits for the homeserver's counts.
+        let provisional = pending || used_saved_last || !memory.saved.is_empty();
+        if !provisional {
+            memory.frontier = None;
+        }
+        Some(Counting {
             counts,
             kind,
             entries: Arc::new(entries),
@@ -1223,7 +2080,16 @@ impl Book {
                 threads: Arc::new(walk.thread_read),
             },
             rules: rules.clone(),
-        }
+            provisional,
+            marked_unread: None,
+            checked: 0,
+            receipts: Arc::new(receipts),
+            frontier: if provisional {
+                memory.frontier.clone()
+            } else {
+                None
+            },
+        })
     }
 }
 
@@ -1241,6 +2107,11 @@ impl Counting {
             notifying: Arc::default(),
             through: Through::default(),
             rules: rules.clone(),
+            provisional: true,
+            marked_unread: None,
+            checked: 0,
+            receipts: Arc::default(),
+            frontier: None,
         }
     }
 
@@ -1255,6 +2126,10 @@ impl Counting {
             && self.pending == other.pending
             && self.notifying == other.notifying
             && self.through == other.through
+            && self.provisional == other.provisional
+            && self.marked_unread == other.marked_unread
+            && self.checked == other.checked
+            && self.frontier == other.frontier
     }
 
     /// Whether the homeserver's list of notifications may list this message
@@ -1445,15 +2320,23 @@ pub(super) async fn drive(
         rx.changed().await.ok()?;
         Some((Wake::All, rx))
     });
-    // Every room once the room list has loaded and the syncs taken in are
-    // applied: a room the store brought back that no sync touches is
-    // counted too.
+    // Every room once the room list has loaded and a sync of this run is
+    // taken in whole: a room the store brought back that no sync touches is
+    // counted too, and the rooms still shown as their records say count
+    // from what the device holds from then on. Before, the stores may hold
+    // a sync of the run before in part (`Book::count`).
     let (opened_tx, opened) = watch::channel(false);
     let settle = {
         let client = client.clone();
+        // Without records, the rooms count from the stores at once, as they
+        // did before them (`Book::strict`).
+        let strict = book.strict();
         async move {
             loaded.await;
-            syncs_settled(&client).await;
+            let mut applied = client.sync_applied();
+            let _ = applied
+                .wait_for(|state| (state.applied > 0 || !strict) && state.settled())
+                .await;
             let _ = opened_tx.send(true);
             Wake::All
         }
@@ -1524,8 +2407,15 @@ pub(super) async fn drive(
         }
     };
     let sampling = book.samples.run(&client);
-    futures_util::pin_mut!(counting, sampling);
-    futures_util::future::select(counting, sampling).await;
+    let checkpoint = book.checkpoint();
+    let keeping = async move {
+        match checkpoint {
+            Some(checkpoint) => checkpoint.run().await,
+            None => std::future::pending().await,
+        }
+    };
+    futures_util::pin_mut!(counting, sampling, keeping);
+    futures_util::future::select(counting, futures_util::future::select(sampling, keeping)).await;
 }
 
 /// What a count shows after the room's rules: what the events give, and on
@@ -1554,7 +2444,11 @@ pub(crate) fn shown(
 
 /// The unread state of a room as the protocol carries it, from a count.
 pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unread {
-    let marked_unread = room.is_marked_unread();
+    // A record says it as it was when the record was made: the room's info
+    // may hold a sync in part from the run before.
+    let marked_unread = counting
+        .marked_unread
+        .unwrap_or_else(|| room.is_marked_unread());
     let shown = shown(rules, room.room_id().as_str(), counting, marked_unread);
     // Which messages count, how they read, and how the room's rules show
     // them (a change of the room's level turns a row into a highlight), and
@@ -1580,7 +2474,7 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         )
             .hash(&mut hasher);
     }
-    (counting.unknown, &counting.through).hash(&mut hasher);
+    (counting.unknown, &counting.through, counting.checked).hash(&mut hasher);
     // A message not decrypted yet is among what the homeserver counted, and
     // so in what is unknown: it counts once, there, as in v1.9.3, and on its
     // own only where the homeserver's count does not cover it.
@@ -1618,6 +2512,7 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         marked_unread,
         dot: !shown.muted && (activity || marked_unread),
         activity,
+        provisional: counting.provisional,
     }
 }
 

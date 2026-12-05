@@ -245,6 +245,11 @@ struct WebHost {
     /// Whether this worker provably runs its account alone
     /// (`Host::runs_slots_alone`).
     alone: bool,
+    /// Whether the worker runs under its Web Lock, which also keeps another
+    /// build's worker of the same name from running at the same time
+    /// (`Host::fences_store_writers`). The worker takes it whenever the
+    /// browser has Web Locks (`takeOver` in worker.ts).
+    locked: bool,
 }
 
 /// Counts one write under way for as long as it lives, even one whose
@@ -361,6 +366,10 @@ impl Host for WebHost {
 
     fn runs_slots_alone(&self) -> bool {
         self.alone
+    }
+
+    fn fences_store_writers(&self) -> bool {
+        self.alone && self.locked
     }
 
     async fn clear_search_index(&self, location: &str) -> Result<(), IndexFailure> {
@@ -796,6 +805,16 @@ fn reply<C: Command>(result: C::Result) -> Result<Value, BackendError> {
     serde_json::to_value(result).map_err(|e| BackendError::internal(e.to_string()))
 }
 
+/// Whether this worker's scope has Web Locks.
+fn web_locks() -> bool {
+    let global = js_sys::global();
+    js_sys::Reflect::get(&global, &"navigator".into())
+        .ok()
+        .filter(|navigator| navigator.is_object())
+        .and_then(|navigator| js_sys::Reflect::get(&navigator, &"locks".into()).ok())
+        .is_some_and(|locks| locks.is_object())
+}
+
 #[wasm_bindgen]
 impl Worker {
     /// Starts the backend this worker is for, decided by its name. `build`
@@ -813,6 +832,7 @@ impl Worker {
             // The hub deletes a slot's stores only while it holds that
             // slot's worker lock (`Hub::start`, `Hub::remove`).
             alone: alone || name == HUB,
+            locked: web_locks(),
             ..WebHost::default()
         });
         let host: Arc<dyn Host> = web_host.clone();

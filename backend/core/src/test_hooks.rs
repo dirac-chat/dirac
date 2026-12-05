@@ -24,6 +24,7 @@ static POINTS: Mutex<Option<Points>> = Mutex::new(None);
 
 const VERSIONS_READ: &str = "versions read";
 const EDIT_LEFT_TO_WAIT: &str = "edit left to wait";
+const UNREAD_RECORD: &str = "unread record";
 
 fn hold(point: &'static str, room_id: &RoomId) -> Held {
     let (reached_tx, reached) = oneshot::channel();
@@ -67,4 +68,15 @@ pub fn hold_edit_left_to_wait(room_id: &RoomId) -> Held {
 
 pub(crate) async fn edit_left_to_wait(room_id: &RoomId) {
     reached(EDIT_LEFT_TO_WAIT, room_id).await
+}
+
+/// Holds the writer of the rooms' unread records right before it writes the
+/// next record of `room_id` (or removes it): a test ends the backend there,
+/// as a device that dies between the SDK's stores and the record.
+pub fn hold_unread_record(room_id: &RoomId) -> Held {
+    hold(UNREAD_RECORD, room_id)
+}
+
+pub(crate) async fn unread_record(room_id: &RoomId) {
+    reached(UNREAD_RECORD, room_id).await
 }

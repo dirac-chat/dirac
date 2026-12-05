@@ -89,3 +89,57 @@ export const mergeNotifications = (
   });
   return [...rows.values()].sort((a, b) => b.ts - a.ts);
 };
+
+/**
+ * What the backend answered about the homeserver's unread rows, and about
+ * the rooms' counts as they were when it was asked (`listed` by room).
+ */
+export type StillUnreadAnswer = {
+  /** The `sourceKey`s asked about. */
+  asked: ReadonlySet<string>;
+  /** Those of them no longer unread. */
+  readNow: ReadonlySet<string>;
+  listedAt: ReadonlyMap<string, number>;
+};
+
+/**
+ * The `sourceKey`s of the homeserver's unread rows to take as read now:
+ * those the answer says were read, and every one whose answer is not for
+ * its room's count as it is now (`listedNow`) or that was not asked about
+ * yet. A row shows only once the backend has checked it against what the
+ * room holds now: a row from a page fetched before, or an answer from
+ * before the room changed, may be a message read or redacted since.
+ */
+export const readOrUnchecked = (
+  server: ListedNotification[],
+  answer: StillUnreadAnswer | undefined,
+  listedNow: ReadonlyMap<string, number>
+): Set<string> => {
+  const read = new Set<string>();
+  server.forEach((notification) => {
+    if (notification.read) return;
+    const source = notifiedSource(notification);
+    if (!source) return;
+    const key = sourceKey(source);
+    const checked =
+      answer !== undefined &&
+      answer.asked.has(key) &&
+      answer.listedAt.get(source.roomId) === listedNow.get(source.roomId);
+    if (!checked || answer.readNow.has(key)) read.add(key);
+  });
+  return read;
+};
+
+/**
+ * This device's own rows, only of rooms whose count is as it was when they
+ * were listed (`listedAt`): the rows of a room that changed since wait for
+ * the list to be fetched again.
+ */
+export const listedSince = (
+  local: ListedNotification[],
+  listedAt: ReadonlyMap<string, number>,
+  listedNow: ReadonlyMap<string, number>
+): ListedNotification[] =>
+  local.filter(
+    (notification) => listedAt.get(notification.roomId) === listedNow.get(notification.roomId)
+  );

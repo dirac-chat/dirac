@@ -5,10 +5,12 @@
 // another device), and the counts the room list and the tab's icon show
 // (pings in direct chats, muted rooms, thread replies, nothing left once a
 // room is read, also after a reload, a room set to ignore its messages,
-// settings changed in another tab). It needs what the `app` suite needs; see
-// the README.
+// settings changed in another tab, `@room` from anyone, and the counts after
+// a reload with the homeserver out of reach). It needs what the `app` suite
+// needs; see the README.
 
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 
@@ -26,7 +28,6 @@ const browser = engines[browserName]
   ? await engines[browserName].launch({ headless: true })
   : await chromium.launch({ channel: browserName, headless: true });
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 const OLD = 20;
 const NEW = 90;
@@ -35,6 +36,54 @@ const NEW = 90;
 const oldLine = (index) => `old-${String(index).padStart(3, '0')}`;
 const newLine = (index) => `new-${String(index).padStart(3, '0')}`;
 const FILLER = ['and a line', 'and another', 'and one more'];
+
+/**
+ * A proxy in front of the homeserver that can act as if it were out of
+ * reach: every request then fails without an answer the browser can read
+ * (`down`), or only the syncs do (`syncDown`). It serves no well-known
+ * file, so that an account signed in through it stays on it, and notes the
+ * path of every request it lets through (`seen`).
+ */
+const outage = async (upstream) => {
+  const switchboard = { url: '', down: false, syncDown: false, seen: [], close: () => {} };
+  const server = http.createServer((incoming, outgoing) => {
+    const target = new URL(incoming.url, upstream);
+    const sync = target.pathname.endsWith('/sync');
+    if (
+      switchboard.down ||
+      (switchboard.syncDown && sync) ||
+      target.pathname.startsWith('/.well-known/')
+    ) {
+      outgoing.writeHead(target.pathname.startsWith('/.well-known/') ? 404 : 502);
+      outgoing.end();
+      return;
+    }
+    switchboard.seen.push(`${incoming.method} ${target.pathname}`);
+    const request = http.request(
+      target,
+      { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
+      (response) => {
+        outgoing.writeHead(response.statusCode, response.headers);
+        response.pipe(outgoing);
+      }
+    );
+    request.on('error', () => outgoing.destroy());
+    outgoing.on('close', () => {
+      if (!outgoing.writableFinished) request.destroy();
+    });
+    incoming.pipe(request);
+  });
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve(undefined));
+  });
+  const { port } = /** @type {import('node:net').AddressInfo} */ (server.address());
+  switchboard.url = `http://127.0.0.1:${port}`;
+  switchboard.close = () => {
+    server.closeAllConnections();
+    server.close();
+  };
+  return switchboard;
+};
 
 const errors = [];
 const consoleLines = [];
@@ -102,9 +151,12 @@ const run = async () => {
   // A room the account sets to ignore its messages.
   const attic = await me.createRoom({ name: 'Attic', preset: 'public_chat' });
   await friend.join(attic);
+  // A room where the friend may not notify the whole room.
+  const porch = await me.createRoom({ name: 'Porch', preset: 'public_chat' });
+  await friend.join(porch);
 
   // Each browser context is a device of its own.
-  const signIn = async () => {
+  const signIn = async (server = homeserver) => {
     const context = await browser.newContext();
     // The test homeserver is the app's only and default one, so that no step
     // of the suite looks up a public homeserver.
@@ -112,7 +164,7 @@ const run = async () => {
       route.fulfill({
         json: {
           defaultHomeserver: 0,
-          homeserverList: [homeserver],
+          homeserverList: [server],
           allowCustomHomeservers: false,
           hashRouter: { enabled: true, basename: '/' },
         },
@@ -121,7 +173,7 @@ const run = async () => {
     const tab = await context.newPage();
     tab.on('pageerror', (error) => errors.push(error.message));
     tab.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
-    await tab.goto(loginUrl);
+    await tab.goto(`${base}/#/login/${encodeURIComponent(server)}/`);
     await tab.locator('input[name="usernameInput"]').fill(accounts[0].user);
     await tab.locator('input[name="passwordInput"]').fill(accounts[0].password);
     await tab.getByRole('button', { name: 'Login', exact: true }).click();
@@ -386,6 +438,153 @@ const run = async () => {
   await away(page);
   await eventually(async () => (await badgeOf(harbor.roomId)) === undefined, PATIENCE);
 
+  // A second device reaches the homeserver through a switch that can put
+  // it out of reach.
+  const cut = await outage(homeserver);
+  let kept = await signIn(cut.url);
+  await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
+
+  // `@room` from someone without the power to notify the whole room is a
+  // mention all the same, as in earlier versions: a red count, not a dot.
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
+  await away(page);
+  await friend.send(porch, '@room the porch light is on');
+  await eventually(async () => (await badgeOf(porch))?.highlight === true, PATIENCE);
+  assert.deepEqual(await badgeOf(porch), { count: 1, highlight: true });
+
+  // A device keeps what each room showed. More is written after the
+  // mention than the device loads of the room when it starts again, so the
+  // mention is not among the messages it has at hand then. Started again
+  // while the homeserver is out of reach (its only tab closed, so that the
+  // backend ends with it, and opened again), it shows the room as before,
+  // at once, and for as long as no sync comes in; and the same once the
+  // homeserver is back.
+  await away(kept);
+  await eventually(async () => (await badgeOn(kept, porch))?.highlight === true, PATIENCE);
+  const porchLines = [];
+  for (let index = 1; index <= 140; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    porchLines.push(await friend.send(porch, `porch line ${index}`));
+  }
+  // Long enough for the lines to come in and the room's count to be kept.
+  await kept.waitForTimeout(5000);
+  assert.deepEqual(await badgeOn(kept, porch), { count: 1, highlight: true });
+  cut.down = true;
+  const keptDevice = kept.context();
+  await kept.close();
+  kept = await keptDevice.newPage();
+  kept.on('pageerror', (error) => errors.push(error.message));
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
+  await away(kept);
+  assert.deepEqual(await badgeOn(kept, porch), { count: 1, highlight: true });
+  await kept.waitForTimeout(5000);
+  await away(kept);
+  assert.deepEqual(await badgeOn(kept, porch), { count: 1, highlight: true });
+  cut.down = false;
+  await kept.waitForTimeout(5000);
+  await away(kept);
+  assert.deepEqual(await badgeOn(kept, porch), { count: 1, highlight: true });
+
+  // Read up to its next to last line elsewhere (the fully-read marker
+  // alone), the room stays unread by its last line, with nothing above to
+  // offer a jump to. Started again while only its syncs fail, the device
+  // shows the room as kept. Opened on that say, and looked at, the room is
+  // not marked read: nothing of this run has counted it yet, and its count
+  // may be one that another device has read since. Once a sync comes in and
+  // the room is counted, the room being looked at is marked read.
+  await me.post(`/rooms/${encodeURIComponent(porch)}/read_markers`, {
+    'm.fully_read': porchLines[138],
+  });
+  await eventually(async () => {
+    await away(kept);
+    return (await badgeOn(kept, porch))?.highlight !== true;
+  }, PATIENCE);
+  // Long enough for the room's count to be kept.
+  await kept.waitForTimeout(5000);
+  await away(kept);
+  const lastLineUnread = await badgeOn(kept, porch);
+  cut.syncDown = true;
+  await kept.close();
+  kept = await keptDevice.newPage();
+  kept.on('pageerror', (error) => errors.push(error.message));
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
+  await away(kept);
+  assert.deepEqual(await badgeOn(kept, porch), lastLineUnread);
+  const receipts = () =>
+    cut.seen.filter((line) => line.includes('/read_markers') || line.includes('/receipt/'));
+  cut.seen.length = 0;
+  await kept.locator(`[data-room-id="${porch}"]`).getByText('Porch', { exact: true }).click();
+  await kept.getByTestId('room-title').getByText('Porch', { exact: true }).waitFor(PATIENCE);
+  await kept
+    .getByTestId('timeline')
+    .locator('[data-item-id]')
+    .filter({ hasText: 'porch line 140' })
+    .first()
+    .waitFor(PATIENCE);
+  await kept.waitForTimeout(6000);
+  assert.deepEqual(receipts(), [], 'no receipt on the say of a kept count');
+  cut.syncDown = false;
+  await eventually(async () => receipts().length > 0, PATIENCE);
+
+  // A room read by its receipt to its end, with the fully-read marker far
+  // above: its kept count is nothing. More comes while the device is off.
+  // Started again while only its syncs fail, the room opens on that kept
+  // nothing, and whether to offer the jump up to the marker waits for this
+  // run's count: once the syncs return, the room offers it and is not
+  // marked read behind it, though nothing was unread when it opened.
+  const landing = await me.createRoom({ name: 'Landing', preset: 'public_chat' });
+  await friend.join(landing);
+  const landingLine = (index) => `landing line ${String(index).padStart(3, '0')}`;
+  const landingLines = [];
+  for (let index = 1; index <= 60; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    landingLines.push(await friend.send(landing, landingLine(index)));
+  }
+  await me.post(`/rooms/${encodeURIComponent(landing)}/read_markers`, {
+    'm.fully_read': landingLines[0],
+    'm.read': landingLines[59],
+  });
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${landing}"]`).waitFor(PATIENCE);
+  await away(kept);
+  await eventually(async () => (await badgeOn(kept, landing)) === undefined, PATIENCE);
+  // Long enough for the room's count to be kept.
+  await kept.waitForTimeout(5000);
+  await kept.close();
+  for (let index = 61; index <= 100; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await friend.send(landing, landingLine(index));
+  }
+  cut.syncDown = true;
+  kept = await keptDevice.newPage();
+  kept.on('pageerror', (error) => errors.push(error.message));
+  await kept.goto(`${base}/#/home/`);
+  await kept.locator(`[data-room-id="${landing}"]`).waitFor(PATIENCE);
+  await kept.locator(`[data-room-id="${landing}"]`).getByText('Landing', { exact: true }).click();
+  await kept.getByTestId('room-title').getByText('Landing', { exact: true }).waitFor(PATIENCE);
+  const landingTimeline = kept.getByTestId('timeline');
+  await landingTimeline
+    .locator('[data-item-id]')
+    .filter({ hasText: landingLine(60) })
+    .first()
+    .waitFor(PATIENCE);
+  await kept.waitForTimeout(3000);
+  cut.seen.length = 0;
+  cut.syncDown = false;
+  await landingTimeline
+    .locator('[data-item-id]')
+    .filter({ hasText: landingLine(100) })
+    .first()
+    .waitFor(PATIENCE);
+  await kept.getByText('Jump to Unread', { exact: true }).waitFor(PATIENCE);
+  await kept.waitForTimeout(6000);
+  assert.deepEqual(receipts(), [], 'not marked read behind the offer');
+  await kept.context().close();
+  cut.close();
+
   // A device signed in afterwards finds the rooms read as well, the one
   // marked from its row included, also once it holds that room's messages.
   const other = await signIn();
@@ -454,6 +653,10 @@ try {
       readAfterReload: true,
       ignored: true,
       otherTabs: true,
+      atRoomFromAnyone: true,
+      keptAfterReload: true,
+      noReadOnAKeptCount: true,
+      offerWaitsForThisRunsCount: true,
       readOnAnotherDevice: true,
     })
   );

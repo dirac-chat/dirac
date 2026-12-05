@@ -1221,6 +1221,12 @@ export function RoomTimeline({
   const markedRef = useRef<string>(undefined);
   const hasUnreadRef = useRef(hasUnread);
   hasUnreadRef.current = hasUnread;
+  // The room's count is still its record from the last run, or what the
+  // SDK counted before the room was: it shows, but the room is not marked
+  // read on its say until this run has counted it.
+  const { provisional } = room.unread;
+  const provisionalRef = useRef(provisional);
+  provisionalRef.current = provisional;
 
   // Where reading stopped, when the room opens with unread messages and that
   // place is more than a screen above what is shown: the user is offered to
@@ -1249,6 +1255,10 @@ export function RoomTimeline({
   }, []);
   useEffect(() => {
     if (focus.t !== 'live' || status !== 'ready' || unreadLookedRef.current) return undefined;
+    // Decided on this run's count only: a count kept from before, or one
+    // not made yet, may say nothing is unread, and a look made on it would
+    // let the room be marked read once the real count comes.
+    if (provisional) return undefined;
     // A room loads more than it starts with as it opens: the look comes once
     // the loading has settled.
     const timer = window.setTimeout(() => {
@@ -1259,7 +1269,7 @@ export function RoomTimeline({
       if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
-  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear]);
+  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear, provisional]);
   const dismissUnreadTarget = useCallback(() => {
     if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
     setUnreadTarget(undefined);
@@ -1294,6 +1304,7 @@ export function RoomTimeline({
       return;
     }
     if (unreadTargetRef.current) return;
+    if (provisionalRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
     if (markedRef.current === undefined && !hasUnreadRef.current) {
@@ -1313,7 +1324,16 @@ export function RoomTimeline({
     // nothing. A thread is read at once.
     const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
     return () => window.clearTimeout(timer);
-  }, [status, inThread, tryMarkAsRead, following, hasUnread, unreadTarget, unreadLooked]);
+  }, [
+    status,
+    inThread,
+    tryMarkAsRead,
+    following,
+    hasUnread,
+    provisional,
+    unreadTarget,
+    unreadLooked,
+  ]);
 
   const handleMarkAsRead = () => {
     dismissUnreadTarget();

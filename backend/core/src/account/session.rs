@@ -65,6 +65,21 @@ pub(super) fn has_synced(state: &RoomListState) -> bool {
     }
 }
 
+/// Whether the events of the sync response being taken in now are news to
+/// announce (`notifications::live_updates`): the state is the one the
+/// response before it left. v1.9.3 announced only while its sync ran on
+/// (`SYNCING`), and took in the first response of a run, and the first
+/// after a request failed, before it said so: neither was announced. Here
+/// the first response of a run comes in `Init`, and the first after a
+/// failed request in `Error` (or `Terminated`, a stopped sync started
+/// again); the second after it, in `Recovering`, is news again.
+pub(super) fn announces(state: &RoomListState) -> bool {
+    matches!(
+        state,
+        RoomListState::SettingUp | RoomListState::Recovering | RoomListState::Running
+    )
+}
+
 impl Active {
     /// Waits until the first sync response of this run has been applied,
     /// and with it everything the homeserver has that the store had not.
@@ -517,5 +532,27 @@ mod tests {
         assert!(has_synced(&Recovering));
         assert!(has_synced(&failed(Running)));
         assert!(has_synced(&stopped(Recovering)));
+    }
+
+    /// The first response after a failed request brings what happened while
+    /// the connection was down: v1.9.3 took it in before it was syncing
+    /// again, and announced none of it. The one after it is news again.
+    #[test]
+    fn the_first_response_after_a_failure_announces_nothing() {
+        use RoomListState::*;
+        let failed = |from: RoomListState| Error {
+            from: Box::new(from),
+        };
+        let stopped = |from: RoomListState| Terminated {
+            from: Box::new(from),
+        };
+        assert!(!announces(&Init));
+        assert!(announces(&SettingUp));
+        assert!(announces(&Running));
+        assert!(announces(&Recovering));
+        assert!(!announces(&failed(Running)));
+        assert!(!announces(&failed(Recovering)));
+        assert!(!announces(&failed(SettingUp)));
+        assert!(!announces(&stopped(Running)));
     }
 }

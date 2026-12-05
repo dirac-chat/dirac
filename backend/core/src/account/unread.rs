@@ -30,10 +30,7 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::RoomEventCache,
     latest_events::LatestEventValue,
-    ruma::{
-        EventId, OwnedEventId, OwnedRoomId, RoomId, UserId,
-        events::{relation::RelationType, room::power_levels::RoomPowerLevels},
-    },
+    ruma::{EventId, OwnedEventId, OwnedRoomId, RoomId, UserId, events::relation::RelationType},
     sync::{JoinedRoomUpdate, RoomUpdates},
 };
 use serde::Deserialize;
@@ -341,8 +338,6 @@ pub(crate) struct Tally<'a> {
     /// The room is muted: it shows nothing but whether it is unread, so
     /// nothing is matched.
     muted: bool,
-    /// The room's power levels: who may notify the whole room.
-    power: Option<Arc<RoomPowerLevels>>,
 }
 
 /// What the edits of read messages added at the last count, by the message
@@ -374,7 +369,6 @@ impl<'a> Tally<'a> {
         room_id: &'a RoomId,
         matcher: &'a Matcher,
         muted: bool,
-        power: Option<Arc<RoomPowerLevels>>,
     ) -> Self {
         let mut hasher = DefaultHasher::new();
         (rules.generation, me.display_name).hash(&mut hasher);
@@ -386,7 +380,6 @@ impl<'a> Tally<'a> {
             matcher,
             key: hasher.finish(),
             muted,
-            power,
         }
     }
 
@@ -465,8 +458,6 @@ impl<'a> Tally<'a> {
             };
             matching::traits(&peek.kind, &content, None, &self.me, self.rules)
         });
-        let traits =
-            traits.map(|traits| matching::from_sender(traits, &peek.sender, self.power.as_deref()));
         Tallied::Counts(self.counts(traits.as_ref(), message))
     }
 
@@ -667,7 +658,6 @@ impl<'a> Tally<'a> {
             else {
                 continue;
             };
-            let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
             let traits = matching::retained(traits, replacement, &self.me, self.rules);
             let effect = matching::effect(self.rules, self.room_id, self.kind, &traits);
             unread |= effect.unread;
@@ -704,7 +694,6 @@ impl<'a> Tally<'a> {
                 self.rules,
             )
         })?;
-        let traits = matching::from_sender(traits, &edit.sender, self.power.as_deref());
         Some(matching::retained(traits, &current, &self.me, self.rules))
     }
 }
@@ -950,7 +939,7 @@ fn check_edit(
 }
 
 /// The content of an event, decrypted.
-fn full_content(event: &TimelineEvent) -> Option<serde_json::Value> {
+pub(super) fn full_content(event: &TimelineEvent) -> Option<serde_json::Value> {
     #[derive(Deserialize)]
     struct Content {
         #[serde(default)]
@@ -1288,7 +1277,6 @@ pub(crate) async fn message_counts(
     rules: &Rules,
     kind: RoomKind,
     event_type: &str,
-    sender: &str,
     content: &serde_json::Value,
 ) -> Counts {
     let name = matcher.name(room).await;
@@ -1298,13 +1286,11 @@ pub(crate) async fn message_counts(
     };
     let room_id = room.room_id();
     let muted = rules.room(room_id.as_str()).is_some_and(|rule| rule.muted);
-    let power = matcher.power(room).await;
-    let tally = Tally::new(rules, kind, me, room_id, matcher, muted, power);
+    let tally = Tally::new(rules, kind, me, room_id, matcher, muted);
     if muted || !matching::unread_type(event_type) {
         return Counts::default();
     }
-    let traits = matching::traits(event_type, content, None, &tally.me, rules)
-        .map(|traits| matching::from_sender(traits, sender, tally.power.as_deref()));
+    let traits = matching::traits(event_type, content, None, &tally.me, rules);
     tally.counts(traits.as_ref(), true)
 }
 
@@ -1323,17 +1309,39 @@ pub(crate) async fn as_it_reads(
     let Some((event, related)) = found else {
         // An edit of a message no longer held: the edit stands for it.
         let (sender, content) = counted.edit.as_ref()?;
+        let new_content = match content.get("m.new_content") {
+            Some(new_content) => new_content.clone(),
+            // A record's, which keeps no text: the edit's own event says it,
+            // where the device holds it readable.
+            None => {
+                let edit = cache
+                    .find_event(counted.revision.as_ref()?)
+                    .await
+                    .ok()
+                    .flatten()?;
+                let peeked = peek(&edit)?;
+                if peeked.kind == "m.room.encrypted" || peeked.unsigned.redacted_because.is_some() {
+                    return None;
+                }
+                full_content(&edit)?
+                    .get("m.new_content")
+                    .filter(|c| c.is_object())?
+                    .clone()
+            }
+        };
         let event = serde_json::json!({
             "type": "m.room.message",
             "event_id": counted.id,
             "sender": sender,
             "origin_server_ts": counted.ts,
-            "content": content.get("m.new_content")?,
+            "content": new_content,
         });
         return Some((sender.clone(), event));
     };
     let chain = Chain::of(&event, &related)?;
-    if chain.original.kind == "m.room.encrypted" {
+    if chain.original.kind == "m.room.encrypted"
+        || chain.original.unsigned.redacted_because.is_some()
+    {
         return None;
     }
     let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
@@ -1341,6 +1349,155 @@ pub(crate) async fn as_it_reads(
         json["content"] = revision.content.clone();
     }
     Some((chain.original.sender, json))
+}
+
+/// An event of the homeserver's list as its message reads now (`id`: the
+/// message, which the event edits when `edit`): the message with its latest
+/// revision, under its own ID. As it came when the message is not held;
+/// `None` when the device holds it redacted: its text never shows.
+pub(crate) async fn listed_reads(
+    cache: &RoomEventCache,
+    id: OwnedEventId,
+    edit: bool,
+    event: serde_json::Value,
+    ts: u64,
+) -> Option<serde_json::Value> {
+    let counted = Counted {
+        id,
+        root: None,
+        ts,
+        counts: Counts::default(),
+        revision: None,
+        edit: edit.then(|| {
+            (
+                event["sender"].as_str().unwrap_or_default().to_owned(),
+                event["content"].clone(),
+            )
+        }),
+        unknown_author: false,
+        encrypted: event["type"] == "m.room.encrypted",
+        pushed: Counts::default(),
+    };
+    if listed_redacted(&event) || removed_here(cache, &counted.id).await {
+        return None;
+    }
+    // The latest edit the homeserver knows of: the page's own event when it
+    // is one, else the edit it bundles with the message.
+    let page = serde_json::value::to_raw_value(&event)
+        .ok()
+        .map(|raw| TimelineEvent::from_plaintext(matrix_sdk::ruma::serde::Raw::from_json(raw)));
+    let page_revision = page.as_ref().and_then(|page| {
+        let peeked = peek(page)?;
+        match edit {
+            true => Revision::of(page, &peeked).map(|(_, revision)| revision),
+            false => Revision::bundled(&peeked),
+        }
+    });
+    let found = cache
+        .find_event_with_relations(&counted.id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()
+        .flatten();
+    let Some((original, related)) = found else {
+        // Not held: as it came, an edit standing for its message.
+        return as_it_reads(cache, &counted)
+            .await
+            .map(|(_, read)| read)
+            .or(Some(event));
+    };
+    let Some(chain) = Chain::of(&original, &related) else {
+        return Some(event);
+    };
+    if chain.original.unsigned.redacted_because.is_some() {
+        return None;
+    }
+    if chain.original.kind == "m.room.encrypted" {
+        // Not readable here: as the homeserver's page has it.
+        return Some(event);
+    }
+    let latest = chain
+        .revisions
+        .iter()
+        .chain(
+            page_revision
+                .iter()
+                .filter(|revision| replaces(&chain.original, revision)),
+        )
+        .max_by(|a, b| a.order().cmp(&b.order()));
+    let mut json: serde_json::Value = original.raw().deserialize_as_unchecked().ok()?;
+    if let Some(revision) = latest {
+        json["content"] = revision.content.clone();
+    }
+    Some(json)
+}
+
+/// Whether an event of the homeserver's list comes redacted: marked so, or
+/// with nothing left of its content, as the redaction of a message leaves
+/// it (the mark is optional).
+pub(crate) fn listed_redacted(event: &serde_json::Value) -> bool {
+    !event["unsigned"]["redacted_because"].is_null()
+        || (event["state_key"].is_null()
+            && event["content"]
+                .as_object()
+                .is_none_or(serde_json::Map::is_empty))
+}
+
+/// Whether the device holds the message redacted: a redaction of it among
+/// the events held, or its own event kept redacted.
+pub(crate) async fn removed_here(cache: &RoomEventCache, id: &EventId) -> bool {
+    let held = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let peeked = peek(event)?;
+            (redaction_target(&peeked).as_deref() == Some(id)).then_some(())
+        })
+        .await;
+    if matches!(held, Ok(Some(()))) {
+        return true;
+    }
+    matches!(
+        cache.find_event(id).await,
+        Ok(Some(found)) if peek(&found).is_some_and(|peeked| peeked.unsigned.redacted_because.is_some())
+    )
+}
+
+/// The latest edit the device holds of a message, as it reads with it:
+/// found with the message, or, the message not held, among the edits of it
+/// by `author` (who wrote it, for an edit of a message not held). `None`
+/// when nothing tells.
+pub(crate) async fn latest_edit_id(
+    cache: &RoomEventCache,
+    id: &EventId,
+    author: Option<&str>,
+) -> Option<Option<OwnedEventId>> {
+    if let Some(found) = latest_revision_id(cache, id).await {
+        return Some(found);
+    }
+    let author = author?;
+    let related = cache
+        .find_event_relations(id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()?;
+    let latest = related
+        .iter()
+        .filter_map(|event| Revision::of(event, &peek(event)?).map(|(_, revision)| revision))
+        .filter(|revision| revision.sender == author)
+        .max_by(|a, b| a.order().cmp(&b.order()));
+    Some(latest.map(|revision| revision.id))
+}
+
+/// The latest edit of a message the device holds, as `as_it_reads` reads
+/// it: `None` when the message itself is not found.
+pub(crate) async fn latest_revision_id(
+    cache: &RoomEventCache,
+    id: &EventId,
+) -> Option<Option<OwnedEventId>> {
+    let (event, related) = cache
+        .find_event_with_relations(id, Some(vec![RelationType::Replacement]))
+        .await
+        .ok()
+        .flatten()?;
+    let chain = Chain::of(&event, &related)?;
+    Some(chain.latest().map(|revision| revision.id.clone()))
 }
 
 /// The messages of `counted`, all of one room, as `as_it_reads` gives them,
@@ -1389,7 +1546,7 @@ fn reads_as(
     revision: Option<&TimelineEvent>,
 ) -> Option<(String, serde_json::Value)> {
     let original = peek(event)?;
-    if original.kind == "m.room.encrypted" {
+    if original.kind == "m.room.encrypted" || original.unsigned.redacted_because.is_some() {
         return None;
     }
     let mut json: serde_json::Value = event.raw().deserialize_as_unchecked().ok()?;
@@ -1444,11 +1601,11 @@ pub(super) fn may_change_counts(update: &JoinedRoomUpdate, own: &UserId) -> bool
 }
 
 /// Forgets the account's display name in the rooms where a sync brought a
-/// member event of the account, and the power levels where it brought new
-/// ones, so that the rules read the new ones. A state event seen before
-/// changes nothing: a homeserver may send a room's state again with every
-/// update of the room, and the name and power levels would be read from the
-/// store for each of them.
+/// new member event of the account, so that the rules read the new one, and
+/// the power levels where it brought new ones (who may end a poll). A state
+/// event seen before changes nothing: a homeserver may send a room's
+/// state again with every update of the room, and the name would be read
+/// from the store for each of them.
 pub(super) fn forget_renamed(active: &Active, updates: &RoomUpdates) {
     forget_changed(&active.book.matcher, &active.user_id, updates);
 }
@@ -1488,7 +1645,7 @@ pub(super) fn forget_changed(matcher: &Matcher, own: &UserId, updates: &RoomUpda
             );
             if (renames || powers) && matcher.first_seen(event.event_id) {
                 renamed |= renames;
-                // New power levels change who may notify the whole room.
+                // New power levels change who may end a poll of someone else.
                 powered |= powers;
             }
         }
@@ -2174,7 +2331,7 @@ mod tests {
             display_name: None,
         };
         let room_id = matrix_sdk::ruma::room_id!("!room:example.org");
-        let tally = Tally::new(&rules, GROUP, me, room_id, &matcher, false, None);
+        let tally = Tally::new(&rules, GROUP, me, room_id, &matcher, false);
         let revision = latest_revision(&peeked, &from_bundle);
         assert!(matches!(
             tally.event(&with_bundle, &peeked, revision),
