@@ -255,14 +255,14 @@ test('a file too large to be answered whole is asked for in ranges', async () =>
   }
 });
 
-test('on Android a linked picture the page cannot fetch is fetched by the backend', () => {
-  const linked = 'https://pictures.example.org/cat.png';
-  assert.ok(fetchedByBackendOnFailure(linked, true));
-  assert.equal(fetchedByBackendOnFailure(linked, false), false);
-  assert.equal(fetchedByBackendOnFailure('blob:http://tauri.localhost/1234', true), false);
-  assert.equal(fetchedByBackendOnFailure('data:image/png;base64,AAAA', true), false);
+test('in the apps a linked picture the page cannot fetch is fetched by the backend', () => {
+  // On the desktop too: one set of rules for linked pictures everywhere.
+  assert.ok(fetchedByBackendOnFailure('https://pictures.example.org/cat.png'));
+  assert.ok(fetchedByBackendOnFailure('http://pictures.example.org/cat.png'));
+  assert.equal(fetchedByBackendOnFailure('blob:http://tauri.localhost/1234'), false);
+  assert.equal(fetchedByBackendOnFailure('data:image/png;base64,AAAA'), false);
   assert.equal(
-    fetchedByBackendOnFailure('http://dirac-media.localhost/%40a%3Ab/download/b/c', true),
+    fetchedByBackendOnFailure('http://dirac-media.localhost/%40a%3Ab/download/b/c'),
     false
   );
 });

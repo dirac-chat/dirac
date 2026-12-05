@@ -266,46 +266,53 @@ impl MediaDownload {
     /// A file at `url`, linked from a message instead of stored on a
     /// homeserver (the picture of a link preview or of a gallery), fetched
     /// without any account's token over the client for linked pictures
-    /// ([`crate::transport::linked_client`]): http or https, from public
-    /// addresses only, redirects included, with no credentials in the
-    /// address and no `Referer`. It may hold at most [`LINKED_LIMIT`] bytes
-    /// and must be complete within [`LINKED_DEADLINE`].
-    pub(crate) async fn linked(url: &str, proxy: Option<String>) -> Result<Self> {
+    /// ([`crate::transport::linked_client`]): https, or plain http as well
+    /// when `user_picked` (see [`crate::transport::linked_destination`]),
+    /// from public addresses only, redirects included, with no credentials
+    /// in the address and no `Referer`. It may hold at most
+    /// [`LINKED_LIMIT`] bytes and must be complete within
+    /// [`LINKED_DEADLINE`].
+    pub(crate) async fn linked(
+        url: &str,
+        proxy: Option<String>,
+        user_picked: bool,
+    ) -> Result<Self> {
         let parsed =
             url::Url::parse(url.trim()).map_err(|_| BackendError::bad_request("not an address"))?;
         if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
             return Err(BackendError::bad_request("only web addresses are fetched"));
         }
-        crate::transport::linked_destination(&parsed).map_err(|_| refused_linked())?;
+        crate::transport::linked_destination(&parsed, user_picked).map_err(|_| refused_linked())?;
+        let proxied = proxy.is_some();
         let client = crate::transport::linked_client(proxy)?;
-        Self::linked_over(&client, parsed, LINKED_LIMIT, LINKED_DEADLINE).await
+        let fetch = crate::transport::linked_get(&client, parsed, user_picked, proxied);
+        Self::linked_over(fetch, LINKED_LIMIT, LINKED_DEADLINE).await
     }
 
     async fn linked_over(
-        client: &reqwest::Client,
-        url: url::Url,
+        fetch: impl Future<
+            Output = std::result::Result<reqwest::Response, crate::transport::LinkedFailure>,
+        >,
         limit: u64,
         deadline: Duration,
     ) -> Result<Self> {
+        use crate::transport::LinkedFailure;
         let deadline = tokio::time::Instant::now() + deadline;
-        let mut request = client
-            .get(url)
-            .build()
-            .map_err(|e| BackendError::internal(format!("making the request: {e}")))?;
-        *request.timeout_mut() = Some(Duration::MAX);
         let wait = tokio::time::Instant::now() + ANSWER_WAIT;
-        let response =
-            match tokio::time::timeout_at(wait.min(deadline), client.execute(request)).await {
-                Ok(Ok(response)) => response,
-                Ok(Err(e)) if crate::transport::refused_linked(&e) => return Err(refused_linked()),
-                Ok(Err(e)) => return Err(crate::error::from_reqwest(&e)),
-                Err(_) => {
-                    return Err(BackendError::new(
-                        ErrorCode::Network,
-                        "the website did not answer in time",
-                    ));
-                }
-            };
+        let response = match tokio::time::timeout_at(wait.min(deadline), fetch).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(LinkedFailure::Refused)) => return Err(refused_linked()),
+            Ok(Err(LinkedFailure::TooManyRedirects)) => {
+                return Err(BackendError::new(ErrorCode::Network, "too many redirects"));
+            }
+            Ok(Err(LinkedFailure::Http(e))) => return Err(crate::error::from_reqwest(&e)),
+            Err(_) => {
+                return Err(BackendError::new(
+                    ErrorCode::Network,
+                    "the website did not answer in time",
+                ));
+            }
+        };
         let status = response.status();
         if status != StatusCode::OK {
             return Err(BackendError::new(
@@ -954,7 +961,14 @@ mod tests {
 
     async fn read_linked(url: url::Url, limit: u64, deadline: Duration) -> Result<Vec<u8>> {
         let client = reqwest::Client::new();
-        let mut linked = MediaDownload::linked_over(&client, url, limit, deadline).await?;
+        let fetch = async move {
+            client
+                .get(url)
+                .send()
+                .await
+                .map_err(crate::transport::LinkedFailure::Http)
+        };
+        let mut linked = MediaDownload::linked_over(fetch, limit, deadline).await?;
         let mut bytes = Vec::new();
         while let Some(part) = linked.next_part().await? {
             bytes.extend(part);
@@ -1016,7 +1030,19 @@ mod tests {
             "https://127.0.0.1/a.png",
             "https://192.168.77.10/a.png",
         ] {
-            let error = MediaDownload::linked(refused, None).await.err().unwrap();
+            let error = MediaDownload::linked(refused, None, false)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(error.code, ErrorCode::Insecure, "{refused}");
+        }
+        // Plain http only for the user's Save, and still from public
+        // addresses only.
+        for refused in ["http://localhost/a.png", "http://10.20.30.4/a.png"] {
+            let error = MediaDownload::linked(refused, None, true)
+                .await
+                .err()
+                .unwrap();
             assert_eq!(error.code, ErrorCode::Insecure, "{refused}");
         }
         for not_web in [
@@ -1024,7 +1050,10 @@ mod tests {
             "dirac-media://localhost/a",
             "not an address",
         ] {
-            let refused = MediaDownload::linked(not_web, None).await.err().unwrap();
+            let refused = MediaDownload::linked(not_web, None, true)
+                .await
+                .err()
+                .unwrap();
             assert_eq!(refused.code, ErrorCode::BadRequest, "{not_web}");
         }
     }

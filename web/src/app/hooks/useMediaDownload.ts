@@ -40,11 +40,11 @@ const AUTO_DISMISS_MS = 4000;
 
 // Native download fetch. Tries the webview fetch first (works for same-origin
 // homeserver media, which sends permissive CORS, and for blob: URLs). On the
-// desktop it then retries cross-origin http(s) URLs through the Tauri HTTP
-// client, which runs in the native layer and isn't bound by the webview's CORS
-// policy. The Android app has no such client: there, a linked picture the page
-// cannot fetch is downloaded and saved by the backend under its connection
-// rules (see `fetchedByBackendOnFailure` and `run` below).
+// desktop it then retries the homeserver's own http(s) addresses through the
+// Tauri HTTP client, which runs in the native layer and isn't bound by the
+// webview's CORS policy. In both apps, a linked picture the page cannot fetch
+// is downloaded and saved by the backend under its rules for linked pictures
+// (see `fetchedByBackendOnFailure` and `run` below).
 const fetchNativeMedia = async (
   src: string,
   accessToken: string | null | undefined,
@@ -58,7 +58,15 @@ const fetchNativeMedia = async (
     // status errors throw a plain Error and shouldn't be retried. Only http(s)
     // URLs can go through the native client (not blob:/data:), and never the
     // backend's media scheme, whose addresses can carry an attachment's key.
-    if (signal.aborted || !(err instanceof TypeError) || !mayRetryOutsideWebview(src)) {
+    // Only the homeserver's own addresses (those given its token) go through
+    // the native HTTP client: a linked picture is fetched by the backend, under
+    // its rules for linked pictures (see `run` below).
+    if (
+      signal.aborted ||
+      !(err instanceof TypeError) ||
+      !accessToken ||
+      !mayRetryOutsideWebview(src)
+    ) {
       throw err;
     }
     const tauriFetch = await getTauriFetch();
@@ -214,6 +222,9 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
           const downloaded = await nativeDownload(handle, ({ received, total }) =>
             updateTask(id, { received, total: total ?? undefined })
           );
+          // A linked picture over plain http asks where to save it first, and
+          // the user closed that dialog: nothing was downloaded.
+          if (downloaded.dismissed) return false;
           const name = nameFor(namingType(downloaded.contentType, params.mimeType));
           updateTask(id, { filename: name, received: downloaded.size, total: downloaded.size });
           return (
@@ -253,12 +264,14 @@ export const useMediaDownload = (): ((params: StartDownloadParams) => void) => {
             ? await runNative(nativeSrc)
             : await runInPage().catch((err) => {
                 // A fetch-level failure (CORS) of a linked picture in the
-                // Android app: the backend fetches and saves it instead.
+                // desktop or Android app: the backend fetches and saves it
+                // instead. The homeserver's own addresses are not linked.
                 if (
                   controller.signal.aborted ||
                   !(err instanceof TypeError) ||
                   params.encInfo ||
-                  !fetchedByBackendOnFailure(params.src)
+                  !fetchedByBackendOnFailure(params.src) ||
+                  tokenForSameOrigin(params.src, mx.getHomeserverUrl(), mx.getAccessToken())
                 ) {
                   throw err;
                 }
