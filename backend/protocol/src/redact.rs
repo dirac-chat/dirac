@@ -118,6 +118,7 @@ impl fmt::Debug for ResetIdentityParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ResetIdentityParams")
             .field("passphrase", &hidden(&self.passphrase))
+            .field("only_if_damaged", &self.only_if_damaged)
             .finish()
     }
 }
@@ -357,7 +358,8 @@ mod tests {
             format!(
                 "{:?}",
                 ResetIdentityParams {
-                    passphrase: Some(secret.into())
+                    passphrase: Some(secret.into()),
+                    only_if_damaged: false,
                 }
             ),
             format!(

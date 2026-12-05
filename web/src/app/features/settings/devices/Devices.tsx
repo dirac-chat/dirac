@@ -387,7 +387,14 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
   );
 }
 
-type RecoveryDialog = 'verify' | 'setup' | 'unverified' | 'reset' | 'changeKey' | 'finishReset';
+type RecoveryDialog =
+  | 'verify'
+  | 'setup'
+  | 'unverified'
+  | 'reset'
+  | 'damagedReset'
+  | 'changeKey'
+  | 'finishReset';
 
 type VerificationOptionsProps = {
   /** Recovery is set up and this device holds what it keeps. */
@@ -562,7 +569,7 @@ export function Devices({ requestClose }: DevicesProps) {
                             radii="300"
                             variant={need === 'setup' ? 'Secondary' : 'Critical'}
                             fill="Soft"
-                            onClick={() => setDialog(need === 'damaged' ? 'reset' : need)}
+                            onClick={() => setDialog(need === 'damaged' ? 'damagedReset' : need)}
                           >
                             <Text size="B300">
                               {(need === 'setup' && 'Set Up Recovery') ||
@@ -632,6 +639,9 @@ export function Devices({ requestClose }: DevicesProps) {
       {dialog === 'setup' && <SetUpRecovery onClose={() => setDialog(undefined)} />}
       {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
       {dialog === 'reset' && <ResetIdentity onClose={() => setDialog(undefined)} />}
+      {dialog === 'damagedReset' && (
+        <ResetIdentity onClose={() => setDialog(undefined)} onlyIfDamaged />
+      )}
       {dialog === 'changeKey' && <ChangeRecoveryKey onClose={() => setDialog(undefined)} />}
       {dialog === 'finishReset' && <FinishReset onClose={() => setDialog(undefined)} />}
     </Page>

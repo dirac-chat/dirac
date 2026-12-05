@@ -1502,7 +1502,14 @@ export type ResetIdentityParams = {
 /**
  * A passphrase for the new recovery, as `crypto.enableRecovery` takes it.
  */
-passphrase?: string, };
+passphrase?: string,
+/**
+ * For the reset the damaged-identity notice offers: done only while
+ * the homeserver still serves an identity that does not validate, as
+ * asked again before anything is replaced (`Session::identity_damaged`);
+ * refused `conflict` otherwise.
+ */
+onlyIfDamaged: boolean, };
 
 export type ResetIndexParams = {
 /**

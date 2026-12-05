@@ -3303,7 +3303,10 @@ pub(super) mod tests {
             &conn,
             1,
             dirac_protocol::Request::CryptoResetIdentity(
-                dirac_protocol::crypto::ResetIdentityParams { passphrase: None },
+                dirac_protocol::crypto::ResetIdentityParams {
+                    passphrase: None,
+                    ..Default::default()
+                },
             ),
             None,
         );

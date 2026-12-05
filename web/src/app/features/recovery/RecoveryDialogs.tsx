@@ -1169,42 +1169,25 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
 export const DAMAGED_IDENTITY_NOTICE =
   'Your encryption identity on the homeserver is damaged, so this device cannot be verified with it. Reset your identity to use encryption here. People and devices that verified you will have to verify you again.';
 
-type DamagedIdentityNoticeProps = {
-  onClose: () => void;
-};
-/**
- * Tells the user that the identity their homeserver serves does not
- * validate, and offers the reset, the one way on from there.
- */
-export function DamagedIdentityNotice({ onClose }: DamagedIdentityNoticeProps) {
-  const [resetting, setResetting] = useState(false);
-  if (resetting) return <ResetIdentity onClose={onClose} />;
-  return (
-    <RecoveryDialog title="Damaged Identity" onClose={onClose}>
-      <Text size="T300" data-testid="identity-damaged">
-        {DAMAGED_IDENTITY_NOTICE}
-      </Text>
-      <Button onClick={() => setResetting(true)} variant="Critical" fill="Soft">
-        <Text size="B400">Reset</Text>
-      </Button>
-      <Button onClick={onClose} variant="Secondary" fill="Soft">
-        <Text size="B400">Close</Text>
-      </Button>
-    </RecoveryDialog>
-  );
-}
-
 type ResetIdentityProps = {
   onClose: () => void;
+  /**
+   * The reset the damaged-identity notice offers: it closes when the damage
+   * goes before the reset was sent, and the backend does it only while the
+   * homeserver still serves an identity that does not validate.
+   */
+  onlyIfDamaged?: boolean;
 };
 /**
  * Gives the account a new identity, with new recovery, for someone who has
  * lost the recovery key and every device to verify with.
  */
-export function ResetIdentity({ onClose }: ResetIdentityProps) {
+export function ResetIdentity({ onClose, onlyIfDamaged }: ResetIdentityProps) {
   const command = useCommand();
   const account = useAccount();
-  const progress = useStreamValue('session', {}, account)?.resetProgress;
+  const session = useStreamValue('session', {}, account);
+  const progress = session?.resetProgress;
+  const damaged = session?.identityDamaged === true;
   const [finishing, setFinishing] = useState(false);
   // Set when this dialog hands over to the one that finishes the reset: the
   // dialog that goes then is not closed by the user.
@@ -1218,17 +1201,27 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
       async (passphrase) => {
         const chosen = chosenPassphrase(passphrase);
         const result = await run((onAsk) =>
-          command('crypto.resetIdentity', { passphrase: chosen }, { onAsk })
+          command(
+            'crypto.resetIdentity',
+            { passphrase: chosen, onlyIfDamaged: onlyIfDamaged === true },
+            { onAsk }
+          )
         );
         // Giving up leaves the account as it was, and closes the dialog.
         if (!result) onClose();
         return result;
       },
-      [command, run, onClose]
+      [command, run, onClose, onlyIfDamaged]
     )
   );
   const loading = state.status === AsyncStatus.Loading;
   const title = 'Reset Device Verification';
+  // Offered for a damaged identity, and the damage went before the reset was
+  // sent: there is nothing to reset any more.
+  const sent = state.status !== AsyncStatus.Idle;
+  useEffect(() => {
+    if (onlyIfDamaged && !damaged && !sent && !finishing) onClose();
+  }, [onlyIfDamaged, damaged, sent, finishing, onClose]);
   // Closed while the homeserver was still working on it. The reset goes on,
   // and the dialog comes back to show the new key, or why there is none.
   const [dismissed, setDismissed] = useState(false);
@@ -1375,6 +1368,39 @@ export function ResetIdentity({ onClose }: ResetIdentityProps) {
         )}
         {failureText}
       </Box>
+    </RecoveryDialog>
+  );
+}
+
+type DamagedIdentityNoticeProps = {
+  onClose: () => void;
+};
+/**
+ * Tells the user that the identity their homeserver serves does not
+ * validate, and offers the reset, the one way on from there.
+ */
+export function DamagedIdentityNotice({ onClose }: DamagedIdentityNoticeProps) {
+  const account = useAccount();
+  const damaged = useStreamValue('session', {}, account)?.identityDamaged === true;
+  const [resetting, setResetting] = useState(false);
+  // The notice goes with the damage: once the homeserver serves an identity
+  // that validates, or none, there is nothing to reset any more.
+  useEffect(() => {
+    if (!damaged && !resetting) onClose();
+  }, [damaged, resetting, onClose]);
+  if (resetting) return <ResetIdentity onClose={onClose} onlyIfDamaged />;
+  if (!damaged) return null;
+  return (
+    <RecoveryDialog title="Damaged Identity" onClose={onClose}>
+      <Text size="T300" data-testid="identity-damaged">
+        {DAMAGED_IDENTITY_NOTICE}
+      </Text>
+      <Button onClick={() => setResetting(true)} variant="Critical" fill="Soft">
+        <Text size="B400">Reset</Text>
+      </Button>
+      <Button onClick={onClose} variant="Secondary" fill="Soft">
+        <Text size="B400">Close</Text>
+      </Button>
     </RecoveryDialog>
   );
 }
