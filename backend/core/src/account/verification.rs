@@ -1963,9 +1963,25 @@ impl Active {
             .ok_or_else(|| BackendError::bad_request("the verification cannot compare emoji now"))
     }
 
-    /// Takes the QR code the other side shows.
+    /// Takes the QR code the other side shows. Asked again once the code was
+    /// taken, as when the answer to it did not reach the other side, sends
+    /// that answer again.
     pub(super) async fn scan_verification(&self, params: ScanVerificationParams) -> Result<()> {
         let handles = self.verifications.request(&params.flow_id)?;
+        if let Some(qr) = handles
+            .qr
+            .as_ref()
+            .filter(|qr| matches!(qr.state(), QrVerificationState::Reciprocated))
+        {
+            // The same answer, which the other side takes once.
+            return match qr.reciprocate_again().await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(BackendError::bad_request(
+                    "the verification cannot scan a code now",
+                )),
+                Err(error) => Err(error).context("answering the code"),
+            };
+        }
         let data = QrVerificationData::from_bytes(&params.data).map_err(|error| {
             BackendError::bad_request(format!("not a verification code: {error}"))
         })?;
@@ -1978,15 +1994,11 @@ impl Active {
             Err(matrix_sdk::Error::QrCodeScanError(error)) => Err(BackendError::bad_request(
                 format!("not this verification's code: {error}"),
             )),
-            Err(error) => {
-                // The code was taken here, but the other side was not told:
-                // it would wait for an answer that never comes. The
-                // verification ends rather than show the code as right.
-                if let Err(error) = handles.request.cancel().await {
-                    tracing::debug!(%error, "could not cancel a verification whose answer failed");
-                }
-                Err(error).context("answering the code")
-            }
+            // The code was taken here, but the answer did not reach the other
+            // side, which waits for it: the user sends it again (the same
+            // command, see above) or cancels. Nothing is trusted until the
+            // other side confirmed.
+            Err(error) => Err(error).context("answering the code"),
         }
     }
 

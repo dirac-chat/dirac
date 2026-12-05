@@ -3,7 +3,8 @@
 // asks, a verified one accepts, both show the same emoji and both say so.
 // The new device then reads the encrypted history. A third device is turned
 // down, then verified from the settings of the second. In Chromium, a fourth
-// device scans the QR code of the first with a camera that films the code.
+// device scans the QR code of the first with a camera that films the code;
+// its answer to the code is refused once and sent again.
 // It needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
@@ -79,10 +80,19 @@ const errors = [];
 const consoleLines = [];
 const pages = [];
 
-/** A browser of its own: to the homeserver, another device of the account. */
-const newDevice = async (from = browser) => {
+/**
+ * A browser of its own: to the homeserver, another device of the account.
+ * With `seen`, the backend runs in a dedicated worker, whose requests the
+ * suite's routes see; a shared worker's they do not.
+ */
+const newDevice = async (from = browser, { seen = false } = {}) => {
   const context = await from.newContext();
   if (from === camera) await context.grantPermissions(['camera'], { origin: base });
+  if (seen) {
+    await context.addInitScript(() => {
+      delete window.SharedWorker;
+    });
+  }
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -291,7 +301,7 @@ const run = async () => {
   if (camera) {
     // A fourth device, with a camera, asks. The first, without one, shows a
     // code; the fourth offers to scan it, and scans it.
-    const fourth = await newDevice(camera);
+    const fourth = await newDevice(camera, { seen: true });
     await ask(fourth, first);
     await dialogOf(first).getByRole('button', { name: 'Accept' }).click();
     const code = inPhase(first, 'ready').getByTestId('verification-qr-code');
@@ -307,7 +317,29 @@ const run = async () => {
     ]);
     assert.ok(dark.length > 100, path);
     shoot(side, dark);
+    // The fourth's answer to the code is refused the first time: the code
+    // stays taken, the fourth says that the first was not reached, and Try
+    // Again sends the same answer, with the same transaction ID, which the
+    // first takes once.
+    const answers = [];
+    await fourth.context().route(
+      (url) => url.pathname.includes('/sendToDevice/m.key.verification.start/'),
+      async (route) => {
+        answers.push(new URL(route.request().url()).pathname.split('/').pop());
+        if (answers.length === 1) {
+          await route.fulfill({
+            status: 403,
+            json: { errcode: 'M_FORBIDDEN', error: 'refused by the test' },
+          });
+        } else await route.continue();
+      }
+    );
     await inPhase(fourth, 'ready').getByTestId('verification-scan').click();
+    const unreached = inPhase(fourth, 'confirmed').getByTestId('verification-answer-failure');
+    await unreached.getByText('Could not reach the other device').waitFor(PATIENCE);
+    assert.equal(await dialogOf(first).getByText('scanned your code').count(), 0);
+    await dialogOf(fourth).getByTestId('verification-answer-again').click();
+    await unreached.waitFor({ state: 'detached', ...PATIENCE });
 
     // The fourth knows the code is right and waits; the first is asked
     // whether the fourth shows that, and says so. Both are done.
@@ -316,6 +348,8 @@ const run = async () => {
     await dialogOf(first).getByRole('button', { name: 'Yes, It Worked' }).click();
     await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
     await inPhase(fourth, 'done').getByText('This device is verified').waitFor(PATIENCE);
+    assert.equal(answers.length, 2, `${answers}`);
+    assert.equal(answers[0], answers[1], 'the answer went again as it was');
     await dialogOf(fourth).getByRole('button', { name: 'Done' }).click();
     await fourth.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
     await openVault(fourth);
