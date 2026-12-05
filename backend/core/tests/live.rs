@@ -6358,6 +6358,8 @@ fn localpart(room_id: &str) -> &str {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    // What the filter of a question about the account's membership names.
+    const QUESTION: &str = "chat.dirac.membership_question.";
 
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
@@ -6389,13 +6391,16 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 );
             }
             if seen.method == "GET" && seen.path == "/_matrix/client/v3/sync" {
-                // The question about one room's membership. The search of
-                // the account's data for emoji journals is a sync request
-                // too, about no room, and may come before a case names one.
+                // The question about one room's membership, which its filter
+                // marks. The unread counts' samples are sync requests too,
+                // about rooms of the account's list, on a homeserver that
+                // counts threads apart.
                 let asked_about = {
                     let room = rule.room.lock().unwrap();
-                    (!room.is_empty() && seen.query.contains(localpart(&room)))
-                        .then(|| room.clone())
+                    (!room.is_empty()
+                        && seen.query.contains(QUESTION)
+                        && seen.query.contains(localpart(&room)))
+                    .then(|| room.clone())
                 };
                 let (asks, answered, rule) = (asks.clone(), answered.clone(), rule.clone());
                 return Verdict::Later(Box::new(move |status, body| {
@@ -6579,9 +6584,10 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 .map(|_| ())
         }
     };
-    let asked =
-        |room_id: &str| proxy.count_all(&["GET /_matrix/client/v3/sync?", localpart(room_id)]);
-    let asked_in_all = || proxy.count("GET /_matrix/client/v3/sync?");
+    let asked = |room_id: &str| {
+        proxy.count_all(&["GET /_matrix/client/v3/sync?", QUESTION, localpart(room_id)])
+    };
+    let asked_in_all = || proxy.count_all(&["GET /_matrix/client/v3/sync?", QUESTION]);
 
     eprintln!("case 1");
     // 1. The invitation's first delivery is held while Grace joins from the
