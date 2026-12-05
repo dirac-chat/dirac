@@ -1786,11 +1786,14 @@ impl Active {
     }
 
     /// Whether a room may be kept ready for a message now: it is open in a
-    /// view (its live timeline held), a window shows the account, and the
-    /// app is not in the background.
+    /// view (its live timeline held), a window shows the account, the app is
+    /// not in the background, and the user wrote or sent lately (a browser
+    /// tab hidden counts as shown: the pause ends it there).
     pub(super) async fn keeps_ready(&self, room_id: &RoomId) -> bool {
+        let last = *self.foreground.lock().unwrap();
         !*self.background_now.borrow()
             && self.shown_in_a_window()
+            && now_ms().saturating_sub(last) < KEEP_READY_IDLE.as_millis() as u64
             && self.timelines.live_held(room_id).await
     }
 
@@ -1887,6 +1890,10 @@ impl Active {
 /// How long a room is kept ready to encrypt after its last preparation, see
 /// `Active::keep_ready`.
 const KEEP_READY: Duration = Duration::from_secs(60);
+
+/// How long after the user last wrote or sent a room is still kept ready,
+/// see `Active::keeps_ready`.
+const KEEP_READY_IDLE: Duration = Duration::from_secs(30);
 
 /// How long a sign-out waits for the preparations running, see
 /// `Active::close_preparations`.
