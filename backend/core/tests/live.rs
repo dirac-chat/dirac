@@ -17396,6 +17396,8 @@ struct KeyTraffic {
     device_changes: BTreeMap<String, usize>,
     /// How many encryption sync requests went out.
     encryption_syncs: usize,
+    /// How many `/keys/query` and `/keys/claim` requests went out.
+    key_requests: usize,
 }
 
 /// A proxy that records [`KeyTraffic`].
@@ -17427,6 +17429,10 @@ async fn key_shares(homeserver: &str) -> (Proxy, Arc<std::sync::Mutex<KeyTraffic
             );
         } else if seen.method == "GET" && seen.path.ends_with("/members") {
             traffic.member_fetches.push(seen.path.to_owned());
+        } else if seen.method == "POST"
+            && (seen.path.ends_with("/keys/query") || seen.path.ends_with("/keys/claim"))
+        {
+            traffic.key_requests += 1;
         } else if seen.method == "POST"
             && seen.path.ends_with("/sync")
             && (seen.body["conn_id"] == "encryption"
@@ -17637,6 +17643,33 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
             .any(|share| share.contains(&(user.to_owned(), device.to_owned())))
     };
 
+    // Alice has the room open, as the app has before anyone writes: her
+    // timeline subscribes to the room, and its first answer, which leaves
+    // the member list to be loaded again, comes before the preparation. A
+    // message Bob sends after she opened it shows that it came.
+    let alice_timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&bob),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            content: json!({ "msgtype": "m.text", "body": "Bob is in" }),
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    ui.wait(alice_timeline, "Alice to see Bob's message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "Bob is in")
+            .then_some(())
+    })
+    .await;
+
     // Preparing gives Bob's and Carol's devices the room key.
     assert!(
         ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
@@ -17665,17 +17698,31 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
     assert_eq!(traffic.lock().unwrap().shares.len(), prepared);
 
     // The message goes out with the key already shared, and Bob reads it.
+    // Unless a member's devices changed meanwhile (another test may sign in
+    // to one of these accounts), it goes on what the preparation found: the
+    // homeserver is asked nothing about the members or their devices.
     let bob_timeline = ui
         .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
         .await;
+    let asked = |t: &KeyTraffic| {
+        (
+            t.member_fetches.len(),
+            t.key_requests,
+            t.device_changes.values().sum::<usize>(),
+        )
+    };
+    let before = asked(&traffic.lock().unwrap());
     ui.request::<p::TimelineSend>(Some(&alice), send("the first round"))
         .await;
     until_traffic(&traffic, "the first message", |t| t.sessions.len() == 1).await;
-    assert_eq!(
-        traffic.lock().unwrap().shares.len(),
-        prepared,
-        "nothing is shared for the message"
-    );
+    {
+        let traffic = traffic.lock().unwrap();
+        assert_eq!(traffic.shares.len(), prepared, "nothing is shared for the message");
+        let after = asked(&traffic);
+        if after.2 == before.2 {
+            assert_eq!(after, before, "nothing asked after the preparation");
+        }
+    }
     ui.wait(bob_timeline, "Bob to read the first message", |r| {
         messages(&r.list)
             .iter()
@@ -17685,8 +17732,12 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
     .await;
     let first_session = traffic.lock().unwrap().sessions[0].clone();
 
-    // Bob signs in on a phone after the preparation: the next message gives
-    // it the key, the same key, and it reads the message.
+    // Bob signs in on a phone after another preparation: the next message
+    // gives it the key, the same key, and it reads the message.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
     let phone_dir = data_dir("prepare-to-encrypt-phone");
     let phone_backend = start(&phone_dir).await;
     let mut phone = Ui::connect(&phone_backend);
