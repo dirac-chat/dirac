@@ -308,6 +308,157 @@ const checkColdQuote = async (me, friend) => {
   }
 };
 
+const markedUnread = (me, roomId) =>
+  me
+    .get(
+      `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
+        roomId
+      )}/account_data/m.marked_unread`
+    )
+    .catch(() => undefined);
+
+// Mark as Read for a group marks the room's own timeline read, as v1.9.3
+// did: a reaction to a newer thread reply belongs to the thread, so the
+// markers land on the room's own latest event and the reply stays unread.
+// A manual unread mark set on another device stays.
+const checkReadScope = async (me, friend) => {
+  const room = await friend.createRoom({ name: 'Ferry tickets', preset: 'public_chat' });
+  await me.join(room);
+  const notify = (body, relation = undefined) =>
+    friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [me.userId] },
+      ...(relation && { 'm.relates_to': relation }),
+    });
+  const root = await friend.send(room, 'Who has the tickets?');
+  const notified = await notify('Tickets are on sale');
+  const later = await friend.send(room, 'The office closes at noon');
+  const reply = await notify('I have two', {
+    rel_type: 'm.thread',
+    event_id: root,
+    is_falling_back: true,
+    'm.in_reply_to': { event_id: root },
+  });
+  const reaction = await friend.sendEvent(room, 'm.reaction', {
+    'm.relates_to': { rel_type: 'm.annotation', event_id: reply, key: '👍' },
+  });
+  await me.put(
+    `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
+      room
+    )}/account_data/m.marked_unread`,
+    { unread: true }
+  );
+  const events = (await friend.latest(room, 10)).filter((event) =>
+    [notified, reply].includes(event.event_id)
+  );
+  assert.equal(events.length, 2);
+  listNotifications = () => ({
+    body: {
+      notifications: events.map((event) => ({
+        room_id: room,
+        ts: event.origin_server_ts,
+        event,
+        read: false,
+      })),
+    },
+  });
+
+  await page.getByTestId('home-tab').click();
+  await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+  // Let the device sync the reaction before the group is read.
+  await delay(2000);
+  await page.getByTestId('inbox-tab').click();
+  const list = page.getByTestId('inbox-notifications');
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  const group = roomGroup(list, room);
+  const row = (id) => group.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+  await row(notified).waitFor(PATIENCE);
+  await row(reply).waitFor(PATIENCE);
+
+  const before = (await readMarker(me, room))?.event_id;
+  await group.getByRole('button', { name: 'Mark as Read' }).click();
+  await eventually(async () => (await readMarker(me, room))?.event_id !== before, PATIENCE);
+  const marker = (await readMarker(me, room))?.event_id;
+  assert.equal(marker, later, `marker on ${marker}, not the room's own ${later} (${reaction})`);
+  await row(notified).waitFor({ state: 'detached', ...PATIENCE });
+  // The thread reply is still unread, and the mark set elsewhere stays.
+  await delay(1500);
+  assert.equal(await row(reply).count(), 1);
+  assert.equal((await markedUnread(me, room))?.unread, true);
+};
+
+// A quoted message is read as the homeserver has it now: an edit and a
+// deletion this device has not synced yet show, where its own copies
+// predate them.
+const checkFreshQuote = async (me, friend) => {
+  const room = await friend.createRoom({ name: 'Ferry timetable', preset: 'public_chat' });
+  await me.join(room);
+  const notify = (body, relation = undefined) =>
+    friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [me.userId] },
+      ...(relation && { 'm.relates_to': relation }),
+    });
+  await page.getByTestId('home-tab').click();
+  const nav = page.locator(`[data-room-id="${room}"]`);
+  await nav.waitFor(PATIENCE);
+  const edited = await notify('Departures at nine');
+  const deleted = await notify('Departures from pier four');
+  // This device holds both.
+  await nav.getByText('2', { exact: true }).waitFor(PATIENCE);
+
+  const resumeSync = pauseSync();
+  try {
+    await friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body: '* Departures at ten',
+      'm.new_content': { msgtype: 'm.text', body: 'Departures at ten' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: edited },
+    });
+    await friend.put(
+      `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(
+        deleted
+      )}/fresh-${Date.now()}`,
+      {}
+    );
+    const replies = [
+      await notify('Ten works for me', { 'm.in_reply_to': { event_id: edited } }),
+      await notify('Which pier then?', { 'm.in_reply_to': { event_id: deleted } }),
+    ];
+    const events = (await friend.latest(room, 10)).filter((event) =>
+      replies.includes(event.event_id)
+    );
+    assert.equal(events.length, 2);
+    listNotifications = () => ({
+      body: {
+        notifications: events.map((event) => ({
+          room_id: room,
+          ts: event.origin_server_ts,
+          event,
+          read: false,
+        })),
+      },
+    });
+    await page.getByTestId('inbox-tab').click();
+    const list = page.getByTestId('inbox-notifications');
+    await page.getByRole('button', { name: 'Refresh' }).click();
+    const group = roomGroup(list, room);
+    const row = (id) => group.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+    await row(replies[0])
+      .getByRole('button', { name: /Departures at ten/ })
+      .waitFor(PATIENCE);
+    assert.equal(await row(replies[0]).getByText('Departures at nine').count(), 0);
+    await row(replies[1])
+      .getByText('This message has been deleted', { exact: false })
+      .waitFor(PATIENCE);
+    assert.equal(await row(replies[1]).getByText('Departures from pier four').count(), 0);
+  } finally {
+    resumeSync();
+  }
+};
+
 const checkLocalReceipts = async (me, friend) => {
   listNotifications = () => ({
     status: 404,
@@ -450,6 +601,8 @@ const run = async () => {
 
   await checkGroupActions(me, friend);
   await checkColdQuote(me, friend);
+  await checkReadScope(me, friend);
+  await checkFreshQuote(me, friend);
   await checkLocalReceipts(me, friend);
   assert.deepEqual(errors, []);
 };
@@ -473,6 +626,8 @@ try {
       list: kept ? true : 'not kept by this homeserver',
       groupRead: true,
       replies: true,
+      readScope: true,
+      freshQuote: true,
       pagination: true,
       scrollToTop: true,
     })

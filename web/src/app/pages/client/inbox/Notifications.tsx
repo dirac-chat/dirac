@@ -205,7 +205,8 @@ export function Notifications() {
   const unsupported = error instanceof BackendError && error.code === 'unsupported';
 
   const markGroupRead = async (roomId: string) => {
-    const failed = await markAsRead([roomId]);
+    // The room's own timeline, and a manual unread mark stays: as v1.9.3.
+    const failed = await markAsRead([roomId], { keepMarkedUnread: true });
     if (failed.length > 0) return;
     if (!unsupported) refetch();
     refetchLocal();
@@ -350,7 +351,8 @@ export function Notifications() {
                             highlights={[]}
                             items={group.items}
                             headerAction={
-                              roomUnread(room) && (
+                              roomUnread(room) &&
+                              room.unread.activity && (
                                 <Chip
                                   variant="Primary"
                                   radii="Pill"

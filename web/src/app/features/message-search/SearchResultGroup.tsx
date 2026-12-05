@@ -201,7 +201,9 @@ function ResultReply({
   const command = useCommand();
   const { data: parent, isPending } = useQuery({
     queryKey: ['result-reply', account, roomId, eventId],
-    queryFn: () => command('event.item', { roomId, eventId }),
+    // As the homeserver has it now: a copy held here may predate an edit or
+    // a deletion, as v1.9.3 fetched the quoted message.
+    queryFn: () => command('event.item', { roomId, eventId, fresh: true }),
   });
 
   return (
