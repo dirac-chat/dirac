@@ -29,6 +29,30 @@ const consoleLines = [];
 const done = {};
 const pages = [];
 
+const ogVideoLink = 'https://board.example.invalid/video';
+const tweetVideoLink = 'https://x.com/fieldnotes/status/2501';
+const previewMedia = 'https://media.example.invalid/preview.webm';
+const ogVideo = {
+  'og:title': 'Trail camera preview',
+  'og:video:url': `${previewMedia}?player=og&quality=small`,
+  'og:video:type': 'video/webm; codecs="vp8"',
+};
+
+// A one-second, silent VP8 video with two blue frames.
+const videoBytes = Buffer.from(
+  `GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAHpEU2bdLpNu4tT
+q4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEMTbuMU6uEHFO7a1OsggHT7AEA
+AAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZm
+V0GETGF2ZkSJiECPQAAAAAAAFlSua8GuAQAAAAAAADjXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSI
+gQCGhVZfVlA4g4EBI+ODhB3NZQDgibCBELqBEJqBAhJUw2fQc3PNY8CLY8WIAAAAAAAAAAFnyJhF
+o4dFTkNPREVSRIeLTGF2YyBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAxLjAwMDAwMDAw
+MAAfQ7Z17eeBAKO9gQAAgLACAJ0BKhAAEAAARwiFhYiZhIgCAgJ1qgP4Agz9+wD+/00S//xKp/Eq
+n8Sqf/Eqn/0Yfww/hh/eEKOpgQH0ALEBAAUQrAAYADA/9AwA7wD+8mav/XAfnAfnAfzLeB4fh4fh
+ugAcU7trkbuPs4EAt4r3gQHxggFh8IED`,
+  'base64'
+);
+
 /** The app in a browser of its own, logged in to an account. */
 const newDevice = async (account, settings) => {
   const context = await browser.newContext();
@@ -36,40 +60,50 @@ const newDevice = async (account, settings) => {
   // that can find a room wait in `window.heldRoomVia`, as at a backend that
   // is busy, until `window.releaseRoomVia()` lets them go. `window.previewAsks` lists
   // the links the page asked the homeserver to preview.
-  await context.addInitScript(() => {
-    // Shared workers listen on a port, a tab's own worker on itself.
-    [MessagePort, Worker].forEach(({ prototype }) => {
-      const original = prototype.postMessage;
-      // eslint-disable-next-line no-param-reassign
-      prototype.postMessage = function postMessage(...args) {
-        const [message] = args;
-        if (
-          message?.t === 'req' &&
-          message.method === 'raw.request' &&
-          String(message.params?.path).endsWith('/preview_url')
-        ) {
-          const link = message.params.query?.find(([key]) => key === 'url')?.[1];
-          window.previewAsks = [...(window.previewAsks ?? []), link];
-        }
-        if (window.holdRoomVia && message?.t === 'req' && message.method === 'room.via') {
-          window.heldRoomVia = [...(window.heldRoomVia ?? []), () => original.apply(this, args)];
-          return undefined;
-        }
-        return original.apply(this, args);
+  await context.addInitScript(
+    ({ videoLink, videoPreview }) => {
+      if (window.top !== window) return;
+      // Shared workers listen on a port, a tab's own worker on itself.
+      [MessagePort, Worker].forEach(({ prototype }) => {
+        const original = prototype.postMessage;
+        // eslint-disable-next-line no-param-reassign
+        prototype.postMessage = function postMessage(...args) {
+          const [message] = args;
+          if (
+            message?.t === 'req' &&
+            message.method === 'raw.request' &&
+            String(message.params?.path).endsWith('/preview_url')
+          ) {
+            const link = message.params.query?.find(([key]) => key === 'url')?.[1];
+            window.previewAsks = [...(window.previewAsks ?? []), link];
+            if (link === videoLink) {
+              const data = { t: 'res', id: message.id, ok: true, result: videoPreview };
+              queueMicrotask(() => this.dispatchEvent(new MessageEvent('message', { data })));
+              return undefined;
+            }
+          }
+          if (window.holdRoomVia && message?.t === 'req' && message.method === 'room.via') {
+            window.heldRoomVia = [...(window.heldRoomVia ?? []), () => original.apply(this, args)];
+            return undefined;
+          }
+          return original.apply(this, args);
+        };
+      });
+      window.releaseRoomVia = () => {
+        const held = window.heldRoomVia ?? [];
+        window.holdRoomVia = false;
+        window.heldRoomVia = [];
+        held.forEach((send) => send());
       };
-    });
-    window.releaseRoomVia = () => {
-      const held = window.heldRoomVia ?? [];
-      window.holdRoomVia = false;
-      window.heldRoomVia = [];
-      held.forEach((send) => send());
-    };
-  });
+    },
+    { videoLink: ogVideoLink, videoPreview: ogVideo }
+  );
   // Device-wide settings as the user left them, before the app first reads
   // them.
   if (settings)
     await context.addInitScript((stored) => {
-      if (localStorage.getItem('settings') === null) localStorage.setItem('settings', stored);
+      if (window.top === window && localStorage.getItem('settings') === null)
+        localStorage.setItem('settings', stored);
     }, JSON.stringify(settings));
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
@@ -112,6 +146,122 @@ const redact = (who, roomId, eventId, reason) =>
     )}/redact-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     reason ? { reason } : {}
   );
+
+const checkPreviewPlayers = async (page, friend, roomId, message) => {
+  const tweetVideoUrl = `${previewMedia}?player=tweet`;
+  const quoteVideoUrl = `${previewMedia}?player=quote`;
+  const mediaRequests = [];
+  await page.context().route('https://media.example.invalid/preview.webm?**', async (route) => {
+    const request = route.request();
+    const { range, referer } = await request.allHeaders();
+    mediaRequests.push({ url: request.url(), referer });
+    const [, from, to] = range?.match(/^bytes=(\d+)-(\d*)$/) ?? [];
+    const start = from ? Number(from) : 0;
+    const end = to ? Math.min(Number(to), videoBytes.length - 1) : videoBytes.length - 1;
+    const headers = { 'accept-ranges': 'bytes' };
+    if (from) headers['content-range'] = `bytes ${start}-${end}/${videoBytes.length}`;
+    await route.fulfill({
+      status: from ? 206 : 200,
+      contentType: 'video/webm',
+      headers,
+      body: videoBytes.subarray(start, end + 1),
+    });
+  });
+  await page.evaluate(
+    ({ tweetUrl, quoteUrl }) => {
+      const request = window.fetch.bind(window);
+      const preview = {
+        tweet: {
+          text: 'Field notes video',
+          media: { videos: [{ url: tweetUrl, format: 'video/webm', type: 'video' }] },
+          quote: {
+            text: 'Field notes GIF',
+            media: { videos: [{ url: quoteUrl, format: 'video/webm', type: 'gif' }] },
+          },
+        },
+      };
+      window.fetch = (input, init) => {
+        if (typeof input === 'string' && input.startsWith('https://api.fxtwitter.com/')) {
+          return Promise.resolve(Response.json(preview));
+        }
+        return request(input, init);
+      };
+    },
+    { tweetUrl: tweetVideoUrl, quoteUrl: quoteVideoUrl }
+  );
+
+  const checkFrame = async (frame, url, sandbox) => {
+    await frame.waitFor(PATIENCE);
+    assert.equal(await frame.getAttribute('sandbox'), sandbox);
+    const player = frame.contentFrame();
+    const video = player.locator('video');
+    await video.waitFor(PATIENCE);
+    assert.equal(await video.evaluate(() => window.origin), 'null');
+    assert.equal(await player.locator('source').getAttribute('src'), url);
+    return video;
+  };
+  const checkPlayback = async (video) => {
+    assert.equal(await video.evaluate((element) => element.controls), true);
+    await video.evaluate((element) => element.play());
+    await eventually(() => video.evaluate((element) => element.currentTime > 0.1), PATIENCE);
+  };
+
+  await friend.send(roomId, `See the trail camera ${ogVideoLink}`);
+  const ogFrame = message('See the trail camera').locator('iframe[title="Video player"]');
+  await checkPlayback(await checkFrame(ogFrame, ogVideo['og:video:url'], ''));
+
+  await friend.send(roomId, `Watch field notes ${tweetVideoLink}`);
+  const tweetFrames = message('Watch field notes').locator('iframe[title="Video player"]');
+  await checkPlayback(await checkFrame(tweetFrames.nth(0), tweetVideoUrl, ''));
+
+  const webKitGtk = await page.evaluate(() => {
+    const ua = navigator.userAgent;
+    return (
+      /\bLinux\b/.test(ua) &&
+      /\bAppleWebKit\//.test(ua) &&
+      !/\b(Chrome|Chromium|Android)\b/.test(ua)
+    );
+  });
+  const gifFrame = tweetFrames.nth(1);
+  const gif = await checkFrame(gifFrame, quoteVideoUrl, 'allow-scripts');
+  await gifFrame.evaluate((iframe) => iframe.scrollIntoView({ block: 'center' }));
+  assert.deepEqual(await gif.evaluate(({ autoplay, muted, loop }) => ({ autoplay, muted, loop })), {
+    autoplay: true,
+    muted: true,
+    loop: !webKitGtk,
+  });
+  // Both the native loop and the WebKitGTK restart should return to the start.
+  await gif.evaluate(
+    (video) =>
+      new Promise((resolve, reject) => {
+        let previous = video.currentTime;
+        const timeout = setTimeout(() => {
+          reject(
+            new Error(
+              `The preview GIF did not loop (time=${video.currentTime}, paused=${video.paused}, readyState=${video.readyState}, error=${video.error?.code})`
+            )
+          );
+        }, 10_000);
+        const check = () => {
+          if (video.currentTime < previous) {
+            clearTimeout(timeout);
+            video.removeEventListener('timeupdate', check);
+            resolve();
+          }
+          previous = video.currentTime;
+        };
+        video.addEventListener('timeupdate', check);
+      })
+  );
+  for (const url of [ogVideo['og:video:url'], tweetVideoUrl, quoteVideoUrl]) {
+    const requests = mediaRequests.filter((request) => request.url === url);
+    assert.ok(requests.length, `the player fetched ${url}`);
+    assert.ok(
+      requests.every(({ referer }) => !referer),
+      `the player sent a referrer to ${url}`
+    );
+  }
+};
 
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
@@ -584,6 +734,10 @@ const run = async () => {
   await typing().waitFor(PATIENCE);
   await friend.setTyping(details, false);
   done.typing = true;
+
+  await openRoom(page, details, 'Details');
+  await checkPreviewPlayers(page, friend, details, message);
+  done.previewPlayers = true;
 
   // A session ended elsewhere, as when a lost device is signed out from
   // another one, keeps none of the texts it showed, without anyone pressing

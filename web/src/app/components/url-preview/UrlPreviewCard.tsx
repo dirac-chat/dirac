@@ -43,7 +43,8 @@ import { ImageViewer, ImageViewerGalleryItem } from '../image-viewer/ImageViewer
 import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
-import { loopsByRestart, notePause, notePlay, restartVideo } from '../../utils/media/videoLoop';
+import { loopsByRestart } from '../../utils/media/videoLoop';
+import { buildPreviewVideoDocument, PreviewVideoDocument } from './previewVideoDocument';
 import {
   getPreviewUrl,
   getTwitterProfileHandle,
@@ -652,48 +653,20 @@ function formatTweetTimestamp(ms: number): string {
   }
 }
 
-// Sandboxed <video> in an iframe so posted videos/gifs play inline without leaking
-// a referrer. Shared by the main tweet and any quoted tweet.
-function TwitterVideoFrame({
-  videoUrl,
-  videoType,
-  isGif,
-  maxHeight,
+// A referrer-free player with an opaque origin.
+function PreviewVideoFrame({
+  player,
+  maxHeight = 400,
 }: {
-  videoUrl: string;
-  videoType: string;
-  isGif: boolean;
-  maxHeight: number;
+  player: PreviewVideoDocument;
+  maxHeight?: number;
 }) {
-  // WebKitGTK can freeze on the seek that loops a video: there a GIF's
-  // video is loaded again when it ends (see utils/media/videoLoop).
-  const restarts = isGif && loopsByRestart();
-  const iframeHtml = `
-    <html>
-      <head>
-        <meta name="referrer" content="no-referrer" />
-        <style>
-          body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
-          video { width: 100%; height: 100%; object-fit: contain; }
-        </style>
-      </head>
-      <body>
-        <video ${
-          // eslint-disable-next-line no-nested-ternary
-          isGif
-            ? restarts
-              ? 'autoplay muted playsinline'
-              : 'autoplay muted loop playsinline'
-            : 'controls playsinline'
-        } name="media">
-          <source src="${videoUrl}" type="${videoType}">
-        </video>
-      </body>
-    </html>
-  `;
   return (
     <iframe
-      srcDoc={iframeHtml}
+      sandbox={player.sandbox}
+      allow={player.allow}
+      allowFullScreen
+      srcDoc={player.srcDoc}
       title="Video player"
       style={{
         width: '100%',
@@ -704,20 +677,13 @@ function TwitterVideoFrame({
         marginTop: '4px',
         backgroundColor: '#000',
       }}
-      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-      onLoad={
-        restarts
-          ? (evt) => {
-              const video = evt.currentTarget.contentDocument?.querySelector('video');
-              if (!video) return;
-              video.addEventListener('pause', () => notePause(video));
-              video.addEventListener('play', () => notePlay(video));
-              video.addEventListener('ended', () => restartVideo(video));
-            }
-          : undefined
-      }
     />
   );
+}
+
+function getTwitterVideoPlayback(isGif: boolean) {
+  if (!isGif) return 'controls';
+  return loopsByRestart() ? 'restart' : 'loop';
 }
 
 // True while the card's media slots are gated by the viewer's per-user media
@@ -789,7 +755,11 @@ function TwitterEmbed({
     (typeof prev['og:video:type'] === 'string' && prev['og:video:type'].trim()) ||
     status?.video?.format ||
     'video/mp4';
-  const isGifVideo = status?.video?.type === 'gif';
+  const videoDocument = buildPreviewVideoDocument(
+    videoUrl,
+    videoType,
+    getTwitterVideoPlayback(status?.video?.type === 'gif')
+  );
   const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
   const profileName = profile?.name?.trim();
   const profileScreenName = profile?.screenName?.trim();
@@ -877,17 +847,10 @@ function TwitterEmbed({
   }, [description, isProfileLink, url, translation?.text]);
 
   let mediaNode: React.ReactNode = null;
-  if (mediaGated && (videoUrl || fullImgUrl)) {
-    mediaNode = <MediaAutoLoadGate video={Boolean(videoUrl)} onReveal={onRevealMedia} />;
-  } else if (videoUrl) {
-    mediaNode = (
-      <TwitterVideoFrame
-        videoUrl={videoUrl}
-        videoType={videoType}
-        isGif={isGifVideo}
-        maxHeight={400}
-      />
-    );
+  if (mediaGated && (videoDocument || fullImgUrl)) {
+    mediaNode = <MediaAutoLoadGate video={Boolean(videoDocument)} onReveal={onRevealMedia} />;
+  } else if (videoDocument) {
+    mediaNode = <PreviewVideoFrame player={videoDocument} />;
   } else if (imgSrc && !imgErrored) {
     mediaNode = (
       <button
@@ -916,7 +879,7 @@ function TwitterEmbed({
     );
   }
 
-  if (isProfileLink && !videoUrl) {
+  if (isProfileLink && !videoDocument) {
     const descriptionNode = description ? (
       <Box direction="Column">
         <Text size="T200" priority="300">
@@ -1162,6 +1125,11 @@ function TwitterEmbed({
   // nested, bordered card below the main text — its author byline, text and any
   // image, mirroring how X displays a quote.
   const quote = isProfileLink ? undefined : status?.quote;
+  const quoteVideo = buildPreviewVideoDocument(
+    quote?.video?.url,
+    quote?.video?.format,
+    getTwitterVideoPlayback(quote?.video?.type === 'gif')
+  );
   const quoteAuthorName = quote?.author?.name?.trim();
   const quoteAuthorScreenName = quote?.author?.screenName?.trim();
   const quoteText = quote?.text?.trim();
@@ -1225,18 +1193,11 @@ function TwitterEmbed({
           </Text>
         </Box>
       )}
-      {mediaGated && (quote.video || quote.photoUrl) && (
-        <MediaAutoLoadGate video={Boolean(quote.video)} onReveal={onRevealMedia} />
+      {mediaGated && (quoteVideo || quote.photoUrl) && (
+        <MediaAutoLoadGate video={Boolean(quoteVideo)} onReveal={onRevealMedia} />
       )}
-      {!mediaGated && quote.video && (
-        <TwitterVideoFrame
-          videoUrl={quote.video.url}
-          videoType={quote.video.format || 'video/mp4'}
-          isGif={quote.video.type === 'gif'}
-          maxHeight={300}
-        />
-      )}
-      {!mediaGated && !quote.video && quote.photoUrl && (
+      {!mediaGated && quoteVideo && <PreviewVideoFrame player={quoteVideo} maxHeight={300} />}
+      {!mediaGated && !quoteVideo && quote.photoUrl && (
         <AuthImg
           useAuthentication={useAuthentication}
           accessToken={mx.getAccessToken()}
@@ -1613,8 +1574,10 @@ export const UrlPreviewCard = as<
     const imgUrl = hasImage
       ? mxcUrlToHttp(mx, ogImage, useAuthentication, 256, 256, 'scale', false)
       : null;
-    const videoUrl = prev['og:video'] || prev['og:video:url'];
-    const videoType = prev['og:video:type'];
+    const videoDocument = buildPreviewVideoDocument(
+      prev['og:video'] || prev['og:video:url'],
+      prev['og:video:type']
+    );
     const description = getPreviewText(prev, [
       'og:description',
       'twitter:description',
@@ -1625,7 +1588,7 @@ export const UrlPreviewCard = as<
     const imgType = prev['og:image:type'];
     const isImageOnly =
       hasImage &&
-      !videoUrl &&
+      !videoDocument &&
       !description &&
       !usefulTitle &&
       ((typeof imgType === 'string' && imgType.startsWith('image/')) ||
@@ -1638,7 +1601,7 @@ export const UrlPreviewCard = as<
       );
       const hasStatusContent = Boolean(status?.text || status?.video?.url || status?.photoUrl);
       if (
-        !videoUrl &&
+        !videoDocument &&
         !hasStatusContent &&
         !hasImage &&
         !description &&
@@ -1784,35 +1747,16 @@ export const UrlPreviewCard = as<
       };
     }
 
-    if (!hasImage && !videoUrl && !description && !usefulTitle) return null;
+    if (!hasImage && !videoDocument && !description && !usefulTitle) return null;
 
     const isLongText = description.length > 150;
-
-    const iframeHtml = videoUrl
-      ? `
-        <html>
-          <head>
-            <meta name="referrer" content="no-referrer" />
-            <style>
-              body { margin: 0; background-color: #000; display: flex; align-items: center; justify-content: center; height: 100vh; overflow: hidden; }
-              video { width: 100%; height: 100%; object-fit: contain; }
-            </style>
-          </head>
-          <body>
-            <video controls playsinline name="media">
-              <source src="${videoUrl}" type="${videoType || 'video/mp4'}">
-            </video>
-          </body>
-        </html>
-      `
-      : '';
 
     return {
       withoutContainer: false,
       node: (
         <>
-          {mediaGated && imgUrl && !videoUrl && <MediaAutoLoadGate onReveal={revealMedia} />}
-          {!mediaGated && imgUrl && !videoUrl && (
+          {mediaGated && imgUrl && !videoDocument && <MediaAutoLoadGate onReveal={revealMedia} />}
+          {!mediaGated && imgUrl && !videoDocument && (
             <AuthImg
               useAuthentication={useAuthentication}
               accessToken={mx.getAccessToken()}
@@ -1879,23 +1823,8 @@ export const UrlPreviewCard = as<
                 )}
               </Box>
             )}
-            {mediaGated && videoUrl && <MediaAutoLoadGate video onReveal={revealMedia} />}
-            {!mediaGated && videoUrl && (
-              <iframe
-                srcDoc={iframeHtml}
-                title="Video player"
-                style={{
-                  width: '100%',
-                  aspectRatio: '16/9',
-                  maxHeight: '400px',
-                  border: 'none',
-                  borderRadius: '4px',
-                  marginTop: '4px',
-                  backgroundColor: '#000',
-                }}
-                allow="fullscreen; encrypted-media; picture-in-picture"
-              />
-            )}
+            {mediaGated && videoDocument && <MediaAutoLoadGate video onReveal={revealMedia} />}
+            {!mediaGated && videoDocument && <PreviewVideoFrame player={videoDocument} />}
           </UrlPreviewContent>
         </>
       ),
