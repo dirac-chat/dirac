@@ -164,9 +164,13 @@ const run = async (context, page) => {
   await page.waitForTimeout(3000);
   assert.equal(await announced(welcome), 1);
   assert.equal(await announced(knock), 0);
+  // The window comes back to the front: the chat on screen is read, and
+  // the account is left as the step found it.
   await page.evaluate(() => {
     delete document.hasFocus;
+    document.dispatchEvent(new FocusEvent('focusin'));
   });
+  await page.waitForTimeout(3000);
   await page.goto(`${base}/#/home/`);
 
   // In two tabs, an event is still announced once.
@@ -197,8 +201,6 @@ const run = async (context, page) => {
   await page.getByTestId('timeline').getByText('ah, there you are').waitFor(PATIENCE);
   await page.goto(`${base}/#/home/${encodeURIComponent(lounge)}/`);
   await page.getByTestId('timeline').getByText('and this').waitFor(PATIENCE);
-  await page.goto(`${base}/#/home/${encodeURIComponent(doorstep)}/`);
-  await page.getByTestId('timeline').getByText('come in').waitFor(PATIENCE);
   await eventually(async () => !/unread|highlight/.test(await icon()), PATIENCE);
 
   // The settings have the notification page back, with its levels.
