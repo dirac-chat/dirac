@@ -41,6 +41,7 @@ const room = (roomId: string, fields: Partial<RoomSummary> = {}): RoomSummary =>
     markedUnread: false,
     listed: 0,
     dot: false,
+    activity: false,
   },
   hasActiveCall: false,
   favorite: false,
@@ -73,6 +74,7 @@ const unreadOf = (notifications: number, mentions = 0) => ({
   markedUnread: false,
   listed: 0,
   dot: notifications > 0,
+  activity: notifications > 0,
 });
 
 test('an alias leads to its room unless the room was replaced', () => {

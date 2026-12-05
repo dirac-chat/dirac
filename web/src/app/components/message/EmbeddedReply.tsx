@@ -3,7 +3,7 @@ import React, { MouseEventHandler, ReactNode, useMemo } from 'react';
 import { getEventDisplayBody, trimReplyFromBody } from '../../utils/room';
 import { LinePlaceholder } from './placeholder';
 import { randomNumberBetween } from '../../utils/common';
-import { MessageBadEncryptedContent, MessageDeletedContent, MessageFailedContent } from './content';
+import { MessageDeletedContent, MessageFailedContent, UtdContent } from './content';
 import {
   scaleSystemEmoji,
   scaleSystemEmojiWithSpoilers,
@@ -18,7 +18,9 @@ const previewOf = (body: EventBody): ReactNode => {
     case 'message':
     case 'sticker':
     case 'poll':
-    case 'pollEnd': {
+    case 'pollEnd':
+    case 'state':
+    case 'other': {
       const content =
         body.content && typeof body.content === 'object' && !Array.isArray(body.content)
           ? (body.content as Record<string, unknown>)
@@ -39,7 +41,7 @@ const previewOf = (body: EventBody): ReactNode => {
     case 'redacted':
       return <MessageDeletedContent />;
     case 'utd':
-      return <MessageBadEncryptedContent />;
+      return <UtdContent cause={body.cause} />;
     default:
       return <MessageFailedContent />;
   }

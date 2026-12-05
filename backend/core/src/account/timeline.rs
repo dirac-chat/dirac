@@ -2323,6 +2323,20 @@ impl Active {
                 copies.extend(raw_value(copy.raw()));
             }
             copies.push(bundled);
+        } else if fresh && !super::mentions::redacted(&raw) {
+            // A homeserver that bundles no edit with the event (Tuwunel) is
+            // asked for its newest edits.
+            let options = matrix_sdk::room::RelationsOptions {
+                dir: matrix_sdk::ruma::api::Direction::Backward,
+                limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
+                include_relations: matrix_sdk::room::IncludeRelations::RelationsOfType(
+                    RelationType::Replacement,
+                ),
+                ..Default::default()
+            };
+            if let Ok(page) = room.relations(id.to_owned(), options).await {
+                copies.extend(page.chunk.iter().filter_map(|edit| raw_value(edit.raw())));
+            }
         }
         // A copy fetched now may be the first to say it, or an edit of it,
         // was redacted.
@@ -2355,11 +2369,12 @@ impl Active {
         Ok((event, raw, shown, checked))
     }
 
-    /// One event as a timeline shows it, as it reads after its latest edit.
+    /// One event as a timeline shows it, as it reads after its latest edit;
+    /// `fresh`: as the homeserver has it now, without opening a timeline.
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, _, shown, _) = self.with_latest_edit(&room, &id, false).await?;
+        let (event, _, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await

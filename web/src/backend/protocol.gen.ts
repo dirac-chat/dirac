@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 22;
+export const PROTOCOL_VERSION = 23;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -548,7 +548,13 @@ sendState?: SendState, body: EventBody,
  */
 reactions: Array<ReactionGroup>, receipts: Array<Receipt>, inReplyTo?: InReplyTo, threadRoot?: string, threadSummary?: ThreadSummary, shield?: Shield, };
 
-export type EventParams = { roomId: string, eventId: string, };
+export type EventParams = { roomId: string, eventId: string,
+/**
+ * `event.item` only: read the event from the homeserver as it is now
+ * (its latest edit and a redaction applied), not from this device's
+ * copies, which may predate them.
+ */
+fresh?: boolean, };
 
 /**
  * An event reduced to what a preview needs.
@@ -1004,7 +1010,12 @@ private: boolean,
  * its threads hold: what marking a whole list of rooms read does. A
  * single room is marked read with its threads too.
  */
-mainOnly: boolean, };
+mainOnly: boolean,
+/**
+ * Leave the room's manual unread mark as it is, as the Inbox's Mark as
+ * Read does; otherwise marking the room read clears it.
+ */
+keepMarkedUnread?: boolean, };
 
 /**
  * A kind of message that names the user.
@@ -2489,6 +2500,11 @@ markedUnread: boolean,
  * own timeline unread. False in a muted room.
  */
 dot: boolean,
+/**
+ * `dot` without the manual unread mark: the room holds something
+ * unread. What the Inbox's Mark as Read goes by.
+ */
+activity: boolean,
 /**
  * Changes whenever the messages this device counts as unread in the
  * room change, or how they read: a list of them is fetched again then.
