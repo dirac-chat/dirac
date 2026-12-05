@@ -51,7 +51,7 @@ const proxy = await matrixProxy(
     pageRequests.push(from);
     return listNotifications(from);
   },
-  (_method, url) => (url.pathname.endsWith('/sync') ? syncGate : undefined)
+  (_method, url) => (url.pathname.endsWith('/sync') ? syncGate : undefined),
 );
 
 const pauseSync = () => {
@@ -72,8 +72,8 @@ const readMarker = (me, roomId) =>
   me
     .get(
       `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
-        roomId
-      )}/account_data/m.fully_read`
+        roomId,
+      )}/account_data/m.fully_read`,
     )
     .catch(() => undefined);
 
@@ -113,7 +113,7 @@ const checkGroupActions = async (me, friend) => {
   // notifications endpoint so that pagination has the same two pages even
   // on a homeserver that does not keep a notifications list.
   const messages = (await friend.latest(room, 30)).filter((event) =>
-    event.content?.['m.mentions']?.user_ids?.includes(me.userId)
+    event.content?.['m.mentions']?.user_ids?.includes(me.userId),
   );
   let lastCursor = 'older';
   listNotifications = async (from) => {
@@ -152,7 +152,7 @@ const checkGroupActions = async (me, friend) => {
     await row(fallback)
       .getByRole('button', { name: /The blue boat/ })
       .count(),
-    0
+    0,
   );
   // One group spans more than the viewport. The next page starts while the
   // group is visible and the user is still at the top.
@@ -246,7 +246,7 @@ const checkColdQuote = async (me, friend) => {
   await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
 
   const browserDevice = (await me.get('/devices')).devices.find(
-    (entry) => entry.device_id !== me.deviceId
+    (entry) => entry.device_id !== me.deviceId,
   );
   assert.ok(browserDevice);
   await friend.put('/sendToDevice/m.room_key.withheld/ferry-key', {
@@ -279,7 +279,7 @@ const checkColdQuote = async (me, friend) => {
       'm.relates_to': { 'm.in_reply_to': { event_id: withheld } },
     });
     const events = (await friend.latest(room)).filter((candidate) =>
-      [reply, withheldReply].includes(candidate.event_id)
+      [reply, withheldReply].includes(candidate.event_id),
     );
     assert.equal(events.length, 2);
     listNotifications = () => ({
@@ -312,8 +312,8 @@ const markedUnread = (me, roomId) =>
   me
     .get(
       `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
-        roomId
-      )}/account_data/m.marked_unread`
+        roomId,
+      )}/account_data/m.marked_unread`,
     )
     .catch(() => undefined);
 
@@ -345,12 +345,12 @@ const checkReadScope = async (me, friend) => {
   });
   await me.put(
     `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
-      room
+      room,
     )}/account_data/m.marked_unread`,
-    { unread: true }
+    { unread: true },
   );
   const events = (await friend.latest(room, 10)).filter((event) =>
-    [notified, reply].includes(event.event_id)
+    [notified, reply].includes(event.event_id),
   );
   assert.equal(events.length, 2);
   listNotifications = () => ({
@@ -406,9 +406,14 @@ const checkFreshQuote = async (me, friend) => {
   await nav.waitFor(PATIENCE);
   const edited = await notify('Departures at nine');
   const deleted = await notify('Departures from pier four');
-  // This device holds both.
-  await nav.getByText('2', { exact: true }).waitFor(PATIENCE);
+  const replies = [
+    await notify('Ten works for me', { 'm.in_reply_to': { event_id: edited } }),
+    await notify('Which pier then?', { 'm.in_reply_to': { event_id: deleted } }),
+  ];
+  // This device holds all four.
+  await nav.getByText('4', { exact: true }).waitFor(PATIENCE);
 
+  // The edit and the deletion do not reach it.
   const resumeSync = pauseSync();
   try {
     await friend.sendEvent(room, 'm.room.message', {
@@ -418,17 +423,11 @@ const checkFreshQuote = async (me, friend) => {
       'm.relates_to': { rel_type: 'm.replace', event_id: edited },
     });
     await friend.put(
-      `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(
-        deleted
-      )}/fresh-${Date.now()}`,
-      {}
+      `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(deleted)}/fresh-${Date.now()}`,
+      {},
     );
-    const replies = [
-      await notify('Ten works for me', { 'm.in_reply_to': { event_id: edited } }),
-      await notify('Which pier then?', { 'm.in_reply_to': { event_id: deleted } }),
-    ];
     const events = (await friend.latest(room, 10)).filter((event) =>
-      replies.includes(event.event_id)
+      replies.includes(event.event_id),
     );
     assert.equal(events.length, 2);
     listNotifications = () => ({
@@ -545,7 +544,7 @@ const run = async () => {
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
-    })
+    }),
   );
   page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
@@ -587,7 +586,7 @@ const run = async () => {
     await list.getByText('Highlighted', { exact: true }).click();
     await eventually(
       async () => (await results.count()) === 1 && (await directResults.count()) === 1,
-      PATIENCE
+      PATIENCE,
     );
     await results.first().getByText('can you take the next one?', { exact: false }).waitFor();
 
@@ -595,7 +594,7 @@ const run = async () => {
     await results.first().getByText('Open', { exact: true }).click();
     await page.getByTestId('room-title').getByText('Harbor', { exact: true }).waitFor(PATIENCE);
     await eventually(
-      () => page.url().includes(encodeURIComponent(mention)) || page.url().includes(mention)
+      () => page.url().includes(encodeURIComponent(mention)) || page.url().includes(mention),
     );
   }
 
@@ -630,7 +629,7 @@ try {
       freshQuote: true,
       pagination: true,
       scrollToTop: true,
-    })
+    }),
   );
 } finally {
   await browser.close();
