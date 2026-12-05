@@ -1861,8 +1861,14 @@ mod tests {
             f.room(HALL).membership_doubt(),
             Some(MembershipDoubt::default())
         );
-        until("the hall to be asked about", || {
-            f.asked().iter().any(|asked| asked == "ask hall")
+        // Through the run's last question: one still to come could be asked
+        // after the homeserver is back, and answered after the stop.
+        until("the hall's run of questions", || {
+            f.asked()
+                .iter()
+                .filter(|asked| *asked == "ask hall")
+                .count()
+                > DOUBT_RETRIES.len()
         })
         .await;
         let ticket = f.active.client.own_membership_ticket();
@@ -2255,17 +2261,28 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_room_in_doubt_has_one_run_of_questions_whoever_starts_it() {
+        // The run's first question is held until the sweeps below have
+        // come: under load, the sync could otherwise return only after the
+        // whole run had ended, and a sweep after it is a new run.
+        let gate = Arc::new(Gate::default());
+        let held = gate.clone();
         let f = account_in(
             &[HALL],
-            |_| (500, json!({ "errcode": "M_UNKNOWN", "error": "down" })),
+            move |_| {
+                held.hold();
+                (500, json!({ "errcode": "M_UNKNOWN", "error": "down" }))
+            },
             |_| listing(&[HALL]),
         )
         .await;
         f.sync(HALL, invitation()).await;
         assert!(f.room(HALL).membership_doubt().is_some());
+        gate.reached().await;
         // The account comes back online while the doubt's run is on.
         f.active.sweep_memberships();
         f.active.sweep_memberships();
+        // Let go at once: a second run would ask between this run's waits.
+        gate.open();
         until("four questions", || f.asked().len() >= 4).await;
         sleep(Duration::from_millis(500)).await;
         assert_eq!(f.asked(), ["ask hall"; 4]);
