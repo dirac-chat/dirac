@@ -65,15 +65,20 @@ const clickText = async (text, scope = 'button') => {
 };
 
 async function start() {
+  const task = checkpoint;
+  checkpoint = 'find the installed desktop bundle';
   assert.ok(app && existsSync(app), 'installed executable or bundle is missing');
+  checkpoint = 'wait for the desktop automation driver';
   await eventually(async () => {
     const reply = await fetch(`${port}/status`, { signal: AbortSignal.timeout(3_000) });
     return reply.ok && (await reply.json()).value?.ready !== false;
   }, { timeout: 20_000, what: 'driver readiness' });
+  checkpoint = 'start the installed app through the desktop driver';
   session = await webdriver(port).session(mac ? {
     platformName: 'Mac', 'appium:automationName': 'Mac2', 'appium:bundleId': 'chat.dirac',
     'appium:appPath': app, 'appium:skipAppKill': false,
   } : { browserName: 'wry', 'tauri:options': { application: app } });
+  checkpoint = 'observe the main window after startup';
   if (mac) {
     await eventually(async () => (await session.find('//XCUIElementTypeWindow', 'xpath')).length > 0,
       { what: 'Dirac main window' });
@@ -83,6 +88,7 @@ async function start() {
     await eventually(async () => /^tauri:\/\/localhost$|^https?:\/\/tauri\.localhost$/.test(
       await session.execute('return location.origin')), { what: 'Dirac main webview origin' });
   }
+  checkpoint = task;
 }
 
 async function quit() {
@@ -190,6 +196,20 @@ function saveResults() {
   writeFileSync(output, `${JSON.stringify(results, null, 2)}\n`);
 }
 
+// Driver messages can embed server addresses, file paths and credentials.
+// Persist only the fixed diagnostic that matches, never the driver's text.
+function driverFinding(error) {
+  const message = String(error.message);
+  const findings = [
+    [/not trusted|accessibility permission|assistive access|not authorized.*automation/i, 'automation permission required'],
+    [/session not created/i, 'driver could not create a session'],
+    [/element not interactable|not hittable|element click intercepted/i, 'visible control could not be activated'],
+    [/invalid selector/i, 'driver rejected a test locator'],
+    [/timed out|operation was aborted/i, 'expected condition timed out'],
+  ];
+  return findings.find(([pattern]) => pattern.test(message))?.[1];
+}
+
 async function runTier(name, run) {
   if (!chosen(name)) return;
   checkpoint = 'initialize';
@@ -199,6 +219,10 @@ async function runTier(name, run) {
   } catch (error) {
     results.tiers[name] = { result: error.blockedByFixture ? 'blocked by fixture' : 'failed', checkpoint };
     if (error.blockedByFixture) results.tiers[name].reason = error.message;
+    else {
+      const finding = driverFinding(error);
+      if (finding) results.tiers[name].reason = finding;
+    }
     if (process.env.SMOKE_DEBUG === '1') console.error(error);
     process.exitCode = 1;
   } finally {
@@ -277,7 +301,8 @@ await runTier(tiers[2], async () => {
   try {
     await eventually(async () => (await progress()).inCall, { what: 'peer sees MatrixRTC membership' });
   } catch (error) {
-    await progress();
+    const observed = await progress();
+    results.callEvidence = { jwtIssued: observed.rtcTokenIssued, membershipObserved: observed.inCall };
     if (livekitFailed) throw blocked('runner-local SFU stopped during the call');
     throw error;
   }
