@@ -487,19 +487,24 @@ impl Active {
         };
 
         // What is stored comes first; the full list follows from the server.
-        let opening = self.note_opening(room.room_id());
         let members = load(room.clone()).await?;
         differ.reset(keyed(&members));
         emitter.snap(&members);
 
         if !room.are_members_synced() {
+            // The room is opening while its member list is fetched and
+            // stored, and the members' devices asked for (see
+            // `Active::note_opening`); not while the list is shown.
+            let opening = self.note_opening(room.room_id());
             if let Err(error) = room.sync_members().await {
                 tracing::warn!(room = %room.room_id(), %error, "could not fetch the member list");
             }
+            self.learn_member_devices(&room);
+            drop(opening);
             emitter.diff(&differ.update(keyed(&load(room.clone()).await?)));
+        } else {
+            self.learn_member_devices(&room);
         }
-        self.learn_member_devices(&room);
-        drop(opening);
 
         loop {
             // The stored list falls behind in two ways: a sync with a gap
@@ -1689,7 +1694,7 @@ impl Active {
     }
 
     /// Notes that the room is opening, until the returned mark is dropped:
-    /// its member list is being loaded for the first time in this view.
+    /// its member list is being fetched for the first time in this view.
     pub(super) fn note_opening(&self, room_id: &RoomId) -> Opening<'_> {
         let (opened, watch) = tokio::sync::watch::channel(false);
         self.opening.lock().unwrap().insert(room_id.to_owned(), watch.clone());
