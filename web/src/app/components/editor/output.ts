@@ -13,6 +13,8 @@ import { findAndReplace } from '../../utils/findAndReplace';
 import { sanitizeForRegex } from '../../utils/regex';
 import { isUserId } from '../../utils/matrix';
 
+const MXC_IMAGE = /^mxc:\/\/(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?\/[A-Za-z0-9_-]+$/;
+
 export type OutputOptions = {
   allowTextFormatting?: boolean;
   allowInlineMarkdown?: boolean;
@@ -72,8 +74,8 @@ const elementToCustomHtml = (node: CustomElement, children: string): string => {
       return `<a href="${encodeURI(matrixTo)}">${sanitizeText(node.name)}</a>`;
     }
     case BlockType.Emoticon:
-      return node.key.startsWith('mxc://')
-        ? `<img data-mx-emoticon src="${node.key}" alt="${sanitizeText(
+      return MXC_IMAGE.test(node.key)
+        ? `<img data-mx-emoticon src="${sanitizeText(node.key)}" alt="${sanitizeText(
             node.shortcode
           )}" title="${sanitizeText(node.shortcode)}" height="32" />`
         : sanitizeText(node.key);

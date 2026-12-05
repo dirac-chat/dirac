@@ -1,3 +1,4 @@
+import { receivedBlob } from './receivedMedia';
 import { withMediaOwner } from '../../../sw-local';
 
 /**
@@ -423,7 +424,7 @@ export const nativePlayableSrc = async (
   }
   const response = await fetchNative(src, { signal });
   if (!response.ok) throw new Error(`Media download failed: ${response.status}`);
-  return URL.createObjectURL(await response.blob());
+  return URL.createObjectURL(receivedBlob(await response.blob(), 'playback'));
 };
 
 /** `MediaError.MEDIA_ERR_NETWORK`: a request of the player failed. */

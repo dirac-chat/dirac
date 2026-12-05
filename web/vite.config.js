@@ -8,6 +8,7 @@ import fs from 'fs';
 import path from 'path';
 import buildConfig from './build.config.ts';
 import { withLegacyJwt } from './element-call/inject.mjs';
+import { effectiveHeaders } from './deploymentHeaders.mjs';
 
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
@@ -209,6 +210,22 @@ function perfDumpEndpoint() {
 // leaves out the web host's workers and WebAssembly.
 const appBuild = !!process.env.TAURI_ENV_PLATFORM;
 
+// Exercise the deployed policy when previewing a production bundle. The Vite
+// development server injects its own bootstrap and keeps its development policy.
+const deploymentHeaders = () => ({
+  name: 'dirac-deployment-headers',
+  configurePreviewServer(server) {
+    const config = server.config;
+    const headersFile = path.resolve(config.root, config.build.outDir, '_headers');
+    const headers = fs.readFileSync(headersFile, 'utf8');
+    server.middlewares.use((request, response, next) => {
+      const { pathname } = new URL(request.url, 'http://localhost');
+      effectiveHeaders(headers, pathname).forEach((value, name) => response.setHeader(name, value));
+      next();
+    });
+  },
+});
+
 export default defineConfig(({ mode }) => ({
   appType: 'spa',
   // `vite build --mode profiling`: production build with the React profiling
@@ -256,6 +273,7 @@ export default defineConfig(({ mode }) => ({
     allowedHosts: ['localhost', '127.0.0.1'],
   },
   plugins: [
+    deploymentHeaders(),
     serverMatrixSdkCryptoWasm('/node_modules/.vite/deps/pkg/matrix_sdk_crypto_wasm_bg.wasm'),
     perfDumpEndpoint(),
     viteStaticCopy(copyFiles),

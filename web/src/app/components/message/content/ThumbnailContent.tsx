@@ -1,5 +1,6 @@
 import { ReactNode, useCallback, useEffect, useMemo, useState } from 'react';
 import { IThumbnailContent } from '../../../../types/matrix/common';
+import { isAppMediaUrl, receivedImage } from '../../../utils/media/receivedMedia';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { downloadDecryptedMedia, downloadMedia, mxcUrlToHttp } from '../../../utils/matrix';
@@ -39,12 +40,12 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
           encInfo,
           mx.getAccessToken()
         );
-        return URL.createObjectURL(fileContent);
+        return URL.createObjectURL(await receivedImage(fileContent, mimeType));
       }
 
-      if (useAuthentication) {
+      if (useAuthentication || isAppMediaUrl(mediaUrl)) {
         const fileContent = await downloadMedia(mediaUrl, mx.getAccessToken());
-        return URL.createObjectURL(fileContent);
+        return URL.createObjectURL(await receivedImage(fileContent, mimeType));
       }
       return mediaUrl;
     }, [mx, thumbMxcUrl, useAuthentication, mimeType, encInfo])
@@ -53,7 +54,7 @@ export function ThumbnailContent({ info, renderImage, renderLoading }: Thumbnail
   useEffect(() => {
     if (!thumbMxcUrl) return;
     if (resolved?.key === requestKey) return;
-    loadThumbSrc();
+    loadThumbSrc().catch(() => undefined);
   }, [thumbMxcUrl, loadThumbSrc, requestKey, resolved?.key]);
 
   useEffect(() => {
