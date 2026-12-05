@@ -97,15 +97,18 @@ test('prints the five largest files when every file passes', () => {
   assert.match(lines[5], /^ {2}f3 /);
 });
 
-test('passes a build that fits and refuses one that does not', () => {
+test('passes a build that fits and refuses unapproved inline scripts and oversized assets', () => {
   const dir = dist();
-  writeFrame(dir);
+  writeFrame(dir, withLegacyJwt(FRAME_HTML.replace('<script>window.global = window;</script>', '')));
   writeFileSync(
     join(dir, '_headers'),
     readFileSync(new URL('../web/public/_headers', import.meta.url))
   );
   try {
     assert.match(checkWebDist(dir), /module\.wasm/);
+    writeFileSync(join(dir, 'index.html'), '<script>void 0</script>');
+    assert.throws(() => checkWebDist(dir), /index\.html has an inline script without its CSP hash/);
+    writeFileSync(join(dir, 'index.html'), '');
     writeFileSync(join(dir, 'assets/huge.wasm'), Buffer.alloc(FILE_LIMIT + 1));
     assert.throws(() => checkWebDist(dir), /huge\.wasm is 24\.00 MiB \(25165825 bytes\)/);
   } finally {
@@ -130,7 +133,7 @@ test("the deployed client may not be shown in another site's frame", () => {
   assert.match(headersProblem(undefined), /_headers is missing/);
   assert.match(
     headersProblem("/assets/*\n  Content-Security-Policy: frame-ancestors 'none'\n"),
-    /^\/ \(the client\) is sent Content-Security-Policy: \(nothing\), not frame-ancestors 'none'\.$/m
+    /^\/ \(the client\) is sent Content-Security-Policy: \(nothing\), not frame-ancestors 'none'; script-src/m
   );
   assert.match(
     headersProblem(
@@ -155,7 +158,10 @@ test('Element Call may be framed by the client alone, and nothing else may be fr
   const added = shipped.replace(/^ {2}! .*\n/gm, '');
   assert.equal(
     effectiveHeaders(added, '/public/element-call/index.html').get('content-security-policy'),
-    "frame-ancestors 'none', frame-ancestors 'self'"
+    [
+      effectiveHeaders(shipped, '/').get('content-security-policy'),
+      effectiveHeaders(shipped, '/public/element-call/index.html').get('content-security-policy'),
+    ].join(', ')
   );
   assert.match(
     headersProblem(added),

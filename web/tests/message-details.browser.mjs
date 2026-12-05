@@ -194,7 +194,8 @@ const checkReceivedDocuments = async (page, friend, roomId, message) => {
     const [download] = await Promise.all([page.waitForEvent('download', PATIENCE), button.click()]);
     assert.deepEqual(await readFile(await download.path()), original);
   };
-  await save(page.getByRole('button', { name: 'Download image', exact: true }), svg);
+  const imageDownload = page.getByRole('button', { name: /^(Download image|Download)$/ });
+  await save(imageDownload, svg);
   await page.keyboard.press('Escape');
 
   const fileName = 'vector-attachment.svg';
