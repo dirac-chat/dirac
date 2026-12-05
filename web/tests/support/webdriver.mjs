@@ -59,10 +59,10 @@ export const webdriver = (origin) => {
         execute: (script, ...args) => call('POST', s('/execute/sync'), { script, args }),
         /** Runs a script that calls `arguments[arguments.length - 1]` when done. */
         executeAsync: (script, ...args) => call('POST', s('/execute/async'), { script, args }),
-        find: async (css) => {
+        find: async (selector, using = 'css selector') => {
           const found = await call('POST', s('/elements'), {
-            using: 'css selector',
-            value: css,
+            using,
+            value: selector,
           });
           return found.map(elementId);
         },

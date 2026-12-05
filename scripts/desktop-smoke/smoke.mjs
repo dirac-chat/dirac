@@ -1,0 +1,307 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
+
+const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
+const mac = platform === 'macos';
+const port = process.env.SMOKE_DRIVER_URL ?? 'http://127.0.0.1:4444';
+const app = process.env.SMOKE_APP;
+const output = process.env.SMOKE_RESULTS ?? 'desktop-smoke.json';
+const share = process.env.SMOKE_SHARE ?? 'baseline';
+const fixtureFile = process.env.SMOKE_LEASE;
+const tiers = [
+  '1 offline launch and discovery',
+  '2 password, peer, session restore and logout',
+  '3 open call and publish MatrixRTC membership',
+];
+const selected = process.argv[2];
+assert.ok(selected === undefined || /^[123]$/.test(selected), 'choose a tier number from 1 through 3');
+const chosen = (name) => !selected || name.startsWith(selected);
+const results = {
+  platform,
+  tiers: Object.fromEntries(tiers.filter(chosen).map((name) =>
+    [name, { result: 'failed', checkpoint: 'tier did not start' }])),
+};
+const blocked = (reason) => Object.assign(new Error(reason), { blockedByFixture: true });
+let session;
+let fixture;
+let checkpoint;
+let livekit;
+let livekitFailed = false;
+
+// The native Mac2/XCTest driver only sees accessibility elements. Everything
+// after the UI adapter is the same scenario and uses the same Matrix peer.
+const names = (text) => `@label=${JSON.stringify(text)} or @name=${JSON.stringify(text)} or @value=${JSON.stringify(text)}`;
+const nativeText = (text) => `//XCUIElementTypeWebView//*[${names(text)}]`;
+const nativeButton = (text) => `//XCUIElementTypeWebView//XCUIElementTypeButton[${names(text)} or .//*[${names(text)}]]`;
+const locators = {
+  server: ['input:not([name])', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[1]'],
+  username: ['input[name="usernameInput"]', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[2]'],
+  password: ['input[name="passwordInput"]', '//XCUIElementTypeWebView//XCUIElementTypeSecureTextField'],
+  composer: ['[data-editable-name="RoomInput"]', '//XCUIElementTypeWebView//XCUIElementTypeTextView'],
+  login: ['button[type="submit"]', nativeButton('Login')],
+  send: ['button[aria-label="Send"]', nativeButton('Send')],
+  call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
+};
+
+const find = ([css, xpath]) => (mac ? session.find(xpath, 'xpath') : session.find(css));
+const first = (locator) => eventually(async () => (await find(locator))[0], { what: 'requested control' });
+const click = async (locator) => session.click(await first(locator));
+const type = async (locator, value) => session.type(await first(locator), value);
+const textPresent = async (text) => mac
+  ? (await session.find(nativeText(text), 'xpath')).length > 0
+  : session.execute('return document.body.innerText.includes(arguments[0])', text);
+const waitText = (text) => eventually(() => textPresent(text), { what: 'expected text' });
+const clickText = async (text, scope = 'button') => {
+  const target = await eventually(async () => mac
+    ? (await session.find(nativeButton(text), 'xpath'))[0]
+    : elementId(await session.execute(`return [...document.querySelectorAll(arguments[0])]
+        .find((el) => el.innerText.trim() === arguments[1]) ?? null`, scope, text)),
+  { what: 'button with expected label' });
+  await session.click(target);
+};
+
+async function start() {
+  assert.ok(app && existsSync(app), 'installed executable or bundle is missing');
+  await eventually(async () => {
+    const reply = await fetch(`${port}/status`, { signal: AbortSignal.timeout(3_000) });
+    return reply.ok && (await reply.json()).value?.ready !== false;
+  }, { timeout: 20_000, what: 'driver readiness' });
+  session = await webdriver(port).session(mac ? {
+    platformName: 'Mac', 'appium:automationName': 'Mac2', 'appium:bundleId': 'chat.dirac',
+    'appium:appPath': app, 'appium:skipAppKill': false,
+  } : { browserName: 'wry', 'tauri:options': { application: app } });
+  if (mac) {
+    await eventually(async () => (await session.find('//XCUIElementTypeWindow', 'xpath')).length > 0,
+      { what: 'Dirac main window' });
+  } else {
+    // WebView2 opens on about:blank before the shell finishes installing its
+    // capture guards and sends the window to the app.
+    await eventually(async () => /^tauri:\/\/localhost$|^https?:\/\/tauri\.localhost$/.test(
+      await session.execute('return location.origin')), { what: 'Dirac main webview origin' });
+  }
+}
+
+async function quit() {
+  if (!session) return;
+  const current = session;
+  session = undefined;
+  await current.end();
+}
+
+async function signedOut() {
+  await waitText('Homeserver');
+  await first(locators.server);
+}
+
+async function login(details) {
+  await signedOut();
+  if (mac) {
+    // Replace the field in one native key sequence so its debounce never
+    // sees a half-typed server. The URL is HTTPS on the hosted workflow.
+    const server = await first(locators.server);
+    await session.click(server);
+    await session.execute('macos: keys', { keys: [{ key: 'a', modifierFlags: 1 << 4 }] });
+    await session.type(server, details.url);
+  } else {
+    // Keep the real form and native discovery. Only select its server via
+    // the same route as the picker, as the existing desktop suite does.
+    await session.execute('location.hash = arguments[0]', `#/login/${encodeURIComponent(details.url)}/`);
+  }
+  await type(locators.username, details.account.user);
+  await type(locators.password, details.account.password);
+  await click(locators.login);
+}
+
+async function openRoom(details) {
+  const room = await eventually(async () => mac
+    ? (await session.find(`//XCUIElementTypeWebView//*[self::XCUIElementTypeButton or self::XCUIElementTypeLink][${names(details.roomName)} or .//*[${names(details.roomName)}]]`, 'xpath'))[0]
+    : (await session.find(`[data-room-id=${JSON.stringify(details.room)}]`))[0],
+  { what: 'fixture room in the sidebar' });
+  await session.click(room);
+  await first(locators.composer);
+}
+
+async function hoverButton(tooltip) {
+  const buttons = await session.find('//XCUIElementTypeWebView//XCUIElementTypeButton', 'xpath');
+  for (const elementId of buttons) {
+    try {
+      await session.execute('macos: hover', { elementId });
+      await delay(550);
+      if (await textPresent(tooltip)) return elementId;
+    } catch { /* A candidate may have left the tree. */ }
+  }
+  throw new Error('expected button tooltip did not appear');
+}
+
+async function logout() {
+  if (mac) await session.click(await hoverButton('User Settings'));
+  else await click(['[data-testid="account-tab"]']);
+  await clickText('Logout');
+  await waitText('You’re about to log out. Are you sure?');
+  if (mac) {
+    const buttons = await session.find(nativeButton('Logout'), 'xpath');
+    await session.click(buttons.at(-1));
+  } else await clickText('Logout', '[data-testid="logout-dialog"] button');
+  await signedOut();
+}
+
+function readFixture() {
+  if (!fixtureFile || !existsSync(fixtureFile)) throw blocked('fixture handoff did not arrive');
+  const { url, lease } = JSON.parse(readFileSync(fixtureFile, 'utf8'));
+  const endpoint = new URL(url);
+  assert.ok(endpoint.protocol === 'https:' && endpoint.hostname.endsWith('.trycloudflare.com') ||
+    platform === 'linux' && endpoint.protocol === 'http:' && endpoint.hostname === '127.0.0.1',
+  'unexpected fixture address');
+  assert.match(lease, /^[0-9a-f]{48}$/);
+  return { url: endpoint.origin, lease };
+}
+
+async function progress(path = '', method = 'GET') {
+  const url = `${fixture.url}/lease/${platform}${path}`;
+  const reply = await fetch(url, {
+    method, headers: { authorization: `Bearer ${fixture.lease}` },
+    signal: AbortSignal.timeout(8_000),
+  }).catch(() => undefined);
+  if (!reply?.ok) throw blocked('fixture tunnel or peer unavailable');
+  return reply.json().catch(() => { throw blocked('fixture returned no Matrix test state'); });
+}
+
+async function startSfu(details) {
+  const binary = process.env.SMOKE_LIVEKIT;
+  assert.ok(binary && existsSync(binary), 'LiveKit dependency missing');
+  const config = join(process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? '.', 'desktop-smoke-livekit.yaml');
+  assert.match(details.sfuSecret, /^[0-9a-f]{48}$/);
+  const sfuPort = details.sfuPort;
+  assert.ok(Number.isInteger(sfuPort) && sfuPort > 1024 && sfuPort < 65533);
+  writeFileSync(config, `port: ${sfuPort}\nbind_addresses: [127.0.0.1]\nrtc:\n  node_ip: 127.0.0.1\n  use_external_ip: false\n  tcp_port: ${sfuPort + 1}\n  udp_port: ${sfuPort + 2}\n  ips:\n    includes: [127.0.0.1/32]\nkeys:\n  desktop-smoke: ${details.sfuSecret}\n`, { mode: 0o600 });
+  livekit = spawn(binary, ['--config', config], { stdio: 'ignore' });
+  livekit.once('exit', () => { livekitFailed = true; });
+  livekit.once('error', () => { livekitFailed = true; });
+  await eventually(async () => !livekitFailed &&
+    (await fetch(`http://127.0.0.1:${sfuPort}/`, { signal: AbortSignal.timeout(3_000) })).ok,
+  { timeout: 15_000, what: 'loopback LiveKit readiness' });
+}
+
+function saveResults() {
+  writeFileSync(output, `${JSON.stringify(results, null, 2)}\n`);
+}
+
+async function runTier(name, run) {
+  if (!chosen(name)) return;
+  checkpoint = 'initialize';
+  try {
+    await run();
+    results.tiers[name] = { result: 'passed' };
+  } catch (error) {
+    results.tiers[name] = { result: error.blockedByFixture ? 'blocked by fixture' : 'failed', checkpoint };
+    if (error.blockedByFixture) results.tiers[name].reason = error.message;
+    if (process.env.SMOKE_DEBUG === '1') console.error(error);
+    process.exitCode = 1;
+  } finally {
+    try { await quit(); } catch {
+      results.tiers[name] = { result: 'failed', checkpoint: 'quit the installed app' };
+      process.exitCode = 1;
+    }
+    console.log(`${name}: ${results.tiers[name].result}${results.tiers[name].checkpoint ? ` (${results.tiers[name].checkpoint})` : ''}`);
+    saveResults();
+  }
+}
+
+saveResults();
+
+await runTier(tiers[0], async () => {
+  const probe = async () => {
+    checkpoint = 'launch the installed app and find logged-out controls';
+    await start();
+    await signedOut();
+    checkpoint = 'native backend discovery error on the closed loopback port';
+    await eventually(async () => await textPresent('Failed to find homeserver.') ||
+      await textPresent('Failed to connect. Either homeserver is unavailable at this moment or does not exist.'),
+    { what: 'Dirac discovery error' });
+  };
+  await probe();
+  checkpoint = 'quit before relaunch';
+  await quit();
+  await probe();
+});
+
+await runTier(tiers[1], async () => {
+  checkpoint = 'read the run-local Synapse fixture';
+  fixture = readFixture();
+  const details = { ...await progress(), url: fixture.url };
+  checkpoint = 'sign in with a password and open the room';
+  await start();
+  await login(details);
+  await openRoom(details);
+  checkpoint = 'send the desktop message and see the Matrix peer reply';
+  await click(locators.composer);
+  await type(locators.composer, details.outgoing);
+  await click(locators.send);
+  try { await waitText(details.incoming); } catch (error) {
+    await progress(); // Distinguish a missing fixture from an app/UI failure.
+    throw error;
+  }
+  assert.ok((await progress()).replied, 'peer did not read and reply to the desktop message');
+  checkpoint = 'quit, relaunch and restore the account';
+  await quit();
+  await start();
+  await openRoom(details);
+  await waitText(details.incoming);
+  checkpoint = 'sign out and return to the logged-out screen';
+  await logout();
+});
+
+await runTier(tiers[2], async () => {
+  checkpoint = 'read the run-local MatrixRTC fixture';
+  fixture ??= readFixture();
+  const details = { ...await progress(), url: fixture.url };
+  checkpoint = 'start the runner-local SFU';
+  await startSfu(details);
+  checkpoint = 'sign in, open the room and click Start Call';
+  await start();
+  await login(details);
+  await openRoom(details);
+  checkpoint = 'detect WebRTC in the desktop webview';
+  if (!mac && !(await session.execute('return typeof window.RTCPeerConnection === "function"'))) {
+    throw new Error('the desktop web engine exposes no WebRTC');
+  }
+  checkpoint = 'wait for the room call entry to become enabled';
+  await click(locators.call);
+  checkpoint = 'open the embedded call view';
+  await first(['iframe[title="Call Embed"]', `//XCUIElementTypeWebView//*[contains(@label,"Call Embed") or contains(@name,"Call Embed")] | ${nativeButton('End')}`]);
+  checkpoint = 'observe MatrixRTC membership on Synapse';
+  try {
+    await eventually(async () => (await progress()).inCall, { what: 'peer sees MatrixRTC membership' });
+  } catch (error) {
+    await progress();
+    if (livekitFailed) throw blocked('runner-local SFU stopped during the call');
+    throw error;
+  }
+  if (mac && share === 'baseline') {
+    checkpoint = 'baseline macOS Share control stays inactive';
+    await session.click(await hoverButton('Start Screenshare'));
+    await hoverButton('Start Screenshare');
+    assert.equal(await textPresent('Stop Screenshare'), false);
+    assert.ok((await progress()).inCall);
+  }
+  checkpoint = 'end the call and remove its MatrixRTC membership';
+  await clickText('End');
+  await eventually(async () => !(await progress()).inCall, { what: 'peer sees call teardown' });
+});
+
+if (mac && share === 'picker' && chosen(tiers[2])) {
+  results.macShare = { result: 'failed', reason: 'not built' };
+  console.log('macOS picker: failed (not built)');
+  process.exitCode = 1;
+  saveResults();
+}
+
+try {
+  fixture ??= readFixture();
+  await progress('/done', 'POST');
+} catch { /* The fixture expires on its own if it cannot receive completion. */ }
+livekit?.kill();
