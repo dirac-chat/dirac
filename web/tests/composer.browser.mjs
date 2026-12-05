@@ -264,11 +264,17 @@ const giveKeys = async (dev) => {
 };
 
 /** The to-device events a device has been sent, until `check` finds one. */
-const toDeviceUntil = async (dev, check, timeout) => {
-  const filter = encodeURIComponent(
-    JSON.stringify({ room: { rooms: [] }, presence: { types: [] } })
-  );
-  let since;
+const toDeviceFilter = encodeURIComponent(
+  JSON.stringify({ room: { rooms: [] }, presence: { types: [] } })
+);
+
+/** The device's sync position now, to look for to-device messages from. */
+const toDeviceSince = async (dev) =>
+  (await dev.get(`/sync?filter=${toDeviceFilter}&timeout=0`)).next_batch;
+
+const toDeviceUntil = async (dev, check, timeout, from) => {
+  const filter = toDeviceFilter;
+  let since = from;
   const until = Date.now() + timeout;
   while (Date.now() < until) {
     const query = since ? `&since=${since}` : '';
@@ -1194,6 +1200,10 @@ const run = async (page) => {
   // In an encrypted room the key of the room goes to the others' devices
   // while the user writes, before the message is sent, as in v1.9.3: in a
   // room with many devices the message would otherwise wait seconds for it.
+  // The phone's position is taken before the room opens and its composer
+  // gets the focus: the key may go then, and an initial sync does not bring
+  // it everywhere.
+  const phoneSince = await toDeviceSince(friendPhone);
   await page
     .locator(`[data-room-id="${vault}"]`)
     .getByText('Vault', { exact: true })
@@ -1204,7 +1214,8 @@ const run = async (page) => {
   const roomKey = await toDeviceUntil(
     friendPhone,
     (event) => event.type === 'm.room.encrypted' && event.sender === me.userId,
-    30_000
+    30_000,
+    phoneSince
   );
   assert.ok(roomKey, 'the room key went nowhere while the user wrote');
   assert.deepEqual(await page.evaluate(() => window.sendMethods.length), sendsBefore);
