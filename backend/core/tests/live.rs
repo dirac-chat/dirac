@@ -5460,9 +5460,9 @@ async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static s
 
 /// A kick or a ban takes the room away from an account that has it open,
 /// also on a homeserver whose sync never says so (Continuwuity): when the UI
-/// checks the room on screen, and when something the account does there is
-/// refused. Where the account may not read its own leave or ban
-/// (Continuwuity), two checks half a minute apart are needed.
+/// checks the room on screen, when something the account does there is
+/// refused, and, on Continuwuity, as soon as its room list's count of rooms
+/// falls (`a_kick_or_a_ban_closes_the_room_at_once`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_removed_account_loses_the_room_it_has_open() {
     let Some((homeserver, accounts)) = live() else {
@@ -5603,6 +5603,265 @@ async fn a_removed_account_loses_the_room_it_has_open() {
     }
 
     backend.shutdown().await;
+}
+
+/// Has `me` join a room `boss` makes and invites it to, from the
+/// invitation, as a user would; gives the room's ID.
+async fn joined_from_invitation(
+    boss_ui: &mut Ui,
+    ui: &mut Ui,
+    (boss, me): (&str, &str),
+    rooms: u32,
+    request: Value,
+) -> String {
+    let mut request = request;
+    request["invite"] = json!([me]);
+    let room_id = boss_ui
+        .request::<p::RoomCreate>(Some(boss), CreateRoomParams { request })
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+    room_id
+}
+
+/// The account's own member event stored for a room, once the stream of the
+/// room's member events has given what is stored.
+async fn stored_own_member(ui: &mut Ui, account: &str, room_id: &str) -> Option<Value> {
+    let members = ui
+        .subscribe::<p::RoomState>(
+            Some(account),
+            RoomStateParams {
+                room_id: room_id.to_owned(),
+                event_type: "m.room.member".to_owned(),
+            },
+        )
+        .await;
+    let event = ui.replica(members).keyed.get(account).cloned();
+    ui.unsubscribe(members);
+    event
+}
+
+/// A kick or a ban closes the room as soon as the homeserver has the account
+/// out of it, as the classic sync of v1.9.3 did, also on a homeserver whose
+/// sliding sync never says so (Continuwuity takes the room out of the room
+/// list's count instead), and also when it happened while the app was
+/// closed. Nothing here checks the room as the UI does. Who removed the
+/// account, and why, is kept where the homeserver shows it: everywhere on
+/// Synapse and Tuwunel, and on Continuwuity for a room whose history a former
+/// member may read; nowhere else on Continuwuity, where nothing tells a ban
+/// from a leave.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kick_or_a_ban_closes_the_room_at_once() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 15,
+        "this test needs the presence tests' accounts"
+    );
+    let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
+    let (boss_account, me_account) = (
+        &accounts[PRESENCE_ACCOUNTS.start],
+        &accounts[PRESENCE_ACCOUNTS.start + 1],
+    );
+    let mut clean = CleanUp::new(&homeserver, &[boss_account, me_account]);
+    let (boss_dir, me_dir) = (clean.dir("closes-boss"), clean.dir("closes-me"));
+    let boss_backend = start(&boss_dir).await;
+    let mut boss_ui = Ui::connect(&boss_backend);
+    let boss = login(&mut boss_ui, &homeserver, boss_account).await;
+    let me_backend = start(&me_dir).await;
+    let mut ui = Ui::connect(&me_backend);
+    let me = login(&mut ui, &homeserver, me_account).await;
+    let signed_in = std::time::Instant::now();
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let continuwuity =
+        matrix_sdk::reqwest::get(format!("{homeserver}/_continuwuity/server_version"))
+            .await
+            .is_ok_and(|a| a.status().is_success());
+    let pair = (boss.as_str(), me.as_str());
+
+    // How the account was removed, why, and whose history it may read after.
+    let cases = [
+        ("Porch", "kick", None, "shared"),
+        ("Gate", "ban", Some("closing time"), "shared"),
+        ("Attic", "ban", Some("no attic for you"), "joined"),
+        ("Shed", "kick", Some("tidying up"), "invited"),
+    ];
+    let mut room_ids = Vec::new();
+    for (name, _, _, history) in cases {
+        let request = json!({
+            "name": name,
+            "preset": "private_chat",
+            "initial_state": [{
+                "type": "m.room.history_visibility",
+                "state_key": "",
+                "content": { "history_visibility": history },
+            }],
+        });
+        room_ids.push(joined_from_invitation(&mut boss_ui, &mut ui, pair, rooms, request).await);
+    }
+    let cellar = joined_from_invitation(
+        &mut boss_ui,
+        &mut ui,
+        pair,
+        rooms,
+        json!({ "name": "Cellar", "preset": "private_chat" }),
+    )
+    .await;
+    // Past the first comparison of every room with the homeserver's list,
+    // which would find these too, and the next is minutes away: only the
+    // homeserver's word can close a room now.
+    while let Some(left) = std::time::Duration::from_secs(25).checked_sub(signed_in.elapsed()) {
+        ui.pump(left).await;
+    }
+
+    let gone = |room_id: &str| {
+        let room_id = room_id.to_owned();
+        move |r: &support::Replica| match r.keyed.get(&room_id) {
+            Some(room) if room["membership"] == "joined" => None,
+            Some(room) => Some(room["membership"].as_str().unwrap_or("").to_owned()),
+            None => Some("gone".to_owned()),
+        }
+    };
+    for ((name, how, reason, history), room_id) in cases.iter().zip(&room_ids) {
+        let action = MemberActionParams {
+            room_id: room_id.clone(),
+            user_id: me.clone(),
+            reason: reason.map(str::to_owned),
+        };
+        let removed_at = std::time::Instant::now();
+        if *how == "kick" {
+            boss_ui.request::<p::RoomKick>(Some(&boss), action).await;
+        } else {
+            boss_ui.request::<p::RoomBan>(Some(&boss), action).await;
+        }
+        let what = format!("{name} closed after the {how}");
+        let membership = ui.wait(rooms, &what, gone(room_id)).await;
+        let took = removed_at.elapsed();
+        eprintln!("{name}: closed {took:?} after the {how} ({membership})");
+        assert!(
+            took < std::time::Duration::from_secs(10),
+            "{name} took {took:?} to close after the {how}"
+        );
+        assert!(
+            ["left", "banned", "gone"].contains(&membership.as_str()),
+            "{name}: {membership}"
+        );
+
+        // Who removed the account, and why, where the homeserver shows it.
+        let own = stored_own_member(&mut ui, &me, room_id).await;
+        let shown = !continuwuity || *history != "shared";
+        if shown {
+            let own = own.unwrap_or_else(|| panic!("{name}: no member event of the account's"));
+            let wanted = if *how == "kick" { "leave" } else { "ban" };
+            assert_eq!(own["content"]["membership"], wanted, "{name}: {own}");
+            assert_eq!(own["sender"], boss.as_str(), "{name}: {own}");
+            assert_eq!(own["content"]["reason"].as_str(), *reason, "{name}: {own}");
+        } else {
+            // Nothing tells a ban from a leave: no event says either, and
+            // none says the account is still in the room.
+            assert!(
+                own.as_ref()
+                    .is_none_or(|own| own["content"]["membership"] != "join"),
+                "{name}: {own:?}"
+            );
+        }
+    }
+
+    // Unbanned and invited again: the invitation shows, and the room is
+    // joined from it.
+    let gate = &room_ids[1];
+    let me_in_gate = || MemberActionParams {
+        room_id: gate.clone(),
+        user_id: me.clone(),
+        reason: None,
+    };
+    boss_ui
+        .request::<p::RoomUnban>(Some(&boss), me_in_gate())
+        .await;
+    boss_ui
+        .request::<p::RoomInvite>(Some(&boss), me_in_gate())
+        .await;
+    ui.wait(rooms, "the gate's new invitation", |r| {
+        (r.keyed.get(gate)?["membership"] == "invited").then_some(())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: gate.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(rooms, "the gate joined again", |r| {
+        (r.keyed.get(gate)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    // Kicked while the app was closed: closed as soon as the app is back.
+    ui.unsubscribe(rooms);
+    drop(ui);
+    me_backend.shutdown().await;
+    boss_ui
+        .request::<p::RoomKick>(
+            Some(&boss),
+            MemberActionParams {
+                room_id: cellar.clone(),
+                user_id: me.clone(),
+                reason: Some("while you were out".to_owned()),
+            },
+        )
+        .await;
+    let started_at = std::time::Instant::now();
+    let me_backend = start(&me_dir).await;
+    let mut ui = Ui::connect(&me_backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account restored", |r| {
+        r.keyed
+            .get(&me)
+            .filter(|s| s["phase"] == "ready")
+            .map(|_| ())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let membership = ui
+        .wait(rooms, "the cellar closed after a restart", gone(&cellar))
+        .await;
+    let took = started_at.elapsed();
+    eprintln!("Cellar: closed {took:?} after the app started again ({membership})");
+    assert!(
+        took < std::time::Duration::from_secs(15),
+        "the cellar took {took:?} to close after the app started again"
+    );
+    if !continuwuity {
+        let own = stored_own_member(&mut ui, &me, &cellar)
+            .await
+            .expect("the kick");
+        assert_eq!(own["content"]["membership"], "leave", "{own}");
+        assert_eq!(own["content"]["reason"], "while you were out", "{own}");
+    }
+
+    drop(ui);
+    me_backend.shutdown().await;
+    drop(boss_ui);
+    boss_backend.shutdown().await;
 }
 
 /// Held for the whole of a test that signs Frank and Grace (accounts 5 and 6)
@@ -6873,43 +7132,37 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
 
     eprintln!("case 5b");
     // 5b. A kick after the sync has passed the join is news: shown at once,
-    // with nothing asked. Continuwuity's sync never tells of a kick.
+    // with nothing asked. Continuwuity's sync never tells of a kick, but its
+    // room list's count falls in the same moment: the loft is asked about
+    // then, with nothing else to set it off.
     let before = asked(&loft);
+    let kicked_at = std::time::Instant::now();
     ui.request::<p::RoomKick>(Some(&frank), grace_as(&loft))
         .await;
-    let loft_left = |r: &support::Replica| {
+    ui.wait(grace_rooms, "the loft left after the kick", |r| {
         r.keyed
             .get(&loft)
             .is_none_or(|room| room["membership"] != "joined")
-    };
-    if continuwuity {
-        // A check comes at most once in 30 seconds for a room, and the loft
-        // may have been asked about just now.
-        eprintln!("Continuwuity: a kick is not synced; the loft is checked instead");
-        let mut checks = 0;
-        while !loft_left(ui.replica(grace_rooms)) {
-            assert!(checks < 3, "the loft was not left after {checks} checks");
-            ui.request::<p::RoomCheckMembership>(
-                Some(&grace),
-                RoomParams {
-                    room_id: loft.clone(),
-                },
-            )
-            .await;
-            checks += 1;
-            for _ in 0..32 {
-                if loft_left(ui.replica(grace_rooms)) {
-                    break;
-                }
-                ui.pump(std::time::Duration::from_secs(1)).await;
-            }
-        }
-    }
-    ui.wait(grace_rooms, "the loft left after the kick", |r| {
-        loft_left(r).then_some(())
+            .then_some(())
     })
     .await;
-    if !continuwuity {
+    let took = kicked_at.elapsed();
+    eprintln!("the loft left {took:?} after the kick");
+    // On Continuwuity the count comes with the next room-list answer. That
+    // is at once after a kick, except for a connection that never had the
+    // loft's join (4b): Continuwuity then wakes it for nothing in the loft,
+    // and the answer comes when its long poll ends, 30 seconds on.
+    let bound = std::time::Duration::from_secs(if continuwuity { 40 } else { 10 });
+    assert!(
+        took < bound,
+        "the loft took {took:?} to close after the kick"
+    );
+    if continuwuity {
+        assert!(
+            asked(&loft) > before,
+            "the loft was asked about after the kick"
+        );
+    } else {
         assert_eq!(asked(&loft), before, "nothing was asked about the kick");
     }
 

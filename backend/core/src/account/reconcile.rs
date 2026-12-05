@@ -10,9 +10,14 @@
 //! lists rooms the account is no longer in, forever. So the backend asks the
 //! homeserver:
 //!
-//! - about every room, after startup and from time to time
-//!   (`reconcile_joined_rooms`): it compares with `GET /joined_rooms`, then
-//!   asks about each room that differs on its own;
+//! - about every room, after startup, from time to time, and at once when
+//!   the room list's count of rooms falls or comes below the rooms this
+//!   device has as joined, invited or knocking (`reconcile_task`): it
+//!   compares with `GET /joined_rooms`, then asks about each room that
+//!   differs on its own. Continuwuity sends nothing about a room the account
+//!   was kicked or banned from, but takes it out of that count in the same
+//!   moment, so the room closes as soon as a sync that says the leave would
+//!   have closed it;
 //! - about one room, when the homeserver refused something the account did
 //!   there as if it were not in it (`check_in_background`), and when the UI
 //!   asks (`room.checkMembership`, for the room on screen): `check_room`.
@@ -70,6 +75,14 @@ const SETTLE: Duration = Duration::from_secs(20);
 /// where the homeserver refuses what the account does, and a room in doubt
 /// are asked about on their own and at once; this catches the others.
 const INTERVAL: Duration = Duration::from_secs(5 * 60);
+/// How long after the room list's count of rooms says that rooms are missing
+/// a pass starts, so that changes that come together are compared together.
+/// (The SDK applies a response's rooms before its count: a leave that the
+/// homeserver does send is applied by then.)
+#[cfg(not(test))]
+const NUDGE: Duration = Duration::from_millis(100);
+#[cfg(test)]
+const NUDGE: Duration = Duration::from_millis(50);
 /// How long after a question about a room the next one may start, unless
 /// the room is in doubt.
 const APART: Duration = Duration::from_secs(30);
@@ -316,7 +329,8 @@ impl Active {
     }
 
     /// Notes that this client is changing, or changed, its own membership
-    /// of a room, before and after the change.
+    /// of a room, before and after the change: an odd count means that a
+    /// change is on its way.
     pub(crate) fn note_membership_action(&self, room_id: &RoomId) {
         let mut actions = self
             .membership_actions
@@ -346,10 +360,11 @@ impl Active {
 
     /// Starts a question about a room, if one may start now
     /// (`Checks::begin`): a room in doubt, or one asked about because the
-    /// account is back online (`swept`), whatever the last question was.
-    fn begin_check(&self, room: &Room, swept: bool) -> Option<Slot<'_>> {
+    /// account is back online or the room list's count says that rooms are
+    /// missing (`urgent`), whatever the last question was.
+    fn begin_check(&self, room: &Room, urgent: bool) -> Option<Slot<'_>> {
         let offline = self.offline();
-        let urgent = swept || room.membership_doubt().is_some();
+        let urgent = urgent || room.membership_doubt().is_some();
         self.checks()
             .begin(room.room_id(), offline, urgent)
             .then(|| Slot {
@@ -366,15 +381,16 @@ impl Active {
     /// way, up to [`ASKS`] times. Asks nothing when a question may not start
     /// (`Checks::begin`).
     pub(crate) async fn settle_membership(&self, room: &Room) -> Result<Settled> {
-        self.settle(room, false).await
+        self.settle(room, false, false).await
     }
 
     /// [`Self::settle_membership`], for a room `swept` at startup or when the
-    /// account comes back online: a question that got no answer while the
-    /// homeserver was away does not hold it back.
-    async fn settle(&self, room: &Room, swept: bool) -> Result<Settled> {
+    /// account comes back online, or one a pass asks about `urgent`ly because
+    /// the room list's count says that rooms are missing: a question asked a
+    /// moment ago does not hold it back.
+    async fn settle(&self, room: &Room, swept: bool, urgent: bool) -> Result<Settled> {
         let room_id = room.room_id();
-        let Some(_slot) = self.begin_check(room, swept) else {
+        let Some(_slot) = self.begin_check(room, swept || urgent) else {
             tracing::debug!(room = %room_id, "not asking about the room's membership now");
             return Ok(Settled::NotAsked);
         };
@@ -465,6 +481,12 @@ impl Active {
     /// or the homeserver limits these questions, and leaves out a room that
     /// is being asked about or was a moment ago (`Checks::begin`).
     pub(crate) async fn reconcile_joined_rooms(&self) -> Result<Pass> {
+        self.compare_joined_rooms(false).await
+    }
+
+    /// [`Self::reconcile_joined_rooms`], asking about each room that differs
+    /// even if it was asked about a moment ago when `urgent`.
+    async fn compare_joined_rooms(&self, urgent: bool) -> Result<Pass> {
         if self.offline() || self.checks().is_limited() {
             return Ok(Pass::default());
         }
@@ -493,7 +515,13 @@ impl Active {
             if !differs && room.membership_doubt().is_none() {
                 continue;
             }
-            match self.settle_membership(room).await {
+            // A join, leave or forget of this client's is on its way: its
+            // answer settles the room, and the list may predate it.
+            if self.membership_actions(room.room_id()) % 2 == 1 {
+                tracing::debug!(room = %room.room_id(), "leaving a room this client is changing to its answer");
+                continue;
+            }
+            match self.settle(room, false, urgent).await {
                 Ok(Settled::Recorded(before, after)) if before == after => {}
                 Ok(Settled::Recorded(RoomState::Joined, _)) => pass.marked += 1,
                 Ok(Settled::Recorded(_, RoomState::Joined)) => pass.restored += 1,
@@ -560,7 +588,7 @@ impl Active {
         };
         let mut waits = DOUBT_RETRIES.iter();
         while open(room) {
-            match self.settle(room, swept).await {
+            match self.settle(room, swept, false).await {
                 Ok(Settled::Recorded(..)) => return,
                 Ok(_) => {}
                 Err(error) => {
@@ -623,30 +651,96 @@ fn back_online(offline: &mut bool, state: &SyncState) -> bool {
     }
 }
 
+/// Whether the room list's count of rooms says that the homeserver no longer
+/// has the account in a room this device has it in: the count fell, or is
+/// below the rooms this device has as joined, invited or knocking. The
+/// homeserver counts those same rooms; one it stopped counting may have been
+/// left without a word, as Continuwuity does after a kick or a ban.
+fn rooms_missing(active: &Active, count: Option<u32>, before: Option<u32>) -> bool {
+    let Some(count) = count else {
+        return false;
+    };
+    if before.is_some_and(|before| count < before) {
+        return true;
+    }
+    let here = active
+        .client
+        .rooms()
+        .iter()
+        .filter(|room| {
+            matches!(
+                room.state(),
+                RoomState::Joined | RoomState::Invited | RoomState::Knocked
+            )
+        })
+        .count();
+    usize::try_from(count).is_ok_and(|count| count < here)
+}
+
+/// Compares this device's rooms with the homeserver's list of joined rooms
+/// (`Active::reconcile_joined_rooms`): `SETTLE` after the room list loads,
+/// then every `INTERVAL`, and `NUDGE` after the room list's count of rooms
+/// says that rooms are missing (`rooms_missing`), then asking about each room
+/// that differs even if it was asked about a moment ago.
 pub(super) async fn reconcile_task(active: Arc<Active>) {
     let mut loading = active.room_list.loading_state();
-    while !matches!(loading.get(), RoomListLoadingState::Loaded { .. }) {
+    let mut count = loop {
+        if let RoomListLoadingState::Loaded {
+            maximum_number_of_rooms,
+        } = loading.get()
+        {
+            break maximum_number_of_rooms;
+        }
         if loading.next().await.is_none() {
             return;
         }
-    }
-    sleep(SETTLE).await;
+    };
+    let mut urgent = rooms_missing(&active, count, None);
+    let mut next = Instant::now() + if urgent { NUDGE } else { SETTLE };
     loop {
-        let wait = match active.reconcile_joined_rooms().await {
-            Ok(pass) => {
-                if pass != Pass::default() {
-                    tracing::info!(?pass, "compared joined rooms with the homeserver");
+        let wait = next.saturating_duration_since(Instant::now());
+        tokio::select! {
+            () = sleep(wait) => {
+                let pass = if std::mem::take(&mut urgent) {
+                    active.compare_joined_rooms(true).await
+                } else {
+                    active.reconcile_joined_rooms().await
+                };
+                let wait = match pass {
+                    Ok(pass) => {
+                        if pass != Pass::default() {
+                            tracing::info!(?pass, "compared joined rooms with the homeserver");
+                        }
+                        INTERVAL
+                    }
+                    Err(error) => {
+                        tracing::debug!(%error.message, "could not compare joined rooms with the homeserver");
+                        // The next interval, or the homeserver's delay if longer.
+                        let asked = error.matrix.and_then(|m| m.retry_after_ms).unwrap_or(0);
+                        INTERVAL.max(Duration::from_millis(asked.into()))
+                    }
+                };
+                next = Instant::now() + wait;
+            }
+            state = loading.next() => {
+                let Some(state) = state else {
+                    return;
+                };
+                let RoomListLoadingState::Loaded { maximum_number_of_rooms } = state else {
+                    continue;
+                };
+                let before = std::mem::replace(&mut count, maximum_number_of_rooms);
+                if rooms_missing(&active, count, before) {
+                    tracing::debug!(?before, ?count, "the room list's count says that rooms are missing");
+                    urgent = true;
+                    // A homeserver that limited the last pass asked to be
+                    // left alone until then.
+                    if !active.checks().is_limited() {
+                        next = next.min(Instant::now() + NUDGE);
+                    }
                 }
-                INTERVAL
             }
-            Err(error) => {
-                tracing::debug!(%error.message, "could not compare joined rooms with the homeserver");
-                // The next interval, or the homeserver's delay if longer.
-                let asked = error.matrix.and_then(|m| m.retry_after_ms).unwrap_or(0);
-                INTERVAL.max(Duration::from_millis(asked.into()))
-            }
-        };
-        sleep(wait).await;
+        }
     }
 }
 
@@ -1266,6 +1360,90 @@ mod tests {
         );
         assert_eq!(f.asked(), ["joined_rooms", "ask hall"]);
         assert!(f.only_reads(), "{:?}", f.log);
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_room_lists_count_tells_when_rooms_are_missing() {
+        let f = account_in(&[HALL, YARD], |_| nothing(), |_| listing(&[])).await;
+        // Two rooms joined here.
+        for (count, before, missing) in [
+            (None, None, false),
+            (None, Some(2), false),
+            (Some(2), None, false),
+            (Some(3), Some(2), false),
+            (Some(2), Some(2), false),
+            // The homeserver stopped counting a room: Continuwuity after a
+            // kick or a ban it sends nothing about.
+            (Some(2), Some(3), true),
+            (Some(1), None, true),
+            (Some(1), Some(1), true),
+        ] {
+            assert_eq!(
+                rooms_missing(&f.active, count, before),
+                missing,
+                "{count:?} after {before:?}"
+            );
+        }
+        left_here(&f, YARD).await;
+        assert!(!rooms_missing(&f.active, Some(1), None));
+        assert!(rooms_missing(&f.active, Some(0), None));
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pass_the_count_asks_for_does_not_wait_for_the_last_question() {
+        // The room on screen was checked a moment ago, joined; then the
+        // account is kicked, and the room list's count falls.
+        let reads = AtomicUsize::new(0);
+        let f = account_in(
+            &[HALL],
+            move |_| {
+                if reads.fetch_add(1, SeqCst) == 0 {
+                    joined(HALL, "$j")
+                } else {
+                    nothing()
+                }
+            },
+            |_| listing(&[]),
+        )
+        .await;
+        assert!(!f.active.check_room(&hall()).await.unwrap());
+        // An ordinary pass leaves the room asked about a moment ago alone.
+        assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(0));
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        // The one the count asks for does not.
+        assert_eq!(
+            f.active.compare_joined_rooms(true).await.unwrap(),
+            marked(1)
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Left);
+        assert_eq!(
+            f.asked(),
+            ["ask hall", "joined_rooms", "joined_rooms", "ask hall"]
+        );
+        f.end().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_pass_leaves_a_room_this_client_is_changing_to_its_answer() {
+        // A leave of this client's is on its way, and the list already
+        // leaves the room out: the leave's answer settles it.
+        let f = account_in(&[HALL], |_| left(HALL, "leave", "$left"), |_| listing(&[])).await;
+        f.active.note_membership_action(&hall());
+        assert_eq!(
+            f.active.compare_joined_rooms(true).await.unwrap(),
+            marked(0)
+        );
+        assert_eq!(f.room(HALL).state(), RoomState::Joined);
+        assert_eq!(f.asked(), ["joined_rooms"]);
+        // Once answered, a pass asks as ever.
+        f.active.note_membership_action(&hall());
+        assert_eq!(
+            f.active.compare_joined_rooms(true).await.unwrap(),
+            marked(1)
+        );
+        assert_eq!(f.asked(), ["joined_rooms", "joined_rooms", "ask hall"]);
         f.end().await;
     }
 
@@ -2643,7 +2821,7 @@ mod tests {
         assert!(f.active.check_room(&hall()).await.unwrap());
         assert_eq!(room.state(), RoomState::Joined);
         assert!(matches!(
-            f.active.settle(&room, true).await.unwrap(),
+            f.active.settle(&room, true, false).await.unwrap(),
             Settled::NotAsked
         ));
         assert_eq!(f.asked(), ["ask hall"]);
