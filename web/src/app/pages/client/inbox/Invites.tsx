@@ -658,8 +658,17 @@ function SpamInvites({
 }
 
 /**
+ * How long a lookup that failed waits before it is asked again, doubled
+ * after each failure up to the last.
+ */
+const SENDER_RETRY_MS = 10_000;
+const SENDER_RETRY_MAX_MS = 5 * 60_000;
+
+/**
  * Where the account has met the people who sent the invites, as far as this
- * device knows. `undefined` for a sender that is still being looked up.
+ * device knows. `undefined` for a sender that is still being looked up. A
+ * lookup that failed counts as no shared room for now and is asked again:
+ * a failure is not an answer.
  */
 const useSenderRooms = (senderIds: string[]): Map<string, UserRooms> => {
   const command = useCommand();
@@ -669,17 +678,43 @@ const useSenderRooms = (senderIds: string[]): Map<string, UserRooms> => {
   const key = senderIds.join(' ');
   useEffect(() => {
     let alive = true;
+    const askedSenders = asked.current;
+    // Senders asked by this run and not answered yet, waiting or between
+    // tries. When the run ends, the next one asks them again.
+    const open = new Set<string>();
+    const retries = new Set<ReturnType<typeof setTimeout>>();
+    const ask = (userId: string, wait = SENDER_RETRY_MS) => {
+      open.add(userId);
+      command('user.rooms', { userId }).then(
+        (rooms) => {
+          if (!alive) return;
+          open.delete(userId);
+          setKnown((current) => new Map(current).set(userId, rooms));
+        },
+        () => {
+          if (!alive) return;
+          setKnown((current) =>
+            current.has(userId)
+              ? current
+              : new Map(current).set(userId, { shared: [], bannedIn: [] })
+          );
+          const timer = setTimeout(() => {
+            retries.delete(timer);
+            if (alive) ask(userId, Math.min(wait * 2, SENDER_RETRY_MAX_MS));
+          }, wait);
+          retries.add(timer);
+        }
+      );
+    };
     (key ? key.split(' ') : []).forEach((userId) => {
-      if (asked.current.has(userId)) return;
-      asked.current.add(userId);
-      command('user.rooms', { userId })
-        .catch((): UserRooms => ({ shared: [], bannedIn: [] }))
-        .then((rooms) => {
-          if (alive) setKnown((current) => new Map(current).set(userId, rooms));
-        });
+      if (askedSenders.has(userId)) return;
+      askedSenders.add(userId);
+      ask(userId);
     });
     return () => {
       alive = false;
+      retries.forEach((timer) => clearTimeout(timer));
+      open.forEach((userId) => askedSenders.delete(userId));
     };
   }, [command, key]);
 

@@ -509,6 +509,40 @@ const checkLocalReceipts = async (me, friend) => {
   await group.waitFor({ state: 'detached', ...PATIENCE });
 };
 
+/**
+ * Someone the account shares a room with, whose membership there this
+ * device never loaded, invites it: the invitation is filed under Primary,
+ * as v1.9.3 filed it, from the homeserver's lookup of the rooms the two
+ * share. A homeserver that offers no lookup leaves what the device holds,
+ * which may or may not have the neighbor's membership (as v1.9.3's store
+ * did): the card is under Primary or Public.
+ */
+const checkSharedInviter = async (me, neighbor) => {
+  const { unstable_features: features = {} } = await (
+    await fetch(`${homeserver}/_matrix/client/versions`)
+  ).json();
+  const offered =
+    features['uk.half-shot.msc2666.query_mutual_rooms.stable'] === true ||
+    features['uk.half-shot.msc2666.query_mutual_rooms'] === true;
+  await neighbor.createRoom({ name: 'Boathouse', preset: 'private_chat', invite: [me.userId] });
+
+  // The inbox, through the app's own navigation, once the invitation has
+  // come: its count shows on the Invites item.
+  await page.getByTestId('inbox-tab').click();
+  const invitesItem = page.getByText('Invites', { exact: true }).first();
+  await invitesItem.waitFor(PATIENCE);
+  await invitesItem.click();
+  const card = page.getByText('Boathouse', { exact: true });
+  const none = page.getByText('No Invites', { exact: true });
+  await Promise.race([card.waitFor(PATIENCE), none.waitFor(PATIENCE)]);
+  if (offered || (await card.count()) > 0) {
+    await card.waitFor(PATIENCE);
+  } else {
+    await page.getByText('Public', { exact: true }).first().click();
+    await card.waitFor(PATIENCE);
+  }
+};
+
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -527,6 +561,18 @@ const run = async () => {
   });
   await me.join(harbor);
   await friend.send(harbor, 'The ferry is late again');
+  // A neighbor shares a quiet room with the account, so long ago that the
+  // device will not hold the neighbor's membership: only the account
+  // writes there since.
+  const neighbor = accounts.length > 2 ? await device(homeserver, accounts[2]) : undefined;
+  if (neighbor) {
+    const pier = await neighbor.createRoom({ name: 'Pier', preset: 'public_chat' });
+    await me.join(pier);
+    for (let i = 0; i < 25; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await me.send(pier, `Note to self ${i + 1}`);
+    }
+  }
   const mention = await friend.sendEvent(harbor, 'm.room.message', {
     msgtype: 'm.text',
     body: `${localpart}: can you take the next one?`,
@@ -603,6 +649,7 @@ const run = async () => {
   await checkReadScope(me, friend);
   await checkFreshQuote(me, friend);
   await checkLocalReceipts(me, friend);
+  if (neighbor) await checkSharedInviter(me, neighbor);
   assert.deepEqual(errors, []);
 };
 
@@ -629,6 +676,7 @@ try {
       freshQuote: true,
       pagination: true,
       scrollToTop: true,
+      sharedInviter: accounts.length > 2,
     }),
   );
 } finally {

@@ -1745,60 +1745,104 @@ impl Active {
         }
         // The stored member lists are incomplete for rooms that were never
         // opened. A homeserver that can tell fills the rest in.
-        for room_id in self.server_mutual_rooms(&user_id).await.unwrap_or_default() {
-            let joined = RoomId::parse(&room_id)
-                .ok()
-                .and_then(|id| self.client.get_room(&id))
-                .is_some_and(|room| room.state() == RoomState::Joined);
-            if joined && !rooms.shared.contains(&room_id) {
-                rooms.shared.push(room_id);
+        match self.server_mutual_rooms(&user_id).await {
+            MutualRooms::Answered(room_ids) => {
+                for room_id in room_ids {
+                    let joined = RoomId::parse(&room_id)
+                        .ok()
+                        .and_then(|id| self.client.get_room(&id))
+                        .is_some_and(|room| room.state() == RoomState::Joined);
+                    if joined && !rooms.shared.contains(&room_id) {
+                        rooms.shared.push(room_id);
+                    }
+                }
+            }
+            MutualRooms::NotOffered => {}
+            // What the device holds is all there is. Rooms it knows of
+            // answer; knowing of none is no answer, the homeserver's would
+            // have been.
+            MutualRooms::Failed(error) => {
+                if rooms.shared.is_empty() && rooms.banned_in.is_empty() {
+                    return Err(error);
+                }
             }
         }
         Ok(rooms)
     }
 
     /// The rooms the homeserver knows the account to share with a user, from
-    /// a homeserver that offers the lookup (MSC2666).
-    async fn server_mutual_rooms(&self, user_id: &UserId) -> Option<Vec<String>> {
-        const FEATURE: &str = "uk.half-shot.msc2666.query_mutual_rooms.stable";
-        const PATH: &str = "/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms";
+    /// a homeserver that offers the lookup (MSC2666): the stable route where
+    /// it advertises it, else the earlier unstable one.
+    async fn server_mutual_rooms(&self, user_id: &UserId) -> MutualRooms {
+        const STABLE: &str = "uk.half-shot.msc2666.query_mutual_rooms.stable";
+        const UNSTABLE: &str = "uk.half-shot.msc2666.query_mutual_rooms";
+
+        let features = match self
+            .client
+            .unstable_features()
+            .await
+            .context("asking what the homeserver offers")
+        {
+            Ok(features) => features,
+            Err(error) => return MutualRooms::Failed(error),
+        };
+        let offers = |name: &str| features.iter().any(|feature| feature.as_str() == name);
+        let mut routes = Vec::new();
+        if offers(STABLE) {
+            routes.push(MutualRoute::STABLE);
+        }
+        if offers(UNSTABLE) {
+            routes.push(MutualRoute::UNSTABLE);
+        }
+        let mut failed = None;
+        for route in routes {
+            match self.mutual_rooms_on(route, user_id).await {
+                Ok(rooms) => return MutualRooms::Answered(rooms),
+                Err(error) => failed = Some(error),
+            }
+        }
+        match failed {
+            Some(error) => MutualRooms::Failed(error),
+            None => MutualRooms::NotOffered,
+        }
+    }
+
+    /// Every page of one route's answer.
+    async fn mutual_rooms_on(&self, route: MutualRoute, user_id: &UserId) -> Result<Vec<String>> {
         // More pages than any account needs; a homeserver that never stops
         // handing out tokens is not followed forever.
         const MAX_PAGES: usize = 20;
 
-        let features = self.client.unstable_features().await.ok()?;
-        if !features.iter().any(|feature| feature.as_str() == FEATURE) {
-            return None;
-        }
-
         let mut rooms = Vec::new();
-        let mut batch_token: Option<String> = None;
+        let mut from: Option<String> = None;
         for _ in 0..MAX_PAGES {
             let mut query = vec![("user_id".to_owned(), user_id.to_string())];
-            if let Some(token) = batch_token.take() {
-                query.push(("batch_token".to_owned(), token));
+            if let Some(token) = from.take() {
+                query.push((route.from.to_owned(), token));
             }
             let page = self
                 .raw_request(RawRequestParams {
                     method: "GET".to_owned(),
-                    path: PATH.to_owned(),
+                    path: route.path.to_owned(),
                     query: Some(query),
                     body: None,
                 })
-                .await
-                .ok()?;
+                .await?;
+            let joined = page
+                .get("joined")
+                .and_then(Value::as_array)
+                .ok_or_else(|| BackendError::internal("the shared rooms answer has no rooms"))?;
             rooms.extend(
-                page.get("joined")?
-                    .as_array()?
+                joined
                     .iter()
                     .filter_map(|room_id| room_id.as_str().map(str::to_owned)),
             );
-            match page.get("next_batch_token").and_then(Value::as_str) {
-                Some(token) => batch_token = Some(token.to_owned()),
+            match page.get(route.next).and_then(Value::as_str) {
+                Some(token) => from = Some(token.to_owned()),
                 None => break,
             }
         }
-        Some(rooms)
+        Ok(rooms)
     }
 
     pub(super) async fn ignore(&self, params: UsersParams, ignore: bool) -> Result<()> {
@@ -2285,4 +2329,37 @@ mod tests {
         redact_state(&mut redacted, &json!({ "content": { "redacts": "$mine" } }));
         assert_eq!(echoes.over(redacted)[0]["content"], json!({}));
     }
+}
+
+/// What a homeserver's lookup of the rooms shared with a user said.
+enum MutualRooms {
+    /// It offers no lookup.
+    NotOffered,
+    Answered(Vec<String>),
+    /// It offers one, which did not answer.
+    Failed(BackendError),
+}
+
+/// One version of the shared rooms lookup: its path and the names of its
+/// pagination fields.
+#[derive(Clone, Copy)]
+struct MutualRoute {
+    path: &'static str,
+    /// The query parameter that asks for the next page.
+    from: &'static str,
+    /// The answer's field that names the next page.
+    next: &'static str,
+}
+
+impl MutualRoute {
+    const STABLE: MutualRoute = MutualRoute {
+        path: "/_matrix/client/v1/mutual_rooms",
+        from: "from",
+        next: "next_batch",
+    };
+    const UNSTABLE: MutualRoute = MutualRoute {
+        path: "/_matrix/client/unstable/uk.half-shot.msc2666/user/mutual_rooms",
+        from: "batch_token",
+        next: "next_batch_token",
+    };
 }
