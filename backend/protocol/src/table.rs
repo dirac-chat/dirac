@@ -256,6 +256,8 @@ commands! {
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
+    /// Queues a raw event and waits for the send queue's outcome for it.
+    "timeline.sendConfirmed" => TimelineSendConfirmed(SendConfirmedParams) -> EventIdResult, Account;
     /// Queues an attachment. Its local echo shows the upload's progress;
     /// `timeline.cancel` stops the upload, `timeline.retry` tries a failed
     /// one again. What is still queued when the app closes goes out at the

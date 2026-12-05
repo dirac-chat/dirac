@@ -16,7 +16,7 @@ import {
 import { Page, PageHeader } from '../../../components/page';
 import { useCommand } from '../../../../backend/hooks';
 import { useSendRoomState, useSettingsRoom } from '../settingsRoom';
-import { isEventContent } from './developerData';
+import { EventContent, isEventContent } from './developerData';
 import { useAlive } from '../../../hooks/useAlive';
 import { useTextAreaCodeEditor } from '../../../hooks/useTextAreaCodeEditor';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -45,15 +45,18 @@ export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoom
     EDITOR_INTENT_SPACE_COUNT
   );
 
-  const [submitState, submit] = useAsyncCallback<void, Error, [string, string | undefined, object]>(
+  const [submitState, submit] = useAsyncCallback<
+    void,
+    Error,
+    [string, string | undefined, EventContent]
+  >(
     useCallback(
       async (evtType, evtStateKey, content) => {
         if (evtStateKey !== undefined) {
           await sendState(evtType, content, evtStateKey);
         } else {
-          await command('timeline.send', {
+          await command('timeline.sendConfirmed', {
             roomId,
-            focus: { t: 'live' },
             eventType: evtType,
             content,
           });
@@ -168,7 +171,7 @@ export function SendRoomEvent({ type, stateKey, onSent, requestClose }: SendRoom
             </Box>
 
             {submitState.status === AsyncStatus.Error && (
-              <Text size="T200" style={{ color: color.Critical.Main }}>
+              <Text role="alert" size="T200" style={{ color: color.Critical.Main }}>
                 <b>{submitState.error.message}</b>
               </Text>
             )}

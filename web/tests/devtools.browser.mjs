@@ -5,9 +5,9 @@ import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mj
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
-const [account] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || !account) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and DIRAC_TEST_ACCOUNTS are not set');
+const [account, otherAccount] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || !account || !otherAccount) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are needed');
   process.exit(0);
 }
 
@@ -22,6 +22,15 @@ await keepLinkPreviewsOff(page);
 try {
   const me = await device(homeserver, account);
   const marker = `com.example.devtools.${Date.now()}`;
+  const restrictedType = `${marker}.restricted`;
+  const owner = await device(homeserver, otherAccount);
+  const restricted = await owner.createRoom({
+    name: 'Restricted Diagnostics Room',
+    preset: 'private_chat',
+    invite: [me.userId],
+    power_level_content_override: { events: { [restrictedType]: 50 } },
+  });
+  await me.join(restricted);
   const room = await me.createRoom({
     name: 'Diagnostics Room',
     preset: 'private_chat',
@@ -73,6 +82,19 @@ try {
       patience
     );
   const closeEditor = () => button('Developer Tools').last().click(patience);
+  const openRoomTools = async (roomId, name) => {
+    await page.goto(`${base}/#/home/${enc(roomId)}/`);
+    await page.getByTestId('room-title').getByText(name).waitFor(patience);
+    await button('More options').click();
+    await button('Room Settings').click();
+    await button('Developer Tools').click(patience);
+  };
+  const submitEvent = async (type, json) => {
+    await button('Compose').click(patience);
+    await page.locator('input[name="typeInput"]').fill(type);
+    await content.fill(JSON.stringify(json));
+    await sendEvent.click();
+  };
 
   await page.goto(`${base}/#/login/${enc(homeserver)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
@@ -198,11 +220,7 @@ try {
   };
 
   await page.keyboard.press('Escape');
-  await page.goto(`${base}/#/home/${enc(room)}/`);
-  await page.getByTestId('room-title').getByText('Diagnostics Room').waitFor(patience);
-  await button('More options').click();
-  await button('Room Settings').click();
-  await button('Developer Tools').click(patience);
+  await openRoomTools(room, 'Diagnostics Room');
   assert.equal(await toggle.getAttribute('aria-checked'), 'true');
   await editState(room, 'room state before');
   await editData('Account Data', roomDataType, 'room before', 'room after');
@@ -223,7 +241,20 @@ try {
     patience
   );
 
+  await openRoomTools(restricted, 'Restricted Diagnostics Room');
+  const deniedDraft = { value: 'Keep this draft' };
+  await submitEvent(restrictedType, deniedDraft);
+  await page.locator('form [role="alert"]').waitFor(patience);
+  assert.equal(await content.inputValue(), JSON.stringify(deniedDraft));
+  assert.equal(await page.locator('input[name="typeInput"]').inputValue(), restrictedType);
+  assert.equal(await sendEvent.isEnabled(), true);
+  await page.locator('input[name="typeInput"]').fill(`${marker}.allowed`);
+  await sendEvent.click();
+  await sendEvent.waitFor({ ...patience, state: 'detached' });
+  assert.ok((await owner.latest(restricted)).some((event) => event.type === `${marker}.allowed`));
+  console.log('Denied event keeps its draft and a corrected event reaches the homeserver');
   await page.keyboard.press('Escape');
+
   const spaceDataType = `${marker}.space-data`;
   const spaceDataPath = `/user/${enc(me.userId)}/rooms/${enc(space)}/account_data/${spaceDataType}`;
   await me.put(spaceDataPath, { value: 'space data before' });

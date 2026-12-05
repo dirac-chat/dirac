@@ -2011,6 +2011,11 @@ txnId?: string,
  */
 direct?: string, };
 
+/**
+ * A raw event whose composer waits for the homeserver.
+ */
+export type SendConfirmedParams = { roomId: string, eventType: string, content: JsonValue, };
+
 export type SendParams = { roomId: string, focus: Focus,
 /**
  * The event content, sent as it is.
@@ -2664,6 +2669,7 @@ export interface Commands {
   'auth.logout': { params: Empty; result: Removed };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
+  'timeline.sendConfirmed': { params: SendConfirmedParams; result: EventIdResult };
   'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
   'timeline.edit': { params: EditParams; result: Edited };
   'timeline.cancelEdit': { params: CancelEditParams; result: null };
@@ -2813,6 +2819,7 @@ export const COMMANDS = {
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
   'timeline.send': { scope: 'account' },
+  'timeline.sendConfirmed': { scope: 'account' },
   'timeline.sendAttachment': { scope: 'account' },
   'timeline.edit': { scope: 'account' },
   'timeline.cancelEdit': { scope: 'account' },

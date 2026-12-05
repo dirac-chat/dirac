@@ -72,8 +72,8 @@ use dirac_protocol::{
     SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
     SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit,
     TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf,
+    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
@@ -1241,6 +1241,9 @@ impl Inner {
             Request::TimelineSend(p) => {
                 op!(reply::<TimelineSend>(self.active().await?.send(p).await?))
             }
+            Request::TimelineSendConfirmed(p) => op!(reply::<TimelineSendConfirmed>(
+                self.active().await?.send_confirmed(p).await?
+            )),
             Request::TimelineSendAttachment(p) => op!({
                 let take = |id: &str| {
                     let host = self.host.clone();
