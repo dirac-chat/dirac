@@ -1786,7 +1786,7 @@ impl Active {
     }
 
     /// Whether a room may be kept ready for a message now: it is open in a
-    /// view (its live timeline held), a window shows the account, the app is
+    /// view (one of its timelines held), a window shows the account, the app is
     /// not in the background, and the user wrote or sent lately (a browser
     /// tab hidden counts as shown: the pause ends it there).
     pub(super) async fn keeps_ready(&self, room_id: &RoomId) -> bool {
@@ -1794,7 +1794,7 @@ impl Active {
         !*self.background_now.borrow()
             && self.shown_in_a_window()
             && now_ms().saturating_sub(last) < KEEP_READY_IDLE.as_millis() as u64
-            && self.timelines.live_held(room_id).await
+            && self.timelines.held(room_id).await
     }
 
     /// The guard a preparation runs under, or nothing once the account is
