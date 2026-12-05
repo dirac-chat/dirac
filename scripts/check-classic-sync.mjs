@@ -1,16 +1,24 @@
 #!/usr/bin/env node
 // Fails when the app's own code makes a classic sync request
-// (`GET /_matrix/client/v3/sync`, or an older version of it).
+// (`GET /_matrix/client/v3/sync`, or an older version of it) anywhere but
+// the named call site in `GATED`, which is sent only where
+// `backend/core/src/account/classic_sync.rs` allows one.
 //
 // Why: the app syncs with the SDK's sliding syncs, and its encryption sync
 // reads what the homeserver holds for this device, the room keys and the
-// verification requests sent to it. A classic sync from the same device
-// hands those to whoever asked instead, and Continuwuity deletes them from
-// the device's inbox once it has answered. The SDK then never sees the
-// room key, and the messages it opens stay unreadable for good. Dirac 2.0
-// once made such a request to look for emoji usage; it reads the account's
-// data from the room list's sync now. The backend also refuses the request
-// at run time (`is_classic_sync` in `backend/core/src/account/raw.rs`).
+// verification requests sent to it. A classic sync without `since` from
+// the same device hands those to whoever asked too. Synapse and Tuwunel
+// keep them for the device's own sync; Continuwuity deletes them from the
+// device's inbox once it has answered, and the SDK then never sees the room
+// key, so the messages it opens stay unreadable for good. So the rule is:
+// on Continuwuity (any homeserver `classic_sync::allowed` does not name) no
+// classic sync at all; elsewhere only the unread counts' samples. Dirac 2.0
+// once made such requests to look for emoji usage and to ask about the
+// account's membership of a room; both go without one now. The backend
+// refuses every classic sync made through `raw.request` at run time
+// (`is_classic_sync` in `backend/core/src/account/raw.rs`), and the live
+// test `a_room_key_sent_while_away_is_read_on_return` asserts at a proxy
+// that none reaches Continuwuity and only the samples reach the others.
 //
 // Checked: the backend's sources (not the SDK fork in `backend/sdk`, whose
 // classic sync API the patterns below keep the backend from calling), the
@@ -37,7 +45,8 @@ export const CLASSIC_SYNC = [
   // matrix-rust-sdk's classic sync loop and its one-shot request.
   { what: 'a classic sync of the Rust SDK', pattern: /\.(?:sync_once|sync_with_callback|sync_with_result_callback)\s*\(/ },
   { what: 'a classic sync of the Rust SDK', pattern: /\.sync\s*\(\s*SyncSettings/ },
-  { what: "the Rust SDK's classic sync request", pattern: /\bsync_events::v3\b/ },
+  // Also imported in a list: `sync_events::{UnreadNotificationsCount, v3}`.
+  { what: "the Rust SDK's classic sync request", pattern: /\bsync_events::(?:v3\b|\{[^}]*\bv3\b)/ },
   // matrix-js-sdk's classic sync loop.
   { what: 'the classic sync loop of matrix-js-sdk', pattern: /\.startClient\s*\(|\bSyncApi\b/ },
 ];
@@ -46,9 +55,21 @@ export const CLASSIC_SYNC = [
 const ROOTS = ['backend/', 'web/src/', 'src-tauri/src/', 'src-tauri/plugins/'];
 const SOURCE = /\.(?:rs|ts|tsx|js|jsx|mjs|cjs|kt|java|swift)$/;
 
-/** Files that name the request to refuse it, with the reason. */
-export const ALLOWED = new Map([
+/** Files that name the request to refuse it, with the reason: not read. */
+export const REFUSING = new Map([
   ['backend/core/src/account/raw.rs', 'refuses the request at run time and tests that it does'],
+]);
+
+/**
+ * The only classic syncs the app makes: in each file, exactly this many
+ * lines name one, each sent only where `classic_sync::allowed` says. One
+ * more, or one gone, fails the check until this list says it.
+ */
+export const GATED = new Map([
+  [
+    'backend/core/src/account/ledger/samples.rs',
+    { lines: 1, why: "the unread counts' samples (the request's import)" },
+  ],
 ]);
 
 /** Whether a tracked file is the app's own code that this check reads. */
@@ -58,7 +79,7 @@ export function isChecked(file) {
   // Test code: mock homeservers and test devices of its own.
   if (/(?:^|\/)tests?\//.test(file) || /(?:^|\/)tests\.rs$/.test(file)) return false;
   if (/\.(?:test|spec)\.[a-z]+$/.test(file)) return false;
-  return !ALLOWED.has(file);
+  return !REFUSING.has(file);
 }
 
 /** The lines of a source that request a classic sync. */
@@ -137,16 +158,30 @@ function listFiles(root) {
   }
 }
 
-/** Every classic sync request in the app's sources under `root`. */
+/**
+ * What `check` finds in one file's `text`: every request, unless the file is
+ * a named one with exactly its named lines.
+ */
+export function findingsIn(file, text) {
+  const found = classicSyncRequests(file.endsWith('.rs') ? withoutRustTests(text) : text).map(
+    (finding) => ({ file, ...finding }),
+  );
+  const gated = GATED.get(file);
+  if (!gated) return found;
+  if (found.length === gated.lines) return [];
+  return found.length > 0
+    ? found
+    : [{ file, line: 0, what: `none of its ${gated.lines} named classic sync lines (${gated.why})`, text: '' }];
+}
+
+/** Every classic sync request in the app's sources under `root` that is not a named one. */
 export function check(root) {
   const files = listFiles(root).filter(isChecked);
-  return files.flatMap((file) => {
-    const text = readFileSync(path.join(root, file), 'utf8');
-    return classicSyncRequests(file.endsWith('.rs') ? withoutRustTests(text) : text).map((found) => ({
-      file,
-      ...found,
-    }));
-  });
+  const findings = files.flatMap((file) => findingsIn(file, readFileSync(path.join(root, file), 'utf8')));
+  for (const file of GATED.keys()) {
+    if (!files.includes(file)) findings.push({ file, line: 0, what: 'a named file is gone', text: '' });
+  }
+  return findings;
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
@@ -154,7 +189,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const found = check(root);
   for (const { file, line, what, text } of found) console.error(`${file}:${line}: ${what}: ${text}`);
   if (found.length > 0) {
-    console.error('The app must never make a classic sync request: see scripts/check-classic-sync.mjs.');
+    console.error('The app makes a classic sync request only at the named, gated call site: see scripts/check-classic-sync.mjs.');
     process.exit(1);
   }
 }

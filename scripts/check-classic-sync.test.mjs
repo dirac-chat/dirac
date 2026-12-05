@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { check, classicSyncRequests, isChecked, withoutRustTests } from './check-classic-sync.mjs';
+import { GATED, check, classicSyncRequests, findingsIn, isChecked, withoutRustTests } from './check-classic-sync.mjs';
 
 // A classic sync from the app's own device takes the room keys sent to it
 // before its encryption sync reads them, and Continuwuity deletes them:
 // the messages they open stay unreadable. See check-classic-sync.mjs.
-test("the app's own code never requests a classic sync", () => {
+test("the app's own code requests a classic sync only at the named call site", () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   assert.deepEqual(check(root), []);
 });
@@ -23,6 +23,7 @@ test('finds a classic sync request in Rust and TypeScript', () => {
     '    client.sync(SyncSettings::new()).await',
     '    client.sync_with_callback(settings, |_| async { LoopCtrl::Continue }).await',
     'use matrix_sdk::ruma::api::client::sync::sync_events::v3::Request;',
+    '            sync::sync_events::{UnreadNotificationsCount, v3},',
     '  await mx.startClient({ lazyLoadMembers: true });',
   ]) {
     assert.equal(classicSyncRequests(`first line\n${line}\n`)[0]?.line, 2, line);
@@ -91,4 +92,15 @@ test("leaves a Rust source's test module alone, and only it", () => {
     classicSyncRequests(withoutRustTests(source)).map(({ line }) => line),
     [2, 13]
   );
+});
+
+test('a named file passes with exactly its named lines, and fails with one more or none', () => {
+  const [file, { lines }] = [...GATED][0];
+  const line = '    let request = sync_events::v3::Request::new();';
+  const source = (n) => Array.from({ length: n }, () => line).join('\n');
+  assert.deepEqual(findingsIn(file, source(lines)), []);
+  assert.equal(findingsIn(file, source(lines + 1)).length, lines + 1);
+  assert.equal(findingsIn(file, 'fn nothing() {}').length, 1);
+  // Anywhere else, a single one is found.
+  assert.equal(findingsIn('backend/core/src/account/rooms.rs', line).length, 1);
 });
