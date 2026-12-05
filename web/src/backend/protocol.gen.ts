@@ -706,6 +706,13 @@ intent?: CallIntent,
  */
 expiresTs: number, };
 
+export type IndexGap = { id: number, token: string | null, stopEvent: string, stopTs: number, };
+
+/**
+ * The room's current history position and retry state.
+ */
+export type IndexProgress = { headEvent: string | null, headTs: number | null, backToken: string | null, failures: number, retryAt: number | null, pendingGaps: number, nextGap: IndexGap | null, };
+
 /**
  * The state of the index, for the `searchIndex` stream.
  */
@@ -771,7 +778,7 @@ error?: string,
  * keys. They come back only if the room's index is deleted and its
  * history fetched again.
  */
-missing: number, };
+missing: number, progress: IndexProgress, };
 
 /**
  * What an invite did besides inviting.
@@ -1130,7 +1137,11 @@ export type MessageHit = { hit?: SearchHit, stamp: SearchStamp, };
  */
 export type MessageLevel = "notifyLoud" | "notifySilent" | "showUnread" | "ignore";
 
-export type MessageParams = { roomId: string, eventId: string, };
+export type MessageParams = { roomId: string, eventId: string,
+/**
+ * The filters to check against this row for Developer Tools.
+ */
+debugFilter?: SearchFilter, };
 
 /**
  * Mutes a room for the account, or unmutes it.
@@ -1870,7 +1881,21 @@ editedBy?: string,
  * The reactions to it most given, three at most, and every one the
  * search asked for.
  */
-reactions: Array<ReactionCount>, };
+reactions: Array<ReactionCount>,
+/**
+ * Present on a diagnostic read of one result.
+ */
+debug?: SearchMatchDebug, };
+
+export type SearchMatchDebug = { rowId: number, searchText: string,
+/**
+ * The normalized text supplied to the contentless FTS index.
+ */
+ftsSearchText: string, ftsQuery: string | null,
+/**
+ * Whether this row matches the supplied filters in the index now.
+ */
+matched: boolean, };
 
 /**
  * The order of the results.

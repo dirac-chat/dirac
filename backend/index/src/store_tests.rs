@@ -91,6 +91,7 @@ fn text_of(index: &Index, id: &str) -> Option<String> {
         .message(&MessageParams {
             room_id: ROOM.to_owned(),
             event_id: id.to_owned(),
+            debug_filter: None,
         })
         .unwrap()
         .map(|hit| hit.event["content"]["body"].as_str().unwrap().to_owned())
@@ -121,6 +122,40 @@ fn words_are_found_whole_in_any_case_and_accent() {
     only = filter("");
     only.rooms.clear();
     assert_eq!(find(&index, only), Vec::<String>::new());
+}
+
+#[test]
+fn match_diagnostics_use_the_same_text_and_filters_as_search() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$1", ROOM, ALICE, 1, "Meet at the Café")),
+            Change::Edit(edit("$2", "$1", ALICE, 2, "Lanterns at the Café")),
+        ],
+    );
+    let read = |filter| {
+        index
+            .message(&MessageParams {
+                room_id: ROOM.to_owned(),
+                event_id: "$1".to_owned(),
+                debug_filter: Some(filter),
+            })
+            .unwrap()
+            .unwrap()
+            .debug
+            .unwrap()
+    };
+    let terms = filter("cafe lanterns");
+    let info = read(terms.clone());
+    assert_eq!(info.search_text, "Lanterns at the Café");
+    assert_eq!(info.fts_search_text, "lanterns at the café");
+    assert_eq!(info.fts_query, text::query("cafe lanterns"));
+    assert!(info.matched);
+    let mut other_sender = terms;
+    other_sender.senders = vec![BOB.to_owned()];
+    assert!(!read(other_sender).matched);
+    assert!(!read(filter("meet")).matched);
 }
 
 #[test]
@@ -195,6 +230,7 @@ fn an_edited_reply_keeps_its_relation() {
         .message(&MessageParams {
             room_id: ROOM.to_owned(),
             event_id: "$2".to_owned(),
+            debug_filter: None,
         })
         .unwrap()
         .unwrap();
@@ -583,6 +619,7 @@ fn relations_count_in_their_room_and_not_after_a_redaction() {
         .message(&MessageParams {
             room_id: ROOM.to_owned(),
             event_id: "$1".to_owned(),
+            debug_filter: None,
         })
         .unwrap()
         .unwrap();
@@ -1191,6 +1228,16 @@ fn a_request_asked_twice_counts_once() {
     );
     assert_eq!(count(&index, "SELECT tries FROM sealed"), 1);
     assert_eq!(count(&index, "SELECT failures FROM rooms"), 1);
+    let room = index_room(&index);
+    assert_eq!(room.history, HistoryState::Retrying);
+    assert_eq!(room.progress.failures, 1);
+    assert_eq!(room.progress.retry_at, Some(2000));
+    assert_eq!(room.progress.head_event.as_deref(), Some("$1"));
+    assert_eq!(room.progress.head_ts, Some(1));
+    assert_eq!(room.progress.pending_gaps, 1);
+    let gap = room.progress.next_gap.unwrap();
+    assert_eq!(gap.stop_event, "$1");
+    assert_eq!(gap.token.as_deref(), Some("t1"));
 }
 
 #[test]

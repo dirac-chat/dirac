@@ -51,6 +51,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
     useEncryptedSearchAvailability();
   const { status, loading } = useRoomIndexStatus(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
+  const progress = status?.progress;
+  const gap = progress?.nextGap;
   const [toggleError, setToggleError] = useState<string | null>(null);
   const [copiedDebugDump, setCopiedDebugDump] = useState(false);
 
@@ -242,6 +244,34 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                     <Text size="T200" priority="300">
                       waiting for keys: {status?.waitingForKeys ?? 0}
                     </Text>
+                    {progress && (
+                      <>
+                        <Text size="T200" priority="300">
+                          Sync head: {progress.headEvent ?? 'unknown'} (
+                          {formatTimestamp(progress.headTs)})
+                        </Text>
+                        <Text size="T200" priority="300">
+                          Backfetch resume position: {progress.backToken ?? 'none'}
+                        </Text>
+                        <Text size="T200" priority="300">
+                          Pending gaps: {progress.pendingGaps}
+                        </Text>
+                        {gap && (
+                          <Text size="T200" priority="300">
+                            Next gap ends at {gap.stopEvent} ({formatTimestamp(gap.stopTs)}). Resume
+                            position: {gap.token ?? 'none'}
+                          </Text>
+                        )}
+                        <Text size="T200" priority="300">
+                          Fetch failures: {progress.failures}
+                        </Text>
+                        {progress.retryAt !== null && (
+                          <Text size="T200" priority="300">
+                            Next retry: {formatTimestamp(progress.retryAt)}
+                          </Text>
+                        )}
+                      </>
+                    )}
                     {status?.error && (
                       <Text size="T200" priority="300">
                         error: {status.error}

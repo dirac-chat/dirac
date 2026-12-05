@@ -11,6 +11,7 @@ import type {
   MessageHit,
   ReactionPredicate,
   SearchHit,
+  SearchFilter,
   SearchStamp,
 } from '../../../backend/protocol.gen';
 
@@ -165,7 +166,8 @@ export const debugCopy = (
   selection: DebugSelection,
   indexed: SearchHit | null | undefined,
   highlights: string[],
-  searchTerm: string | undefined
+  searchTerm: string | undefined,
+  debugFilter?: SearchFilter
 ): string => {
   const { event, item, mainEventId, openThreadRootId, roomId, roomName } = selection;
   const content: unknown = item.indexed
@@ -194,7 +196,11 @@ export const debugCopy = (
         content,
       },
       searchTerm: searchTerm ?? null,
-      indexed: indexed ?? null,
+      indexFilter: item.indexed ? debugFilter ?? null : null,
+      indexMatch: indexed?.debug ?? null,
+      indexed: indexed
+        ? { event: indexed.event, editedBy: indexed.editedBy, reactions: indexed.reactions }
+        : null,
     },
     null,
     2

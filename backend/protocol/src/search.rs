@@ -199,6 +199,22 @@ pub struct SearchHit {
     /// The reactions to it most given, three at most, and every one the
     /// search asked for.
     pub reactions: Vec<ReactionCount>,
+    /// Present on a diagnostic read of one result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub debug: Option<SearchMatchDebug>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchMatchDebug {
+    pub row_id: i64,
+    pub search_text: String,
+    /// The normalized text supplied to the contentless FTS index.
+    pub fts_search_text: String,
+    pub fts_query: Option<String>,
+    /// Whether this row matches the supplied filters in the index now.
+    pub matched: bool,
 }
 
 /// How often a message was reacted to with one key.
@@ -270,6 +286,10 @@ pub struct EmojiAlias {
 pub struct MessageParams {
     pub room_id: String,
     pub event_id: String,
+    /// The filters to check against this row for Developer Tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub debug_filter: Option<SearchFilter>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -382,6 +402,30 @@ pub struct IndexedRoom {
     /// history fetched again.
     #[serde(default)]
     pub missing: u64,
+    #[serde(default)]
+    pub progress: IndexProgress,
+}
+
+/// The room's current history position and retry state.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexProgress {
+    pub head_event: Option<String>,
+    pub head_ts: Option<u64>,
+    pub back_token: Option<String>,
+    pub failures: u64,
+    pub retry_at: Option<u64>,
+    pub pending_gaps: u64,
+    pub next_gap: Option<IndexGap>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexGap {
+    pub id: i64,
+    pub token: Option<String>,
+    pub stop_event: String,
+    pub stop_ts: u64,
 }
 
 /// How far a room's history is indexed.

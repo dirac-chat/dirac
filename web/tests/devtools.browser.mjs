@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { syncGate } from './support/syncGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -18,6 +19,8 @@ const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (error) => errors.push(error.message));
 await keepLinkPreviewsOff(page);
+let refuse;
+const gate = await syncGate(homeserver, { refuseRequest: (method, url) => refuse?.(method, url) });
 
 try {
   const me = await device(homeserver, account);
@@ -62,7 +65,7 @@ try {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [gate.url],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
@@ -95,8 +98,7 @@ try {
     await content.fill(JSON.stringify(json));
     await sendEvent.click();
   };
-
-  const roomIndexMessage = 'Diagnostic Café lantern';
+  const roomIndexMessage = 'Diagnostic Café lantern 東京';
   const editDraft = (eventId, body) => ({
     msgtype: 'm.text',
     body: `* ${body}`,
@@ -104,7 +106,7 @@ try {
     'm.relates_to': { event_id: eventId, rel_type: 'm.replace' },
   });
 
-  await page.goto(`${base}/#/login/${enc(homeserver)}/`);
+  await page.goto(`${base}/#/login/${enc(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(account.user);
   await page.locator('input[name="passwordInput"]').fill(account.password);
   await button('Login').click();
@@ -172,6 +174,7 @@ try {
   await button('Cancel').click();
   await closeEditor();
 
+  refuse = () => 'Test account data offline';
   await context.setOffline(true);
   try {
     await tile('Global').getByRole('button', { name: 'Collapse', exact: true }).click();
@@ -181,6 +184,7 @@ try {
     await expectSource('added');
     await closeEditor();
   } finally {
+    refuse = undefined;
     await context.setOffline(false);
   }
 
@@ -192,9 +196,10 @@ try {
     await button('"non-default/key"').click();
     await expectSource(from);
     await expectSource('"state_key"');
-    const stateList = (url) => decodeURIComponent(url.pathname).endsWith(`/rooms/${roomId}/state`);
-    const rejectStateReload = (route) => route.abort();
-    await context.route(stateList, rejectStateReload);
+    refuse = (method, url) =>
+      method === 'GET' && decodeURIComponent(url.pathname).endsWith(`/rooms/${roomId}/state`)
+        ? 'Test full state refresh refused'
+        : undefined;
     try {
       await button('Edit').click();
       await content.fill('{"value":"updated state"}');
@@ -211,7 +216,7 @@ try {
       await me.setState(roomId, stateType, 'non-default/key', { value: 'state from other device' });
       await expectSource('state from other device');
     } finally {
-      await context.unroute(stateList, rejectStateReload);
+      refuse = undefined;
     }
     await closeEditor();
 
@@ -233,6 +238,7 @@ try {
   await editState(room, 'room state before');
   await editData('Account Data', roomDataType, 'room before', 'room after');
   assert.equal((await me.get(roomDataPath)).value, 'room after');
+  console.log('Room state and account data saved');
 
   await submitEvent('m.room.message', { msgtype: 'm.text', body: 'Original diagnostic message' });
   await sendEvent.waitFor({ ...patience, state: 'detached' });
@@ -286,19 +292,52 @@ try {
   await button('More options').click();
   await button('Room Settings').click();
   await button('Search Index').click();
-  await button('Copy Debug JSON').click(patience);
-  await eventually(
-    () =>
-      page.evaluate(async (roomId) => {
-        try {
-          const dump = JSON.parse(await navigator.clipboard.readText());
-          return dump.roomId === roomId && Object.hasOwn(dump, 'status');
-        } catch {
-          return false;
-        }
-      }, room),
-    patience
-  );
+  refuse = (method, url) =>
+    method === 'GET' && decodeURIComponent(url.pathname).endsWith(`/rooms/${room}/messages`)
+      ? 'Test backfetch refused'
+      : undefined;
+  try {
+    await page.getByRole('switch').click(patience);
+    await page.getByText(/Next retry:/).waitFor(patience);
+    await page.getByText(/Fetch failures: [1-9]/).waitFor(patience);
+    const head = await me.setState(room, 'm.room.topic', '', { topic: 'Backfetch test head' });
+    await page.getByText(`Sync head: ${head.event_id}`, { exact: false }).waitFor(patience);
+    await button('Copy Debug JSON').click(patience);
+    const copy = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+    assert.equal(copy.roomId, room);
+    assert.equal(copy.status.history, 'retrying');
+    assert.ok(copy.status.progress.failures >= 1);
+    assert.ok(copy.status.progress.retryAt > 0);
+    assert.equal(copy.status.progress.headEvent, head.event_id);
+    assert.ok(copy.status.progress.headTs > 0);
+    assert.match(copy.status.error, /Test backfetch refused/);
+  } finally {
+    refuse = undefined;
+  }
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('search-tab').click(patience);
+  await page.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
+  const search = page.locator('input[name="searchInput"]');
+  await search.fill('cafe lantern');
+  const result = page
+    .locator(`[data-testid="search-result-group"][data-room-id="${room}"]`)
+    .getByRole('button', { name: 'Open', exact: true });
+  await eventually(async () => {
+    await search.press('Enter');
+    return result.count();
+  }, patience);
+  await result.click({ button: 'right', ...patience });
+  await button('Copy Debug Data').click();
+  const match = await eventually(async () => {
+    const dump = JSON.parse(await page.evaluate(() => navigator.clipboard.readText()));
+    return dump.eventId === encrypted.event_id ? dump : undefined;
+  }, patience);
+  assert.equal(match.event.content.body, roomIndexMessage);
+  assert.equal(match.indexMatch.searchText, 'diagnostic café lantern 東京');
+  assert.equal(match.indexMatch.ftsSearchText, 'diagnostic café lantern 東 京');
+  assert.match(match.indexMatch.ftsQuery, /cafe/);
+  assert.equal(match.indexMatch.matched, true);
 
   await openRoomTools(restricted, 'Restricted Diagnostics Room');
   const deniedDraft = { value: 'Keep this draft' };
@@ -395,5 +434,6 @@ try {
   console.error('Page:', (await page.locator('body').innerText()).slice(0, 2500));
   throw error;
 } finally {
+  gate.close();
   await browser.close();
 }

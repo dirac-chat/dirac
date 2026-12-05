@@ -16,9 +16,9 @@ use std::{collections::HashMap, path::Path};
 use dirac_protocol::{
     Json,
     search::{
-        EmojiAlias, EmojiParams, HasKind, HistoryState, IndexState, IndexedRoom, MessageParams,
-        ReactionCount, SearchFilter, SearchHit, SearchOrder, SearchPage, SearchParams, SuggestKind,
-        SuggestParams,
+        EmojiAlias, EmojiParams, HasKind, HistoryState, IndexGap, IndexProgress, IndexState,
+        IndexedRoom, MessageParams, ReactionCount, SearchFilter, SearchHit, SearchMatchDebug,
+        SearchOrder, SearchPage, SearchParams, SuggestKind, SuggestParams,
     },
 };
 use rusqlite::{
@@ -1160,13 +1160,33 @@ impl Index {
                 waiting.insert(room, count as u64);
             }
         }
-        let gaps: std::collections::HashSet<String> = {
-            let mut stmt = self.conn.prepare("SELECT DISTINCT room_id FROM gaps")?;
-            stmt.query_map([], |r| r.get(0))?.collect::<Result<_>>()?
-        };
+        let mut gaps = HashMap::<String, (u64, IndexGap)>::new();
+        {
+            let mut stmt = self.conn.prepare(
+                "SELECT room_id, id, token, stop_event, stop_ts FROM gaps ORDER BY room_id, id",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    IndexGap {
+                        id: r.get(1)?,
+                        token: r.get(2)?,
+                        stop_event: r.get(3)?,
+                        stop_ts: r.get::<_, i64>(4)? as u64,
+                    },
+                ))
+            })?;
+            for row in rows {
+                let (room, gap) = row?;
+                gaps.entry(room)
+                    .and_modify(|(count, _)| *count += 1)
+                    .or_insert((1, gap));
+            }
+        }
         let mut stmt = self.conn.prepare(
             "SELECT room_id, picked, back_state, messages, oldest, newest, failures, error, \
-             missing FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
+             missing, head_event, head_ts, back_token, retry_at \
+             FROM rooms WHERE messages > 0 OR picked = 1 OR back_state > 0 \
              OR missing > 0 OR room_id IN (SELECT room_id FROM sealed) ORDER BY room_id",
         )?;
         let rooms = stmt
@@ -1181,7 +1201,7 @@ impl Index {
                     HistoryState::NotPicked
                 } else if failures > 0 {
                     HistoryState::Retrying
-                } else if back_state == 2 && !gaps.contains(&room_id) {
+                } else if back_state == 2 && !gaps.contains_key(&room_id) {
                     // Fetched, but what was let go is not in.
                     if missing > 0 {
                         HistoryState::Incomplete
@@ -1191,6 +1211,10 @@ impl Index {
                 } else {
                     HistoryState::Fetching
                 };
+                let (pending_gaps, next_gap) = gaps
+                    .remove(&room_id)
+                    .map_or((0, None), |(count, gap)| (count, Some(gap)));
+                let retry_at: i64 = r.get(12)?;
                 Ok(IndexedRoom {
                     waiting_for_keys: waiting.get(&room_id).copied().unwrap_or(0),
                     room_id,
@@ -1201,6 +1225,15 @@ impl Index {
                     newest: r.get::<_, Option<i64>>(5)?.map(|t| t as u64),
                     error: if failures > 0 { error } else { None },
                     missing,
+                    progress: IndexProgress {
+                        head_event: r.get(9)?,
+                        head_ts: r.get::<_, Option<i64>>(10)?.map(|ts| ts as u64),
+                        back_token: r.get(11)?,
+                        failures: failures as u64,
+                        retry_at: (retry_at > 0).then_some(retry_at as u64),
+                        pending_gaps,
+                        next_gap,
+                    },
                 })
             })?
             .collect::<Result<Vec<_>>>()?;
@@ -1526,9 +1559,52 @@ impl Index {
                 Row::read,
             )
             .optional()?;
-        Ok(match row {
-            Some(row) => self.hits(vec![row], &[])?.pop(),
-            None => None,
+        let Some(row) = row else { return Ok(None) };
+        let debug = params
+            .debug_filter
+            .as_ref()
+            .map(|filter| self.match_debug(row.id, filter))
+            .transpose()?;
+        let mut hit = self.hits(vec![row], &[])?.pop();
+        if let Some(hit) = &mut hit {
+            hit.debug = debug;
+        }
+        Ok(hit)
+    }
+
+    fn match_debug(&self, id: i64, filter: &SearchFilter) -> Result<SearchMatchDebug> {
+        let search_text: String =
+            self.conn
+                .query_row("SELECT text FROM messages WHERE id = ?", [id], |r| r.get(0))?;
+        let (fts_query, matched) = match Self::conditions(filter) {
+            Some((mut conditions, mut bind, fts_query)) => {
+                let from = if let Some(query) = &fts_query {
+                    conditions.insert(0, "fts MATCH ?".to_owned());
+                    bind.insert(0, Value::Text(query.clone()));
+                    FTS_FROM
+                } else {
+                    "messages m"
+                };
+                conditions.push("m.id = ?".to_owned());
+                bind.push(Value::Integer(id));
+                let sql = format!(
+                    "SELECT EXISTS (SELECT 1 FROM {from} WHERE {})",
+                    conditions.join(" AND ")
+                );
+                (
+                    fts_query,
+                    self.conn
+                        .query_row(&sql, params_from_iter(bind), |r| r.get(0))?,
+                )
+            }
+            None => (None, false),
+        };
+        Ok(SearchMatchDebug {
+            row_id: id,
+            fts_search_text: text::normalize(&search_text),
+            search_text,
+            fts_query,
+            matched,
         })
     }
 
@@ -1734,6 +1810,7 @@ impl Row {
             }),
             edited_by: self.edited_by,
             reactions,
+            debug: None,
         }
     }
 }
