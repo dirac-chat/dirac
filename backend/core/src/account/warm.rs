@@ -32,8 +32,41 @@ const AFTER_GAP: Duration = Duration::from_millis(500);
 /// How long readying waits at most for the whole room list after its first
 /// part.
 const LIST_PATIENCE: Duration = Duration::from_secs(15);
+/// How long after the user last wrote or sent readying waits.
+const AFTER_FOREGROUND: Duration = Duration::from_secs(3);
+
+fn now_ms() -> u64 {
+    matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into()
+}
+
+/// How much longer readying waits at `now` after foreground work at `last`.
+fn foreground_wait(now: u64, last: u64) -> Option<Duration> {
+    let quiet = u64::try_from(AFTER_FOREGROUND.as_millis()).unwrap_or(u64::MAX);
+    let since = now.saturating_sub(last);
+    (since < quiet).then(|| Duration::from_millis(quiet - since))
+}
 
 impl Active {
+    /// Notes that the user writes or sends now: readying in the background
+    /// steps aside for a while, so that the work for the message, on the
+    /// same worker, does not wait behind it.
+    pub(super) fn note_foreground(&self) {
+        *self.foreground.lock().unwrap() = now_ms();
+    }
+
+    /// Waits until the user has not written or sent for `AFTER_FOREGROUND`.
+    async fn after_foreground(&self) {
+        loop {
+            let last = *self.foreground.lock().unwrap();
+            match foreground_wait(now_ms(), last) {
+                Some(wait) => sleep(wait).await,
+                None => return,
+            }
+        }
+    }
+
     /// Builds the room's live timeline and pages it back to a screenful.
     pub(super) async fn warm(&self, params: WarmParams) -> Result<()> {
         let timeline = self
@@ -95,6 +128,7 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         .collect();
     rooms.sort_by_key(|room| std::cmp::Reverse(room.0));
     for (_, room_id) in rooms.into_iter().take(RECENT_ROOMS) {
+        active.after_foreground().await;
         active.warm_quietly(room_id.as_str(), false).await;
     }
 
@@ -116,8 +150,31 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         sleep(AFTER_GAP).await;
         for room_id in gapped {
             for show_hidden in active.timelines.live_of(&room_id).await {
+                active.after_foreground().await;
                 active.warm_quietly(room_id.as_str(), show_hidden).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readying_waits_after_the_user_wrote_or_sent() {
+        let quiet = u64::try_from(AFTER_FOREGROUND.as_millis()).unwrap();
+        // Nothing written yet.
+        assert_eq!(foreground_wait(10 * quiet, 0), None);
+        // Just written: the whole pause.
+        assert_eq!(foreground_wait(5_000, 5_000), Some(AFTER_FOREGROUND));
+        // Part way through.
+        assert_eq!(
+            foreground_wait(5_000 + 1_000, 5_000),
+            Some(AFTER_FOREGROUND - Duration::from_millis(1_000))
+        );
+        assert_eq!(foreground_wait(5_000 + quiet, 5_000), None);
+        // A clock that went back waits the whole pause, not forever.
+        assert_eq!(foreground_wait(4_000, 5_000), Some(AFTER_FOREGROUND));
     }
 }

@@ -1341,6 +1341,7 @@ impl Active {
     }
 
     pub(super) async fn send(&self, params: SendParams) -> Result<Sent> {
+        self.note_foreground();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let event_type = params
             .event_type
@@ -1390,6 +1391,7 @@ impl Active {
         data: Vec<u8>,
         thumbnail: Option<Vec<u8>>,
     ) -> Result<Sent> {
+        self.note_foreground();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let mime_type: mime::Mime = params
             .mime_type

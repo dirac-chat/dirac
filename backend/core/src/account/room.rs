@@ -1714,6 +1714,7 @@ impl Active {
     /// nor while a preparation of the room runs.
     pub(super) async fn prepare_to_encrypt(&self, params: RoomParams) -> Result<bool> {
         let room = self.room(&params.room_id)?;
+        self.note_foreground();
         if !matches!(
             self.room_list.loading_state().get(),
             RoomListLoadingState::Loaded { .. }
