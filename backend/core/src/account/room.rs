@@ -197,7 +197,15 @@ fn member(member: &RoomMember) -> Member {
         power_level: power_level(member.power_level()),
         name_ambiguous: member.name_ambiguous(),
         ignored: member.is_ignored(),
+        changed_by: changed_by(member.event()),
+        membership_ts: member.event().origin_server_ts().map(|ts| u64::from(ts.0)),
     }
+}
+
+/// Who sent a membership event, when it is not the member it is about.
+fn changed_by(event: &matrix_sdk_base::deserialized_responses::MemberEvent) -> Option<String> {
+    let sender = event.sender();
+    (sender != event.user_id()).then(|| sender.to_string())
 }
 
 fn state_json(event: &RawAnySyncOrStrippedState) -> Option<Value> {

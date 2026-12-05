@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 30;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -991,7 +991,19 @@ powerLevel?: number,
 /**
  * Another member has the same display name.
  */
-nameAmbiguous: boolean, ignored: boolean, };
+nameAmbiguous: boolean, ignored: boolean,
+/**
+ * Who set the membership, when it was someone other than the member:
+ * for a member who left, the one who removed them (a kick, as long as
+ * the membership says left).
+ */
+changedBy?: string,
+/**
+ * When the membership was set: the time of its event on the homeserver,
+ * in milliseconds. Absent where only an invitation's stripped state is
+ * known.
+ */
+membershipTs?: number, };
 
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 

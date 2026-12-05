@@ -5829,9 +5829,29 @@ async fn the_member_list_follows_moderation() {
         user_id: grace.clone(),
         reason: reason.map(str::to_owned),
     };
+    // Who set each membership, when it was not the member, and when it was
+    // set, for the list's Kicked filter and its date orders.
+    let joined_at = {
+        let list = ui.replica(members);
+        let grace_joined = &list.keyed[&grace];
+        assert!(grace_joined.get("changedBy").is_none(), "{grace_joined}");
+        assert!(list.keyed[&frank].get("changedBy").is_none());
+        grace_joined["membershipTs"]
+            .as_u64()
+            .expect("the time Grace joined")
+    };
     ui.request::<p::RoomKick>(Some(&frank), action(Some("left the gate open")))
         .await;
     membership(&mut ui, members, &grace, "left").await;
+    let kicked = ui.replica(members).keyed[&grace].clone();
+    assert_eq!(kicked["changedBy"], frank.as_str(), "{kicked}");
+    let kicked_at = kicked["membershipTs"]
+        .as_u64()
+        .expect("the time of the kick");
+    assert!(
+        kicked_at >= joined_at,
+        "kicked at {kicked_at}, joined at {joined_at}"
+    );
     ui.request::<p::RoomBan>(Some(&frank), action(None)).await;
     membership(&mut ui, members, &grace, "banned").await;
     ui.request::<p::RoomUnban>(Some(&frank), action(None)).await;
@@ -5855,6 +5875,25 @@ async fn the_member_list_follows_moderation() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["sender"], frank.as_str());
     assert_eq!(events[0]["content"]["reason"], "all is forgiven");
+    assert_eq!(
+        ui.replica(members).keyed[&grace]["changedBy"],
+        frank.as_str()
+    );
+
+    // Grace turns the invitation down herself: she left, nobody removed her.
+    ui.request::<p::RoomLeave>(
+        Some(&grace),
+        RoomParams {
+            room_id: room_id.clone(),
+        },
+    )
+    .await;
+    ui.wait(members, "Grace to have left by herself", |r| {
+        let grace = r.keyed.get(&grace)?;
+        (grace["membership"] == "left" && grace.get("changedBy").is_none()).then_some(())
+    })
+    .await;
+    assert!(ui.replica(members).keyed[&grace]["membershipTs"].as_u64() > Some(kicked_at));
 
     drop(ui);
     backend.shutdown().await;

@@ -85,7 +85,8 @@ test('the filters tell memberships apart', () => {
     member('@in:example.org'),
     member('@asked:example.org', { membership: 'invited' }),
     member('@gone:example.org', { membership: 'left' }),
-    member('@out:example.org', { membership: 'banned' }),
+    member('@kicked:example.org', { membership: 'left', changedBy: '@mod:example.org' }),
+    member('@out:example.org', { membership: 'banned', changedBy: '@mod:example.org' }),
   ];
   const matched = MEMBER_FILTERS.map((filter) => [
     filter.name,
@@ -95,7 +96,37 @@ test('the filters tell memberships apart', () => {
     ['Joined', ['@in:example.org']],
     ['Invited', ['@asked:example.org']],
     ['Left', ['@gone:example.org']],
+    ['Kicked', ['@kicked:example.org']],
     ['Banned', ['@out:example.org']],
+  ]);
+});
+
+test('the date orders follow when each membership was set', () => {
+  const members = [
+    member('@middle:example.org', { membershipTs: 2000 }),
+    member('@unknown:example.org'),
+    member('@new:example.org', { membershipTs: 3000 }),
+    member('@bea:example.org', { membershipTs: 1000 }),
+    member('@amy:example.org', { membershipTs: 1000 }),
+  ];
+  const [, , newest, oldest] = MEMBER_ORDERS;
+  const ids = (list: Member[]) => list.map((m) => m.userId);
+
+  assert.equal(newest.name, 'Newest');
+  assert.equal(oldest.name, 'Oldest');
+  assert.deepEqual(ids([...members].sort(newest.compare)), [
+    '@new:example.org',
+    '@middle:example.org',
+    '@amy:example.org',
+    '@bea:example.org',
+    '@unknown:example.org',
+  ]);
+  assert.deepEqual(ids([...members].sort(oldest.compare)), [
+    '@unknown:example.org',
+    '@amy:example.org',
+    '@bea:example.org',
+    '@middle:example.org',
+    '@new:example.org',
   ]);
 });
 
