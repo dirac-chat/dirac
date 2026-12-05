@@ -29,6 +29,9 @@ const RECENT_ROOMS: usize = 8;
 /// How long a timeline is given to take in a sync that skipped history
 /// before it is paged back.
 const AFTER_GAP: Duration = Duration::from_millis(500);
+/// How long readying waits at most for the whole room list after its first
+/// part.
+const LIST_PATIENCE: Duration = Duration::from_secs(15);
 
 impl Active {
     /// Builds the room's live timeline and pages it back to a screenful.
@@ -74,6 +77,12 @@ pub(super) async fn warm_task(active: Arc<Active>) {
         }
     }
     let mut updates = active.client.subscribe_to_all_room_updates();
+    // The list grows in steps after its first answer, and readying a room
+    // subscribes to it, which cancels the request that would grow the list:
+    // readying waits for the whole list, or for `LIST_PATIENCE`.
+    let room_list_service = active.sync.room_list_service();
+    let whole_list = room_list_service.wait_until_all_rooms_fully_loaded();
+    let _ = matrix_sdk::timeout::timeout(whole_list, LIST_PATIENCE).await;
     super::ledger::syncs_settled(&active.client).await;
 
     // Newest activity first; a room without any known comes last.

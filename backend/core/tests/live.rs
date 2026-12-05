@@ -17967,3 +17967,125 @@ async fn only_recent_joins_are_looked_behind() {
     let _ = std::fs::remove_dir_all(&phone_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What the room list's sliding sync asked and was answered, in order.
+#[derive(Default)]
+struct ListTraffic {
+    /// For each request: whether it subscribed to a room, and the end of its
+    /// range.
+    requests: Vec<(bool, u64)>,
+    /// For each answer: the request it answers, and the number of rooms.
+    answers: Vec<(usize, u64)>,
+}
+
+/// The recent rooms are readied only once the whole room list is there:
+/// readying subscribes to a room, which cancels the request that would grow
+/// the list, and held back the last rooms of a new device's list.
+#[tokio::test(flavor = "multi_thread")]
+async fn recent_rooms_are_readied_after_the_whole_list() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let dir = data_dir("warm-after-list");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let lena = login(&mut ui, &homeserver, &accounts[2]).await;
+    // More rooms than the first part of the list holds, so that it grows.
+    let mut made = Vec::new();
+    for shelf in 0..25 {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&lena),
+                CreateRoomParams {
+                    request: json!({ "name": format!("Shelf {shelf}") }),
+                },
+            )
+            .await
+            .room_id;
+        made.push(room_id);
+    }
+    let rooms = ui.subscribe::<p::Rooms>(Some(&lena), Empty {}).await;
+    ui.wait(rooms, "the new rooms", |r| {
+        made.iter()
+            .all(|room_id| r.keyed.contains_key(room_id))
+            .then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+
+    let traffic = Arc::new(std::sync::Mutex::new(ListTraffic::default()));
+    let proxy = {
+        let traffic = traffic.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let Some(lists) = seen.body["lists"].as_object() else {
+                return Verdict::Forward;
+            };
+            if !(seen.method == "POST" && seen.path.ends_with("/sync")) {
+                return Verdict::Forward;
+            }
+            let end = lists
+                .values()
+                .flat_map(|list| list["ranges"].as_array().into_iter().flatten())
+                .filter_map(|range| range[1].as_u64())
+                .max()
+                .unwrap_or_default();
+            let subscribes = seen.body["room_subscriptions"]
+                .as_object()
+                .is_some_and(|subscriptions| !subscriptions.is_empty());
+            let index = {
+                let mut traffic = traffic.lock().unwrap();
+                traffic.requests.push((subscribes, end));
+                traffic.requests.len() - 1
+            };
+            let traffic = traffic.clone();
+            Verdict::Edit(Box::new(move |status, body| {
+                if let Some(count) = body["lists"]
+                    .as_object()
+                    .and_then(|lists| lists.values().filter_map(|l| l["count"].as_u64()).max())
+                {
+                    traffic.lock().unwrap().answers.push((index, count));
+                }
+                (status, body)
+            }))
+        })
+        .await
+    };
+    let dir = data_dir("warm-after-list-new");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    login(&mut ui, &proxy.url, &accounts[2]).await;
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    let first_subscribing = loop {
+        if let Some(index) = traffic
+            .lock()
+            .unwrap()
+            .requests
+            .iter()
+            .position(|(subscribes, _)| *subscribes)
+        {
+            break index;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no room was readied: {:?}",
+            traffic.lock().unwrap().requests
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    let (requests, answers) = {
+        let traffic = traffic.lock().unwrap();
+        (traffic.requests.clone(), traffic.answers.clone())
+    };
+    let whole_list_before = answers.iter().any(|(answered, count)| {
+        *answered < first_subscribing && requests[*answered].1 + 1 >= *count
+    });
+    assert!(
+        whole_list_before,
+        "a room was readied before the whole list was there: requests {requests:?}, answers {answers:?}"
+    );
+    drop(ui);
+    backend.shutdown().await;
+}
