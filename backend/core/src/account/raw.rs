@@ -29,6 +29,14 @@ fn features_of(supported: &SupportedVersions) -> HomeserverFeatures {
 /// Whether a request is a classic sync (`GET /_matrix/client/v3/sync`, or
 /// an older version of it), which this device must never make.
 ///
+/// Only the endpoint itself: the whole path is `/_matrix/client/`, one
+/// version (`v1`, `v3`, ..., `r0`, or `api/v1`), then `sync`. Other paths
+/// may well end in `sync`: a room pack named `sync` is read at
+/// `.../rooms/{room}/state/im.ponies.room_emotes/sync`. Segments are
+/// compared percent-decoded, as the homeserver reads them, and an empty
+/// segment (a trailing or doubled slash) is skipped, as homeservers that
+/// normalize the path skip it.
+///
 /// The SDK's sliding syncs read what the homeserver holds for this device:
 /// the encryption sync takes the room keys and verification requests sent
 /// to it. A classic sync without `since` hands the same to whoever asked,
@@ -39,17 +47,28 @@ pub(crate) fn is_classic_sync(method: &Method, url: &matrix_sdk::reqwest::Url) -
     if *method != Method::GET {
         return false;
     }
-    let segments: Vec<String> = url
+    let decoded: Vec<String> = url
         .path_segments()
         .into_iter()
         .flatten()
         .filter(|segment| !segment.is_empty())
         .map(percent_decoded)
         .collect();
-    segments.len() >= 3
-        && segments[0] == "_matrix"
-        && segments[1] == "client"
-        && segments.last().is_some_and(|last| last == "sync")
+    let segments: Vec<&str> = decoded.iter().map(String::as_str).collect();
+    match segments.as_slice() {
+        ["_matrix", "client", version, "sync"] => is_client_version(version),
+        ["_matrix", "client", "api", "v1", "sync"] => true,
+        _ => false,
+    }
+}
+
+/// Whether a path segment names a version of the client-server API: `r0`,
+/// or `v` and a number.
+fn is_client_version(segment: &str) -> bool {
+    segment == "r0"
+        || segment
+            .strip_prefix('v')
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// A path segment with its `%XX` escapes decoded, as the homeserver reads
@@ -225,11 +244,39 @@ mod tests {
             "/_matrix/client/v3/sync",
             "/_matrix/client/r0/sync",
             "/_matrix/client/api/v1/sync",
+            "/_matrix/client/v1/sync",
+            "/_matrix/client/v4/sync",
             "/_matrix/client/v3/sync/",
+            "/_matrix/client/r0/sync/",
+            "/_matrix/client/api/v1/sync/",
             "//_matrix/client/v3//sync",
             "/_matrix/client/v3/%73ync",
+            "/_matrix/client/%76%33/sync",
+            "/%5Fmatrix/client/r0/sync",
         ] {
             assert!(classic(Method::GET, path), "{path}");
+        }
+        // Other paths with `sync` in them: a room pack named `sync` is read
+        // before it is edited or deleted.
+        for path in [
+            "/_matrix/client/v3/rooms/!room:hs.example.org/state/im.ponies.room_emotes/sync",
+            "/_matrix/client/v3/rooms/%21room%3Ahs.example.org/state/im.ponies.room_emotes/sync",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/state/im.ponies.room_emotes/sync/",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/state/org.example.sync/",
+            "/_matrix/client/v3/rooms/!room:hs.example.org/state/sync/sync",
+            "/_matrix/client/v3/user/@me:hs.example.org/account_data/sync",
+            "/_matrix/client/v3/directory/room/%23sync%3Ahs.example.org",
+            "/_matrix/client/v3/directory/room/sync",
+            "/_matrix/client/v1/media/download/hs.example.org/sync",
+            "/_matrix/client/v1/media/thumbnail/hs.example.org/sync",
+            "/_matrix/client/v3/sync_tokens",
+            "/_matrix/client/unstable/sync",
+            "/_matrix/client/vx/sync",
+            "/_matrix/client/v/sync",
+            "/_matrix/client/sync",
+            "/_matrix/client/v3/%2Fsync",
+        ] {
+            assert!(!classic(Method::GET, path), "{path}");
         }
         // The SDK's sliding syncs, and other requests.
         let sliding = "/_matrix/client/unstable/org.matrix.simplified_msc3575/sync";
