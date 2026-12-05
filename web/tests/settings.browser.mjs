@@ -1,6 +1,6 @@
 // Drives the settings of the real app against a real homeserver: a setting
 // that is kept on the device, the account's name and picture, blocked users,
-// the About page, and logging out. It needs what the `app` suite needs; see
+// the About page with Clear Cache & Reload, and logging out. It needs what the `app` suite needs; see
 // the README.
 
 import assert from 'node:assert/strict';
@@ -128,6 +128,48 @@ const run = async (page) => {
         .catch(() => false),
     PATIENCE
   );
+
+  // Clear Cache & Reload on the About page: the page reloads on the same
+  // device, synced again from nothing, and what the account wrote in an
+  // encrypted room before is still readable with the keys the device kept.
+  const strongroom = await me.createRoom({
+    name: 'Strongroom',
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  const roomRow = page.locator(`[data-room-id="${strongroom}"]`);
+  const timeline = page.getByTestId('timeline');
+  const sentence = 'kept under lock and key';
+  await page.keyboard.press('Escape');
+  await roomRow.getByText('Strongroom').click(PATIENCE);
+  // The first encrypted room open on the device asks about link previews.
+  await page.getByRole('button', { name: 'Keep off', exact: true }).click(PATIENCE);
+  await page.locator('[data-editable-name="RoomInput"]').click();
+  await page.keyboard.type(sentence);
+  await page.keyboard.press('Enter');
+  await timeline.getByText(sentence).waitFor(PATIENCE);
+  const devices = async () => (await me.get('/devices')).devices.map((d) => d.device_id).sort();
+  const devicesBefore = await eventually(async () => {
+    const list = await devices();
+    return list.length >= 2 ? list : undefined;
+  }, PATIENCE);
+  await accountTab.click();
+  await menu('About').click();
+  const reloaded = page.waitForEvent('load', PATIENCE);
+  await tile('Clear Cache & Reload').getByRole('button', { name: 'Clear Cache' }).click();
+  await reloaded;
+  await roomRow.getByText('Strongroom').click(PATIENCE);
+  await timeline.getByText(sentence).waitFor(PATIENCE);
+  assert.deepEqual(await devices(), devicesBefore, 'the devices after the clear');
+  assert.equal(await hour24.count(), 0);
+  await accountTab.click();
+  await hour24.waitFor(PATIENCE);
+  assert.equal(await hour24.getAttribute('aria-checked'), 'true', 'a setting after the clear');
 
   // Logging out asks first, and returns to the login page.
   await menu('Logout').click();

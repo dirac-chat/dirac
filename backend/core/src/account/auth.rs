@@ -527,6 +527,12 @@ impl Inner {
                 "these stores were opened before in this run of the app; start it again to use them",
             ));
         }
+        self.client_on(homeserver, &location, exclusive).await
+    }
+
+    /// The client on the stores at `location`, built as their only user when
+    /// `exclusive`.
+    async fn client_on(&self, homeserver: &str, location: &str, exclusive: bool) -> Result<Client> {
         let builder = Client::builder()
             .homeserver_url(homeserver)
             // The backend requires simplified sliding sync; asking for it
@@ -566,9 +572,9 @@ impl Inner {
             crate::transport::configure(builder, self.host.proxy())?
         };
         #[cfg(not(target_family = "wasm"))]
-        let builder = builder.sqlite_store(&location, None);
+        let builder = builder.sqlite_store(location, None);
         #[cfg(target_family = "wasm")]
-        let builder = builder.indexeddb_store(&location, None);
+        let builder = builder.indexeddb_store(location, None);
         builder
             .build()
             .await
@@ -1836,6 +1842,113 @@ impl Inner {
             .await
             .context("finishing the sign-out")?;
         Ok(ended)
+    }
+
+    /// Clears the account's cache (`account.clearCache`): stops the account,
+    /// drops what its stores keep that the homeserver gives again (see
+    /// `cache`), and starts it again on them with the same session, keys and
+    /// send queue, to sync from nothing. Answers once the account runs again.
+    /// Says whether the old client was gone before its stores were opened
+    /// again.
+    pub(super) async fn clear_cache(self: &Arc<Self>) -> Result<bool> {
+        let _turn = self.lifecycle.lock().await;
+        if let Some(error) = self.closing.borrow().error() {
+            return Err(error);
+        }
+        let Phase::Active(active) = self.phase.borrow().clone() else {
+            return Err(BackendError::not_found("not logged in"));
+        };
+        if active.ended.get() {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "the session has ended: sign in again",
+            ));
+        }
+        let stored = self
+            .host
+            .load(&self.session_key())
+            .await
+            .context("reading the stored session")?
+            .ok_or_else(|| BackendError::internal("no stored session"))?;
+        let stored = serde_json::from_str::<StoredSession>(&stored)
+            .map_err(|e| BackendError::internal(format!("reading the stored session: {e}")))?;
+        // The session as it stands, should its tokens have been refreshed
+        // since they were stored.
+        self.save_session(&active.client, stored.stores.as_deref())
+            .await?;
+        let session = active
+            .client
+            .matrix_auth()
+            .session()
+            .ok_or_else(|| BackendError::internal("no session to keep"))?;
+
+        // Shown as starting again from here on: streams end, and commands
+        // wait for the account to run again.
+        self.update_summary(|s| s.phase = AccountPhase::Restoring);
+        active.end_calls(super::LEAVE_PATIENCE).await;
+        super::stop_sync(&active.sync).await;
+        // First of all: whatever stops the clear after this, the next sync
+        // starts from nothing and brings back what was dropped.
+        active.sync.expire_sessions().await;
+        // What is queued stays for the next client; nothing more goes out
+        // with this one.
+        active.client.send_queue().set_enabled(false).await;
+        self.stop_uploads();
+        self.phase.send_replace(Phase::Starting);
+        self.stop_commands();
+        active.stop_tasks_and_writes().await;
+        active.search.close().await;
+        let cleared = super::cache::drop_rebuildable(&active.client).await;
+        let old = active.client.downgrade();
+        drop(active);
+        match &cleared {
+            Ok(dropped) => tracing::info!(?dropped, "cleared the account's cache"),
+            Err(error) => tracing::warn!(%error, "could not clear all of the account's cache"),
+        }
+
+        // The old client goes with the last of what held it: the stores are
+        // then opened by the new one alone, where the host allows that. One
+        // held longer (a request it had in flight) leaves the new client on
+        // the cross-process locks, as on a host that may not be alone.
+        let gone = super::cache::gone(&old).await;
+        if !gone {
+            tracing::warn!("the account's old client is still held; opening its stores beside it");
+        }
+        let restarted = async {
+            let location = self.host.store_location(&self.slot, stored.stores());
+            let client = self
+                .client_on(
+                    &stored.homeserver,
+                    &location,
+                    gone && self.host.opens_stores_alone(),
+                )
+                .await?;
+            client
+                .restore_session(session)
+                .await
+                .context("restoring the session")?;
+            self.activate(client, stored.stores.clone(), false).await
+        }
+        .await;
+        match restarted {
+            Ok(_) => cleared.map(|_| gone),
+            Err(_) if self.closing() => {
+                // Shut down meanwhile: it stays down, with its stored
+                // session, for the next run.
+                self.phase.send_replace(Phase::NoSession);
+                Err(shut_down())
+            }
+            Err(error) => {
+                tracing::error!(slot = %self.slot, %error, "could not start the account again");
+                self.update_summary(|s| {
+                    s.phase = AccountPhase::Failed;
+                    s.attention = Some(Attention::LoggedOut);
+                });
+                self.phase
+                    .send_replace(Phase::Failed(error.message.clone()));
+                Err(error)
+            }
+        }
     }
 
     /// Ends the session and deletes everything the account stored, for its

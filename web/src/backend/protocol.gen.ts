@@ -2710,6 +2710,7 @@ export interface Commands {
   'search.setIndexing': { params: SetIndexingParams; result: null };
   'room.checkMembership': { params: RoomParams; result: null };
   'account.setData': { params: SetAccountDataParams; result: null };
+  'account.clearCache': { params: Empty; result: null };
   'crypto.recover': { params: RecoverParams; result: null };
   'crypto.enableRecovery': { params: EnableRecoveryParams; result: RecoveryKey };
   'crypto.resetIdentity': { params: ResetIdentityParams; result: RecoveryKey };
@@ -2857,6 +2858,7 @@ export const COMMANDS = {
   'search.setIndexing': { scope: 'account' },
   'room.checkMembership': { scope: 'account' },
   'account.setData': { scope: 'account' },
+  'account.clearCache': { scope: 'account' },
   'crypto.recover': { scope: 'account' },
   'crypto.enableRecovery': { scope: 'account' },
   'crypto.resetIdentity': { scope: 'account' },

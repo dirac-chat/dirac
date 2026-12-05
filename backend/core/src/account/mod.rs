@@ -4,6 +4,7 @@
 
 mod auth;
 mod backup;
+mod cache;
 mod call;
 mod call_members;
 mod call_scope;
@@ -509,6 +510,8 @@ fn ends_with_session(request: &Request) -> bool {
             | Request::AuthRegister(_)
             | Request::AuthResetPassword(_)
             | Request::AuthLogout(_)
+            // It ends the session's client itself, and starts the next.
+            | Request::AccountClearCache(_)
     )
 }
 
@@ -1211,6 +1214,10 @@ impl Inner {
                 self.reset_password(p, asker).await?
             )),
             Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout().await?)),
+            Request::AccountClearCache(_) => op!({
+                Box::pin(self.clear_cache()).await?;
+                reply::<dirac_protocol::AccountClearCache>(())
+            }),
 
             Request::TimelinePaginate(p) => op!(reply::<TimelinePaginate>(
                 self.active().await?.paginate(p).await?

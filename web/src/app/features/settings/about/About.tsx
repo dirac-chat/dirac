@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Text, Icon, Icons, Scroll, Button, config, toRem } from 'folds';
+import { Box, Text, Icon, Icons, Scroll, Button, Spinner, config, toRem } from 'folds';
 import { useSetAtom } from 'jotai';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
@@ -10,6 +10,9 @@ import CinnySVG from '../../../../../public/res/svg/cinny.svg';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { usePWAInstallState } from '../../../hooks/usePWAInstall';
 import { pwaInstallAtom } from '../../../state/pwaInstall';
+import { useAccount, useBackend } from '../../../../backend/hooks';
+import { useMediaClient } from '../../../hooks/useMediaClient';
+import { clearCacheAndReload } from '../../../utils/clearCache';
 
 type AboutProps = {
   requestClose: () => void;
@@ -33,6 +36,10 @@ export function About({ requestClose }: AboutProps) {
   const [appVersion, setAppVersion] = useState(__APP_VERSION__);
   const pwaState = usePWAInstallState();
   const setPWA = useSetAtom(pwaInstallAtom);
+  const backend = useBackend();
+  const account = useAccount();
+  const mediaClient = useMediaClient();
+  const [clearing, setClearing] = useState(false);
 
   const handleInstallApp = useCallback(async () => {
     if (!pwaState?.deferredPrompt) return;
@@ -129,15 +136,15 @@ export function About({ requestClose }: AboutProps) {
                   </Box>
                 </Box>
               </Box>
-              {pwaState?.deferredPrompt && (
-                <Box direction="Column" gap="100">
-                  <Text size="L400">Options</Text>
-                  <SequenceCard
-                    className={SequenceCardStyle}
-                    variant="SurfaceVariant"
-                    direction="Column"
-                    gap="400"
-                  >
+              <Box direction="Column" gap="100">
+                <Text size="L400">Options</Text>
+                <SequenceCard
+                  className={SequenceCardStyle}
+                  variant="SurfaceVariant"
+                  direction="Column"
+                  gap="400"
+                >
+                  {pwaState?.deferredPrompt && (
                     <SettingTile
                       title="Install App"
                       description="Add Dirac to your home screen for a faster, app-like experience."
@@ -155,9 +162,30 @@ export function About({ requestClose }: AboutProps) {
                         </Button>
                       }
                     />
-                  </SequenceCard>
-                </Box>
-              )}
+                  )}
+                  <SettingTile
+                    title="Clear Cache & Reload"
+                    description="Clear all your locally stored data and reload from server."
+                    after={
+                      <Button
+                        onClick={() => {
+                          setClearing(true);
+                          clearCacheAndReload(backend, account, mediaClient);
+                        }}
+                        disabled={clearing}
+                        variant="Secondary"
+                        fill="Soft"
+                        size="300"
+                        radii="300"
+                        outlined
+                        before={clearing ? <Spinner size="100" variant="Secondary" /> : undefined}
+                      >
+                        <Text size="B300">Clear Cache</Text>
+                      </Button>
+                    }
+                  />
+                </SequenceCard>
+              </Box>
               <Box direction="Column" gap="100">
                 <Text size="L400">Credits</Text>
                 <SequenceCard

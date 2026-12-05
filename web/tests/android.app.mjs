@@ -1785,6 +1785,20 @@ const run = async () => {
   const keysSaved = await savedOnDevice('dirac-keys', null, keysBefore, PATIENCE);
   assert.match(await readOnDevice(keysSaved.path), /^-----BEGIN MEGOLM SESSION DATA-----/);
   await toRoomList();
+
+  // Clear Cache & Reload on the About page: the backend drops its caches in
+  // the app's process and syncs again on the same device, and the page
+  // reloads to the room list, whose room then opens on its history.
+  const devices = async () =>
+    (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
+  const devicesBeforeClear = await devices();
+  await page.getByTestId('account-tab').click(PATIENCE);
+  await page.getByRole('button', { name: 'About', exact: true }).click(PATIENCE);
+  const cleared = page.waitForEvent('load', PATIENCE);
+  await page.getByRole('button', { name: 'Clear Cache', exact: true }).click(PATIENCE);
+  await cleared;
+  await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
+  assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
 

@@ -1317,6 +1317,30 @@ const run = async () => {
   });
   await shot('6-reloaded');
 
+  // Clear Cache & Reload on the About page: the backend in the app's process
+  // drops its caches and syncs again on the same device, and the page
+  // reloads. The encrypted picture sent before shows again, decrypted with
+  // the keys the device kept.
+  const devices = async () =>
+    (await me.get('/devices')).devices.map((entry) => entry.device_id).sort();
+  const devicesBeforeClear = await devices();
+  await click('[data-testid="account-tab"]');
+  await clickText('button', 'About');
+  await js('window.__diracReloading = true');
+  await clickText('button', 'Clear Cache');
+  await eventually(() => js('return window.__diracReloading ? null : true'), {
+    ...PATIENCE,
+    what: 'the page to reload after the clear',
+  });
+  await waitFor(`[data-room-id="${vault}"]`);
+  await clickText(`[data-room-id="${vault}"] *`, 'Vault');
+  await eventually(() => loaded('blueprint.png'), {
+    ...PATIENCE,
+    what: 'the encrypted picture after the clear',
+  });
+  assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
+  await shot('6-cleared');
+
   // A call in a room: Element Call in the app's own webview, with media.
   await js('location.hash = arguments[0]', `#/home/${encodeURIComponent(talk)}/`);
   await waitFor('[data-testid="room-call"]');

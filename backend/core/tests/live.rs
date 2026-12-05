@@ -5450,6 +5450,216 @@ async fn a_stopped_queue_goes_on_without_sync() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Clear Cache & Reload: the account drops what its stores keep that the
+/// homeserver gives again and syncs from nothing, on the same device. An
+/// encrypted room is still readable, what was written before as well as
+/// after, and a message that could not go out before the clear goes out
+/// after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Alice's messages go out through a proxy that can refuse them.
+    let sends_fail = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let sends_fail = sends_fail.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let send = seen.method == "PUT" && seen.path.contains("/send/");
+            if send && sends_fail.load(Ordering::SeqCst) {
+                Verdict::Answer(
+                    503,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("clear-cache");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Strongroom",
+                    "invite": [bob.as_str()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let bob_rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(bob_rooms, "Bob's invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    ui.wait(bob_rooms, "Bob in the room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "joined" && room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let readable = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .any(|(item, text)| *text == body && item["eventId"].is_string())
+                .then_some(())
+        }
+    };
+    let bob_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&bob), send("before the clear"))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    ui.wait(
+        timeline,
+        "Alice to read Bob's message",
+        readable("before the clear"),
+    )
+    .await;
+
+    // A message of Alice's cannot go out, and waits in her queue.
+    sends_fail.store(true, Ordering::SeqCst);
+    ui.request::<p::TimelineSend>(Some(&alice), send("waited out the clear"))
+        .await;
+    ui.wait(timeline, "Alice's message to fail for now", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, text)| {
+                *text == "waited out the clear"
+                    && item["sendState"]["t"] == "failed"
+                    && item["sendState"]["recoverable"] == true
+            })
+            .then_some(())
+    })
+    .await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    let device = ui.replica(session).value["deviceId"].clone();
+    assert!(device.is_string(), "{}", ui.replica(session).value);
+
+    // The clear answers once the account runs again. What showed of it
+    // before has ended.
+    ui.request::<p::AccountClearCache>(Some(&alice), Empty {})
+        .await;
+    for stream in [timeline, session] {
+        let ended = ui.replica(stream).ended.clone();
+        assert_eq!(
+            ended.map(|error| error.code),
+            Some(ErrorCode::Cancelled),
+            "a stream of the account before the clear"
+        );
+    }
+
+    // The same device, synced again from nothing.
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&alice), Empty {})
+        .await;
+    ui.wait(session, "the first sync after the clear", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    assert_eq!(ui.replica(session).value["deviceId"], device);
+    let rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(rooms, "the room again", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+
+    // What waited goes out once the homeserver takes it, encrypted for Bob.
+    sends_fail.store(false, Ordering::SeqCst);
+    ui.wait(
+        bob_timeline,
+        "Bob to read the message that waited",
+        readable("waited out the clear"),
+    )
+    .await;
+
+    // What Bob wrote before is read again from the homeserver, with the
+    // room key the device kept.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&alice), live_timeline(&room_id))
+        .await;
+    if readable("before the clear")(ui.replica(timeline)).is_none() {
+        ui.request::<p::TimelinePaginate>(
+            Some(&alice),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                dir: Direction::Back,
+                count: 20,
+            },
+        )
+        .await;
+    }
+    ui.wait(
+        timeline,
+        "Alice to read the message from before the clear",
+        readable("before the clear"),
+    )
+    .await;
+    ui.wait(
+        timeline,
+        "Alice's message, sent",
+        readable("waited out the clear"),
+    )
+    .await;
+
+    // And what he writes now.
+    ui.request::<p::TimelineSend>(Some(&bob), send("after the clear"))
+        .await;
+    ui.wait(
+        timeline,
+        "Alice to read Bob's new message",
+        readable("after the clear"),
+    )
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Waits until the member list has a user under a membership.
 async fn membership(ui: &mut Ui, members: u32, user_id: &str, wanted: &'static str) {
     ui.wait(members, wanted, |r| {

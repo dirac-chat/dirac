@@ -46,6 +46,7 @@ import {
 } from '../../../backend/hooks';
 import { pickActiveAccount } from '../../state/backend';
 import { removeAccount } from '../../utils/accountRemoval';
+import { clearCacheAndReload, clearingCache } from '../../utils/clearCache';
 import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
@@ -127,6 +128,15 @@ function ClientRootOptions() {
           >
             <Menu>
               <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+                <MenuItem
+                  onClick={() => clearCacheAndReload(backend.client, account)}
+                  size="300"
+                  radii="300"
+                >
+                  <Text as="span" size="T300" truncate>
+                    Clear Cache and Reload
+                  </Text>
+                </MenuItem>
                 <MenuItem
                   onClick={() => removeAccount(backend, account)}
                   size="300"
@@ -243,7 +253,16 @@ function ClientSession({ children }: { children: ReactNode }) {
   const homeserver = session?.homeserver;
   // Names the account in the addresses of files that are not uploaded yet,
   // which only its own worker can answer.
-  const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
+  const summary = useStreamItem('accounts', {}, undefined, account);
+  const slot = summary?.slot;
+  // The account's cache was cleared from another page: it starts again, and
+  // what this page shows of it has ended. It reloads, as that page does.
+  const phase = summary?.phase;
+  const ran = useRef(false);
+  useEffect(() => {
+    if (phase === 'ready') ran.current = true;
+    else if (phase === 'restoring' && ran.current && !clearingCache()) window.location.reload();
+  }, [phase]);
   const mediaClient = useMemo(
     () => (homeserver && slot ? makeMediaClient(homeserver, account, slot) : undefined),
     [homeserver, account, slot]
