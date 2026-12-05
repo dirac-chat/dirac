@@ -8,6 +8,11 @@ on:
         type: choice
         options: [baseline, picker]
         default: baseline
+      mode:
+        description: The whole smoke, or only the universal macOS release bundle (built, checked, kept three days)
+        type: choice
+        options: [smoke, mac-bundle]
+        default: smoke
 
 permissions:
   contents: read
@@ -33,6 +38,7 @@ jobs:
           retention-days: 1
 
   fixture:
+    if: inputs.mode != 'mac-bundle'
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     steps:
@@ -97,6 +103,7 @@ jobs:
 
   desktop:
     name: Desktop smoke (${{ matrix.platform }})
+    if: inputs.mode != 'mac-bundle'
     needs: prepare-web
     runs-on: ${{ matrix.os }}
     timeout-minutes: 65
@@ -319,3 +326,65 @@ jobs:
           path: ${{ runner.temp }}/desktop-smoke-result.json
           if-no-files-found: error
           retention-days: 7
+
+  mac-bundle:
+    name: Universal macOS release bundle
+    if: inputs.mode == 'mac-bundle'
+    needs: prepare-web
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-smoke-wasm-${{ github.run_attempt }}
+          path: web/backend-pkg
+      - name: Build the release bundle as Release does, without updater artifacts
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          npm run tauri build -- --config '{"bundle":{"createUpdaterArtifacts":false}}' \
+            --target universal-apple-darwin --bundles app,dmg
+      - name: Check the bundle, and that it carries no test probe
+        run: |
+          set -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          test "$#" = 1 && test -f "$1"
+          app=src-tauri/target/universal-apple-darwin/release/bundle/macos/Dirac.app
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Dirac"
+          codesign --verify --deep --strict "$app"
+          plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" | grep -qx chat.dirac
+          if plutil -extract NSAppTransportSecurity xml1 -o - "$app/Contents/Info.plist" 2>/dev/null; then
+            echo 'the release bundle has the test build ATS exception'; exit 1
+          fi
+          for marker in capture-probe probe_mock_capture probe_note probe-run.js _setMockCaptureDevicesEnabled; do
+            if grep -a -q -- "$marker" "$app/Contents/MacOS/Dirac"; then echo "test probe in the release: $marker"; exit 1; fi
+          done
+          grep -a -q -- '_setScreenCaptureEnabled' "$app/Contents/MacOS/Dirac"
+          echo 'universal, signed ad hoc, chat.dirac, no probe, screen gate present'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-release-bundle-${{ github.run_attempt }}
+          path: src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 3
