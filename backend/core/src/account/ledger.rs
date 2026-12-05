@@ -542,13 +542,9 @@ impl Default for Book {
 impl Book {
     /// The room's state for a list: as last published, or, before the room
     /// was counted, what the SDK counts from the events the sync gave. Never
-    /// counts, so a list waits for nothing; the count that follows refines
-    /// it.
+    /// counts, nor waits for a sync response being taken in, so a list waits
+    /// for nothing; the count that follows refines it.
     pub async fn shown(&self, room: &Room, rules: &Arc<Rules>) -> Counting {
-        if let Some(counting) = self.published(room.room_id()) {
-            return counting;
-        }
-        let applied = room.client().hold_applied_sync().await;
         if let Some(counting) = self.published(room.room_id()) {
             return counting;
         }
@@ -556,6 +552,16 @@ impl Book {
             direct: room.is_direct().await.unwrap_or(false),
             encrypted: room.encryption_state().is_encrypted(),
         };
+        // Not waiting for a response being taken in now: a large one keeps
+        // its rooms' events coming for a second or more after their infos,
+        // and the list would wait for all of it.
+        let Some(applied) = room.client().try_hold_applied_sync() else {
+            // The room's info may be ahead of its events: nothing to go by.
+            return Counting::pending(kind, rules);
+        };
+        if let Some(counting) = self.published(room.room_id()) {
+            return counting;
+        }
         if !applied.state.settled() {
             // The room's info may be ahead of its events: nothing to go by.
             return Counting::pending(kind, rules);
