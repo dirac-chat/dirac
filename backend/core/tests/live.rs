@@ -22718,15 +22718,15 @@ async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
             .as_str()
             .unwrap()
             .to_owned();
+        // Through the timeline commands, which decide whether the room's
+        // events may go in clear: a raw send is refused.
         let notification = ui
-            .request::<p::RawRequest>(
+            .request::<p::TimelineSendConfirmed>(
                 Some(&caller),
-                raw(
-                    "PUT",
-                    format!(
-                        "/_matrix/client/v3/rooms/{room_id}/send/{RING}/attempt-{started}-{attempt}"
-                    ),
-                    json!({
+                p::timeline::SendConfirmedParams {
+                    room_id: room_id.clone(),
+                    event_type: RING.to_owned(),
+                    content: json!({
                         "m.mentions": { "user_ids": [], "room": true },
                         "notification_type": "ring",
                         "m.relates_to": { "rel_type": "m.reference", "event_id": membership },
@@ -22734,12 +22734,10 @@ async fn a_few_attempts_at_a_call_ring_and_a_ring_read_again_does_not() {
                         "lifetime": 30_000,
                         "m.call.intent": "audio",
                     }),
-                ),
+                },
             )
-            .await["event_id"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+            .await
+            .event_id;
         if attempt == 3 {
             // Over the limit: the callee reads it, and nothing rings.
             ui.wait(rooms, "the fourth attempt read", |r| {
