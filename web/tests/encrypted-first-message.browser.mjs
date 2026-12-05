@@ -164,6 +164,14 @@ const run = async (context, page) => {
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   await page.getByTestId('home-tab').waitFor(PATIENCE);
+  // The first encrypted room the account opens asks about link previews: a
+  // user answers and goes on writing.
+  await page.addLocatorHandler(
+    page.getByText('Show link previews here?', { exact: true }),
+    async () => {
+      await page.getByRole('button', { name: 'Keep off', exact: true }).click();
+    }
+  );
 
   const composer = page.locator('[data-editable-name="RoomInput"]');
   const title = page.getByTestId('room-title');
