@@ -19196,9 +19196,65 @@ async fn a_message_just_before_a_join_notifies_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Alice's device joins the room's call and rings Bob, as Element Call does
+/// in a direct chat: the device's membership in the call, then the ring that
+/// names it. Returns the ring's event ID.
+async fn ring_bob(ui: &mut Ui, alice: &str, device_id: &str, bob: &str, room_id: &str) -> String {
+    let key = format!("_{alice}_{device_id}_m.call");
+    let membership = ui
+        .request::<p::RawRequest>(
+            Some(alice),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/state/org.matrix.msc3401.call.member/{}",
+                    urlencode(&key)
+                ),
+                query: None,
+                body: Some(json!({
+                    "application": "m.call", "call_id": "", "scope": "m.room",
+                    "device_id": device_id,
+                    "membershipID": format!("{alice}:{device_id}"),
+                    "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                    "foci_preferred": [],
+                })),
+            },
+        )
+        .await;
+    let now: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+        .get()
+        .into();
+    put_event(
+        ui,
+        alice,
+        room_id,
+        "org.matrix.msc4075.rtc.notification",
+        json!({
+            "sender_ts": now,
+            "lifetime": 60_000,
+            "notification_type": "ring",
+            "m.mentions": { "user_ids": [bob], "room": false },
+            "m.call.intent": "audio",
+            "m.relates_to": {
+                "rel_type": "m.reference",
+                "event_id": membership["event_id"].as_str().unwrap(),
+            },
+        }),
+    )
+    .await
+}
+
+/// Whether Bob's incoming calls hold the ring.
+fn rings(r: &support::Replica, room_id: &str, ring: &str) -> Option<()> {
+    r.value
+        .as_array()?
+        .iter()
+        .any(|call| call["notification"] == ring && call["roomId"] == room_id)
+        .then_some(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
-    const MEMBER: &str = "org.matrix.msc3401.call.member";
     let Some((homeserver, accounts)) = live() else {
         eprintln!("skipped: no test homeserver configured");
         return;
@@ -19220,9 +19276,9 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
         .subscribe::<p::IncomingCalls>(Some(&bob), Empty {})
         .await;
 
-    // Alice starts a call in the direct chat while Bob is invited, and it
-    // rings him, as Element Call rings: her device's membership in the
-    // call, then the ring that names it.
+    // Alice calls in the direct chat while Bob is invited. Once he has
+    // joined, the call rings him, as it would had he joined before it
+    // started.
     let mut ring = String::new();
     let room_id = join_after(
         &mut ui,
@@ -19230,63 +19286,28 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
         &bob,
         "Ring ring",
         async |ui: &mut Ui, room_id: &str| {
-            let key = format!("_{alice}_{device_id}_m.call");
-            let membership = ui
-                .request::<p::RawRequest>(
-                    Some(&alice),
-                    RawRequestParams {
-                        method: "PUT".to_owned(),
-                        path: format!(
-                            "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
-                            urlencode(&key)
-                        ),
-                        query: None,
-                        body: Some(json!({
-                            "application": "m.call", "call_id": "", "scope": "m.room",
-                            "device_id": device_id,
-                            "membershipID": format!("{alice}:{device_id}"),
-                            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
-                            "foci_preferred": [],
-                        })),
-                    },
-                )
-                .await;
-            let now: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
-                .get()
-                .into();
-            ring = put_event(
-                ui,
-                &alice,
-                room_id,
-                "org.matrix.msc4075.rtc.notification",
-                json!({
-                    "sender_ts": now,
-                    "lifetime": 60_000,
-                    "notification_type": "ring",
-                    "m.mentions": { "user_ids": [bob.as_str()], "room": false },
-                    "m.call.intent": "audio",
-                    "m.relates_to": {
-                        "rel_type": "m.reference",
-                        "event_id": membership["event_id"].as_str().unwrap(),
-                    },
-                }),
-            )
-            .await;
+            ring = ring_bob(ui, &alice, &device_id, &bob, room_id).await;
         },
     )
     .await;
-
-    // Once Bob has joined, the call rings him, as it would have had he
-    // joined before it started (v1.9.3 on Synapse, whose sync brings the
-    // ring with the join).
     ui.wait(incoming, "the ring from before the join", |r| {
-        r.value
-            .as_array()?
-            .iter()
-            .any(|call| call["notification"] == ring.as_str() && call["roomId"] == room_id.as_str())
-            .then_some(())
+        rings(r, &room_id, &ring)
     })
     .await;
+
+    // In another new direct chat, the call is Alice's first act once Bob has
+    // joined. It rings him too, without his device having looked at the
+    // room's members (Continuwuity, which sends members lazily, may leave hers
+    // out, and the call did not count).
+    let room_id = join_after(&mut ui, &alice, &bob, "Ring again", async |_: &mut Ui, _: &str| {}).await;
+    let alice_rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(alice_rooms, "Bob in the chat", |r| {
+        (r.keyed.get(&room_id)?["joinedCount"].as_u64()? >= 2).then_some(())
+    })
+    .await;
+    let ring = ring_bob(&mut ui, &alice, &device_id, &bob, &room_id).await;
+    ui.wait(incoming, "the ring in the new chat", |r| rings(r, &room_id, &ring))
+        .await;
 
     drop(ui);
     backend.shutdown().await;
