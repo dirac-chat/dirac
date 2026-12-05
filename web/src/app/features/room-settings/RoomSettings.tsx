@@ -13,6 +13,7 @@ import { General } from './general';
 import { Permissions } from './permissions';
 import { SearchIndex } from './search-index/SearchIndex';
 import { EmojisStickers } from '../common-settings/emojis-stickers';
+import { RoomDeveloperTools } from '../common-settings/developer-tools';
 import { RoomSettingsPage } from '../../state/roomSettings';
 
 type RoomSettingsMenuItem = {
@@ -53,6 +54,11 @@ const useRoomSettingsMenuItems = (encrypted: boolean): RoomSettingsMenuItem[] =>
         icon: Icons.Search,
       });
     }
+    items.push({
+      page: RoomSettingsPage.DeveloperToolsPage,
+      name: 'Developer Tools',
+      icon: Icons.Terminal,
+    });
     return items;
   }, [encrypted]);
 
@@ -160,6 +166,9 @@ export function RoomSettings({ initialPage, requestClose }: RoomSettingsProps) {
       )}
       {activePage === RoomSettingsPage.SearchIndexPage && (
         <SearchIndex requestClose={handlePageRequestClose} />
+      )}
+      {activePage === RoomSettingsPage.DeveloperToolsPage && (
+        <RoomDeveloperTools key={roomId} requestClose={handlePageRequestClose} />
       )}
     </SettingsPageRoot>
   );

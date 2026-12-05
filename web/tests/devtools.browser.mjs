@@ -1,0 +1,240 @@
+// Developer Tools in the real client, against a real homeserver.
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const [account] = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || !account) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const patience = { timeout: 60_000 };
+const browser = await chromium.launch({ headless: true });
+const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
+const page = await context.newPage();
+const errors = [];
+page.on('pageerror', (error) => errors.push(error.message));
+await keepLinkPreviewsOff(page);
+
+try {
+  const me = await device(homeserver, account);
+  const marker = `com.example.devtools.${Date.now()}`;
+  const room = await me.createRoom({
+    name: 'Diagnostics Room',
+    preset: 'private_chat',
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  const space = await me.createRoom({
+    name: 'Diagnostics Space',
+    preset: 'private_chat',
+    creation_content: { type: 'm.space' },
+  });
+  const enc = encodeURIComponent;
+  const globalType = `${marker}.global`;
+  const roomDataType = `${marker}.room-data`;
+  const roomDataPath = `/user/${enc(me.userId)}/rooms/${enc(room)}/account_data/${roomDataType}`;
+  await me.setAccountData(globalType, { value: 'global before' });
+  await me.put(roomDataPath, { value: 'room before' });
+  const stateType = `${marker}.state`;
+  await me.setState(room, stateType, 'non-default/key', { value: 'room state before' });
+  await me.setState(space, stateType, 'non-default/key', { value: 'space state before' });
+
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const button = (name) => page.getByRole('button', { name, exact: true });
+  const tile = (title) => page.getByText(title, { exact: true }).locator('xpath=../..');
+  const expand = (title) => tile(title).getByRole('button', { name: 'Expand', exact: true });
+  const sendEvent = page
+    .locator('#portalContainer')
+    .getByRole('button', { name: 'Send', exact: true });
+  const content = page.locator('textarea[name="contentTextArea"]');
+  const code = page.locator('pre:visible');
+  const expectSource = (text) =>
+    eventually(
+      async () => (await code.allTextContents()).some((line) => line.includes(text)),
+      patience
+    );
+  const closeEditor = () => button('Developer Tools').last().click(patience);
+
+  await page.goto(`${base}/#/login/${enc(homeserver)}/`);
+  await page.locator('input[name="usernameInput"]').fill(account.user);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
+  await button('Login').click();
+
+  await page.getByTestId('account-tab').click(patience);
+  await button('Developer Tools').click();
+  const toggle = page.getByRole('switch', { name: 'Enable Developer Tools' });
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false');
+  await toggle.click();
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+
+  await tile('Access Token').getByRole('button', { name: 'Copy', exact: true }).click(patience);
+  // Authenticate from the actual clipboard. Only the identity, never the
+  // token, leaves the browser or appears in an assertion.
+  const copiedSession = await eventually(
+    () =>
+      page.evaluate(async (server) => {
+        const token = await navigator.clipboard.readText();
+        if (!token) return undefined;
+        const response = await fetch(`${server}/_matrix/client/v3/account/whoami`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        return response.ok ? response.json() : undefined;
+      }, homeserver),
+    patience
+  );
+  assert.equal(copiedSession.user_id, me.userId);
+  assert.ok(copiedSession.device_id && copiedSession.device_id !== me.deviceId);
+
+  const editData = async (title, type, before, after) => {
+    await expand(title).click(patience);
+    await button(type).click(patience);
+    await expectSource(before);
+    await button('Edit').click();
+    await content.fill(JSON.stringify({ value: after }));
+    await button('Save').click();
+    await expectSource(after);
+    await closeEditor();
+  };
+  await editData('Global', globalType, 'global before', 'global after');
+  assert.equal((await me.getAccountData(globalType)).value, 'global after');
+
+  // The account data type can also be new and so was absent from the list.
+  const newType = `${marker}.new`;
+  await button('Add New').click(patience);
+  await page.locator('input[name="typeInput"]').fill(newType);
+  await content.fill('{"value":"added"}');
+  await button('Save').click();
+  await expectSource('added');
+  assert.equal((await me.getAccountData(newType)).value, 'added');
+  await closeEditor();
+  await button(newType).waitFor(patience);
+
+  const editState = async (roomId, from) => {
+    await expand('Room State').click(patience);
+    await page.getByText(stateType, { exact: true }).click(patience);
+    await button('"non-default/key"').click();
+    await expectSource(from);
+    await expectSource('"state_key"');
+    await button('Edit').click();
+    await content.fill('{"value":"updated state"}');
+    await button('Save').click();
+    await expectSource('updated state');
+    assert.equal(
+      (await me.get(`/rooms/${enc(roomId)}/state/${stateType}/${enc('non-default/key')}`)).value,
+      'updated state'
+    );
+    await closeEditor();
+
+    const addedType = `${marker}.new-state`;
+    await button('Add New').first().click(patience);
+    await page.locator('input[name="typeInput"]').fill(addedType);
+    await content.fill('{"value":"new state"}');
+    await sendEvent.click();
+    await page.getByText(addedType, { exact: true }).click(patience);
+    await button('Default').click();
+    await expectSource('new state');
+    assert.equal((await me.get(`/rooms/${enc(roomId)}/state/${addedType}/`)).value, 'new state');
+    await closeEditor();
+  };
+
+  await page.keyboard.press('Escape');
+  await page.goto(`${base}/#/home/${enc(room)}/`);
+  await page.getByTestId('room-title').getByText('Diagnostics Room').waitFor(patience);
+  await button('More options').click();
+  await button('Room Settings').click();
+  await button('Developer Tools').click(patience);
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true');
+  await editState(room, 'room state before');
+  await editData('Account Data', roomDataType, 'room before', 'room after');
+  assert.equal((await me.get(roomDataPath)).value, 'room after');
+
+  await button('Search Index').click();
+  await button('Copy Debug JSON').click(patience);
+  await eventually(
+    () =>
+      page.evaluate(async (roomId) => {
+        try {
+          const dump = JSON.parse(await navigator.clipboard.readText());
+          return dump.roomId === roomId && Object.hasOwn(dump, 'status');
+        } catch {
+          return false;
+        }
+      }, room),
+    patience
+  );
+
+  await page.keyboard.press('Escape');
+  const spaceDataType = `${marker}.space-data`;
+  const spaceDataPath = `/user/${enc(me.userId)}/rooms/${enc(space)}/account_data/${spaceDataType}`;
+  await me.put(spaceDataPath, { value: 'space data before' });
+  await page.goto(`${base}/#/${enc(space)}/`);
+  await button('Space options').click(patience);
+  await button('Space Settings').click();
+  await button('Developer Tools').click(patience);
+  await editState(space, 'space state before');
+  await editData('Account Data', spaceDataType, 'space data before', 'space data after');
+  assert.equal((await me.get(spaceDataPath)).value, 'space data after');
+  const topic = await me.setState(space, 'm.room.topic', '', { topic: 'Show event metadata' });
+
+  await button('Compose').click();
+  await page.locator('input[name="typeInput"]').fill('m.room.message');
+  await content.fill('{"msgtype":"m.text","body":"Sent from Developer Tools"}');
+  await sendEvent.click();
+  const sent = await eventually(
+    async () =>
+      (await me.latest(space)).find((event) => event.content.body === 'Sent from Developer Tools'),
+    patience
+  );
+  await page.keyboard.press('Escape');
+  await button('Space options').click(patience);
+  await button('Event Timeline').click();
+  await page.waitForURL(
+    (url) => decodeURIComponent(url.hash).includes(`${space}/${space}`),
+    patience
+  );
+  const timeline = page.getByTestId('timeline');
+  const metadata = timeline.locator(
+    'button[title*="m.room.topic"][title*="Click to copy event ID"]'
+  );
+  await metadata.click(patience);
+  await eventually(
+    () =>
+      page.evaluate(async (id) => (await navigator.clipboard.readText()) === id, topic.event_id),
+    patience
+  );
+  const row = timeline.locator(`[data-message-id="${sent.event_id}"]`);
+  await row.getByText('Sent from Developer Tools').hover(patience);
+  await row.getByRole('button', { name: 'Message options', exact: true }).click(patience);
+  await button('View Source').click();
+  await expectSource(sent.event_id);
+  await expectSource('"event_id"');
+  await expectSource('"type": "m.room.message"');
+
+  assert.deepEqual(errors, []);
+  console.log(
+    'Developer Tools switch, token, global and room account data, state, search diagnostics, event send, space timeline, and source passed'
+  );
+} catch (error) {
+  console.error('Page:', (await page.locator('body').innerText()).slice(0, 2500));
+  throw error;
+} finally {
+  await browser.close();
+}

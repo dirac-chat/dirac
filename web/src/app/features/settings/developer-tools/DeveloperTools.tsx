@@ -7,37 +7,40 @@ import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
-import { useMatrixClient } from '../../../hooks/useMatrixClient';
-import {
-  AccountDataEditor,
-  AccountDataSubmitCallback,
-} from '../../../components/AccountDataEditor';
-import { copyToClipboard } from '../../../utils/dom';
-import { AccountData } from './AccountData';
+import { useAccount, useStreamItem } from '../../../../backend/hooks';
+import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
+import { AccountDataList } from '../../common-settings/developer-tools/AccountDataList';
+import { useDeveloperAccountData } from '../../common-settings/developer-tools/useDeveloperAccountData';
+import { AccountDataEditor } from '../../common-settings/developer-tools/AccountDataEditor';
+import { copyAccessToken } from '../../../../backend/accessTokenClipboard';
 
 type DeveloperToolsProps = {
   requestClose: () => void;
 };
 export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
-  const mx = useMatrixClient();
+  const account = useAccount();
+  const summary = useStreamItem('accounts', {}, undefined, account);
+  const slot = summary?.slot;
   const [developerTools, setDeveloperTools] = useSetting(settingsAtom, 'developerTools');
-  const [expand, setExpend] = useState(false);
+  const [expand, setExpand] = useState(false);
   const [accountDataType, setAccountDataType] = useState<string | null>();
 
-  const submitAccountData: AccountDataSubmitCallback = useCallback(
-    async (type, content) => {
-      await mx.setAccountData(type as any, content as any);
-    },
-    [mx]
+  const { list: accountData, save: submitAccountData } = useDeveloperAccountData(
+    developerTools && expand
+  );
+  const data = accountData.status === AsyncStatus.Success ? accountData.data : undefined;
+  const [copyState, copy] = useAsyncCallback(
+    useCallback(async () => {
+      if (!slot) throw new Error('The active session is unavailable.');
+      await copyAccessToken(account, slot);
+    }, [account, slot])
   );
 
   if (accountDataType !== undefined) {
     return (
       <AccountDataEditor
         type={accountDataType ?? undefined}
-        content={
-          accountDataType ? mx.getAccountData(accountDataType as any)?.getContent() : undefined
-        }
+        content={accountDataType ? data?.get(accountDataType) : undefined}
         submitChange={submitAccountData}
         requestClose={() => setAccountDataType(undefined)}
       />
@@ -75,6 +78,7 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                     after={
                       <Switch
                         variant="Primary"
+                        aria-label="Enable Developer Tools"
                         value={developerTools}
                         onChange={setDeveloperTools}
                       />
@@ -93,9 +97,8 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                       description="Copy access token to clipboard."
                       after={
                         <Button
-                          onClick={() =>
-                            copyToClipboard(mx.getAccessToken() ?? '<NO_ACCESS_TOKEN_FOUND>')
-                          }
+                          onClick={() => copy().catch(() => undefined)}
+                          disabled={!slot || copyState.status === AsyncStatus.Loading}
                           variant="Secondary"
                           fill="Soft"
                           size="300"
@@ -106,15 +109,26 @@ export function DeveloperTools({ requestClose }: DeveloperToolsProps) {
                         </Button>
                       }
                     />
+                    {copyState.status === AsyncStatus.Error && (
+                      <Text role="alert" size="T200">
+                        Could not copy the access token.
+                      </Text>
+                    )}
                   </SequenceCard>
                 )}
               </Box>
               {developerTools && (
-                <AccountData
-                  expand={expand}
-                  onExpandToggle={setExpend}
-                  onSelect={setAccountDataType}
-                />
+                <Box direction="Column" gap="100">
+                  <Text size="L400">Account Data</Text>
+                  <AccountDataList
+                    title="Global"
+                    description="Data stored in your global account data."
+                    data={accountData}
+                    expand={expand}
+                    onExpandToggle={setExpand}
+                    onSelect={setAccountDataType}
+                  />
+                </Box>
               )}
             </Box>
           </PageContent>

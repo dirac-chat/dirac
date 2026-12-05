@@ -13,6 +13,7 @@ import { MembersDrawer } from '../room/MembersDrawer';
 import { General } from './general';
 import { Permissions } from './permissions';
 import { EmojisStickers } from '../common-settings/emojis-stickers';
+import { RoomDeveloperTools } from '../common-settings/developer-tools';
 
 type SpaceSettingsMenuItem = {
   page: SpaceSettingsPage;
@@ -42,6 +43,11 @@ const useSpaceSettingsMenuItems = (): SpaceSettingsMenuItem[] =>
         page: SpaceSettingsPage.EmojisStickersPage,
         name: 'Emojis & Stickers',
         icon: Icons.Smile,
+      },
+      {
+        page: SpaceSettingsPage.DeveloperToolsPage,
+        name: 'Developer Tools',
+        icon: Icons.Terminal,
       },
     ],
     []
@@ -145,6 +151,9 @@ export function SpaceSettings({ initialPage, requestClose }: SpaceSettingsProps)
       )}
       {activePage === SpaceSettingsPage.EmojisStickersPage && (
         <EmojisStickers requestClose={handlePageRequestClose} />
+      )}
+      {activePage === SpaceSettingsPage.DeveloperToolsPage && (
+        <RoomDeveloperTools key={roomId} requestClose={handlePageRequestClose} />
       )}
     </SettingsPageRoot>
   );
