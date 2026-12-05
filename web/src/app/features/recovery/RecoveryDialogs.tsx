@@ -824,8 +824,8 @@ export function ResetProgressNotice({
       {progress === 'unconfirmed' && (
         <Box direction="Column" gap="200">
           <Text size="T300">
-            Your homeserver never confirmed the new identity, so it may not have taken it. Try
-            again, or cancel the reset.
+            Dirac could not confirm which identity this reset made, and your homeserver has not
+            served it. Try again, or cancel the reset.
           </Text>
           <Box gap="200" wrap="Wrap">
             <Button
