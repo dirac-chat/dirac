@@ -281,6 +281,19 @@ impl Backend {
         self.inner.account(Some(account)).ok()?.session()
     }
 
+    /// Passes this account's current access token directly to the native
+    /// clipboard writer. The token is never a protocol reply.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn copy_access_token(
+        &self,
+        account: &str,
+        write_clipboard: impl FnOnce(String) -> Result<()>,
+    ) -> Result<()> {
+        self.inner
+            .account(Some(account))?
+            .copy_access_token(write_clipboard)
+    }
+
     /// Tells the backend the app went to the background (Android paused it)
     /// or came back: in the background no account asks about presence or
     /// tells its own, and every account's sync says offline. Also before

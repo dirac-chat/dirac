@@ -562,6 +562,39 @@ fn reserve_file<R: Runtime>(
     Ok(state.reserve_file(state.owner(webview.label())?))
 }
 
+/// Copies the current account's access token without returning it to the page.
+#[tauri::command]
+async fn copy_access_token<R: Runtime>(
+    webview: tauri::Webview<R>,
+    state: State<'_, HostState>,
+    account: String,
+) -> Result<(), String> {
+    let backend = state.backend().await?;
+    state.owner(webview.label())?;
+    let app = webview.app_handle();
+    backend
+        .copy_access_token(&account, |token| {
+            #[cfg(target_os = "android")]
+            let copied = app
+                .state::<documents::Documents<R>>()
+                .copy_sensitive_text(&token);
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let copied = {
+                use tauri_plugin_clipboard_manager::ClipboardExt;
+                app.clipboard().write_secret(token)
+            };
+            #[cfg(target_os = "ios")]
+            let copied: Result<(), ()> = {
+                let _ = (app, token);
+                Err(())
+            };
+            copied.map_err(|_| {
+                dirac_protocol::BackendError::internal("could not write to the clipboard")
+            })
+        })
+        .map_err(|error| error.message)
+}
+
 /// Makes a handle to download the attachment at `src`, a `dirac-media`
 /// address, with: good for this page and the account's current session
 /// only, and for one download and save. `size` is the size the event gives,
@@ -784,6 +817,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             send,
             stage,
             reserve_file,
+            copy_access_token,
             begin_download,
             download,
             save,

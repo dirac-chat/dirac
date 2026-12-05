@@ -17382,3 +17382,179 @@ fn urlencode(text: &str) -> String {
         })
         .collect()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn developer_tools_read_and_write_matrix_events() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("developer-tools");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    let device_id = ui
+        .wait(session, "the current device ID", |r| {
+            r.value["deviceId"].as_str().map(str::to_owned)
+        })
+        .await;
+
+    // The host's writer receives the current device's credential. Only the
+    // homeserver sees its value; a failure never prints it.
+    let mut copied = None;
+    backend
+        .copy_access_token(&account, |token| {
+            copied = Some(token);
+            Ok(())
+        })
+        .unwrap();
+    let identity = matrix_sdk::reqwest::Client::new()
+        .get(format!("{homeserver}/_matrix/client/v3/account/whoami"))
+        .bearer_auth(copied.take().expect("the clipboard writer was called"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let identity: Value = serde_json::from_slice(&identity).unwrap();
+    assert_eq!(identity["user_id"], account);
+    assert_eq!(identity["device_id"], device_id);
+
+    let mut wrong_account_called = false;
+    assert!(
+        backend
+            .copy_access_token("@missing:example.org", |_| {
+                wrong_account_called = true;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert!(!wrong_account_called);
+
+    let data_type = format!("com.example.devtools.{device_id}");
+    let content = json!({ "flag": true, "nested": { "label": "diagnostics" } });
+    ui.request::<p::AccountSetData>(
+        Some(&account),
+        SetAccountDataParams {
+            event_type: data_type.clone(),
+            content: content.clone(),
+            room_id: None,
+        },
+    )
+    .await;
+
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    let room_content = json!({ "flag": false, "nested": { "label": "room diagnostics" } });
+    for is_space in [false, true] {
+        let room_id = ui
+            .request::<p::RoomCreate>(
+                Some(&account),
+                CreateRoomParams {
+                    request: if is_space {
+                        json!({ "preset": "private_chat", "creation_content": { "type": "m.space" } })
+                    } else {
+                        json!({ "preset": "private_chat" })
+                    },
+                },
+            )
+            .await
+            .room_id;
+        // Room Settings is reachable once the backend knows the joined room.
+        ui.wait(rooms, "the new room or space in the room list", |r| {
+            (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+        })
+        .await;
+        ui.request::<p::AccountSetData>(
+            Some(&account),
+            SetAccountDataParams {
+                event_type: data_type.clone(),
+                content: room_content.clone(),
+                room_id: Some(room_id.clone()),
+            },
+        )
+        .await;
+        for scope in [None, Some(&room_id)] {
+            let none = json!({ "types": [] });
+            let mut filter = json!({
+                "presence": none,
+                "account_data": if scope.is_some() { none.clone() } else { json!({}) },
+                "room": { "state": none, "timeline": none, "ephemeral": none },
+            });
+            if let Some(room) = scope {
+                filter["room"]["state"]["rooms"] = json!([room]);
+            } else {
+                filter["room"]["rooms"] = json!([]);
+            }
+            let sync = ui
+                .request::<p::RawRequest>(
+                    Some(&account),
+                    RawRequestParams {
+                        method: "GET".to_owned(),
+                        path: "/_matrix/client/v3/sync".to_owned(),
+                        query: Some(vec![
+                            ("filter".to_owned(), filter.to_string()),
+                            ("timeout".to_owned(), "0".to_owned()),
+                            ("set_presence".to_owned(), "offline".to_owned()),
+                        ]),
+                        body: None,
+                    },
+                )
+                .await;
+            let data = match scope {
+                Some(room) => &sync["rooms"]["join"][room]["account_data"],
+                None => &sync["account_data"],
+            };
+            let expected = if scope.is_some() {
+                &room_content
+            } else {
+                &content
+            };
+            assert!(
+                data["events"].as_array().is_some_and(|events| events
+                    .iter()
+                    .any(|event| { event["type"] == data_type && &event["content"] == expected })),
+                "the filtered sync contains the account data for {scope:?}"
+            );
+        }
+
+        let sent = ui
+            .request::<p::RoomSetState>(
+                Some(&account),
+                SetStateParams {
+                    room_id: room_id.clone(),
+                    event_type: data_type.clone(),
+                    state_key: "example/key".to_owned(),
+                    content: content.clone(),
+                },
+            )
+            .await;
+        let events = ui
+            .request::<p::RawRequest>(
+                Some(&account),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/state"),
+                    query: None,
+                    body: None,
+                },
+            )
+            .await;
+        assert!(events.as_array().unwrap().iter().any(|event| {
+            event["type"] == data_type
+                && event["event_id"] == sent.event_id
+                && event["state_key"] == "example/key"
+                && event["content"] == content
+        }));
+    }
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    let _ = std::fs::remove_dir_all(dir);
+}

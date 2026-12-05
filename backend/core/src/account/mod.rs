@@ -958,6 +958,25 @@ impl AccountBackend {
         }
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn copy_access_token(
+        &self,
+        write_clipboard: impl FnOnce(String) -> Result<()>,
+    ) -> Result<()> {
+        let phase = self.inner.phase.borrow().clone();
+        let Phase::Active(active) = phase else {
+            return Err(BackendError::not_found("not logged in"));
+        };
+        if self.inner.closing() {
+            return Err(BackendError::not_found("not logged in"));
+        }
+        let token = active
+            .client
+            .access_token()
+            .ok_or_else(|| BackendError::not_found("no access token"))?;
+        write_clipboard(token)
+    }
+
     /// Whether the account is logged in, or may be once the session it
     /// stored is restored.
     pub fn may_be_logged_in(&self) -> bool {

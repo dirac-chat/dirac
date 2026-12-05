@@ -5,6 +5,7 @@ permissions = [
   "allow-send",
   "allow-stage",
   "allow-reserve-file",
+  "allow-copy-access-token",
   "allow-begin-download",
   "allow-download",
   "allow-save",

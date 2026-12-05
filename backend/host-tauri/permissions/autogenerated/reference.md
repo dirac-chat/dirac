@@ -8,11 +8,11 @@ Lets the window run the backend: talk to it, hand it files, among them the files
 - `allow-send`
 - `allow-stage`
 - `allow-reserve-file`
+- `allow-copy-access-token`
 - `allow-begin-download`
 - `allow-download`
 - `allow-save`
 - `allow-cancel-save`
-- `allow-shared-file`
 - `allow-stage-share`
 
 ## Permission Table
@@ -98,6 +98,32 @@ Enables the connect command without any pre-configured scope.
 <td>
 
 Denies the connect command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:allow-copy-access-token`
+
+</td>
+<td>
+
+Enables the copy_access_token command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`dirac-host-tauri:deny-copy-access-token`
+
+</td>
+<td>
+
+Denies the copy_access_token command without any pre-configured scope.
 
 </td>
 </tr>
@@ -202,32 +228,6 @@ Enables the send command without any pre-configured scope.
 <td>
 
 Denies the send command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`dirac-host-tauri:allow-shared-file`
-
-</td>
-<td>
-
-Enables the shared_file command without any pre-configured scope.
-
-</td>
-</tr>
-
-<tr>
-<td>
-
-`dirac-host-tauri:deny-shared-file`
-
-</td>
-<td>
-
-Denies the shared_file command without any pre-configured scope.
 
 </td>
 </tr>
