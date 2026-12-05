@@ -1769,9 +1769,9 @@ impl Active {
     }
 
     /// Keeps the room ready for the message for `KEEP_READY` after its last
-    /// preparation: a sync that leaves its member list to be loaded again (a
-    /// gap, which a room list answer with one event per room says for every
-    /// room) has the preparation run again in the background, which loads
+    /// preparation: whatever leaves its member list to be loaded again (a
+    /// sync gap, which a room list answer with one event per room says for
+    /// every room) has the preparation run again in the background, which loads
     /// the list again and, if it finds the same members, keeps the room key
     /// as it is. The message then does not wait for that reload.
     fn keep_ready(&self, room: &Room) {
@@ -1787,8 +1787,18 @@ impl Active {
         }
         let keeping = self.keeping_ready.clone();
         let room = room.clone();
+        // The room's info is watched, not its sync updates: the flag that
+        // says the member list is complete can also go back with a room info
+        // saved from an older copy. Subscribed to before the task runs, and
+        // the member list looked at once first, so that nothing in between
+        // is missed.
+        let mut info = room.subscribe_info();
         self.tasks.spawn_tracked(async move {
-            let mut updates = room.subscribe_to_updates();
+            if !room.are_members_synced()
+                && let Err(error) = Box::pin(room.prepare_to_encrypt()).await
+            {
+                tracing::debug!(room = %room.room_id(), %error, "could not keep the room ready to encrypt");
+            }
             loop {
                 // Ended only if no preparation moved the end on meanwhile.
                 let left = {
@@ -1803,15 +1813,14 @@ impl Active {
                 if left == 0 {
                     return;
                 }
-                match matrix_sdk::timeout::timeout(updates.recv(), Duration::from_millis(left))
-                    .await
+                match matrix_sdk::timeout::timeout(info.next(), Duration::from_millis(left)).await
                 {
-                    Ok(Err(RecvError::Closed)) => {
+                    Ok(None) => {
                         keeping.lock().unwrap().remove(room.room_id());
                         return;
                     }
                     Err(_) => continue,
-                    Ok(_) => {}
+                    Ok(Some(_)) => {}
                 }
                 if !room.are_members_synced()
                     && let Err(error) = Box::pin(room.prepare_to_encrypt()).await
