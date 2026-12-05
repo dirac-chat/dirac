@@ -156,11 +156,9 @@ impl Samples {
         if let Some(split) = self.counts_apart() {
             return Ok(split);
         }
-        let split = client
-            .unstable_features()
-            .await?
-            .iter()
-            .any(|feature| feature.as_str() == "org.matrix.msc3771");
+        // The sign that it counts threads apart is the one that a classic
+        // sync is safe there (`classic_sync`): a sample is one.
+        let split = crate::account::classic_sync::allowed(client).await?;
         let mut state = self.state.lock().unwrap();
         Ok(*state.split.get_or_insert(split))
     }

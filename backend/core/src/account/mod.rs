@@ -9,6 +9,7 @@ mod call;
 mod call_bridge;
 mod call_members;
 mod call_scope;
+mod classic_sync;
 mod crypto;
 mod devices;
 #[cfg(not(target_family = "wasm"))]

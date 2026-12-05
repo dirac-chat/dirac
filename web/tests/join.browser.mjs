@@ -1,5 +1,6 @@
 // Drives the ways into a room in the real app against a real homeserver:
-// creating rooms, spaces and direct chats, joining by address, and invites.
+// creating rooms, spaces and direct chats, joining by address, and invites;
+// and the way out when the account is kicked or banned.
 // Like the `app` suite it needs a homeserver and accounts; see the README.
 
 import assert from 'node:assert/strict';
@@ -242,8 +243,52 @@ const run = async (page) => {
   assert.ok(deniedRoutes.every(({ route }) => route === 1));
   assert.equal(await page.getByText('Private topic', { exact: true }).count(), 0);
 
+  // A room open on screen that the account is kicked from closes into its
+  // card at once and leaves the list, as when the sync says so, also on a
+  // homeserver whose sync never does (Continuwuity): the room's own check
+  // comes only half a minute after it opened, so nothing but the
+  // homeserver's word can close it this soon. So does one it is banned
+  // from, whose card then says why joining fails, in the homeserver's words.
+  // (A private room's card shows its ID only: its summary is not shown to
+  // someone outside it, as in v1.9.3.)
+  const closes = async (roomId, name, remove) => {
+    await page.goto(`${base}/#/home/`);
+    await row(roomId).click(PATIENCE);
+    await title.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await page.getByTestId('timeline').waitFor(PATIENCE);
+    const removedAt = Date.now();
+    await remove();
+    const soon = { timeout: 8_000 };
+    await page
+      .getByTestId('room-card')
+      .getByRole('button', { name: 'Join', exact: true })
+      .waitFor(soon);
+    await page.getByTestId('timeline').waitFor({ state: 'detached', ...soon });
+    await row(roomId).waitFor({ state: 'detached', ...soon });
+    return Date.now() - removedAt;
+  };
+  const kicked = await closes(invitation, 'Planning', () =>
+    friend.post(`/rooms/${encodeURIComponent(invitation)}/kick`, {
+      user_id: me.userId,
+      reason: 'planning is over',
+    })
+  );
+  const banned = await closes(openHouse, 'Open house', () =>
+    friend.post(`/rooms/${encodeURIComponent(openHouse)}/ban`, {
+      user_id: me.userId,
+      reason: 'house rules',
+    })
+  );
+  const house = page.getByTestId('room-card');
+  await house.getByRole('button', { name: 'Join', exact: true }).click();
+  await house.getByRole('button', { name: 'View Error', exact: true }).click(PATIENCE);
+  const refusal = page.getByText('Join Error', { exact: true }).locator('xpath=..');
+  await refusal.waitFor(PATIENCE);
+  assert.match(await refusal.innerText(), /ban/i);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+
   assert.deepEqual(errors, []);
-  return { explore: listed ? true : 'directory closed' };
+  return { explore: listed ? true : 'directory closed', removedClosesInMs: { kicked, banned } };
 };
 
 try {

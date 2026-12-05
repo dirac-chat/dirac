@@ -68,7 +68,8 @@ pub(crate) fn sync_route(url: &matrix_sdk::reqwest::Url) -> Option<SyncRoute> {
 }
 
 /// Whether a request is a classic sync (`GET` on [`SyncRoute::Classic`]),
-/// which this device must never make.
+/// which `raw.request` never sends: the device's only classic sync is the
+/// one named in `classic_sync`, sent only where that allows one.
 ///
 /// The SDK's sliding syncs read what the homeserver holds for this device:
 /// the encryption sync takes the room keys and verification requests sent
