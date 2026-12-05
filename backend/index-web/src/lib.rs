@@ -96,7 +96,8 @@ impl IndexPool {
         let mut literal = [b'\''; 67];
         literal[0] = b'x';
         const HEX: &[u8; 16] = b"0123456789abcdef";
-        for (byte, hex) in key.iter().zip(literal[2..66].chunks_exact_mut(2)) {
+        let (pairs, _) = literal[2..66].as_chunks_mut::<2>();
+        for (byte, hex) in key.iter().zip(pairs) {
             hex[0] = HEX[usize::from(byte >> 4)];
             hex[1] = HEX[usize::from(byte & 15)];
         }
