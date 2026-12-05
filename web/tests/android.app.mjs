@@ -2041,34 +2041,42 @@ const run = async () => {
     // Shown inline, the same file is decrypted whole in the backend's
     // memory (a later item streams it): what happens is reported, not
     // asserted.
-    await friend.sendEvent(talk, 'm.room.message', {
+    const sealedVideo = await friend.sendEvent(talk, 'm.room.message', {
       msgtype: 'm.video',
       body: 'sealed-pattern.webm',
       file,
       info: { mimetype: 'video/webm', size: length, w: 640, h: 360, duration: 300_000 },
     });
-    const inline = await page
-      .waitForFunction(
-        () => {
-          const rows = Array.from(
-            document.querySelectorAll('[data-testid="timeline"] [data-item-id]')
-          );
-          const item = rows.filter((r) => r.innerText.includes('sealed-pattern.webm')).pop();
+    const inline = await (async () => {
+      const item = page.getByTestId('timeline').locator(`[data-item-id="${sealedVideo.event_id}"]`);
+      const watch = item.getByRole('button', { name: 'Watch', exact: true });
+      const video = item.locator('video');
+      const tooLarge = item.getByText('Too large to play here', { exact: true });
+      const patience = { timeout: 300_000 };
+      await watch.or(video).or(tooLarge).first().waitFor(patience);
+      if (await watch.isVisible()) await watch.click(patience);
+      await video.or(tooLarge).first().waitFor(patience);
+      if (await tooLarge.isVisible()) return `does not play: ${await tooLarge.innerText()}`;
+      await video.evaluate((player) => {
+        if (!(player instanceof HTMLVideoElement)) return;
+        player.muted = true;
+        player.play().catch(() => undefined);
+      }, undefined, patience);
+      // Loading metadata alone leaves a video at HAVE_METADATA without
+      // proving that it can decode and play any of the attachment.
+      const played = await page.waitForFunction(
+        (id) => {
+          const item = document.querySelector(`[data-item-id="${CSS.escape(id)}"]`);
           const player = item?.querySelector('video');
-          if (item && !player) {
-            Array.from(item.querySelectorAll('button'))
-              .find((button) => button.innerText.trim() === 'Watch')
-              ?.click();
-          }
-          return player && player.readyState >= 1 ? player.duration : null;
+          return player && player.currentTime >= 0.25 && player.readyState >= 2 && !player.error
+            ? player.duration
+            : null;
         },
-        null,
-        { timeout: 300_000 }
-      )
-      .then(
-        async (h) => `plays (${await h.jsonValue()} s)`,
-        (e) => `does not play: ${e.message.split('\n')[0]}`
+        sealedVideo.event_id,
+        patience
       );
+      return `plays (${await played.jsonValue()} s)`;
+    })().catch((error) => `does not play: ${error.message.split('\n')[0]}`);
     const alive = (await phone.shell(`pidof ${pkg}`)).toString().trim();
     console.log(`encrypted large video inline: ${inline}; app ${alive ? 'running' : 'gone'}`);
   } else {
