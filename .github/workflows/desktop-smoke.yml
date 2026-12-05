@@ -374,7 +374,7 @@ jobs:
           set -- src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           test "$#" = 1 && test -f "$1"
           app=src-tauri/target/universal-apple-darwin/release/bundle/macos/Dirac.app
-          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/Dirac"
+          lipo "$app/Contents/MacOS/Dirac" -verify_arch x86_64 arm64
           codesign --verify --deep --strict "$app"
           plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" | grep -qx chat.dirac
           if plutil -extract NSAppTransportSecurity xml1 -o - "$app/Contents/Info.plist" 2>/dev/null; then
