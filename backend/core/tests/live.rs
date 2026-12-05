@@ -5680,6 +5680,11 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
                 .unwrap_or_default();
             path.starts_with("/_matrix/client/") && path.trim_end_matches('/').ends_with("/sync")
         })
+        // The unread counts' samples (`ledger::samples`) go only to a
+        // homeserver that counts threads apart, whose since-less classic sync
+        // leaves the device's to-device messages to its own sync (Synapse,
+        // Tuwunel); never to Continuwuity, where none at all may go.
+        .filter(|line| !line.contains("chat.dirac.sample."))
         .collect();
     assert_eq!(classics, Vec::<String>::new(), "classic sync requests");
 

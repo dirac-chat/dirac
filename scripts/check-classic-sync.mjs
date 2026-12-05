@@ -75,6 +75,32 @@ export function classicSyncRequests(text) {
   return found;
 }
 
+/**
+ * A Rust source with its test modules blanked, line numbers kept: from a
+ * `#[cfg(test)]` at the start of a line followed by `mod <name> {` to the `}`
+ * that closes it at the start of a line. Their mock homeservers answer the
+ * requests the tests read; the app never sends them.
+ */
+export function withoutRustTests(text) {
+  const lines = text.split('\n');
+  let inTests = false;
+  for (let index = 0; index < lines.length; index += 1) {
+    if (
+      !inTests &&
+      lines[index].trimEnd() === '#[cfg(test)]' &&
+      /^(?:pub(?:\([^)]*\))? )?mod \w+ \{$/.test((lines[index + 1] ?? '').trimEnd())
+    ) {
+      inTests = true;
+    }
+    if (inTests) {
+      const closes = lines[index].trimEnd() === '}';
+      lines[index] = '';
+      if (closes) inTests = false;
+    }
+  }
+  return lines.join('\n');
+}
+
 /** Build output and installed packages, which a copy without git holds. */
 const UNTRACKED = new Set(['.git', 'node_modules', 'target', 'dist', 'backend-pkg', 'gen']);
 
@@ -114,9 +140,13 @@ function listFiles(root) {
 /** Every classic sync request in the app's sources under `root`. */
 export function check(root) {
   const files = listFiles(root).filter(isChecked);
-  return files.flatMap((file) =>
-    classicSyncRequests(readFileSync(path.join(root, file), 'utf8')).map((found) => ({ file, ...found })),
-  );
+  return files.flatMap((file) => {
+    const text = readFileSync(path.join(root, file), 'utf8');
+    return classicSyncRequests(file.endsWith('.rs') ? withoutRustTests(text) : text).map((found) => ({
+      file,
+      ...found,
+    }));
+  });
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

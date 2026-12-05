@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { check, classicSyncRequests, isChecked } from './check-classic-sync.mjs';
+import { check, classicSyncRequests, isChecked, withoutRustTests } from './check-classic-sync.mjs';
 
 // A classic sync from the app's own device takes the room keys sent to it
 // before its encryption sync reads them, and Continuwuity deletes them:
@@ -68,4 +68,27 @@ test("reads the app's sources, not its tests or the SDK fork", () => {
   ]) {
     assert.ok(!isChecked(file), file);
   }
+});
+
+test("leaves a Rust source's test module alone, and only it", () => {
+  const source = [
+    'fn sync() {',
+    '    let url = format!("{base}/_matrix/client/v3/sync");',
+    '}',
+    '',
+    '#[cfg(test)]',
+    'mod tests {',
+    '    fn answer(path: &str) -> bool {',
+    '        path == "/_matrix/client/v3/sync"',
+    '    }',
+    '}',
+    '',
+    'fn after() {',
+    '    client.sync_once(SyncSettings::default());',
+    '}',
+  ].join('\n');
+  assert.deepEqual(
+    classicSyncRequests(withoutRustTests(source)).map(({ line }) => line),
+    [2, 13]
+  );
 });
