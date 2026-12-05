@@ -4985,6 +4985,7 @@ mod tests {
             .event_raw(EventParams {
                 room_id: HALL.to_owned(),
                 event_id: "$single".to_owned(),
+                fresh: false,
             })
             .await
             .unwrap();

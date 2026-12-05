@@ -24,6 +24,7 @@ mod media;
 mod membership;
 mod mentions;
 mod notifications;
+mod placement;
 mod presence;
 pub use presence::set_in_background;
 mod profile;

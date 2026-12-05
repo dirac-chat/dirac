@@ -8,7 +8,10 @@ use matrix_sdk::{
     Room, RoomState,
     deserialized_responses::RawAnySyncOrStrippedState,
     room::Receipts,
-    ruma::{OwnedEventId, OwnedRoomId, events::StateEventType},
+    ruma::{
+        OwnedEventId, OwnedRoomId, api::client::read_marker::set_read_marker,
+        events::StateEventType,
+    },
 };
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
@@ -163,13 +166,14 @@ impl Active {
             true => None,
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
-        mark_read(
+        mark_read_with(
             &room,
             params.private,
             notifying.as_deref().map(Vec::as_slice),
+            params.keep_marked_unread,
         )
         .await?;
-        if room.is_marked_unread() {
+        if !params.keep_marked_unread && room.is_marked_unread() {
             room.set_unread_flag(false)
                 .await
                 .context("clearing the unread mark")?;
@@ -188,10 +192,23 @@ impl Active {
 /// sent, since Continuwuity keeps one receipt per user and would let the
 /// last of them replace this one. A room of which this device has no event
 /// at all is left as it is, as v1.9.3 left it.
+#[cfg(test)]
 pub(crate) async fn mark_read(
     room: &Room,
     private: bool,
     threads: Option<&[OwnedEventId]>,
+) -> Result<()> {
+    mark_read_with(room, private, threads, false).await
+}
+
+/// `mark_read`, and with `keep_marked_unread` the room's manual unread mark
+/// is left as it is, as v1.9.3's Inbox left it: the markers are sent on
+/// their own, where the SDK's way of sending them clears the mark.
+pub(crate) async fn mark_read_with(
+    room: &Room,
+    private: bool,
+    threads: Option<&[OwnedEventId]>,
+    keep_marked_unread: bool,
 ) -> Result<()> {
     let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
         return Ok(());
@@ -205,6 +222,23 @@ pub(crate) async fn mark_read(
     } else {
         receipts.public_read_receipt(target)
     };
+    if keep_marked_unread {
+        let Receipts {
+            fully_read,
+            public_read_receipt,
+            private_read_receipt,
+            ..
+        } = receipts;
+        let mut request = set_read_marker::v3::Request::new(room.room_id().to_owned());
+        request.fully_read = fully_read;
+        request.read_receipt = public_read_receipt;
+        request.private_read_receipt = private_read_receipt;
+        room.client()
+            .send(request)
+            .await
+            .context("marking the room as read")?;
+        return Ok(());
+    }
     room.send_multiple_receipts(receipts)
         .await
         .context("marking the room as read")

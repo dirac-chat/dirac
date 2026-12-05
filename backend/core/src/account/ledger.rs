@@ -1590,6 +1590,19 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         .filter(|counted| counted.encrypted && counted.edit.is_none())
         .map(|counted| counted.counts.messages)
         .sum();
+    // v1.9.3's dot: something counted, something unread by the rules
+    // (every message is, at whatever level, and one still sealed), or the
+    // newest message of the room's own timeline unread; the manual mark
+    // aside.
+    let bare = match marked_unread {
+        true => self::shown(rules, room.room_id().as_str(), counting, false),
+        false => shown,
+    };
+    let activity = !bare.muted
+        && (bare.notifications > 0
+            || bare.mentions > 0
+            || counting.counts.messages > 0
+            || counting.latest_unread);
     Unread {
         listed: hasher.finish() as u32,
         messages: counting
@@ -1603,15 +1616,8 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         local: shown.local,
         server: counting.server,
         marked_unread,
-        // v1.9.3's dot: something counted, something unread by the rules
-        // (every message is, at whatever level, and one still sealed), or
-        // the newest message of the room's own timeline unread.
-        dot: !shown.muted
-            && (shown.notifications > 0
-                || shown.mentions > 0
-                || counting.counts.messages > 0
-                || counting.latest_unread
-                || marked_unread),
+        dot: !shown.muted && (activity || marked_unread),
+        activity,
     }
 }
 

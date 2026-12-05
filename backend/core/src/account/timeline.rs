@@ -1970,11 +1970,12 @@ impl Active {
         Ok((event, raw, shown, checked))
     }
 
-    /// One event as a timeline shows it, as it reads after its latest edit.
+    /// One event as a timeline shows it, as it reads after its latest edit;
+    /// `fresh`: as the homeserver has it now, without opening a timeline.
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, _, shown, _) = self.with_latest_edit(&room, &id, false).await?;
+        let (event, _, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await

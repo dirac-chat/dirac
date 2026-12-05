@@ -166,6 +166,9 @@ pub struct Unread {
     /// something unread by the rules, or the newest message of the room's
     /// own timeline unread. False in a muted room.
     pub dot: bool,
+    /// `dot` without the manual unread mark: the room holds something
+    /// unread. What the Inbox's Mark as Read goes by.
+    pub activity: bool,
     /// Changes whenever the messages this device counts as unread in the
     /// room change, or how they read: a list of them is fetched again then.
     pub listed: u32,
@@ -324,6 +327,11 @@ pub struct MarkRoomReadParams {
     /// single room is marked read with its threads too.
     #[serde(default)]
     pub main_only: bool,
+    /// Leave the room's manual unread mark as it is, as the Inbox's Mark as
+    /// Read does; otherwise marking the room read clears it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub keep_marked_unread: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]

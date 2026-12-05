@@ -1019,6 +1019,8 @@ pub(crate) async fn check_new_edit(
 /// may have sent and the event cache not have yet), and, with `threads`,
 /// the latest event, in its order, of each thread in `threads` (those with
 /// something unread that notifies, `Counting::notifying`), whoever sent it.
+/// An event lives in the timeline `placement` puts it in: a reaction to a
+/// thread reply, or an edit of one, is the thread's, not the room's own.
 /// Of those, the target is the one with the latest time, the room's own on
 /// a tie and the first thread met on a tie between threads, as v1.9.3
 /// compared them. Nothing is fetched.
@@ -1027,39 +1029,58 @@ pub(crate) async fn read_target_of(
     cache: &RoomEventCache,
     threads: Option<&[OwnedEventId]>,
 ) -> Option<OwnedEventId> {
-    let mut held: HashSet<OwnedEventId> = HashSet::new();
-    let mut main = None;
-    // The latest event of each thread considered, in the timeline's order.
-    let mut tails: Vec<(OwnedEventId, OwnedEventId, u64)> = Vec::new();
+    // Every event held, newest first, with what places it.
+    let mut held: Vec<(OwnedEventId, u64)> = Vec::new();
+    let mut known: HashMap<OwnedEventId, super::placement::Links> = HashMap::new();
     let _ = cache
         .rfind_map_event_in_memory_by(|event| {
             let event_id = event.event_id()?;
-            held.insert(event_id.to_owned());
-            let ts = ts_of(event).unwrap_or_default();
-            match peek(event).as_ref().and_then(thread_root) {
-                Some(root) => {
-                    if threads.is_some_and(|threads| threads.contains(&root))
-                        && tails.iter().all(|(other, ..)| *other != root)
-                    {
-                        tails.push((root, event_id.to_owned(), ts));
-                    }
-                }
-                None => {
-                    if main.is_none() {
-                        main = Some((event_id.to_owned(), ts));
-                    }
-                }
-            }
+            held.push((event_id.to_owned(), ts_of(event).unwrap_or_default()));
+            known.insert(
+                event_id.to_owned(),
+                super::placement::Links::of_event(event),
+            );
             None::<()>
         })
         .await;
-    // Sent from here and newer than anything held: the end of the
+    let placer = super::placement::Placer::new(&known);
+    let mut main = None;
+    // The latest event of each thread considered, in the timeline's order.
+    let mut tails: Vec<(OwnedEventId, OwnedEventId, u64)> = Vec::new();
+    let mut consider = |event_id: OwnedEventId, ts: u64, lives: super::placement::Lives| match lives
+    {
+        super::placement::Lives::Main => {
+            if main.is_none() {
+                main = Some((event_id, ts));
+            }
+        }
+        super::placement::Lives::Thread(root) => {
+            if threads.is_some_and(|threads| threads.contains(&root))
+                && tails.iter().all(|(other, ..)| *other != root)
+            {
+                tails.push((root, event_id, ts));
+            }
+        }
+        super::placement::Lives::Nowhere => {}
+    };
+    // Sent from here and newer than anything held: the end of its
     // timeline, as v1.9.3's sent local echo was.
     if let LatestEventValue::LocalHasBeenSent { event_id, value } = room.latest_event()
-        && !held.contains(&event_id)
+        && !known.contains_key(&event_id)
         && !holds(cache, &event_id).await
     {
-        main = Some((event_id, value.timestamp.0.into()));
+        let (content, kind) = value.content.raw();
+        let links = content
+            .deserialize_as_unchecked::<serde_json::Value>()
+            .map(|content| super::placement::Links::of_content(kind, &content))
+            .ok();
+        if let Some(links) = links {
+            consider(event_id, value.timestamp.0.into(), placer.place(&links));
+        }
+    }
+    for (event_id, ts) in held {
+        let lives = placer.place(&known[&event_id]);
+        consider(event_id, ts, lives);
     }
     // Across timelines by time, as v1.9.3 did: the latest event of each
     // timeline is found in its own order above.
