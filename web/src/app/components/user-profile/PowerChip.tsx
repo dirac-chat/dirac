@@ -18,6 +18,7 @@ import {
 } from 'folds';
 import React, { MouseEventHandler, useCallback, useState } from 'react';
 import { FocusTrap } from 'focus-trap-react';
+import { useAtomValue } from 'jotai';
 import { isKeyHotkey } from 'is-hotkey';
 import {
   drawerAwareAllowOutsideClick,
@@ -42,6 +43,7 @@ import { RoomSettingsPage } from '../../state/roomSettings';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { SpaceSettingsPage } from '../../state/spaceSettings';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { userRoomProfileAtom } from '../../state/userRoomProfile';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
 import { PopOut } from '../popout';
 
@@ -169,6 +171,9 @@ export function PowerChip({ userId }: { userId: string }) {
   const openRoomSettings = useOpenRoomSettings();
   const openSpaceSettings = useOpenSpaceSettings();
   const closeProfile = useCloseUserRoomProfile();
+  // The space the profile was opened in, which settings keep for the room's
+  // access options, as before.
+  const spaceId = useAtomValue(userRoomProfileAtom)?.spaceId;
 
   const permissions = useRoomPermissions(creators, powerLevels);
   const getMemberPowerLevel = useGetMemberPowerLevel(powerLevels);
@@ -315,9 +320,9 @@ export function PowerChip({ userId }: { userId: string }) {
                   radii="300"
                   onClick={() => {
                     if (details?.summary.isSpace) {
-                      openSpaceSettings(roomId, undefined, SpaceSettingsPage.PermissionsPage);
+                      openSpaceSettings(roomId, spaceId, SpaceSettingsPage.PermissionsPage);
                     } else {
-                      openRoomSettings(roomId, undefined, RoomSettingsPage.PermissionsPage);
+                      openRoomSettings(roomId, spaceId, RoomSettingsPage.PermissionsPage);
                     }
                     close();
                     closeProfile();

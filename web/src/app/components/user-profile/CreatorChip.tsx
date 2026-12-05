@@ -1,5 +1,6 @@
 import { Chip, config, Icon, Icons, Menu, MenuItem, RectCords, Text } from 'folds';
 import React, { MouseEventHandler, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { FocusTrap } from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
@@ -17,6 +18,7 @@ import { RoomSettingsPage } from '../../state/roomSettings';
 import { useOpenSpaceSettings } from '../../state/hooks/spaceSettings';
 import { SpaceSettingsPage } from '../../state/spaceSettings';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { userRoomProfileAtom } from '../../state/userRoomProfile';
 import { PopOut } from '../popout';
 
 /** The tag of a room's creators, with a way to the room's permissions. */
@@ -26,6 +28,9 @@ export function CreatorChip() {
   const openRoomSettings = useOpenRoomSettings();
   const openSpaceSettings = useOpenSpaceSettings();
   const closeProfile = useCloseUserRoomProfile();
+  // The space the profile was opened in, which settings keep for the room's
+  // access options, as before.
+  const spaceId = useAtomValue(userRoomProfileAtom)?.spaceId;
   const tag = useRoomCreatorsTag();
   const tagIconSrc = tag.icon && powerTagIconSrc(mediaUrl, tag.icon);
 
@@ -64,9 +69,9 @@ export function CreatorChip() {
                 radii="300"
                 onClick={() => {
                   if (details?.summary.isSpace) {
-                    openSpaceSettings(roomId, undefined, SpaceSettingsPage.PermissionsPage);
+                    openSpaceSettings(roomId, spaceId, SpaceSettingsPage.PermissionsPage);
                   } else {
-                    openRoomSettings(roomId, undefined, RoomSettingsPage.PermissionsPage);
+                    openRoomSettings(roomId, spaceId, RoomSettingsPage.PermissionsPage);
                   }
                   close();
                   closeProfile();

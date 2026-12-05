@@ -198,6 +198,30 @@ const run = async (page) => {
   await permissions.waitFor(PATIENCE);
   await page.keyboard.press('Escape');
   await permissions.waitFor({ state: 'detached', ...PATIENCE });
+  // Opened in a space, it keeps the space: the room's General settings then
+  // offer access to the space's members, as before.
+  const server = me.userId.split(':').slice(1).join(':');
+  const keep = await me.createRoom({
+    name: 'Keep',
+    preset: 'private_chat',
+    creation_content: { type: 'm.space' },
+    initial_state: [{ type: 'm.space.child', state_key: hall, content: { via: [server] } }],
+  });
+  await page.goto(`${base}/#/${encodeURIComponent(keep)}/${encodeURIComponent(hall)}/`);
+  await timeline.getByText('reporting for duty').waitFor(PATIENCE);
+  if ((await drawer.count()) === 0) await membersButton.click();
+  await row(me.userId).click(PATIENCE);
+  await profile.getByRole('button', { name: 'Founder', exact: true }).click(PATIENCE);
+  await page.getByRole('button', { name: 'Manage Powers', exact: true }).click();
+  await permissions.waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'General', exact: true }).click();
+  await page.getByRole('button', { name: 'Invite Only', exact: true }).click(PATIENCE);
+  await page.getByText('Space Members', { exact: true }).first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await page.goto(`${base}/#/home/${encodeURIComponent(hall)}/`);
+  await timeline.getByText('reporting for duty').waitFor(PATIENCE);
   if ((await drawer.count()) === 0) await membersButton.click();
   await row(friend.userId).waitFor(PATIENCE);
   await row(friend.userId).click();
