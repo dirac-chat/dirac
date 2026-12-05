@@ -1493,6 +1493,7 @@ impl Inner {
             ),
             emoji: Default::default(),
             own_typing: Default::default(),
+            preparing: Default::default(),
             tasks: Default::default(),
         });
 

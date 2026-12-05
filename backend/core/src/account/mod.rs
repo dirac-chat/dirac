@@ -49,7 +49,7 @@ mod warm;
 mod frames;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -67,14 +67,14 @@ use dirac_protocol::{
     NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request,
     RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomFinishEncryption, RoomForget,
     RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomSetState, RoomSetTyping,
-    RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm, SearchCount, SearchEmoji,
-    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
-    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf,
-    VerificationAccept, VerificationCancel, VerificationConfirm, VerificationRequest,
-    VerificationRequestUser, VerificationScan, VerificationStartSas,
+    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
+    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
+    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
+    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit,
+    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
+    TimelineSend, TimelineSendAttachment, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -248,6 +248,8 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
+    /// The rooms being got ready for an encrypted message now.
+    pub preparing: Mutex<HashSet<OwnedRoomId>>,
     tasks: Tasks,
 }
 
@@ -1308,6 +1310,9 @@ impl Inner {
             )),
             Request::RoomSetTyping(p) => op!(reply::<RoomSetTyping>(
                 self.active().await?.set_typing(p).await?
+            )),
+            Request::RoomPrepareToEncrypt(p) => op!(reply::<RoomPrepareToEncrypt>(
+                self.active().await?.prepare_to_encrypt(p).await?
             )),
             Request::RoomVia(p) => op!(reply::<RoomVia>(self.active().await?.via(p).await?)),
             Request::RoomEventAt(p) => op!(reply::<RoomEventAt>(

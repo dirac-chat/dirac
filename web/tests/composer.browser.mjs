@@ -3,6 +3,7 @@
 // suite it needs a homeserver and accounts; see the README.
 
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
@@ -212,6 +213,75 @@ const holdScript = () => {
 };
 
 /**
+ * Gives a device logged in with `device` the keys of an encrypting client: an
+ * identity and a few one-time keys, signed as the spec says, so that others
+ * share room keys with it.
+ */
+const giveKeys = async (dev) => {
+  const canonical = (value) => {
+    if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+    if (value && typeof value === 'object') {
+      const fields = Object.keys(value)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`);
+      return `{${fields.join(',')}}`;
+    }
+    return JSON.stringify(value);
+  };
+  const base64 = (key) =>
+    Buffer.from(key.export({ format: 'jwk' }).x, 'base64url')
+      .toString('base64')
+      .replace(/=+$/, '');
+  const signing = crypto.generateKeyPairSync('ed25519');
+  const keyId = `ed25519:${dev.deviceId}`;
+  const signed = (object) => ({
+    ...object,
+    signatures: {
+      [dev.userId]: {
+        [keyId]: crypto
+          .sign(null, Buffer.from(canonical(object)), signing.privateKey)
+          .toString('base64')
+          .replace(/=+$/, ''),
+      },
+    },
+  });
+  const deviceKeys = signed({
+    user_id: dev.userId,
+    device_id: dev.deviceId,
+    algorithms: ['m.olm.v1.curve25519-aes-sha2', 'm.megolm.v1.aes-sha2'],
+    keys: {
+      [`curve25519:${dev.deviceId}`]: base64(crypto.generateKeyPairSync('x25519').publicKey),
+      [keyId]: base64(signing.publicKey),
+    },
+  });
+  const oneTimeKeys = Object.fromEntries(
+    Array.from({ length: 5 }, (_, index) => [
+      `signed_curve25519:AAAAA${index}`,
+      signed({ key: base64(crypto.generateKeyPairSync('x25519').publicKey) }),
+    ])
+  );
+  await dev.post('/keys/upload', { device_keys: deviceKeys, one_time_keys: oneTimeKeys });
+};
+
+/** The to-device events a device has been sent, until `check` finds one. */
+const toDeviceUntil = async (dev, check, timeout) => {
+  const filter = encodeURIComponent(
+    JSON.stringify({ room: { rooms: [] }, presence: { types: [] } })
+  );
+  let since;
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    const query = since ? `&since=${since}` : '';
+    // eslint-disable-next-line no-await-in-loop
+    const response = await dev.get(`/sync?filter=${filter}&timeout=1000${query}`);
+    since = response.next_batch;
+    const found = (response.to_device?.events ?? []).find(check);
+    if (found) return found;
+  }
+  return undefined;
+};
+
+/**
  * The phone's page, once there is one: its picture is taken on a failure too.
  * @type {import('playwright-core').Page | undefined}
  */
@@ -224,6 +294,21 @@ const run = async (page) => {
   const workshop = await me.createRoom({ name: 'Workshop', preset: 'public_chat' });
   await friend.join(workshop);
   const openingQuestion = await friend.send(workshop, 'what are you making?');
+  // An encrypted room where the friend has a device that takes room keys.
+  const vault = await me.createRoom({
+    name: 'Vault',
+    preset: 'public_chat',
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  await friend.join(vault);
+  const friendPhone = await device(homeserver, accounts[1]);
+  await giveKeys(friendPhone);
   // A sticker of the user's own, to send later on.
   const plank = await me.upload(png(64, [150, 110, 60]));
   await me.setAccountData('im.ponies.user_emotes', {
@@ -1105,6 +1190,27 @@ const run = async (page) => {
   const mentioned = replaced['m.mentions'] ?? noticeEdit.content['m.mentions'] ?? {};
   assert.ok(mentioned.user_ids?.includes(friend.userId), JSON.stringify(noticeEdit.content));
   done.noticeEdit = true;
+
+  // In an encrypted room the key of the room goes to the others' devices
+  // while the user writes, before the message is sent, as in v1.9.3: in a
+  // room with many devices the message would otherwise wait seconds for it.
+  await page
+    .locator(`[data-room-id="${vault}"]`)
+    .getByText('Vault', { exact: true })
+    .click(PATIENCE);
+  await composer.click();
+  const sendsBefore = await page.evaluate(() => window.sendMethods.length);
+  await page.keyboard.type('the code is');
+  const roomKey = await toDeviceUntil(
+    friendPhone,
+    (event) => event.type === 'm.room.encrypted' && event.sender === me.userId,
+    30_000
+  );
+  assert.ok(roomKey, 'the room key went nowhere while the user wrote');
+  assert.deepEqual(await page.evaluate(() => window.sendMethods.length), sendsBefore);
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.press('Backspace');
+  done.roomKeyWhileWriting = true;
 
   // On a phone a message is edited in the composer itself.
   const phone = await openContext({

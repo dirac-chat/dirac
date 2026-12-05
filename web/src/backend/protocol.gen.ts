@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 30;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -2673,6 +2673,7 @@ export interface Commands {
   'room.getState': { params: GetStateParams; result: Array<JsonValue> };
   'room.getStates': { params: GetStatesParams; result: Array<RoomStates> };
   'room.setTyping': { params: TypingParams; result: null };
+  'room.prepareToEncrypt': { params: RoomParams; result: boolean };
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
@@ -2820,6 +2821,7 @@ export const COMMANDS = {
   'room.getState': { scope: 'account' },
   'room.getStates': { scope: 'account' },
   'room.setTyping': { scope: 'account' },
+  'room.prepareToEncrypt': { scope: 'account' },
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },

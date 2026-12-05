@@ -61,6 +61,7 @@ import { navigateAfterModalHistory, useModalHistoryClose } from '../../hooks/use
 import { DownloadToasts } from './DownloadToasts';
 import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
+import { usePrepareToEncrypt } from '../../hooks/usePrepareToEncrypt';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
@@ -290,6 +291,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       useState<AutocompleteQuery<AutocompletePrefix>>();
 
     const sendTypingStatus = useTypingNotice(roomId);
+    const prepareToEncrypt = usePrepareToEncrypt(roomId);
     useLayoutEffect(() => {
       if (hideActivity) sendTypingStatus(false);
     }, [hideActivity, sendTypingStatus]);
@@ -1051,6 +1053,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (!hideActivity) {
           sendTypingStatus(!isEmptyEditor(editor));
         }
+        prepareToEncrypt();
 
         const prevWordRange = getPrevWorldRange(editor);
         const query = prevWordRange
@@ -1058,7 +1061,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           : undefined;
         setAutocompleteQuery(query);
       },
-      [editor, sendTypingStatus, hideActivity]
+      [editor, sendTypingStatus, hideActivity, prepareToEncrypt]
     );
 
     const handleCloseAutocomplete = useCallback(() => {
@@ -1191,12 +1194,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // Tapping back into the input closes the panel — but via the keyboard
     // hand-off, since that tap is already raising the keyboard.
     const handleEditorFocus = useCallback(() => {
+      // In an encrypted room, its key goes out while the user writes.
+      prepareToEncrypt();
       if (inlineEmoji && emojiBoardTab !== undefined && !closingEmojiRef.current) {
         closingEmojiRef.current = true;
         window.clearTimeout(closeFallbackRef.current);
         closeFallbackRef.current = window.setTimeout(unmountEmojiBoard, 500);
       }
-    }, [inlineEmoji, emojiBoardTab, unmountEmojiBoard]);
+    }, [inlineEmoji, emojiBoardTab, unmountEmojiBoard, prepareToEncrypt]);
 
     // The board's own search box gaining/losing focus: when it's focused the
     // keyboard should sit *below* the board (both visible), so the panel keeps

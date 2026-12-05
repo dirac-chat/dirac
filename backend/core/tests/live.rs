@@ -17382,3 +17382,447 @@ fn urlencode(text: &str) -> String {
         })
         .collect()
 }
+
+/// What a [`KeyShares`] proxy saw of one account's room keys and messages.
+#[derive(Default)]
+struct KeyTraffic {
+    /// The devices each to-device message with a room key went to, in order.
+    shares: Vec<std::collections::BTreeSet<(String, String)>>,
+    /// The Megolm session of each encrypted message sent, in order.
+    sessions: Vec<String>,
+    /// The members fetched, by room.
+    member_fetches: Vec<String>,
+    /// How many encryption sync answers named each user's changed devices.
+    device_changes: BTreeMap<String, usize>,
+    /// How many encryption sync requests went out.
+    encryption_syncs: usize,
+}
+
+/// A proxy that records [`KeyTraffic`].
+async fn key_shares(homeserver: &str) -> (Proxy, Arc<std::sync::Mutex<KeyTraffic>>) {
+    let traffic = Arc::new(std::sync::Mutex::new(KeyTraffic::default()));
+    let seen_traffic = traffic.clone();
+    let proxy = Proxy::start(homeserver, move |seen| {
+        let mut traffic = seen_traffic.lock().unwrap();
+        if seen.method == "PUT" && seen.path.contains("/sendToDevice/m.room.encrypted/") {
+            let devices = seen.body["messages"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .flat_map(|(user, devices)| {
+                    devices
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(move |(device, _)| (user.clone(), device.clone()))
+                })
+                .collect();
+            traffic.shares.push(devices);
+        } else if seen.method == "PUT" && seen.path.contains("/send/m.room.encrypted/") {
+            traffic.sessions.push(
+                seen.body["session_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        } else if seen.method == "GET" && seen.path.ends_with("/members") {
+            traffic.member_fetches.push(seen.path.to_owned());
+        } else if seen.method == "POST"
+            && seen.path.ends_with("/sync")
+            && (seen.body["conn_id"] == "encryption"
+                || seen.body["extensions"]["e2ee"]["enabled"] == true)
+        {
+            traffic.encryption_syncs += 1;
+            let traffic = seen_traffic.clone();
+            return Verdict::Edit(Box::new(move |status, body| {
+                let changed = body["extensions"]["e2ee"]["device_lists"]["changed"].clone();
+                let mut traffic = traffic.lock().unwrap();
+                for user in changed.as_array().into_iter().flatten() {
+                    if let Some(user) = user.as_str() {
+                        *traffic.device_changes.entry(user.to_owned()).or_default() += 1;
+                    }
+                }
+                (status, body)
+            }));
+        }
+        Verdict::Forward
+    })
+    .await;
+    (proxy, traffic)
+}
+
+/// Waits until `done` holds of what the proxy saw.
+async fn until_traffic(
+    traffic: &std::sync::Mutex<KeyTraffic>,
+    what: &str,
+    done: impl Fn(&KeyTraffic) -> bool,
+) {
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    while !done(&traffic.lock().unwrap()) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Waits until the encryption sync told the account that `user`'s devices
+/// changed (more than `before` times) and the account went on to its next
+/// request, so that it has taken the change in.
+async fn until_devices_changed(traffic: &std::sync::Mutex<KeyTraffic>, user: &str, before: usize) {
+    until_traffic(traffic, "the change of devices to reach the sender", |t| {
+        t.device_changes.get(user).copied().unwrap_or_default() > before
+    })
+    .await;
+    let syncs = traffic.lock().unwrap().encryption_syncs;
+    until_traffic(traffic, "the next encryption sync", |t| {
+        t.encryption_syncs > syncs
+    })
+    .await;
+}
+
+async fn device_id_of(ui: &mut Ui, account: &str) -> String {
+    let whoami = raw_get(ui, account, "/_matrix/client/v3/account/whoami".to_owned()).await;
+    whoami["device_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no device in {whoami}"))
+        .to_owned()
+}
+
+/// The user writing in an encrypted room gets it ready for the message, as
+/// v1.9.3 did: the members' devices have the room key before the message is
+/// sent, and the message goes out with that key and nothing shared first.
+/// The message still goes by the room as it is when it is sent: a device
+/// that appeared since gets the key, a member who left or a device deleted
+/// since makes the key change. A room not known to be encrypted is left
+/// alone, and preparing again changes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_encrypted_room_is_ready_before_the_first_message() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Accounts whose devices no other test signs out: a device signed out
+    // of a member's account would change the room key on its own.
+    assert!(accounts.len() >= 16, "this test needs a sixteenth account");
+    let (proxy, traffic) = key_shares(&homeserver).await;
+    let dir = data_dir("prepare-to-encrypt");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &proxy.url, &accounts[15]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[12]).await;
+    let carol = login(&mut ui, &homeserver, &accounts[7]).await;
+    for account in [&alice, &bob, &carol] {
+        let session = ui
+            .subscribe::<p::SessionStream>(Some(account), Empty {})
+            .await;
+        ui.wait(session, "the first sync", |r| {
+            (r.value["roomListLoaded"] == true).then_some(())
+        })
+        .await;
+        ui.unsubscribe(session);
+    }
+    let bob_device = device_id_of(&mut ui, &bob).await;
+    let carol_device = device_id_of(&mut ui, &carol).await;
+    let prepare = |room_id: &str| RoomParams {
+        room_id: room_id.to_owned(),
+    };
+
+    // A room that is not encrypted: preparing it asks the homeserver
+    // nothing about its members and shares nothing.
+    let plain = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({ "name": "Notice board", "invite": [bob.clone()] }),
+            },
+        )
+        .await
+        .room_id;
+    let alice_rooms = ui.subscribe::<p::Rooms>(Some(&alice), Empty {}).await;
+    ui.wait(alice_rooms, "the plain room", |r| {
+        r.keyed
+            .get(&plain)
+            .filter(|room| room["encrypted"] == false && room["encryptionKnown"] == true)
+            .map(|_| ())
+    })
+    .await;
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&plain))
+            .await
+    );
+    {
+        let traffic = traffic.lock().unwrap();
+        assert!(
+            !traffic
+                .shares
+                .iter()
+                .any(|share| share.iter().any(|(user, _)| *user == bob)),
+            "{:?}",
+            traffic.shares
+        );
+        let encoded = plain.replace('!', "%21").replace(':', "%3A");
+        assert!(
+            !traffic
+                .member_fetches
+                .iter()
+                .any(|path| path.contains(&plain) || path.contains(&encoded)),
+            "{:?}",
+            traffic.member_fetches
+        );
+    }
+
+    // The encrypted room, with Bob and Carol in it.
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Night shift",
+                    "preset": "private_chat",
+                    "invite": [bob.clone(), carol.clone()],
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    for account in [&bob, &carol] {
+        ui.request::<p::RoomJoin>(
+            Some(account),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: vec![],
+            },
+        )
+        .await;
+    }
+    let members = ui
+        .subscribe::<p::Members>(Some(&alice), prepare(&room_id))
+        .await;
+    ui.wait(members, "Bob and Carol in the room", |r| {
+        [&bob, &carol]
+            .iter()
+            .all(|user| {
+                r.keyed
+                    .get(*user)
+                    .is_some_and(|m| m["membership"] == "joined")
+            })
+            .then_some(())
+    })
+    .await;
+    ui.wait(alice_rooms, "the encrypted room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let shared_with = |traffic: &KeyTraffic, from: usize, user: &str, device: &str| {
+        traffic.shares[from..]
+            .iter()
+            .any(|share| share.contains(&(user.to_owned(), device.to_owned())))
+    };
+
+    // Preparing gives Bob's and Carol's devices the room key.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    let prepared = traffic.lock().unwrap().shares.len();
+    {
+        let traffic = traffic.lock().unwrap();
+        assert!(
+            shared_with(&traffic, 0, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            shared_with(&traffic, 0, &carol, &carol_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(traffic.sessions.is_empty());
+    }
+    // Preparing again shares nothing more.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    assert_eq!(traffic.lock().unwrap().shares.len(), prepared);
+
+    // The message goes out with the key already shared, and Bob reads it.
+    let bob_timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelineSend>(Some(&alice), send("the first round"))
+        .await;
+    until_traffic(&traffic, "the first message", |t| t.sessions.len() == 1).await;
+    assert_eq!(
+        traffic.lock().unwrap().shares.len(),
+        prepared,
+        "nothing is shared for the message"
+    );
+    ui.wait(bob_timeline, "Bob to read the first message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the first round")
+            .then_some(())
+    })
+    .await;
+    let first_session = traffic.lock().unwrap().sessions[0].clone();
+
+    // Bob signs in on a phone after the preparation: the next message gives
+    // it the key, the same key, and it reads the message.
+    let phone_dir = data_dir("prepare-to-encrypt-phone");
+    let phone_backend = start(&phone_dir).await;
+    let mut phone = Ui::connect(&phone_backend);
+    let changes = traffic
+        .lock()
+        .unwrap()
+        .device_changes
+        .get(&bob)
+        .copied()
+        .unwrap_or_default();
+    let bob_phone = login(&mut phone, &homeserver, &accounts[12]).await;
+    let phone_device = device_id_of(&mut phone, &bob_phone).await;
+    until_devices_changed(&traffic, &bob, changes).await;
+    let phone_timeline = phone
+        .subscribe::<p::Timeline>(Some(&bob_phone), live_timeline(&room_id))
+        .await;
+    let before = traffic.lock().unwrap().shares.len();
+    ui.request::<p::TimelineSend>(Some(&alice), send("the second round"))
+        .await;
+    until_traffic(&traffic, "the second message", |t| t.sessions.len() == 2).await;
+    {
+        let traffic = traffic.lock().unwrap();
+        assert!(
+            shared_with(&traffic, before, &bob, &phone_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            !shared_with(&traffic, before, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert_eq!(traffic.sessions[1], first_session, "the same key");
+    }
+    phone
+        .wait(
+            phone_timeline,
+            "the phone to read the second message",
+            |r| {
+                messages(&r.list)
+                    .iter()
+                    .any(|(_, body)| *body == "the second round")
+                    .then_some(())
+            },
+        )
+        .await;
+
+    // Carol leaves after another preparation: the next message has a new
+    // key, which her device does not get.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    ui.request::<p::RoomLeave>(Some(&carol), prepare(&room_id))
+        .await;
+    ui.wait(members, "Carol to have left", |r| {
+        r.keyed
+            .get(&carol)
+            .is_none_or(|m| m["membership"] == "left")
+            .then_some(())
+    })
+    .await;
+    let before = traffic.lock().unwrap().shares.len();
+    ui.request::<p::TimelineSend>(Some(&alice), send("the third round"))
+        .await;
+    until_traffic(&traffic, "the third message", |t| t.sessions.len() == 3).await;
+    let third_session = {
+        let traffic = traffic.lock().unwrap();
+        assert_ne!(traffic.sessions[2], first_session, "a new key");
+        assert!(
+            shared_with(&traffic, before, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            !shared_with(&traffic, before, &carol, &carol_device),
+            "{:?}",
+            traffic.shares
+        );
+        traffic.sessions[2].clone()
+    };
+    ui.wait(bob_timeline, "Bob to read the third message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the third round")
+            .then_some(())
+    })
+    .await;
+
+    // Bob's phone is signed out after another preparation: the next message
+    // has a new key, which the phone does not get.
+    assert!(
+        ui.request::<p::RoomPrepareToEncrypt>(Some(&alice), prepare(&room_id))
+            .await
+    );
+    let changes = traffic
+        .lock()
+        .unwrap()
+        .device_changes
+        .get(&bob)
+        .copied()
+        .unwrap_or_default();
+    phone
+        .request::<p::AuthLogout>(Some(&bob_phone), Empty {})
+        .await;
+    until_devices_changed(&traffic, &bob, changes).await;
+    let before = traffic.lock().unwrap().shares.len();
+    ui.request::<p::TimelineSend>(Some(&alice), send("the fourth round"))
+        .await;
+    until_traffic(&traffic, "the fourth message", |t| t.sessions.len() == 4).await;
+    {
+        let traffic = traffic.lock().unwrap();
+        assert_ne!(traffic.sessions[3], third_session, "a new key");
+        assert!(
+            shared_with(&traffic, before, &bob, &bob_device),
+            "{:?}",
+            traffic.shares
+        );
+        assert!(
+            !shared_with(&traffic, before, &bob, &phone_device),
+            "{:?}",
+            traffic.shares
+        );
+    }
+    ui.wait(bob_timeline, "Bob to read the fourth message", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the fourth round")
+            .then_some(())
+    })
+    .await;
+
+    drop(phone);
+    phone_backend.shutdown().await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&phone_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

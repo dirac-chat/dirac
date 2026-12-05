@@ -264,6 +264,7 @@ pub(crate) fn room_of(request: &dirac_protocol::Request) -> Option<OwnedRoomId> 
         R::RoomSetState(p) => &p.room_id,
         R::RoomGetState(p) => &p.room_id,
         R::RoomSetTyping(p) => &p.room_id,
+        R::RoomPrepareToEncrypt(p) => &p.room_id,
         R::RoomMarkRead(p) => &p.room_id,
         R::RawRequest(p) => return room_in_path(&p.path),
         _ => return None,

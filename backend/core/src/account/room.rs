@@ -39,6 +39,7 @@ use matrix_sdk::{
     sync::RoomUpdate,
 };
 use matrix_sdk_base::store::redaction_targets::targets_of_json;
+use matrix_sdk_ui::room_list_service::RoomListLoadingState;
 use matrix_sdk_ui::timeline::default_event_filter;
 use serde_json::Value;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
@@ -1684,6 +1685,58 @@ impl Active {
     pub(super) async fn set_typing(&self, params: TypingParams) -> Result<()> {
         let room = self.room(&params.room_id)?;
         self.own_typing.set(&room, params.typing, &self.tasks).await
+    }
+
+    /// Gets an encrypted room ready for the message the user is writing
+    /// (`room.prepareToEncrypt`), as v1.9.3 did when its composer got the
+    /// focus. Before the first sync of this session the room's members and
+    /// devices are those an earlier session left, so nothing is done then;
+    /// nor while a preparation of the room runs.
+    pub(super) async fn prepare_to_encrypt(&self, params: RoomParams) -> Result<bool> {
+        let room = self.room(&params.room_id)?;
+        if !matches!(
+            self.room_list.loading_state().get(),
+            RoomListLoadingState::Loaded { .. }
+        ) {
+            return Ok(false);
+        }
+        let Some(_turn) = Preparing::start(&self.preparing, room.room_id()) else {
+            return Ok(false);
+        };
+        Box::pin(room.prepare_to_encrypt())
+            .await
+            .context("getting the room ready to encrypt")?;
+        Ok(true)
+    }
+}
+
+/// A room's place among those being got ready for an encrypted message,
+/// given up when the preparation ends or is dropped.
+struct Preparing<'a> {
+    rooms: &'a std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>,
+    room_id: OwnedRoomId,
+}
+
+impl<'a> Preparing<'a> {
+    /// The room's place, unless a preparation of it runs already.
+    fn start(
+        rooms: &'a std::sync::Mutex<std::collections::HashSet<OwnedRoomId>>,
+        room_id: &RoomId,
+    ) -> Option<Self> {
+        rooms
+            .lock()
+            .unwrap()
+            .insert(room_id.to_owned())
+            .then(|| Self {
+                rooms,
+                room_id: room_id.to_owned(),
+            })
+    }
+}
+
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.rooms.lock().unwrap().remove(&self.room_id);
     }
 }
 

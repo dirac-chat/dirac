@@ -323,6 +323,15 @@ commands! {
     "room.getState" => RoomGetState(GetStateParams) -> Vec<Json>, Account;
     "room.getStates" => RoomGetStates(GetStatesParams) -> Vec<RoomStates>, Account;
     "room.setTyping" => RoomSetTyping(TypingParams) -> (), Account;
+    /// Gets an encrypted room ready for the message the user is writing, as
+    /// sending one does first: the members' devices learned and given the
+    /// room's key. In a room with many devices that takes seconds, so the UI
+    /// asks as soon as the user starts writing there; the message's send
+    /// checks all of it again when it runs. Does nothing in a room not known
+    /// to be encrypted, and shares nothing when every device has the key.
+    /// `false` when it was too soon to do anything (before the first sync,
+    /// or while a preparation of the room ran): asking later may do more.
+    "room.prepareToEncrypt" => RoomPrepareToEncrypt(RoomParams) -> bool, Account;
     /// The servers a link to the room should name, so that someone who is
     /// not in the room yet can reach it.
     "room.via" => RoomVia(RoomParams) -> Vec<String>, Account;
