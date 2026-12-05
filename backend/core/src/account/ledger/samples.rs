@@ -122,6 +122,10 @@ pub(crate) struct Samples {
     wake: Notify,
     arrived: broadcast::Sender<OwnedRoomId>,
     nonce: AtomicU64,
+    /// The presence the sample request carries (`presence::own_task`):
+    /// offline, which Synapse and Continuwuity take as saying nothing, or on
+    /// Tuwunel, which applies it to this device, what the sliding sync says.
+    presence: Mutex<PresenceState>,
 }
 
 impl Default for Samples {
@@ -131,11 +135,17 @@ impl Default for Samples {
             wake: Notify::new(),
             arrived: broadcast::channel(1024).0,
             nonce: AtomicU64::new(0),
+            presence: Mutex::new(PresenceState::Offline),
         }
     }
 }
 
 impl Samples {
+    /// Sets the presence the sample request carries.
+    pub fn set_presence(&self, presence: PresenceState) {
+        *self.presence.lock().unwrap() = presence;
+    }
+
     pub fn get(&self, room_id: &OwnedRoomId) -> Option<Sample> {
         self.state.lock().unwrap().by_room.get(room_id).cloned()
     }
@@ -308,7 +318,8 @@ impl Samples {
                 Some((room_id.clone(), sliding_of(&room)))
             })
             .collect();
-        let request = request(rooms, self.nonce.fetch_add(1, Ordering::Relaxed));
+        let presence = self.presence.lock().unwrap().clone();
+        let request = request(rooms, self.nonce.fetch_add(1, Ordering::Relaxed), presence);
         let response = client.send(request).await?;
         let user = client
             .user_id()
@@ -409,11 +420,11 @@ pub(crate) fn own_slots(json: &str, user: &str) -> Vec<Slot> {
 }
 
 /// The sample request for these rooms: a since-less classic sync with no
-/// timeout and presence left alone, for each room its newest event, its
+/// timeout and presence left as it is (`presence`, see [`Samples`]), for each room its newest event, its
 /// counts by thread and the account's receipts, and nothing else. `nonce`
 /// makes each request differ: Synapse answers a since-less request it
 /// answered before with its earlier response for minutes.
-fn request(rooms: &[OwnedRoomId], nonce: u64) -> v3::Request {
+fn request(rooms: &[OwnedRoomId], nonce: u64, presence: PresenceState) -> v3::Request {
     let mut timeline = RoomEventFilter::default();
     timeline.limit = Some(UInt::from(1u32));
     timeline.unread_thread_notifications = true;
@@ -432,7 +443,35 @@ fn request(rooms: &[OwnedRoomId], nonce: u64) -> v3::Request {
     filter.account_data = Filter::ignore_all();
     let mut request = v3::Request::new();
     request.filter = Some(v3::Filter::FilterDefinition(filter));
-    request.set_presence = PresenceState::Offline;
+    request.set_presence = presence;
     request.timeout = Some(Duration::ZERO);
     request
+}
+
+#[cfg(test)]
+mod tests {
+    use matrix_sdk::ruma::owned_room_id;
+
+    use super::*;
+
+    /// On Tuwunel the sample request's presence is applied to this device:
+    /// it carries what it is given, which is what the sliding sync says
+    /// there, so that a sample does not set the device offline between two
+    /// sliding polls; offline elsewhere, which says nothing.
+    #[test]
+    fn a_sample_request_carries_the_presence_it_is_given() {
+        let rooms = [owned_room_id!("!r:example.org")];
+        let samples = Samples::default();
+        assert_eq!(*samples.presence.lock().unwrap(), PresenceState::Offline);
+        samples.set_presence(PresenceState::Online);
+        let presence = samples.presence.lock().unwrap().clone();
+        assert_eq!(
+            request(&rooms, 0, presence).set_presence,
+            PresenceState::Online
+        );
+        assert_eq!(
+            request(&rooms, 1, PresenceState::Offline).set_presence,
+            PresenceState::Offline
+        );
+    }
 }

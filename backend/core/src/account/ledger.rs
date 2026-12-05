@@ -649,6 +649,12 @@ impl Default for Book {
 }
 
 impl Book {
+    /// The presence the unread sampler's classic request carries
+    /// (`presence::own_task`).
+    pub(crate) fn set_sync_presence(&self, presence: matrix_sdk::ruma::presence::PresenceState) {
+        self.samples.set_presence(presence);
+    }
+
     /// The room's state for a list: as last published, or, before the room
     /// was counted, what the SDK counts from the events the sync gave. Never
     /// counts, so a list waits for nothing; the count that follows refines
