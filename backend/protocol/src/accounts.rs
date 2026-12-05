@@ -16,6 +16,14 @@ pub struct AccountSummary {
     /// Names the account's stores, and on the web its worker. Stable from
     /// before login, never reused after logout.
     pub slot: String,
+    /// The sign-in the account runs, or the one being cleaned up: an opaque
+    /// ID minted when the homeserver handed the session out, never used for
+    /// another. What a view keeps for an account belongs to one sign-in, and
+    /// a command or stream that names one (`signIn` on the envelope) is
+    /// refused once it is over. None without a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<String>,
     pub phase: AccountPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -44,6 +52,26 @@ pub struct AccountSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub attention: Option<Attention>,
+    /// Set from the moment the deletion of what this device stored for the
+    /// account's sign-in (a sign-out, a removal, a sign-in that failed) is
+    /// recorded until all of it is gone. Nothing signs in on the slot, nor
+    /// switches to it, meanwhile. The registry sets it, whatever the account
+    /// reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cleaning: Option<Cleaning>,
+}
+
+/// A slot whose sign-in is being deleted from this device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleaning {
+    /// The slot goes once it is done; otherwise it is a blank login again.
+    pub removing: bool,
+    /// Under way now. Otherwise it stopped part way and waits to be tried
+    /// again (`Attention::TeardownUnfinished`): removing the account
+    /// finishes it.
+    pub running: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]

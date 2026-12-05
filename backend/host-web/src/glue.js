@@ -21,7 +21,14 @@ async function withStore(mode, run, options) {
   const database = await open();
   try {
     return await new Promise((resolve, reject) => {
-      const transaction = database.transaction(STORE, mode, options);
+      // A write is on disk before it counts as done: the registry and each
+      // sign-in's session decide what the next start does, also after a
+      // crash or a power loss.
+      const transaction = database.transaction(
+        STORE,
+        mode,
+        mode === 'readwrite' ? { durability: 'strict', ...options } : options
+      );
       const request = run(transaction.objectStore(STORE));
       transaction.oncomplete = () => resolve(request.result);
       transaction.onerror = () => reject(transaction.error);
@@ -247,12 +254,25 @@ async function withMediaStore(run) {
   }
 }
 
-export async function mediaSessionSet(slot, baseUrl, accessToken) {
-  await withMediaStore((store) => store.put({ slot, baseUrl, accessToken, updatedAt: Date.now() }));
+// Each row names the sign-in its token is: the service worker answers a
+// media address made for one sign-in with that sign-in's token only.
+export async function mediaSessionSet(slot, signIn, baseUrl, accessToken) {
+  await withMediaStore((store) =>
+    store.put({ slot, signIn, baseUrl, accessToken, updatedAt: Date.now() })
+  );
 }
 
-export async function mediaSessionRemove(slot) {
-  await withMediaStore((store) => store.delete(slot));
+// Withdraws the token of the sign-in `signIn` of `slot`, decided in the
+// same transaction as the deletion: a later sign-in's row stays. Without
+// `signIn`, whatever the slot has.
+export async function mediaSessionRemove(slot, signIn) {
+  await withMediaStore((store) => {
+    const request = store.get(slot);
+    request.onsuccess = () => {
+      const row = request.result;
+      if (row && (!signIn || !row.signIn || row.signIn === signIn)) store.delete(slot);
+    };
+  });
 }
 
 // The bus the hub worker and the account workers talk over.
@@ -545,6 +565,56 @@ function withDeadline(promise, ms, what) {
       timer = setTimeout(() => reject(new Error(`${what} gave no answer in ${ms} ms`)), ms);
     }),
   ]).finally(() => clearTimeout(timer));
+}
+
+// The slots something is stored under in this browser by the names Dirac
+// gives them: databases `dirac-<slot>` and `dirac-<slot>:...`, search index
+// directories `.dirac-search/<slot>`, media sessions. A slot is 16 lower
+// case letters and digits; other names are not slots. Only those the
+// registry knows it made are ever deleted (see `Hub::sweep` in lib.rs).
+export async function storedSlots() {
+  const slots = new Set();
+  const slotOf = /^dirac-([a-z0-9]{16})(?::|$)/;
+  const databases = await indexedDB.databases();
+  databases.forEach((database) => {
+    const match = slotOf.exec(database.name ?? '');
+    if (match) slots.add(match[1]);
+  });
+  try {
+    const root = await withDeadline(
+      navigator.storage.getDirectory(),
+      STORAGE_STEP_MS,
+      'the private file system'
+    );
+    const parent = await withDeadline(
+      root.getDirectoryHandle('.dirac-search'),
+      STORAGE_STEP_MS,
+      'the search index directory'
+    );
+    // eslint-disable-next-line no-restricted-syntax
+    for await (const name of parent.keys()) {
+      if (/^[a-z0-9]{16}$/.test(name)) slots.add(name);
+    }
+  } catch {
+    // No private file system, or no index in it.
+  }
+  const database = await openMedia();
+  try {
+    const rows = await new Promise((resolve, reject) => {
+      const request = database
+        .transaction(MEDIA_STORE, 'readonly')
+        .objectStore(MEDIA_STORE)
+        .getAllKeys();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    rows.forEach((slot) => {
+      if (typeof slot === 'string') slots.add(slot);
+    });
+  } finally {
+    database.close();
+  }
+  return [...slots];
 }
 
 // Errors with which a browser says it gives this origin no private file

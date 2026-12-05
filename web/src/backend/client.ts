@@ -23,7 +23,7 @@ export interface Transport {
    * Hands the backend of an account a file, outside the protocol, and
    * resolves to the reference a command names it by. A file is used once.
    */
-  stage(account: string | undefined, file: Blob): Promise<FileRef>;
+  stage(account: string | undefined, file: Blob, signIn?: string): Promise<FileRef>;
   /**
    * Lets go of the backend for good, once it was lost: a new start makes a
    * new transport.
@@ -76,6 +76,7 @@ export type StreamSink<S extends StreamName> = {
 
 type OpenStream = {
   account: string | undefined;
+  signIn: string | undefined;
   stream: StreamName;
   params: unknown;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -103,6 +104,11 @@ export type RequestOptions = {
   onAsk?: AskHandler;
   /** The command's bound on silence, in place of `silenceOf` (tests). */
   silenceMs?: number;
+  /**
+   * The sign-in the request is for (`AccountSummary.signIn`): refused once
+   * that sign-in is over, never run on a later one of the account.
+   */
+  signIn?: string;
 };
 
 /**
@@ -193,8 +199,9 @@ export class BackendClient {
         asking: 0,
       });
       this.wait(id);
+      const { signIn } = options;
       try {
-        this.transport.send({ t: 'req', id, account, method, params });
+        this.transport.send({ t: 'req', id, account, signIn, method, params });
       } catch (error) {
         this.giveUp(id, { code: 'internal', message: `could not send: ${String(error)}` });
       }
@@ -246,8 +253,8 @@ export class BackendClient {
   }
 
   /** Hands a file to the backend of an account, for one command to use. */
-  stage(file: Blob, account?: string): Promise<FileRef> {
-    return this.transport.stage(account, file);
+  stage(file: Blob, account?: string, signIn?: string): Promise<FileRef> {
+    return this.transport.stage(account, file, signIn);
   }
 
   /** Opens a stream. The returned function closes it. */
@@ -255,9 +262,10 @@ export class BackendClient {
     stream: S,
     params: Streams[S]['params'],
     account: string | undefined,
-    sink: StreamSink<S>
+    sink: StreamSink<S>,
+    signIn?: string
   ): () => void {
-    const open: OpenStream = { account, stream, params, sink, nextSeq: 0 };
+    const open: OpenStream = { account, signIn, stream, params, sink, nextSeq: 0 };
     let id = this.open(open);
     // A stream that is opened again after a gap gets a new ID; closing has
     // to find it under whichever ID it has by then.
@@ -291,6 +299,7 @@ export class BackendClient {
       t: 'sub',
       id,
       account: open.account,
+      signIn: open.signIn,
       stream: open.stream,
       params: open.params,
     });

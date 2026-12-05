@@ -2,7 +2,13 @@
 import { useEffect } from 'react';
 import { useStore } from 'jotai';
 
-import { useAccount, useBackend, useCommand, useStreamItem } from '../../../backend/hooks';
+import {
+  useAccount,
+  useBackend,
+  useCommand,
+  useSignIn,
+  useStreamItem,
+} from '../../../backend/hooks';
 import { isHostFile } from '../../../backend/hostFile';
 import { BackendError } from '../../../backend/client';
 import {
@@ -93,8 +99,14 @@ const splitReply = (content: MsgContent): { content: MsgContent; replyTo?: strin
 };
 
 /** A journal record of an entry, without the files the backend has. */
-const recordOf = (account: string, deviceId: string, entry: MediaOutboxEntry): JournalRecord =>
+const recordOf = (
+  account: string,
+  deviceId: string,
+  signIn: string | undefined,
+  entry: MediaOutboxEntry
+): JournalRecord =>
   newJournalRecord(account, deviceId, entry.id, {
+    signIn,
     kind: entry.kind,
     roomId: entry.roomId,
     threadId: entry.threadId,
@@ -168,6 +180,7 @@ export function OutboxManager() {
   const backend = useBackend();
   const account = useAccount();
   const deviceId = useStreamItem('accounts', {}, undefined, account)?.deviceId;
+  const signIn = useSignIn();
   const pushNotice = usePushNotice();
   const ownUserId = account;
   const store = useStore();
@@ -234,7 +247,7 @@ export function OutboxManager() {
         patchEntry(entry.id, { journal: 'unwritten' });
         return;
       }
-      const record = recordOf(account, deviceId, entry);
+      const record = recordOf(account, deviceId, signIn, entry);
       chain(entry.id, async () => {
         if (finished.has(entry.id)) return;
         try {
@@ -593,7 +606,7 @@ export function OutboxManager() {
 
     // What an earlier run of this session left on its way.
     const takeUp = () =>
-      takeJournalRecords(account, deviceId)
+      takeJournalRecords(account, deviceId, signIn)
         .then((records) => {
           if (disposed) return;
           const done = records.filter((record) => record.issued >= record.txnIds.length);
@@ -678,7 +691,7 @@ export function OutboxManager() {
         .then(() => announceSubmissions(account))
         .catch(journalError);
     };
-  }, [command, backend, account, deviceId, ownUserId, store, pushNotice]);
+  }, [command, backend, account, deviceId, signIn, ownUserId, store, pushNotice]);
 
   return null;
 }

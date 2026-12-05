@@ -1,5 +1,11 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
-import { useAccount, useReplica, useStreamItem, useStreamValue } from '../../backend/hooks';
+import {
+  useAccount,
+  useReplica,
+  useSignIn,
+  useStreamItem,
+  useStreamValue,
+} from '../../backend/hooks';
 import { RoomSummary } from '../../backend/protocol.gen';
 import { Rooms, roomIdForAlias } from '../state/rooms';
 
@@ -11,8 +17,9 @@ import { Rooms, roomIdForAlias } from '../state/rooms';
 export const useRooms = (): Rooms => {
   const replica = useReplica();
   const account = useAccount();
+  const signIn = useSignIn();
   // The client root keeps this stream open, so the store is always filled.
-  return useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  return useMemo(() => replica.store('rooms', {}, account, signIn), [replica, account, signIn]);
 };
 
 /**
@@ -22,7 +29,11 @@ export const useRooms = (): Rooms => {
 export const useRoomIdForAlias = (alias: string | undefined): string | undefined => {
   const replica = useReplica();
   const account = useAccount();
-  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const signIn = useSignIn();
+  const store = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
   const get = useCallback(() => (alias ? roomIdForAlias(store, alias) : undefined), [store, alias]);
   return useSyncExternalStore(store.subscribe, get);
 };

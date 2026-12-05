@@ -16,6 +16,10 @@ pub enum Up {
         id: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
+        /// The sign-in of the account the UI means (`AccountSummary::sign_in`):
+        /// refused once that sign-in is over, never run on a later one.
+        #[serde(default, rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<String>,
         method: String,
         #[serde(default)]
         params: Value,
@@ -25,6 +29,10 @@ pub enum Up {
         id: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         account: Option<String>,
+        /// The sign-in of the account the UI means (`AccountSummary::sign_in`):
+        /// refused once that sign-in is over, never run on a later one.
+        #[serde(default, rename = "signIn", skip_serializing_if = "Option::is_none")]
+        sign_in: Option<String>,
         stream: String,
         #[serde(default)]
         params: Value,
@@ -114,8 +122,8 @@ pub enum AskKind {
 /// The envelope as TypeScript. Written by hand because the command and stream
 /// tables make it generic in a way a derive cannot express.
 pub(crate) const ENVELOPE_TS: &str = r#"export type Up =
-  | { t: 'req'; id: number; account?: string; method: string; params: unknown }
-  | { t: 'sub'; id: number; account?: string; stream: string; params: unknown }
+  | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
+  | { t: 'sub'; id: number; account?: string; signIn?: string; stream: string; params: unknown }
   | { t: 'unsub'; id: number }
   | { t: 'answer'; id: number; result: unknown };
 

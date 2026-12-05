@@ -323,7 +323,12 @@ export class MockBackend {
       unread: { notifications: 0, mentions: 0 },
     };
     this.keyed('accounts', {}, [summary], null);
-    const accounts = this.replica.store('accounts', {}, undefined) as KeyedStore<AccountSummary>;
+    const accounts = this.replica.store(
+      'accounts',
+      {},
+      undefined,
+      undefined
+    ) as KeyedStore<AccountSummary>;
     this.replica.retain(accounts);
     this.app = {
       client: this.client,

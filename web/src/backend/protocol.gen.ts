@@ -2,11 +2,11 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 19;
+export const PROTOCOL_VERSION = 20;
 
 export type Up =
-  | { t: 'req'; id: number; account?: string; method: string; params: unknown }
-  | { t: 'sub'; id: number; account?: string; stream: string; params: unknown }
+  | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
+  | { t: 'sub'; id: number; account?: string; signIn?: string; stream: string; params: unknown }
   | { t: 'unsub'; id: number }
   | { t: 'answer'; id: number; result: unknown };
 
@@ -67,7 +67,15 @@ account: string,
  * Names the account's stores, and on the web its worker. Stable from
  * before login, never reused after logout.
  */
-slot: string, phase: AccountPhase, userId?: string, deviceId?: string,
+slot: string,
+/**
+ * The sign-in the account runs, or the one being cleaned up: an opaque
+ * ID minted when the homeserver handed the session out, never used for
+ * another. What a view keeps for an account belongs to one sign-in, and
+ * a command or stream that names one (`signIn` on the envelope) is
+ * refused once it is over. None without a session.
+ */
+signIn?: string, phase: AccountPhase, userId?: string, deviceId?: string,
 /**
  * The homeserver's base URL.
  */
@@ -79,7 +87,15 @@ label?: string,
 /**
  * Position in the switcher.
  */
-order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention, };
+order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention,
+/**
+ * Set from the moment the deletion of what this device stored for the
+ * account's sign-in (a sign-out, a removal, a sign-in that failed) is
+ * recorded until all of it is gone. Nothing signs in on the slot, nor
+ * switches to it, meanwhile. The registry sets it, whatever the account
+ * reports.
+ */
+cleaning?: Cleaning, };
 
 /**
  * App-level state that is not per account.
@@ -243,6 +259,21 @@ export type Capability = "localSearch" | "pushNotifications" | "mediaCache" | "i
  * A value before and after a profile change.
  */
 export type Change = { old?: string, new?: string, };
+
+/**
+ * A slot whose sign-in is being deleted from this device.
+ */
+export type Cleaning = {
+/**
+ * The slot goes once it is done; otherwise it is a blank login again.
+ */
+removing: boolean,
+/**
+ * Under way now. Otherwise it stopped part way and waits to be tried
+ * again (`Attention::TeardownUnfinished`): removing the account
+ * finishes it.
+ */
+running: boolean, };
 
 export type CreateRoomParams = {
 /**

@@ -1,10 +1,12 @@
 import { createStore } from 'jotai';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import type { Descendant } from 'slate';
 import { textToDraft, stageShareToRoom } from '../../features/share/stageShare';
 import {
   clearRoomInputDrafts,
   draftKey,
+  forgetDrafts,
   roomIdToMsgDraftAtomFamily,
   roomIdToReplyDraftAtomFamily,
   roomIdToUploadItemsAtomFamily,
@@ -51,4 +53,29 @@ test('isolates text, replies, files, and incoming shares across accounts and vie
     assert.deepEqual(store.get(roomIdToUploadItemsAtomFamily(key)), []);
   });
   assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(main)), textToDraft('shared text'));
+});
+
+const draft = (text: string) =>
+  [{ type: 'paragraph', children: [{ text }] }] as unknown as Descendant[];
+
+test("a sign-in's drafts are its own, and go when it ends", () => {
+  const store = createStore();
+  const room = '!room:example.org';
+  const first = draftKey('@me:example.org', room, undefined, 'first');
+  const second = draftKey('@me:example.org', room, undefined, 'second');
+  assert.notEqual(first, second, 'the same room, another sign-in of the same user');
+  store.set(roomIdToMsgDraftAtomFamily(first), draft('hi'));
+  store.set(roomIdToReplyDraftAtomFamily(first), {
+    userId: '@me:example.org',
+    eventId: '$event',
+    body: 'quoted',
+  });
+  store.set(roomIdToMsgDraftAtomFamily(second), draft('kept'));
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(second)).length, 1);
+
+  forgetDrafts('first');
+  assert.deepEqual(store.get(roomIdToMsgDraftAtomFamily(first)), []);
+  assert.equal(store.get(roomIdToReplyDraftAtomFamily(first)), undefined);
+  assert.deepEqual(store.get(roomIdToUploadItemsAtomFamily(first)), []);
+  assert.equal(store.get(roomIdToMsgDraftAtomFamily(second)).length, 1, 'the other stays');
 });

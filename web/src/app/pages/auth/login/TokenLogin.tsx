@@ -10,19 +10,22 @@ import {
   color,
   config,
 } from 'folds';
-import React, { useCallback, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useDeviceDisplayName } from '../../../hooks/useDeviceDisplayName';
 import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import {
   alreadySignedInMessage,
+  EXPIRED_SSO,
   LoginError,
   LoginFailure,
   loginWithToken,
   rateLimitedMessage,
+  unknownFailureMessage,
   useLoginComplete,
   redirected,
+  takeSsoAttempt,
 } from './loginUtil';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 
@@ -58,11 +61,14 @@ export function TokenLogin({ token, ssoAttempt }: TokenLoginProps) {
   const displayName = useDeviceDisplayName();
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
+  // The login the sign-on was started for, in this tab: the token logs in
+  // there or nowhere.
+  const [attempt] = useState(takeSsoAttempt);
 
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, []>(
     useCallback(
-      () => loginWithToken(backend, account, server, token, displayName),
-      [backend, account, server, token, displayName]
+      () => loginWithToken(backend, account, server, token, displayName, attempt),
+      [backend, account, server, token, displayName, attempt]
     )
   );
 
@@ -102,8 +108,11 @@ export function TokenLogin({ token, ssoAttempt }: TokenLoginProps) {
           {loginState.error.errcode === LoginError.Redirected && (
             <LoginTokenError message={redirected} />
           )}
+          {loginState.error.errcode === LoginError.Expired && (
+            <LoginTokenError message={EXPIRED_SSO} />
+          )}
           {loginState.error.errcode === LoginError.Unknown && (
-            <LoginTokenError message="Failed to login. Unknown reason." />
+            <LoginTokenError message={unknownFailureMessage(loginState.error.detail)} />
           )}
         </>
       )}

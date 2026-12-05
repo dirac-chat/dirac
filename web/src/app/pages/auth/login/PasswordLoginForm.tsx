@@ -39,6 +39,7 @@ import {
   PasswordLogin,
   loginWithPassword,
   rateLimitedMessage,
+  unknownFailureMessage,
   useLoginComplete,
 } from './loginUtil';
 import type { LoggedIn } from '../../../../backend/protocol.gen';
@@ -237,7 +238,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
                 <FieldError message="Failed to login. This homeserver does not offer simplified sliding sync, which this app requires." />
               )}
               {loginState.error.errcode === LoginError.Unknown && (
-                <FieldError message="Failed to login. Unknown reason." />
+                <FieldError message={unknownFailureMessage(loginState.error.detail)} />
               )}
             </>
           )}

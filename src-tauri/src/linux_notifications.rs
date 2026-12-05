@@ -380,6 +380,7 @@ impl LinuxNotifications {
             connection.send(Up::Sub {
                 id,
                 account: None,
+                sign_in: None,
                 stream: "accounts".to_owned(),
                 params: Value::Null,
             });
@@ -486,6 +487,7 @@ impl LinuxNotifications {
                     self.send(Up::Sub {
                         id,
                         account: Some(account.clone()),
+                        sign_in: None,
                         stream: stream.to_owned(),
                         params: Value::Null,
                     });

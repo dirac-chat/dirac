@@ -28,7 +28,13 @@ import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
-import { useAccount, useReplica, useStreamItem, useStreamValue } from '../../../backend/hooks';
+import {
+  useAccount,
+  useReplica,
+  useSignIn,
+  useStreamItem,
+  useStreamValue,
+} from '../../../backend/hooks';
 import { searchCountKey, searchKey } from './searchKeys';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
@@ -79,7 +85,11 @@ type RoomKind = { encrypted: boolean; isSpace: boolean };
 const useRoomKinds = (): ReadonlyMap<string, RoomKind> => {
   const replica = useReplica();
   const account = useAccount();
-  const store = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const signIn = useSignIn();
+  const store = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
   const get = useCallback(
     () =>
       store

@@ -32,6 +32,7 @@ const SUITES = {
   'error-boundaries': 'ERROR_BOUNDARY',
   'emoji-usage': 'EMOJI',
   'login-switch': 'LOGIN',
+  'sign-out': 'SIGN_OUT',
   'uia-fallback': 'UIA',
   'search-settings': 'SEARCH_SETTINGS',
   'recent-mentions': 'MENTIONS',

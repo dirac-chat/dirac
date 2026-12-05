@@ -108,7 +108,7 @@ const addAccountMedia = async (replica: Replica, account: string, into: Set<stri
 type Summary = { account: string; phase: string };
 
 const readAccounts = (replica: Replica): Promise<readonly Summary[]> => {
-  const accounts = replica.store('accounts', {}, undefined);
+  const accounts = replica.store('accounts', {}, undefined, undefined);
   return readOnce(replica, [accounts], () => accounts.all());
 };
 

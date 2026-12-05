@@ -24,7 +24,7 @@ export function SessionLeftNotice() {
         style={{ padding: config.space.S400 }}
         data-testid="session-left-notice"
       >
-        <Text size="H4">Session Still Open</Text>
+        <Text size="H4">{current.ended ? 'Signed Out' : 'Session Still Open'}</Text>
         <Text size="T300">{sessionLeftText(current)}</Text>
         <Button variant="Primary" onClick={close}>
           <Text size="B400">OK</Text>

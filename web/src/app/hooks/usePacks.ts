@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useAtomValue } from 'jotai';
 import {
   useAccount,
+  useSignIn,
   useCommand,
   useStreamItem,
   useStreamItems,
@@ -41,7 +42,11 @@ const useRoomsWhere = (
 ): readonly string[] => {
   const replica = useReplica();
   const account = useAccount();
-  const rooms = useMemo(() => replica.store('rooms', {}, account), [replica, account]);
+  const signIn = useSignIn();
+  const rooms = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
   const get = useCallback(
     () => ids.filter((id) => wanted(rooms.get(id))).join('\n'),
     [rooms, ids, wanted]

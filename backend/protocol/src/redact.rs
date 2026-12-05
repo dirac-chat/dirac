@@ -186,6 +186,7 @@ impl fmt::Debug for Up {
                 account,
                 stream,
                 params,
+                ..
             } => f
                 .debug_struct("Sub")
                 .field("id", id)
@@ -336,6 +337,7 @@ mod tests {
                 Up::Req {
                     id: 2,
                     account: None,
+                    sign_in: None,
                     method: "auth.loginPassword".into(),
                     params: json!({ "password": secret }),
                 }

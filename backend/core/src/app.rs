@@ -13,7 +13,9 @@ use std::{
 
 use dirac_protocol::{
     BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
-    accounts::{AccountPhase, AccountSummary, AppState, Attention, SessionLeft, UnreadTotals},
+    accounts::{
+        AccountPhase, AccountSummary, AppState, Attention, Cleaning, SessionLeft, UnreadTotals,
+    },
     session::SyncState,
 };
 use serde::{Deserialize, Serialize};
@@ -29,7 +31,105 @@ use crate::{
 
 const REGISTRY_KEY: &str = "registry";
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The cleanup of one sign-in of a slot: recorded in the slot's registry
+/// entry before anything of the sign-in is changed, and replaced, in one
+/// commit, by how the slot ends once everything of it is gone. While it is
+/// recorded the slot is not signed in on, its session is never activated,
+/// and every start goes on with it; each of its steps is safe to repeat.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cleanup {
+    pub op: CleanupOp,
+    /// The sign-in it cleans up; None for a slot that never stored one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<String>,
+    /// The stores of that sign-in, as its session named them when this was
+    /// recorded (a login's name); None for the slot's own location, of a
+    /// session from before each login had stores of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stores: Option<String>,
+    pub ends: Ends,
+}
+
+/// What started a cleanup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CleanupOp {
+    SignOut,
+    Remove,
+    /// A login that failed after the homeserver gave it a session.
+    FailedLogin,
+    /// A login that was never finished, found at the start.
+    Prune,
+}
+
+/// How the slot ends once its cleanup is done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Ends {
+    /// A blank login again.
+    Freed,
+    /// Gone from the registry.
+    Removed,
+}
+
+/// The cleanup the stored registry records for `slot`, read from storage
+/// (which a browser's account workers share with the hub that writes it):
+/// what a start reads before it uses the slot's session. Fails when the
+/// registry cannot be read, and the caller then does not use the session.
+pub async fn stored_cleanup(host: &dyn Host, slot: &str) -> Result<Option<Cleanup>> {
+    let Some(json) = host
+        .load(REGISTRY_KEY)
+        .await
+        .context("reading the account registry")?
+    else {
+        return Ok(None);
+    };
+    let registry: Registry = serde_json::from_str(&json).context("reading the account registry")?;
+    Ok(registry
+        .accounts
+        .into_iter()
+        .find(|e| e.slot == slot)
+        .and_then(|e| e.cleanup.or(e.removing.then_some(Cleanup::removal()))))
+}
+
+/// Stores `cleanup` as the one the registry records for `slot`, for tests
+/// whose accounts have no registry of their own.
+#[cfg(test)]
+pub(crate) async fn store_cleanup(
+    host: &dyn Host,
+    slot: &str,
+    cleanup: Option<Cleanup>,
+) -> Result<()> {
+    let mut registry: Registry = match host.load(REGISTRY_KEY).await.context("reading")? {
+        Some(json) => serde_json::from_str(&json).context("reading")?,
+        None => Registry::default(),
+    };
+    match registry.accounts.iter_mut().find(|e| e.slot == slot) {
+        Some(entry) => entry.cleanup = cleanup,
+        None => {
+            let mut entry = Entry::new(slot.to_owned());
+            entry.cleanup = cleanup;
+            registry.accounts.push(entry);
+        }
+    }
+    let json = serde_json::to_string(&registry).context("storing")?;
+    host.save(REGISTRY_KEY, &json).await.context("storing")
+}
+
+impl Cleanup {
+    /// The removal of a whole slot, whatever sign-in it holds.
+    pub fn removal() -> Self {
+        Self {
+            op: CleanupOp::Remove,
+            sign_in: None,
+            stores: None,
+            ends: Ends::Removed,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Registry {
     /// In switcher order.
     accounts: Vec<Entry>,
@@ -42,9 +142,15 @@ struct Registry {
     /// the user (see `note_session_left`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     sessions_left: Vec<SessionLeft>,
+    /// Every slot this registry listed, from when it was made (or, for one
+    /// made before this was kept, first read) until a sweep finds nothing
+    /// of it left once it is gone: what proves that something stored under
+    /// a slot's name is Dirac's to delete (`unlisted_known`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    known_slots: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Entry {
     slot: String,
     /// Absent until the account has logged in.
@@ -59,10 +165,13 @@ struct Entry {
     /// signed out until the user removes it; it does not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     stranded: Option<String>,
-    /// The account's removal has started: the entry stays until what the
-    /// device stored for it is gone, and a removal that stopped part way
+    /// A cleanup under way: the entry stays as it is until what the device
+    /// stored for the sign-in is gone, and a cleanup that stopped part way
     /// (the process ended, a deletion failed) is finished, never undone.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cleanup: Option<Cleanup>,
+    /// A removal recorded by a build from before `cleanup`: read as one.
+    #[serde(default, skip_serializing)]
     removing: bool,
 }
 
@@ -74,18 +183,36 @@ impl Entry {
             label: None,
             attempt: None,
             stranded: None,
+            cleanup: None,
             removing: false,
         }
+    }
+
+    /// Whether the slot is being removed.
+    fn removed(&self) -> bool {
+        self.cleanup
+            .as_ref()
+            .is_some_and(|c| c.ends == Ends::Removed)
     }
 
     /// The account as the switcher shows it, from what it last reported or,
     /// before it has, from the registry alone. The registry decides the
     /// key, the label and the position.
-    fn listed(&self, order: usize, reported: Option<&AccountSummary>) -> AccountSummary {
+    ///
+    /// A cleanup the registry records is merged last: an account's report
+    /// can neither hide one nor make one up. One that is not `running`
+    /// stopped part way, and shows so.
+    fn listed(
+        &self,
+        order: usize,
+        reported: Option<&AccountSummary>,
+        running: bool,
+    ) -> AccountSummary {
         let mut summary = reported.cloned().unwrap_or_else(|| AccountSummary {
             account: String::new(),
             slot: self.slot.clone(),
-            phase: if self.stranded.is_some() || self.removing {
+            sign_in: None,
+            phase: if self.stranded.is_some() || self.cleanup.is_some() {
                 AccountPhase::Failed
             } else if self.user_id.is_some() {
                 AccountPhase::Restoring
@@ -101,12 +228,28 @@ impl Entry {
             order: 0,
             sync: SyncState::Idle,
             unread: UnreadTotals::default(),
-            attention: if self.removing {
+            attention: if self.cleanup.is_some() {
                 Some(Attention::TeardownUnfinished)
             } else {
                 self.stranded.as_ref().map(|_| Attention::LoggedOut)
             },
+            cleaning: None,
         });
+        // The sign-in a cleanup names is the one being cleaned up, whatever
+        // the account reports.
+        if let Some(cleanup) = &self.cleanup
+            && cleanup.sign_in.is_some()
+        {
+            summary.sign_in = cleanup.sign_in.clone();
+        }
+        summary.cleaning = self.cleanup.as_ref().map(|c| Cleaning {
+            removing: c.ends == Ends::Removed,
+            running,
+        });
+        if self.cleanup.is_some() && !running {
+            summary.phase = AccountPhase::Failed;
+            summary.attention = Some(Attention::TeardownUnfinished);
+        }
         summary.account = self
             .user_id
             .clone()
@@ -121,6 +264,7 @@ impl Entry {
 struct Seen<'a> {
     summaries: &'a HashMap<String, AccountSummary>,
     removing: &'a HashSet<String>,
+    running: &'a HashSet<String>,
 }
 
 /// What `AppBackend::load` found to do.
@@ -130,7 +274,9 @@ pub struct Loaded {
     pub slots: Vec<String>,
     /// Logins that were never finished, whose leftovers the caller deletes.
     pub abandoned: Vec<String>,
-    /// Removals that stopped part way, which the caller finishes.
+    /// Removals that stopped part way, which the caller finishes. A slot
+    /// whose sign-in is being cleaned up without being removed is among
+    /// `slots`: its account finishes the cleanup before anything else.
     pub removing: Vec<String>,
 }
 
@@ -141,6 +287,12 @@ struct State {
     /// Slots whose removal has started, from the moment it starts: before
     /// the registry has recorded it, which waits its turn.
     removing: HashSet<String>,
+    /// Slots whose recorded cleanup is under way now, in this process or in
+    /// an account that said so; the others stopped part way.
+    running: HashSet<String>,
+    /// Logins never finished whose prune could not be recorded: not used,
+    /// shown as a cleanup that stopped, until a removal is recorded.
+    blocked: HashSet<String>,
 }
 
 pub struct AppBackend {
@@ -189,16 +341,29 @@ impl AppBackend {
                 changed = true;
             }
         }
+        // Every slot listed is one Dirac made.
+        for entry in &registry.accounts {
+            if !registry.known_slots.contains(&entry.slot) {
+                registry.known_slots.push(entry.slot.clone());
+                changed = true;
+            }
+        }
         // A removal is finished whatever the slot holds; a login that was
-        // never finished is left for the caller to prune (`prune_abandoned`)
-        // once nothing can still be using it; every other account starts.
+        // never finished is left for the caller to prune (`begin_prune`)
+        // once nothing can still be using it; every other account starts,
+        // and finishes a cleanup of its sign-in first.
         let mut removing = Vec::new();
         let mut abandoned = Vec::new();
         let mut slots = Vec::new();
-        for entry in &registry.accounts {
-            if entry.removing {
+        for entry in &mut registry.accounts {
+            if entry.removing && entry.cleanup.is_none() {
+                entry.cleanup = Some(Cleanup::removal());
+                changed = true;
+            }
+            if entry.removed() {
                 removing.push(entry.slot.clone());
-            } else if entry.user_id.is_none() && entry.stranded.is_none() {
+            } else if entry.cleanup.is_none() && entry.user_id.is_none() && entry.stranded.is_none()
+            {
                 abandoned.push(entry.slot.clone());
             } else {
                 slots.push(entry.slot.clone());
@@ -209,10 +374,12 @@ impl AppBackend {
             host,
             state: Mutex::new(State {
                 summaries: HashMap::new(),
+                running: HashSet::new(),
+                blocked: HashSet::new(),
                 removing: registry
                     .accounts
                     .iter()
-                    .filter(|e| e.removing)
+                    .filter(|e| e.removed())
                     .map(|e| e.slot.clone())
                     .collect(),
                 registry,
@@ -231,42 +398,44 @@ impl AppBackend {
         })
     }
 
-    /// Forgets a login that was never finished, found by `load`, once the
-    /// caller made sure nothing uses its slot any more (on the web: it holds
-    /// the lock of the slot's worker). A session that login could not end
-    /// moves to the list of removed accounts' sessions. The caller deletes
-    /// the slot's stores before. False, and nothing changes, when
-    /// the slot is in use again or being removed.
-    pub async fn prune_abandoned(&self, slot: &str) -> Result<bool> {
-        let unended = crate::account::has_unended(self.host.as_ref(), slot).await;
-        let pruned = self
+    /// Records the cleanup of a login that was never finished, found by
+    /// `load`, once the caller made sure nothing uses its slot any more (on
+    /// the web: it holds the lock of the slot's worker). None, and nothing is
+    /// recorded, when the slot is in use again or being cleaned up already.
+    /// The caller then deletes what the slot holds and finishes it
+    /// (`finish_cleanup`), which forgets the slot.
+    pub async fn begin_prune(&self, slot: &str) -> Result<Option<Cleanup>> {
+        let cleanup = Cleanup {
+            op: CleanupOp::Prune,
+            sign_in: None,
+            stores: None,
+            ends: Ends::Removed,
+        };
+        let recorded = self
             .commit_seeing(|registry, seen| {
-                let Some(entry) = registry.accounts.iter().find(|e| e.slot == slot) else {
-                    return Ok(false);
+                let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) else {
+                    return Ok(None);
                 };
                 if entry.user_id.is_some()
                     || entry.stranded.is_some()
-                    || entry.removing
+                    || entry.cleanup.is_some()
                     || seen.removing.contains(slot)
                 {
-                    return Ok(false);
+                    return Ok(None);
                 }
-                registry.accounts.retain(|e| e.slot != slot);
-                if unended && !registry.unended.iter().any(|s| s == slot) {
-                    registry.unended.push(slot.to_owned());
-                }
-                Ok(true)
+                entry.cleanup = Some(cleanup.clone());
+                Ok(Some(cleanup.clone()))
             })
             .await?;
-        if pruned {
-            self.state.lock().unwrap().summaries.remove(slot);
+        if recorded.is_some() {
+            self.state.lock().unwrap().removing.insert(slot.to_owned());
             self.notify();
         }
-        Ok(pruned)
+        Ok(recorded)
     }
 
     /// Makes a change to the registry and stores it. A change that cannot
-    /// be stored is undone, so that what this backend goes by is what the
+    /// be stored is not made, so that what this backend goes by is what the
     /// next run will read. Changes are made and stored one at a time.
     async fn commit<T>(&self, change: impl FnOnce(&mut Registry) -> Result<T>) -> Result<T> {
         self.commit_seeing(|registry, _| change(registry)).await
@@ -280,27 +449,26 @@ impl AppBackend {
         change: impl FnOnce(&mut Registry, &Seen) -> Result<T>,
     ) -> Result<T> {
         let _order = self.saving.lock().await;
-        let (before, value, json) = {
-            let mut guard = self.state.lock().unwrap();
+        // Made on a copy, and taken in only once stored: nothing reads a
+        // change the next run may not see (a summary, the account list).
+        let (next, value, json) = {
+            let guard = self.state.lock().unwrap();
             let State {
                 registry,
                 summaries,
                 removing,
-            } = &mut *guard;
-            let before = registry.clone();
+                running,
+                ..
+            } = &*guard;
+            let mut next = registry.clone();
             let seen = Seen {
                 summaries,
                 removing,
+                running,
             };
-            let value = match change(registry, &seen) {
-                Ok(value) => value,
-                Err(error) => {
-                    *registry = before;
-                    return Err(error);
-                }
-            };
-            let json = serde_json::to_string(&*registry);
-            (before, value, json)
+            let value = change(&mut next, &seen)?;
+            let json = serde_json::to_string(&next);
+            (next, value, json)
         };
         let saved = match json {
             Ok(json) => self
@@ -313,9 +481,22 @@ impl AppBackend {
             ))),
         };
         if let Err(error) = saved {
-            self.state.lock().unwrap().registry = before;
-            return Err(error);
+            // A failure after the new registry was written (a rename or a
+            // directory sync that failed after the file was in place) may
+            // have stored it all the same: what the next run will read
+            // decides, so a change it holds is not taken back.
+            let stored = self
+                .host
+                .load(REGISTRY_KEY)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|json| serde_json::from_str::<Registry>(&json).ok());
+            if stored.as_ref() != Some(&next) {
+                return Err(error);
+            }
         }
+        self.state.lock().unwrap().registry = next;
         Ok(value)
     }
 
@@ -380,8 +561,9 @@ impl AppBackend {
         .await
     }
 
-    /// The slot behind an account key: an MXID, or a pending key. An MXID
-    /// names one slot at most (see `claim`).
+    /// The slot behind an account key: an MXID, or a pending key, which
+    /// names the slot itself whatever it holds (what a removal of one exact
+    /// slot names). An MXID names one slot at most (see `claim`).
     pub fn slot_of(&self, account: &str) -> Option<String> {
         let state = self.state.lock().unwrap();
         let entries = &state.registry.accounts;
@@ -411,13 +593,31 @@ impl AppBackend {
                     .enumerate()
                     .find(|(_, e)| e.slot != slot && e.user_id.as_deref() == Some(user_id))
                 {
-                    let listed = existing.listed(order, seen.summaries.get(&existing.slot));
-                    let removing = existing.removing || seen.removing.contains(&existing.slot);
+                    let listed = existing.listed(
+                        order,
+                        seen.summaries.get(&existing.slot),
+                        seen.running.contains(&existing.slot),
+                    );
+                    let removing = existing.removed() || seen.removing.contains(&existing.slot);
+                    if existing.cleanup.is_some() && !removing {
+                        return Err(BackendError::new(
+                            ErrorCode::Conflict,
+                            format!(
+                                "{user_id} is being signed out on this device. Try again once that is done."
+                            ),
+                        ));
+                    }
                     return switch_to(user_id, removing, &listed);
                 }
                 let Some(entry) = entries.iter_mut().find(|e| e.slot == slot) else {
                     return Err(BackendError::not_found("no such account"));
                 };
+                if entry.cleanup.is_some() {
+                    return Err(BackendError::new(
+                        ErrorCode::Conflict,
+                        "what an earlier sign-in stored on this device is still being deleted",
+                    ));
+                }
                 entry.user_id = Some(user_id.to_owned());
                 entry.attempt = Some(attempt.to_owned());
                 Ok(Claim::Made)
@@ -429,20 +629,159 @@ impl AppBackend {
         Ok(claim)
     }
 
-    /// Records that a slot's removal has started, before anything of it is
-    /// deleted: a login of its user does not switch to it from here on, and
-    /// a removal that stops part way is finished at the next start.
-    pub async fn mark_removing(&self, slot: &str) -> Result<()> {
-        // At once, for a claim already waiting for the registry.
-        self.state.lock().unwrap().removing.insert(slot.to_owned());
-        self.commit(|registry| {
-            if let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) {
-                entry.removing = true;
+    /// Records the cleanup of a slot's sign-in, before anything of it is
+    /// changed: from here on no login claims the slot and no login of its
+    /// user switches to it, and a cleanup that stops part way is finished
+    /// at the next start. A cleanup recorded already stays the one in force
+    /// (it names what is left of its sign-in); a removal asked for over it
+    /// makes it end with the slot removed. Returns the cleanup in force.
+    /// Fails, and nothing is recorded, when the registry cannot be stored:
+    /// the caller changes nothing then.
+    pub async fn begin_cleanup(&self, slot: &str, cleanup: Cleanup) -> Result<Cleanup> {
+        let removal = cleanup.ends == Ends::Removed;
+        if removal {
+            // At once, for a claim already waiting for the registry.
+            self.state.lock().unwrap().removing.insert(slot.to_owned());
+        }
+        let recorded = self
+            .commit(|registry| {
+                let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) else {
+                    return Err(BackendError::not_found("no such account"));
+                };
+                let recorded = match entry.cleanup.take() {
+                    Some(mut existing) => {
+                        if removal {
+                            existing.ends = Ends::Removed;
+                        }
+                        // A cleanup of the whole slot learns which sign-in
+                        // it is cleaning up before that sign-in's session
+                        // goes (`account::located`).
+                        if existing.sign_in.is_none() && cleanup.sign_in.is_some() {
+                            existing.sign_in = cleanup.sign_in;
+                            existing.stores = cleanup.stores;
+                        }
+                        existing
+                    }
+                    None => cleanup,
+                };
+                entry.cleanup = Some(recorded.clone());
+                Ok(recorded)
+            })
+            .await;
+        match &recorded {
+            Ok(_) => {
+                let mut state = self.state.lock().unwrap();
+                state.running.insert(slot.to_owned());
+                state.blocked.remove(slot);
+                drop(state);
+                self.notify();
             }
-            Ok(())
-        })
-        .await?;
+            Err(_) if removal => {
+                let mut state = self.state.lock().unwrap();
+                let recorded = state
+                    .registry
+                    .accounts
+                    .iter()
+                    .any(|e| e.slot == slot && e.removed());
+                if !recorded {
+                    state.removing.remove(slot);
+                }
+            }
+            Err(_) => {}
+        }
+        recorded
+    }
+
+    /// Keeps a login never finished, whose prune could not be recorded, from
+    /// being used: it shows as a cleanup that stopped part way, which a
+    /// removal finishes.
+    pub fn block(&self, slot: &str) {
+        self.state.lock().unwrap().blocked.insert(slot.to_owned());
         self.notify();
+    }
+
+    /// Says whether the cleanup recorded for `slot` is under way: it is from
+    /// the moment it is recorded, and a caller that goes on with one
+    /// recorded earlier says so, and says when it stopped part way.
+    pub fn cleanup_running(&self, slot: &str, running: bool) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if running {
+                state.running.insert(slot.to_owned());
+            } else {
+                state.running.remove(slot);
+            }
+        }
+        self.notify();
+    }
+
+    /// The cleanup recorded for a slot, if any.
+    pub fn cleanup_of(&self, slot: &str) -> Option<Cleanup> {
+        let state = self.state.lock().unwrap();
+        state
+            .registry
+            .accounts
+            .iter()
+            .find(|e| e.slot == slot)
+            .and_then(|e| e.cleanup.clone())
+    }
+
+    /// Replaces a slot's cleanup by how the slot ends, in one commit, once
+    /// everything the device stored for its sign-in is gone: a blank login
+    /// again, or no slot. Only the cleanup of `cleanup`'s sign-in is
+    /// finished, never one recorded since. A session the homeserver was not
+    /// told had ended is kept on the list of those to end later.
+    pub async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()> {
+        let unended = crate::account::has_unended(self.host.as_ref(), slot).await;
+        let finished = self
+            .commit(|registry| {
+                let Some(at) = registry.accounts.iter().position(|e| e.slot == slot) else {
+                    return Ok(None);
+                };
+                let entry = &mut registry.accounts[at];
+                let Some(recorded) = entry.cleanup.clone() else {
+                    return Ok(None);
+                };
+                if recorded.sign_in != cleanup.sign_in {
+                    return Ok(None);
+                }
+                let user_id = entry.user_id.clone();
+                match recorded.ends {
+                    Ends::Freed => {
+                        entry.cleanup = None;
+                        entry.user_id = None;
+                        entry.attempt = None;
+                    }
+                    Ends::Removed => {
+                        registry.accounts.remove(at);
+                    }
+                }
+                if user_id.is_some() && registry.last_active == user_id {
+                    registry.last_active = None;
+                }
+                // A slot that stays keeps its own sessions to end, which its
+                // account alone tries again; the hub tries those of a slot
+                // that went, which no account runs: one writer each.
+                if unended
+                    && recorded.ends == Ends::Removed
+                    && !registry.unended.iter().any(|s| s == slot)
+                {
+                    registry.unended.push(slot.to_owned());
+                }
+                Ok(Some(recorded.ends))
+            })
+            .await?;
+        if let Some(ends) = finished {
+            {
+                let mut state = self.state.lock().unwrap();
+                state.removing.remove(slot);
+                state.running.remove(slot);
+                if ends == Ends::Removed {
+                    state.summaries.remove(slot);
+                }
+            }
+            self.notify();
+        }
         Ok(())
     }
 
@@ -482,6 +821,7 @@ impl AppBackend {
         let slot = random_id();
         self.commit(|registry| {
             registry.accounts.push(Entry::new(slot.clone()));
+            registry.known_slots.push(slot.clone());
             Ok(())
         })
         .await?;
@@ -489,39 +829,39 @@ impl AppBackend {
         Ok(slot)
     }
 
-    /// Forgets an account. The caller wipes the account itself first. A
-    /// session of it the homeserver was not told had ended is kept on the
-    /// list of those to end later.
-    pub async fn remove(&self, slot: &str) -> Result<()> {
-        let unended = crate::account::has_unended(self.host.as_ref(), slot).await;
-        let removed = self
-            .commit(|registry| {
-                let removed = registry
-                    .accounts
-                    .iter()
-                    .find(|e| e.slot == slot)
-                    .map(|e| e.user_id.clone());
-                registry.accounts.retain(|e| e.slot != slot);
-                if let Some(Some(user_id)) = &removed
-                    && registry.last_active.as_deref() == Some(user_id)
-                {
-                    registry.last_active = None;
-                }
-                if unended && !registry.unended.iter().any(|s| s == slot) {
-                    registry.unended.push(slot.to_owned());
-                }
-                Ok(removed.is_some())
+    /// Slots this registry made that it no longer lists: what is still
+    /// stored under their names is left over from them (a removal stopped
+    /// after its entry went, or a login another backend made beside this
+    /// one), for a sweep to delete.
+    pub fn unlisted_known(&self) -> Vec<String> {
+        let state = self.state.lock().unwrap();
+        let registry = &state.registry;
+        registry
+            .known_slots
+            .iter()
+            .filter(|slot| {
+                !registry.accounts.iter().any(|e| e.slot == **slot)
+                    && !state.removing.contains(*slot)
             })
-            .await?;
-        {
-            let mut state = self.state.lock().unwrap();
-            state.summaries.remove(slot);
-            state.removing.remove(slot);
-        }
-        if removed {
-            self.notify();
-        }
-        Ok(())
+            .cloned()
+            .collect()
+    }
+
+    /// Whether this registry made `slot`.
+    pub fn knows(&self, slot: &str) -> bool {
+        let state = self.state.lock().unwrap();
+        state.registry.known_slots.iter().any(|s| s == slot)
+    }
+
+    /// Forgets a slot nothing is left of (see `unlisted_known`).
+    pub async fn forget_known(&self, slot: &str) -> Result<()> {
+        self.commit(|registry| {
+            if !registry.accounts.iter().any(|e| e.slot == slot) {
+                registry.known_slots.retain(|s| s != slot);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// The removed accounts whose session is still to be ended.
@@ -532,7 +872,17 @@ impl AppBackend {
     /// Tries again, in the background, to end the sessions of removed
     /// accounts that the homeserver was not told had ended.
     pub fn end_unended_later(self: &Arc<Self>) {
-        let unended = self.unended();
+        // Only of slots that went: a slot still listed is its account's.
+        let unended: Vec<String> = {
+            let state = self.state.lock().unwrap();
+            state
+                .registry
+                .unended
+                .iter()
+                .filter(|slot| !state.registry.accounts.iter().any(|e| e.slot == **slot))
+                .cloned()
+                .collect()
+        };
         if unended.is_empty() {
             return;
         }
@@ -606,7 +956,7 @@ impl AppBackend {
                         None => e.user_id.as_deref() == Some(account),
                     });
             match listed {
-                Some(entry) if !entry.removing && !seen.removing.contains(&entry.slot) => {}
+                Some(entry) if !entry.removed() && !seen.removing.contains(&entry.slot) => {}
                 _ => return Err(BackendError::not_found("no such account")),
             }
             registry.last_active = Some(account.to_owned());
@@ -629,6 +979,9 @@ impl AppBackend {
             {
                 return Ok(false);
             }
+            if summary.cleaning.is_some_and(|c| !c.running) {
+                state.running.remove(&summary.slot);
+            }
             state.summaries.insert(summary.slot.clone(), summary);
         }
         self.notify();
@@ -643,7 +996,22 @@ impl AppBackend {
             .accounts
             .iter()
             .enumerate()
-            .map(|(order, entry)| entry.listed(order, state.summaries.get(&entry.slot)))
+            .map(|(order, entry)| {
+                let mut summary = entry.listed(
+                    order,
+                    state.summaries.get(&entry.slot),
+                    state.running.contains(&entry.slot),
+                );
+                if state.blocked.contains(&entry.slot) {
+                    summary.phase = AccountPhase::Failed;
+                    summary.attention = Some(Attention::TeardownUnfinished);
+                    summary.cleaning = Some(Cleaning {
+                        removing: true,
+                        running: false,
+                    });
+                }
+                summary
+            })
             .collect()
     }
 
@@ -702,6 +1070,14 @@ impl crate::account::Claims for AppBackend {
 
     async fn release(&self, slot: &str, attempt: Option<&str>) -> Result<()> {
         AppBackend::release(self, slot, attempt).await
+    }
+
+    async fn begin_cleanup(&self, slot: &str, cleanup: Cleanup) -> Result<Cleanup> {
+        AppBackend::begin_cleanup(self, slot, cleanup).await
+    }
+
+    async fn finish_cleanup(&self, slot: &str, cleanup: &Cleanup) -> Result<()> {
+        AppBackend::finish_cleanup(self, slot, cleanup).await
     }
 }
 
@@ -795,7 +1171,7 @@ mod tests {
 
         // Nor to one being removed.
         app.update_summary(summary).await.unwrap();
-        app.mark_removing(&first).await.unwrap();
+        app.begin_cleanup(&first, Cleanup::removal()).await.unwrap();
         let refused = app.claim(&second, me, "d").await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::Conflict);
         assert!(
@@ -804,7 +1180,9 @@ mod tests {
             refused.message
         );
         // Once it is gone, the user is free.
-        app.remove(&first).await.unwrap();
+        app.finish_cleanup(&first, &Cleanup::removal())
+            .await
+            .unwrap();
         assert_eq!(app.claim(&second, me, "e").await.unwrap(), Claim::Made);
         assert_eq!(app.slot_of(me), Some(second));
         let _ = std::fs::remove_dir_all(&dir);
@@ -845,7 +1223,7 @@ mod tests {
         let marking = tokio::spawn({
             let app = app.clone();
             let first = first.clone();
-            async move { app.mark_removing(&first).await }
+            async move { app.begin_cleanup(&first, Cleanup::removal()).await }
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         drop(held);
@@ -866,7 +1244,7 @@ mod tests {
         let host = FlakyHost::new(&dir);
         let app = AppBackend::load(host.clone()).await.unwrap().app;
         let (first, _) = signed_in_and_blank(&app).await;
-        app.mark_removing(&first).await.unwrap();
+        app.begin_cleanup(&first, Cleanup::removal()).await.unwrap();
         drop(app);
 
         // The process stopped before the entry was removed: the account is
@@ -901,7 +1279,7 @@ mod tests {
         let app = AppBackend::load(host.clone()).await.unwrap().app;
         let blank = app.begin_login().await.unwrap();
         let unused = app.begin_login().await.unwrap();
-        app.mark_removing(&blank).await.unwrap();
+        app.begin_cleanup(&blank, Cleanup::removal()).await.unwrap();
         drop(app);
 
         let Loaded {
@@ -912,11 +1290,16 @@ mod tests {
         } = AppBackend::load(host.clone()).await.unwrap();
         assert_eq!(removing, vec![blank.clone()]);
         assert_eq!(abandoned, vec![unused.clone()]);
-        assert!(!app.prune_abandoned(&blank).await.unwrap());
+        assert_eq!(app.begin_prune(&blank).await.unwrap(), None);
         assert_eq!(app.slot_of(&pending_key(&blank)), Some(blank.clone()));
-        // An unfinished login stays listed until the caller prunes it.
+        // An unfinished login stays listed until the caller prunes it, and
+        // while what it left is deleted.
         assert_eq!(app.slot_of(&pending_key(&unused)), Some(unused.clone()));
-        assert!(app.prune_abandoned(&unused).await.unwrap());
+        let pruning = app.begin_prune(&unused).await.unwrap().expect("pruned");
+        assert_eq!(pruning.op, CleanupOp::Prune);
+        assert_eq!(app.slot_of(&pending_key(&unused)), Some(unused.clone()));
+        assert_eq!(app.begin_prune(&unused).await.unwrap(), None);
+        app.finish_cleanup(&unused, &pruning).await.unwrap();
         assert_eq!(app.slot_of(&pending_key(&unused)), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -933,7 +1316,10 @@ mod tests {
         let removing = tokio::spawn({
             let app = app.clone();
             let first = first.clone();
-            async move { app.remove(&first).await }
+            async move {
+                app.begin_cleanup(&first, Cleanup::removal()).await?;
+                app.finish_cleanup(&first, &Cleanup::removal()).await
+            }
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let opening = tokio::spawn({
@@ -969,9 +1355,191 @@ mod tests {
 
         // Nor one whose removal has started.
         let (other, _) = signed_in_and_blank(&app).await;
-        app.mark_removing(&other).await.unwrap();
+        app.begin_cleanup(&other, Cleanup::removal()).await.unwrap();
         let refused = app.set_active("@me:example.org").await.unwrap_err();
         assert_eq!(refused.code, ErrorCode::NotFound);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn sign_out_of(sign_in: &str) -> Cleanup {
+        Cleanup {
+            op: CleanupOp::SignOut,
+            sign_in: Some(sign_in.to_owned()),
+            stores: Some(format!("login-{sign_in}")),
+            ends: Ends::Freed,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cleanup_keeps_logins_out_until_its_own_sign_in_finishes_it() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, second) = signed_in_and_blank(&app).await;
+        let me = "@me:example.org";
+
+        // Recorded, and kept as the one in force when asked for again.
+        let cleanup = sign_out_of("a");
+        assert_eq!(
+            app.begin_cleanup(&first, cleanup.clone()).await.unwrap(),
+            cleanup
+        );
+        assert_eq!(
+            app.begin_cleanup(&first, sign_out_of("b")).await.unwrap(),
+            cleanup
+        );
+        assert_eq!(
+            stored_cleanup(host.as_ref(), &first).await.unwrap(),
+            Some(cleanup.clone())
+        );
+        // No login claims the slot meanwhile, nor switches to it.
+        let refused = app.claim(&first, me, "c").await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Conflict);
+        assert!(refused.message.contains("still being deleted"));
+
+        // A start goes on with it in the account itself, which is started.
+        drop(app);
+        let Loaded {
+            app,
+            slots,
+            removing,
+            abandoned,
+        } = AppBackend::load(host.clone()).await.unwrap();
+        assert!(slots.contains(&first));
+        assert!(removing.is_empty() && !abandoned.contains(&first));
+        assert_eq!(
+            app.accounts()
+                .into_iter()
+                .find(|s| s.slot == first)
+                .unwrap()
+                .attention,
+            Some(Attention::TeardownUnfinished)
+        );
+
+        // Only the cleanup of its own sign-in is finished.
+        app.finish_cleanup(&first, &sign_out_of("b")).await.unwrap();
+        assert_eq!(app.cleanup_of(&first), Some(cleanup.clone()));
+        app.finish_cleanup(&first, &cleanup).await.unwrap();
+        assert_eq!(app.cleanup_of(&first), None);
+        assert_eq!(stored_cleanup(host.as_ref(), &first).await.unwrap(), None);
+        // The slot is a blank login, and the user is free.
+        assert_eq!(app.slot_of(me), None);
+        assert_eq!(app.slot_of(&pending_key(&first)), Some(first.clone()));
+        assert_eq!(app.claim(&second, me, "d").await.unwrap(), Claim::Made);
+
+        // A removal asked for over a cleanup ends it with the slot gone.
+        app.begin_cleanup(&second, sign_out_of("d")).await.unwrap();
+        let removal = app
+            .begin_cleanup(&second, Cleanup::removal())
+            .await
+            .unwrap();
+        assert_eq!(removal.sign_in.as_deref(), Some("d"));
+        assert_eq!(removal.ends, Ends::Removed);
+        app.finish_cleanup(&second, &removal).await.unwrap();
+        assert_eq!(app.slot_of(&pending_key(&second)), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The account list shows a recorded cleanup whatever the account
+    /// reports: under way while it runs, unfinished once it stopped.
+    #[tokio::test]
+    async fn a_cleanup_shows_in_the_list_whatever_the_account_reports() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, _) = signed_in_and_blank(&app).await;
+        let listed = |app: &AppBackend| {
+            app.accounts()
+                .into_iter()
+                .find(|s| s.slot == first)
+                .unwrap()
+        };
+        assert_eq!(listed(&app).cleaning, None);
+
+        app.begin_cleanup(&first, sign_out_of("a")).await.unwrap();
+        let running = listed(&app);
+        assert_eq!(
+            running.cleaning,
+            Some(Cleaning {
+                removing: false,
+                running: true
+            })
+        );
+        // Still as the account reports itself while it signs out.
+        assert_eq!(running.phase, AccountPhase::Ready);
+
+        // The account says it stopped part way.
+        let mut stopped = running.clone();
+        stopped.cleaning = Some(Cleaning {
+            removing: false,
+            running: false,
+        });
+        app.update_summary(stopped).await.unwrap();
+        let unfinished = listed(&app);
+        assert_eq!(unfinished.phase, AccountPhase::Failed);
+        assert_eq!(unfinished.attention, Some(Attention::TeardownUnfinished));
+        // A report of a session running cannot hide it.
+        let mut ready = running.clone();
+        ready.cleaning = None;
+        ready.attention = None;
+        app.update_summary(ready.clone()).await.unwrap();
+        assert_eq!(listed(&app).attention, Some(Attention::TeardownUnfinished));
+        // Nor can one make a cleanup up.
+        let second = app.begin_login().await.unwrap();
+        let mut made_up = ready;
+        made_up.slot = second.clone();
+        made_up.cleaning = Some(Cleaning {
+            removing: true,
+            running: true,
+        });
+        app.update_summary(made_up).await.unwrap();
+        let listed_second = app
+            .accounts()
+            .into_iter()
+            .find(|s| s.slot == second)
+            .unwrap();
+        assert_eq!(listed_second.cleaning, None);
+
+        // Tried again: under way, with the slot going.
+        app.begin_cleanup(&first, Cleanup::removal()).await.unwrap();
+        assert_eq!(
+            listed(&app).cleaning,
+            Some(Cleaning {
+                removing: true,
+                running: true
+            })
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_registry_stored_despite_an_error_is_taken_as_stored() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, second) = signed_in_and_blank(&app).await;
+
+        // Written, then the sync failed: what the next run reads holds it,
+        // so it is recorded.
+        host.fail_after_saving(Some(REGISTRY_KEY));
+        app.begin_cleanup(&first, sign_out_of("a")).await.unwrap();
+        host.fail_after_saving(None);
+        assert!(app.cleanup_of(&first).is_some());
+        assert!(
+            stored_cleanup(host.as_ref(), &first)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // Not written: nothing is recorded, and nothing claims otherwise.
+        host.fail_saving(Some(REGISTRY_KEY));
+        app.begin_cleanup(&second, sign_out_of("b"))
+            .await
+            .expect_err("not stored");
+        host.fail_saving(None);
+        assert_eq!(app.cleanup_of(&second), None);
+        assert_eq!(stored_cleanup(host.as_ref(), &second).await.unwrap(), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1011,6 +1579,7 @@ mod tests {
             last_active: None,
             unended: Vec::new(),
             sessions_left: Vec::new(),
+            known_slots: Vec::new(),
         };
         host.save(REGISTRY_KEY, &serde_json::to_string(&registry).unwrap())
             .await
@@ -1044,6 +1613,80 @@ mod tests {
         let Loaded { app, slots, .. } = AppBackend::load(host.clone()).await.unwrap();
         assert_eq!(slots, vec!["one".to_owned(), "two".to_owned()]);
         assert_eq!(app.slot_of("@me:example.org"), Some("one".to_owned()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A change to the registry is seen only once it is stored: a list
+    /// taken while it is written still shows what is stored.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_registry_change_is_not_shown_before_it_is_stored() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = Arc::new(AppBackend::load(host.clone()).await.unwrap().app);
+        let (first, _) = signed_in_and_blank(&app).await;
+
+        let gate = host.gate_saving(REGISTRY_KEY);
+        let cleaning = {
+            let (app, first) = (app.clone(), first.clone());
+            tokio::spawn(async move { app.begin_cleanup(&first, sign_out_of("a")).await })
+        };
+        gate.arrived.notified().await;
+        let listed = app
+            .accounts()
+            .into_iter()
+            .find(|s| s.slot == first)
+            .unwrap();
+        assert!(listed.cleaning.is_none(), "shown before it was stored");
+        assert_eq!(app.cleanup_of(&first), None);
+        gate.open.close();
+        cleaning.await.unwrap().expect("recorded");
+        assert!(app.cleanup_of(&first).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A login whose prune could not be recorded is never used: it shows
+    /// as a cleanup that stopped part way, until a removal records it.
+    #[tokio::test]
+    async fn a_login_whose_prune_was_not_recorded_shows_as_unfinished() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let slot = app.begin_login().await.unwrap();
+        app.block(&slot);
+        let listed = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        assert_eq!(listed.phase, AccountPhase::Failed);
+        assert_eq!(listed.attention, Some(Attention::TeardownUnfinished));
+        assert!(listed.cleaning.is_some_and(|c| c.removing && !c.running));
+
+        app.begin_cleanup(&slot, Cleanup::removal()).await.unwrap();
+        let listed = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        assert!(listed.cleaning.is_some_and(|c| c.removing));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What the registry made and no longer lists is left over, for the
+    /// sweep; a slot it never made is never taken as its own.
+    #[tokio::test]
+    async fn only_slots_the_registry_made_and_let_go_are_swept() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let (first, second) = signed_in_and_blank(&app).await;
+        assert!(app.unlisted_known().is_empty());
+
+        let removal = app.begin_cleanup(&first, Cleanup::removal()).await.unwrap();
+        assert!(app.unlisted_known().is_empty(), "swept while being removed");
+        app.finish_cleanup(&first, &removal).await.unwrap();
+        assert_eq!(app.unlisted_known(), vec![first.clone()]);
+        assert!(app.knows(&second));
+        assert!(!app.knows("abcdefghijklmnop"));
+
+        // Kept across a restart, until nothing of it is left.
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        assert_eq!(app.unlisted_known(), vec![first.clone()]);
+        app.forget_known(&first).await.unwrap();
+        assert!(app.unlisted_known().is_empty());
+        assert!(!app.knows(&first));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

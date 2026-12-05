@@ -14,7 +14,7 @@ pub enum IndexFailure {
 }
 
 /// The stores of one login of an account. Each login has stores of its
-/// own, under a name made for it (`Stores::new_name`) and recorded with
+/// own, under a name made from its sign-in (`Stores::name_for`) and recorded with
 /// its session, so that no store is ever opened where an earlier login's
 /// were: a file the SDK of that login closes late, after its stores were
 /// deleted, then touches nothing but its own.
@@ -28,12 +28,26 @@ pub enum Stores<'a> {
 }
 
 impl<'a> Stores<'a> {
-    /// What every name `new_name` makes starts with.
+    /// What every name `name_for` makes starts with.
     pub const PREFIX: &'static str = "login-";
+
+    /// The name of the stores of the sign-in `sign_in`, a random ID
+    /// (`util::random_id`) that no sign-in of this device had before.
+    pub fn name_for(sign_in: &str) -> String {
+        format!("{}{sign_in}", Self::PREFIX)
+    }
 
     /// A name no login of this device had before.
     pub fn new_name() -> String {
-        format!("{}{}", Self::PREFIX, crate::util::random_id())
+        Self::name_for(&crate::util::random_id())
+    }
+
+    /// Whether `name` is one `name_for` makes: a recorded name is used to
+    /// delete only once it is, so that a damaged or forged record cannot
+    /// name the slot itself, or a path outside it.
+    pub fn is_name(name: &str) -> bool {
+        name.strip_prefix(Self::PREFIX)
+            .is_some_and(crate::util::is_random_id)
     }
 
     /// The stores a session names: those of its login, or the account's
@@ -69,6 +83,13 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     /// Deletes the stores of one login of the account in `slot` and
     /// nothing else of the slot's.
     async fn delete_login_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String>;
+
+    /// `delete_login_stores` for a login another sign-in of the slot came
+    /// after: a search index the host keeps for the slot is that sign-in's
+    /// now, and stays.
+    async fn delete_sign_in_stores(&self, slot: &str, stores: Stores<'_>) -> Result<(), String> {
+        self.delete_login_stores(slot, stores).await
+    }
 
     /// Whether this backend provably runs the accounts it runs alone: no
     /// other backend can be opening stores in their slots meanwhile. Only
@@ -108,14 +129,32 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String>;
 
+    /// Deletes a value, and what a write of it that stopped before it was
+    /// in place left beside it (`load_unsaved`).
     async fn remove(&self, key: &str) -> Result<(), String>;
 
+    /// What a write of `key` that stopped before it was in place left beside
+    /// it (the process ended between writing and renaming), if the host
+    /// writes so and anything was left. Read under the key's writer, which
+    /// takes it in or drops it (`discard_unsaved`).
+    async fn load_unsaved(&self, _key: &str) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    /// Deletes what `load_unsaved` found for `key`.
+    async fn discard_unsaved(&self, _key: &str) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Tells the host what its media route needs to fetch an account's
-    /// media, or that the account has none any more. Hosts that serve media
+    /// media, or with None that the sign-in `sign_in` has none any more:
+    /// only that sign-in's token goes, decided where it is kept (with
+    /// `sign_in` None, whatever the slot has). Hosts that serve media
     /// through the backend itself have nothing to do here.
     async fn set_media_session(
         &self,
         _slot: &str,
+        _sign_in: Option<&str>,
         _session: Option<MediaSession>,
     ) -> Result<(), String> {
         Ok(())
@@ -204,6 +243,9 @@ pub struct MediaSession {
     /// The homeserver's base URL.
     pub homeserver: String,
     pub access_token: String,
+    /// The sign-in the token is (`AccountSummary::sign_in`): a media address
+    /// made for another is never answered with it.
+    pub sign_in: String,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -413,15 +455,47 @@ pub mod native {
                 std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             }
             // Write beside the target and rename, so a crash never leaves a
-            // half-written registry or session behind.
+            // half-written registry or session behind. The file reaches the
+            // disk before the rename, and the rename before this returns:
+            // what was saved is what the next run reads, also after a power
+            // loss. A failure after the rename may have stored the value all
+            // the same; the caller reads it again to know.
             let tmp = path.with_extension("tmp");
-            std::fs::write(&tmp, value).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+            {
+                use std::io::Write as _;
+                let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+                file.write_all(value.as_bytes())
+                    .map_err(|e| e.to_string())?;
+                file.sync_all().map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+            sync_dir(&path)
         }
 
         async fn remove(&self, key: &str) -> Result<(), String> {
-            match std::fs::remove_file(self.value_path(key)) {
-                Ok(()) => Ok(()),
+            let path = self.value_path(key);
+            self.discard_unsaved(key).await?;
+            match std::fs::remove_file(&path) {
+                Ok(()) => sync_dir(&path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        async fn load_unsaved(&self, key: &str) -> Result<Option<String>, String> {
+            match std::fs::read(self.value_path(key).with_extension("tmp")) {
+                // A write cut short may have left anything: what is not text
+                // is nothing to take in.
+                Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+
+        async fn discard_unsaved(&self, key: &str) -> Result<(), String> {
+            let tmp = self.value_path(key).with_extension("tmp");
+            match std::fs::remove_file(&tmp) {
+                Ok(()) => sync_dir(&tmp),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e.to_string()),
             }
@@ -496,6 +570,21 @@ pub mod native {
     }
 
     /// Deletes a directory with all it holds, if it is there.
+    /// Makes a change to the directory holding `path` (a file written,
+    /// renamed or removed there) reach the disk. Windows has no such call:
+    /// its file system commits the rename itself.
+    fn sync_dir(path: &Path) -> Result<(), String> {
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            std::fs::File::open(dir)
+                .and_then(|dir| dir.sync_all())
+                .map_err(|e| e.to_string())?;
+        }
+        #[cfg(not(unix))]
+        let _ = path;
+        Ok(())
+    }
+
     fn remove_dir(dir: &Path) -> std::io::Result<()> {
         match std::fs::remove_dir_all(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -796,14 +885,48 @@ pub(crate) mod flaky {
     pub(crate) struct FlakyHost {
         pub hold_next_media_session: std::sync::Mutex<Option<MediaSessionHold>>,
         pub inner: DirHost,
-        /// Saving the value of a key that starts with this fails.
+        /// Saving the value of a key that starts with this fails, but for
+        /// the first `pass_saves` such saves.
         pub fail_save: std::sync::Mutex<Option<String>>,
+        pub pass_saves: std::sync::atomic::AtomicUsize,
+        /// Saving the value of a key that starts with this stores it, and
+        /// then fails all the same: a rename or a sync that failed late.
+        pub fail_after_save: std::sync::Mutex<Option<String>>,
         /// Deleting stores that are there fails.
         pub fail_delete: AtomicBool,
         /// Deleting the stores never finishes, as a browser's can hang.
         pub hang_delete: AtomicBool,
         /// Acts as a backend that cannot prove it runs its slots alone.
         pub shared: AtomicBool,
+        /// Saving the value of a key that starts with this waits for
+        /// `Gate::open`, and then lands even when its caller stopped
+        /// waiting, as a browser's write does once begun.
+        pub gate_save: std::sync::Mutex<Option<(String, Arc<Gate>)>>,
+        /// Each deletion of stores, "login" when the slot's search index
+        /// goes with them, "sign-in" when it is kept.
+        pub deletions: std::sync::Mutex<Vec<&'static str>>,
+        /// Handing the media route a token waits for `Gate::open`.
+        pub gate_media: std::sync::Mutex<Option<Arc<Gate>>>,
+        /// The media route's token, by slot.
+        pub media: std::sync::Mutex<std::collections::HashMap<String, (String, String)>>,
+        dir: std::path::PathBuf,
+    }
+
+    /// Holds a save until opened, and tells when one arrived and landed.
+    pub(crate) struct Gate {
+        pub arrived: tokio::sync::Notify,
+        pub open: tokio::sync::Semaphore,
+        pub landed: tokio::sync::Notify,
+    }
+
+    impl Default for Gate {
+        fn default() -> Self {
+            Self {
+                arrived: Default::default(),
+                open: tokio::sync::Semaphore::new(0),
+                landed: Default::default(),
+            }
+        }
     }
 
     impl FlakyHost {
@@ -812,14 +935,45 @@ pub(crate) mod flaky {
                 hold_next_media_session: Default::default(),
                 inner: DirHost::new(dir, "Dirac test"),
                 fail_save: Default::default(),
+                pass_saves: Default::default(),
+                fail_after_save: Default::default(),
                 fail_delete: AtomicBool::new(false),
                 hang_delete: AtomicBool::new(false),
                 shared: AtomicBool::new(false),
+                gate_save: Default::default(),
+                gate_media: Default::default(),
+                deletions: Default::default(),
+                media: Default::default(),
+                dir: dir.to_owned(),
             })
         }
 
+        /// Holds the saves of keys starting with `prefix` (see `gate_save`).
+        pub fn gate_saving(&self, prefix: &str) -> Arc<Gate> {
+            let gate = Arc::new(Gate::default());
+            *self.gate_save.lock().unwrap() = Some((prefix.to_owned(), gate.clone()));
+            gate
+        }
+
+        /// Holds handing the media route a token (see `gate_media`).
+        pub fn gate_media(&self) -> Arc<Gate> {
+            let gate = Arc::new(Gate::default());
+            *self.gate_media.lock().unwrap() = Some(gate.clone());
+            gate
+        }
+
         pub fn fail_saving(&self, prefix: Option<&str>) {
+            self.fail_saving_after(prefix, 0);
+        }
+
+        /// Fails the saves `fail_saving` fails once `passed` of them went.
+        pub fn fail_saving_after(&self, prefix: Option<&str>, passed: usize) {
+            self.pass_saves.store(passed, Ordering::SeqCst);
             *self.fail_save.lock().unwrap() = prefix.map(str::to_owned);
+        }
+
+        pub fn fail_after_saving(&self, prefix: Option<&str>) {
+            *self.fail_after_save.lock().unwrap() = prefix.map(str::to_owned);
         }
 
         pub fn fail_deleting(&self, fail: bool) {
@@ -871,7 +1025,21 @@ pub(crate) mod flaky {
             if held && self.fail_delete.load(Ordering::SeqCst) {
                 return Err("the stores are still open".to_owned());
             }
+            self.deletions.lock().unwrap().push("login");
             self.inner.delete_login_stores(slot, stores).await
+        }
+
+        async fn delete_sign_in_stores(
+            &self,
+            slot: &str,
+            stores: Stores<'_>,
+        ) -> Result<(), String> {
+            self.deletions.lock().unwrap().push("sign-in");
+            let held = std::path::Path::new(&self.inner.store_location(slot, stores)).exists();
+            if held && self.fail_delete.load(Ordering::SeqCst) {
+                return Err("the stores are still open".to_owned());
+            }
+            self.inner.delete_sign_in_stores(slot, stores).await
         }
 
         fn runs_slots_alone(&self) -> bool {
@@ -883,20 +1051,54 @@ pub(crate) mod flaky {
         }
 
         async fn save(&self, key: &str, value: &str) -> Result<(), String> {
+            let gated = self.gate_save.lock().unwrap().clone();
+            if let Some((prefix, gate)) = gated
+                && key.starts_with(&prefix)
+            {
+                let (dir, key, value) = (self.dir.clone(), key.to_owned(), value.to_owned());
+                let (done, saved) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    gate.arrived.notify_one();
+                    let _open = gate.open.acquire().await;
+                    let result = DirHost::new(&dir, "Dirac test").save(&key, &value).await;
+                    gate.landed.notify_one();
+                    let _ = done.send(result);
+                });
+                return saved.await.unwrap_or_else(|_| Err("gone".to_owned()));
+            }
             let failing = self.fail_save.lock().unwrap().clone();
-            if failing.is_some_and(|prefix| key.starts_with(&prefix)) {
+            if failing.is_some_and(|prefix| key.starts_with(&prefix))
+                && self
+                    .pass_saves
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_err()
+            {
                 return Err("the disk is full".to_owned());
             }
-            self.inner.save(key, value).await
+            self.inner.save(key, value).await?;
+            let late = self.fail_after_save.lock().unwrap().clone();
+            if late.is_some_and(|prefix| key.starts_with(&prefix)) {
+                return Err("the directory could not be synced".to_owned());
+            }
+            Ok(())
         }
 
         async fn remove(&self, key: &str) -> Result<(), String> {
             self.inner.remove(key).await
         }
 
+        async fn load_unsaved(&self, key: &str) -> Result<Option<String>, String> {
+            self.inner.load_unsaved(key).await
+        }
+
+        async fn discard_unsaved(&self, key: &str) -> Result<(), String> {
+            self.inner.discard_unsaved(key).await
+        }
+
         async fn set_media_session(
             &self,
             slot: &str,
+            sign_in: Option<&str>,
             session: Option<MediaSession>,
         ) -> Result<(), String> {
             if session.is_some() {
@@ -906,7 +1108,33 @@ pub(crate) mod flaky {
                     let _ = release.await;
                 }
             }
-            self.inner.set_media_session(slot, session).await
+            let gated = self.gate_media.lock().unwrap().clone();
+            if let Some(gate) = gated
+                && session.is_some()
+            {
+                gate.arrived.notify_one();
+                let _open = gate.open.acquire().await;
+            }
+            {
+                let mut media = self.media.lock().unwrap();
+                match &session {
+                    Some(session) => {
+                        media.insert(
+                            slot.to_owned(),
+                            (session.sign_in.clone(), session.access_token.clone()),
+                        );
+                    }
+                    None => {
+                        if media
+                            .get(slot)
+                            .is_some_and(|(own, _)| sign_in.is_none_or(|s| s == own))
+                        {
+                            media.remove(slot);
+                        }
+                    }
+                };
+            }
+            self.inner.set_media_session(slot, sign_in, session).await
         }
     }
 }

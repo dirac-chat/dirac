@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { useAccount, useReplica } from '../../backend/hooks';
+import { useAccount, useReplica, useSignIn } from '../../backend/hooks';
 import { KeyedStore, StoreFor, stableKey } from '../../backend/replica';
 import { StreamName } from '../../backend/client';
 import { Streams, UserPresence as BackendPresence } from '../../backend/protocol.gen';
@@ -42,12 +42,13 @@ export const usePresenceStream = <S extends Extract<StreamName, 'presence' | 'ow
 ): StoreFor<S> | undefined => {
   const replica = useReplica();
   const account = useAccount();
+  const signIn = useSignIn();
   const paramsKey = params && stableKey(params);
   const store = useMemo(
-    () => (params ? replica.store(stream, params, account) : undefined),
+    () => (params ? replica.store(stream, params, account, signIn) : undefined),
     // The parameters are compared by content: callers build them inline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [replica, stream, paramsKey, account]
+    [replica, stream, paramsKey, account, signIn]
   );
   useEffect(() => {
     if (!store) return undefined;

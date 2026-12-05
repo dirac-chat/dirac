@@ -40,18 +40,45 @@ export const useReplica = (): Replica => {
 
 export const useBackend = (): BackendClient => useReplica().client;
 
-const AccountContext = createContext<string | null>(null);
+type AccountOf = { account: string; signIn: string | undefined };
 
-/** Sets the account that everything below it acts as. */
-export function AccountProvider({ account, children }: { account: string; children: ReactNode }) {
-  return <AccountContext.Provider value={account}>{children}</AccountContext.Provider>;
+const AccountContext = createContext<AccountOf | null>(null);
+
+/**
+ * Sets the account that everything below it acts as, and the sign-in of it
+ * that it shows: commands and streams below are for that sign-in alone.
+ */
+export function AccountProvider({
+  account,
+  signIn,
+  children,
+}: {
+  account: string;
+  signIn?: string;
+  children: ReactNode;
+}) {
+  const value = useMemo(() => ({ account, signIn }), [account, signIn]);
+  return <AccountContext.Provider value={value}>{children}</AccountContext.Provider>;
 }
 
 /** The account this part of the UI shows: an MXID. */
 export const useAccount = (): string => {
-  const account = useContext(AccountContext);
-  if (!account) throw new Error('No account provided');
-  return account;
+  const value = useContext(AccountContext);
+  if (!value) throw new Error('No account provided');
+  return value.account;
+};
+
+/**
+ * The sign-in this part of the UI shows (`AccountSummary.signIn`). What it
+ * keeps or sends is that sign-in's: refused, and forgotten, once it is
+ * over, also when the same user signs in again.
+ */
+export const useSignIn = (): string | undefined => useContext(AccountContext)?.signIn;
+
+/** The sign-in a stream of `account` is for: the UI's own, for its account. */
+const useSignInOf = (account: string | undefined): string | undefined => {
+  const value = useContext(AccountContext);
+  return value && account !== undefined && value.account === account ? value.signIn : undefined;
 };
 
 /**
@@ -61,13 +88,15 @@ export const useAccount = (): string => {
 export const useCommand = () => {
   const backend = useBackend();
   const account = useAccount();
+  const signIn = useSignIn();
   return useCallback(
     <M extends keyof Commands>(
       method: M,
       params: Commands[M]['params'],
       options?: RequestOptions
-    ): Promise<Commands[M]['result']> => backend.request(method, params, account, options),
-    [backend, account]
+    ): Promise<Commands[M]['result']> =>
+      backend.request(method, params, account, { signIn, ...options }),
+    [backend, account, signIn]
   );
 };
 
@@ -81,12 +110,13 @@ const useStore = <S extends StreamName>(
   account: string | undefined
 ): StoreFor<S> => {
   const replica = useReplica();
+  const signIn = useSignInOf(account);
   const paramsKey = stableKey(params);
   const store = useMemo(
-    () => replica.store(stream, params, account),
+    () => replica.store(stream, params, account, signIn),
     // The parameters are compared by content: callers build them inline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [replica, stream, paramsKey, account]
+    [replica, stream, paramsKey, account, signIn]
   );
   useEffect(() => {
     const retained: StreamStore = store;
@@ -195,15 +225,17 @@ export const useStreamItemsOfMany = <S extends KeyedStream>(
   account: string | undefined
 ): ReadonlyArray<ReadonlyArray<ItemOf<S>>> => {
   const replica = useReplica();
+  const signIn = useSignInOf(account);
   const paramsKey = stableKey(paramsList);
   const stores = useMemo(
     () =>
       paramsList.map(
-        (params) => replica.store(stream, params, account) as unknown as KeyedStore<ItemOf<S>>
+        (params) =>
+          replica.store(stream, params, account, signIn) as unknown as KeyedStore<ItemOf<S>>
       ),
     // The parameters are compared by content: callers build them inline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [replica, stream, paramsKey, account]
+    [replica, stream, paramsKey, account, signIn]
   );
   useEffect(() => {
     stores.forEach((store) => replica.retain(store));
@@ -244,15 +276,17 @@ export const useStreamValuesOfMany = <S extends ValueStream>(
   account: string | undefined
 ): ReadonlyArray<ItemOf<S> | undefined> => {
   const replica = useReplica();
+  const signIn = useSignInOf(account);
   const paramsKey = stableKey(paramsList);
   const stores = useMemo(
     () =>
       paramsList.map(
-        (params) => replica.store(stream, params, account) as unknown as ValueStore<ItemOf<S>>
+        (params) =>
+          replica.store(stream, params, account, signIn) as unknown as ValueStore<ItemOf<S>>
       ),
     // The parameters are compared by content: callers build them inline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [replica, stream, paramsKey, account]
+    [replica, stream, paramsKey, account, signIn]
   );
   useEffect(() => {
     stores.forEach((store) => replica.retain(store));
@@ -287,6 +321,7 @@ export const useStreamValuesOfMany = <S extends ValueStream>(
  */
 export const useReadStreamValue = () => {
   const replica = useReplica();
+  const context = useContext(AccountContext);
   return useCallback(
     <S extends ValueStream>(
       stream: S,
@@ -294,7 +329,10 @@ export const useReadStreamValue = () => {
       account: string | undefined,
       wait = 2000
     ): Promise<ItemOf<S> | undefined> => {
-      const store = replica.store(stream, params, account) as unknown as ValueStore<ItemOf<S>>;
+      const signIn = context && context.account === account ? context.signIn : undefined;
+      const store = replica.store(stream, params, account, signIn) as unknown as ValueStore<
+        ItemOf<S>
+      >;
       replica.retain(store);
       return new Promise((resolve) => {
         let done = false;
@@ -315,7 +353,7 @@ export const useReadStreamValue = () => {
         if (store.status !== 'loading') finish();
       });
     },
-    [replica]
+    [replica, context]
   );
 };
 

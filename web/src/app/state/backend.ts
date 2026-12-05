@@ -8,6 +8,7 @@ import { announceSessionLeft } from '../utils/sessionLeft';
 import { queryClient } from './queryClient';
 import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys';
 import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
+import { onSignInsChanged, watchSignIns } from './signIns';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -70,8 +71,14 @@ export type AppBackend = {
   onLost: (listener: (error: BackendStartError) => void) => () => void;
 };
 
-/** An account that has a session, as opposed to a login in progress. */
-export const isLoggedIn = (account: AccountSummary): boolean => account.phase !== 'pending';
+/**
+ * An account that has a session, as opposed to a login in progress. A login
+ * that never signed anyone in and is being removed (one left unfinished,
+ * which the backend forgets when it starts, as while the browser is away at
+ * a single sign-on provider) has none either.
+ */
+export const isLoggedIn = (account: AccountSummary): boolean =>
+  account.phase !== 'pending' && !(account.cleaning?.removing && !account.userId);
 
 export const loggedInAccounts = (accounts: readonly AccountSummary[]): AccountSummary[] =>
   accounts.filter(isLoggedIn).sort((a, b) => a.order - b.order);
@@ -183,7 +190,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     }),
     failed,
   ]);
-  const accounts = replica.store('accounts', {}, undefined);
+  const accounts = replica.store('accounts', {}, undefined, undefined);
   replica.retain(accounts);
   const [state] = await Promise.race([
     Promise.all([client.request('app.state', {}), waitForStore(replica, accounts)]),
@@ -202,6 +209,16 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   importEmojiUsageOfAccounts(
     () => window.localStorage,
     (entries, account) => client.request('emoji.importUsage', { entries }, account),
+    () => accounts.all(),
+    (listener) => accounts.subscribe(listener)
+  );
+  // What this view keeps of a sign-in that ended goes with it, whichever
+  // view ended it: a new sign-in of the same user starts afresh.
+  const signIns = replica;
+  onSignInsChanged(({ ended }) =>
+    ended.forEach(({ account, signIn }) => signIns.forgetSignIn(account, signIn))
+  );
+  watchSignIns(
     () => accounts.all(),
     (listener) => accounts.subscribe(listener)
   );
@@ -254,21 +271,36 @@ export const startBackend = (): Promise<AppBackend> => {
 
 /**
  * Resolves once the account is logged in and known to the registry, which
- * is a moment after its login command returns.
+ * is a moment after its login command returns, or once it failed to start
+ * (the client then says why). Rejects when the account goes away after it
+ * was listed, or the backend is lost: a fresh login never waits forever.
  */
 export const waitForAccount = (backend: AppBackend, account: string): Promise<void> =>
-  new Promise((resolve) => {
-    const ready = () => {
-      const summary = backend.accounts.get(account);
-      return summary !== undefined && summary.phase === 'ready';
-    };
-    if (ready()) {
-      resolve();
-      return;
-    }
-    const stop = backend.accounts.subscribe(() => {
-      if (!ready()) return;
+  new Promise((resolve, reject) => {
+    let seen = false;
+    let stopLost = () => {};
+    let stop = () => {};
+    const settle = (error?: Error) => {
       stop();
-      resolve();
+      stopLost();
+      if (error) reject(error);
+      else resolve();
+    };
+    const check = (): boolean => {
+      const summary = backend.accounts.get(account);
+      if (summary === undefined) {
+        if (!seen) return false;
+        settle(new Error(`${account} was removed from this device as it started.`));
+        return true;
+      }
+      seen = true;
+      if (summary.phase !== 'ready' && summary.phase !== 'failed') return false;
+      settle();
+      return true;
+    };
+    if (check()) return;
+    stop = backend.accounts.subscribe(() => {
+      check();
     });
+    stopLost = backend.onLost((error) => settle(error));
   });

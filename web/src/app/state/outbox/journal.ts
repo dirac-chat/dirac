@@ -1,5 +1,6 @@
 /* eslint-disable no-console */
 import type { TUploadCaption, TUploadMetadata, IReplyDraft } from '../room/roomInputDrafts';
+import { onSignInsChanged } from '../signIns';
 import type { MediaOutboxEntry, OutboxText } from './outbox';
 
 /**
@@ -24,10 +25,12 @@ import type { MediaOutboxEntry, OutboxText } from './outbox';
  */
 const DB_NAME = 'dirac-submissions';
 /** The first version kept the files in the records; its data is dropped. */
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const RECORDS = 'submissions';
 /** Each file under `[account, entryId, index]`. */
 const FILES = 'files';
+/** Sign-ins that ended, by their ID: nothing of theirs is written again. */
+const RETIRED = 'retired';
 const ACCOUNT_INDEX = 'account';
 
 /**
@@ -61,6 +64,8 @@ export type JournalRecord = {
   account: string;
   /** The session that wrote it. */
   deviceId: string;
+  /** The sign-in it was written for (`AccountSummary.signIn`). */
+  signIn?: string;
   /** The tab that works on it; another takes it up once that one is gone. */
   tabId: string;
   entryId: string;
@@ -89,8 +94,6 @@ const fileKey = (account: string, entryId: string, index: number) => [account, e
 /** Every file of a record: an array sorts after any number. */
 const recordFiles = (account: string, entryId: string) =>
   IDBKeyRange.bound([account, entryId], [account, entryId, []]);
-/** Every file of an account: an array sorts after any string. */
-const accountFiles = (account: string) => IDBKeyRange.bound([account], [account, []]);
 
 let dbPromise: Promise<IDBDatabase> | undefined;
 
@@ -113,6 +116,7 @@ const openDb = (): Promise<IDBDatabase> => {
         records.createIndex(ACCOUNT_INDEX, 'account', { unique: false });
         db.createObjectStore(FILES);
       }
+      if (event.oldVersion < 3) db.createObjectStore(RETIRED);
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -134,16 +138,20 @@ const openDb = (): Promise<IDBDatabase> => {
   return dbPromise;
 };
 
-/** Runs `execute` in one transaction over both stores, and settles when that is committed. */
+/** Runs `execute` in one transaction over every store, and settles when that is committed. */
 const transact = (
   mode: IDBTransactionMode,
-  execute: (records: IDBObjectStore, files: IDBObjectStore) => void
+  execute: (records: IDBObjectStore, files: IDBObjectStore, retired: IDBObjectStore) => void
 ): Promise<void> =>
   openDb().then(
     (db) =>
       new Promise<void>((resolve, reject) => {
-        const transaction = db.transaction([RECORDS, FILES], mode);
-        execute(transaction.objectStore(RECORDS), transaction.objectStore(FILES));
+        const transaction = db.transaction([RECORDS, FILES, RETIRED], mode);
+        execute(
+          transaction.objectStore(RECORDS),
+          transaction.objectStore(FILES),
+          transaction.objectStore(RETIRED)
+        );
         // A quota failure aborts at commit, after the request succeeded.
         transaction.oncomplete = () => resolve();
         transaction.onabort = () =>
@@ -165,19 +173,12 @@ const locks = (): LockManager | undefined =>
   typeof navigator !== 'undefined' && 'locks' in navigator ? navigator.locks : undefined;
 
 /**
- * When this tab last deleted each account's records: a submission made
- * before that (one still being written down as the account was removed) is
- * not written again.
- */
-const purgedAt = new Map<string, number>();
-
-/**
  * Writes a submission down when the user sends it: the record, and each file
- * not handed over yet, once.
+ * not handed over yet, once. Checked in the same transaction against the
+ * sign-ins that ended: a view that writes after its sign-in was signed out,
+ * in any tab, writes nothing.
  */
 export const putJournalRecord = (record: JournalRecord): Promise<void> => {
-  const purged = purgedAt.get(record.account);
-  if (purged !== undefined && record.createdAt <= purged) return Promise.resolve();
   const stored: StoredRecord = {
     ...record,
     files: record.files.map((file) => {
@@ -186,13 +187,23 @@ export const putJournalRecord = (record: JournalRecord): Promise<void> => {
       return kept;
     }),
   };
-  return transact('readwrite', (records, files) => {
-    records.put(stored);
-    record.files.forEach((file, index) => {
-      if (file.blob && index >= record.issued) {
-        files.add(file.blob, fileKey(record.account, record.entryId, index));
-      }
-    });
+  return transact('readwrite', (records, files, retired) => {
+    const write = () => {
+      records.put(stored);
+      record.files.forEach((file, index) => {
+        if (file.blob && index >= record.issued) {
+          files.add(file.blob, fileKey(record.account, record.entryId, index));
+        }
+      });
+    };
+    if (record.signIn === undefined) {
+      write();
+      return;
+    }
+    const ended = retired.get(record.signIn);
+    ended.onsuccess = () => {
+      if (ended.result === undefined) write();
+    };
   });
 };
 
@@ -360,7 +371,8 @@ export const onSubmissionsAnnounced = (account: string, heard: () => void): (() 
  */
 export const takeJournalRecords = async (
   account: string,
-  deviceId: string
+  deviceId: string,
+  signIn?: string
 ): Promise<JournalRecord[]> => {
   holdTabLock();
   const manager = locks();
@@ -405,7 +417,9 @@ export const takeJournalRecords = async (
         const record = cursor.value as StoredRecord;
         if (
           record.createdAt < oldest ||
-          (record.account === account && record.deviceId !== deviceId)
+          (record.account === account &&
+            (record.deviceId !== deviceId ||
+              (signIn !== undefined && record.signIn !== undefined && record.signIn !== signIn)))
         ) {
           cursor.delete();
           files.delete(recordFiles(record.account, record.entryId));
@@ -459,18 +473,73 @@ export const releaseJournalRecords = async (
   return manager.request(takeLockName(account), release);
 };
 
-/** Deletes every record of the account, with its files. */
-export const purgeJournal = async (account: string): Promise<void> => {
-  purgedAt.set(account, Date.now());
-  await transact('readwrite', (records, files) => {
-    const request = records.index(ACCOUNT_INDEX).openKeyCursor(IDBKeyRange.only(account));
+/** How long a sign-in that ended is remembered: longer than any record lives. */
+const RETIRED_KEPT_MS = 4 * MAX_JOURNAL_AGE_MS;
+
+/**
+ * Deletes every record of the sign-in `signIn` of `account`, with its files,
+ * and those of the account written for no sign-in, and records that the
+ * sign-in ended in the same transaction: a view of it that writes later, in
+ * any tab, writes nothing. Without `signIn`, every record of the account
+ * goes. Settles once that is committed; a sign-out waits for it.
+ */
+export const purgeSignIn = async (account: string, signIn: string | undefined): Promise<void> => {
+  await transact('readwrite', (records, files, retired) => {
+    if (signIn !== undefined) retired.put({ at: Date.now() }, signIn);
+    const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
     request.onsuccess = () => {
       const cursor = request.result;
       if (!cursor) return;
-      records.delete(cursor.primaryKey);
+      const record = cursor.value as StoredRecord;
+      if (signIn === undefined || record.signIn === undefined || record.signIn === signIn) {
+        cursor.delete();
+        files.delete(recordFiles(record.account, record.entryId));
+      }
       cursor.continue();
     };
-    files.delete(accountFiles(account));
+  });
+};
+
+/** Deletes every record of the account, with its files. */
+export const purgeJournal = (account: string): Promise<void> => purgeSignIn(account, undefined);
+
+/**
+ * Deletes every record of a sign-in the account list no longer holds, with
+ * its files: one that ended while no page ran. Only records written before
+ * `before`, when the list was read: a sign-in that started since is not in
+ * it and keeps its own. Records from before sign-ins had IDs go by account.
+ */
+export const purgeJournalExcept = async (
+  signInOf: ReadonlyMap<string, string | undefined>,
+  before: number
+): Promise<void> => {
+  await transact('readwrite', (records, files, retired) => {
+    const request = records.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value as StoredRecord;
+      // An account listed before its slot read which sign-in it holds keeps
+      // its records until that is known.
+      const gone =
+        !signInOf.has(record.account) ||
+        (record.signIn !== undefined &&
+          signInOf.get(record.account) !== undefined &&
+          signInOf.get(record.account) !== record.signIn);
+      if (gone && record.createdAt < before) {
+        cursor.delete();
+        files.delete(recordFiles(record.account, record.entryId));
+      }
+      cursor.continue();
+    };
+    const old = retired.openCursor();
+    old.onsuccess = () => {
+      const cursor = old.result;
+      if (!cursor) return;
+      const { at } = cursor.value as { at: number };
+      if (at < Date.now() - RETIRED_KEPT_MS) cursor.delete();
+      cursor.continue();
+    };
   });
 };
 
@@ -478,3 +547,13 @@ export const purgeJournal = async (account: string): Promise<void> => {
 export const journalError = (error: unknown) => {
   console.warn('[Outbox] Could not write the submission down:', error);
 };
+
+// The plaintext of a sign-in that ended goes in every view, and what a view
+// finds of sign-ins that ended while none ran goes as it starts, or once a
+// listed slot has read which sign-in it holds.
+onSignInsChanged(({ ended, signInOf, initial, learned }) => {
+  ended.forEach(({ account, signIn }) => {
+    purgeSignIn(account, signIn).catch(journalError);
+  });
+  if (initial || learned) purgeJournalExcept(signInOf, Date.now()).catch(journalError);
+});

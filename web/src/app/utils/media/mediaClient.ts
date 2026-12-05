@@ -1,4 +1,4 @@
-import { withLocalMediaAccount } from '../../../sw-local';
+import { withMediaOwner } from '../../../sw-local';
 
 /**
  * What the media loaders need to know about the account they load for. The
@@ -441,7 +441,12 @@ export const mediaUrlMxc = (mx: Pick<MediaClient, 'getHomeserverUrl'>, source: s
  * authorizes its requests; in the desktop and mobile apps the backend serves
  * them.
  */
-export const makeMediaClient = (baseUrl: string, userId: string, slot?: string): MediaClient => {
+export const makeMediaClient = (
+  baseUrl: string,
+  userId: string,
+  slot?: string,
+  signIn?: string
+): MediaClient => {
   const native = nativeMediaBase();
   return {
     getHomeserverUrl: () => baseUrl,
@@ -450,9 +455,10 @@ export const makeMediaClient = (baseUrl: string, userId: string, slot?: string):
     mxcUrlToHttp: (mxcUrl, width, height, resizeMethod, _allowDirectLinks, allowRedirects) => {
       if (native) return mxcToNative(native, userId, mxcUrl, width, height, resizeMethod);
       const url = mxcToHttp(baseUrl, mxcUrl, width, height, resizeMethod, allowRedirects);
-      // A file the send queue holds is the account's own: the address says
-      // which account, for the service worker to ask the right one.
-      return url && slot ? withLocalMediaAccount(url, slot) : url;
+      // The address names the account and its sign-in: the service worker
+      // lends that sign-in's token alone, and asks that account's worker for
+      // a file the send queue holds.
+      return url && slot ? withMediaOwner(url, slot, signIn) : url;
     },
   };
 };

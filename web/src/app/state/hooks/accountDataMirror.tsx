@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { useAccount, useCommand, useReplica } from '../../../backend/hooks';
+import { useAccount, useCommand, useReplica, useSignIn } from '../../../backend/hooks';
 import {
   AccountDataMirror,
   AccountDataMirrorConfig,
@@ -18,6 +18,7 @@ import { backendAccountDataSource } from '../backendAccountDataSource';
 export function useBackendAccountDataSource(types: string[]): AccountDataSource {
   const replica = useReplica();
   const account = useAccount();
+  const signIn = useSignIn();
   const command = useCommand();
   const typesKey = types.join('\n');
 
@@ -28,10 +29,13 @@ export function useBackendAccountDataSource(types: string[]): AccountDataSource 
           .split('\n')
           .map(
             (type) =>
-              [type, replica.store('accountData', { type, afterSync: true }, account)] as const
+              [
+                type,
+                replica.store('accountData', { type, afterSync: true }, account, signIn),
+              ] as const
           )
       ),
-    [replica, account, typesKey]
+    [replica, account, signIn, typesKey]
   );
 
   useEffect(() => {

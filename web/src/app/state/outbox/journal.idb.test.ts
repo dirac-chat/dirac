@@ -4,6 +4,7 @@
 import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { AccountSummary } from '../../../backend/protocol.gen';
 
 type Journal = typeof import('./journal');
 
@@ -326,4 +327,120 @@ test("a stale submission's files go with it", async () => {
   assert.deepEqual(await keysIn('files'), [[account, 'stale', 0]]);
   assert.deepEqual(await tab.takeJournalRecords(account, DEVICE), []);
   assert.deepEqual(await keysIn('files'), []);
+});
+
+const writeFor = (
+  tab: Journal,
+  account: string,
+  signIn: string,
+  entryId: string,
+  createdAt = Date.now()
+) =>
+  tab.putJournalRecord(
+    tab.newJournalRecord(account, DEVICE, entryId, {
+      signIn,
+      kind: 'media',
+      roomId: '!room:example.org',
+      createdAt,
+      txnIds: [`txn-${entryId}`],
+      issued: 0,
+      files: [
+        {
+          id: 'file',
+          blob: new Blob(['plaintext']),
+          name: 'a.txt',
+          type: 'text/plain',
+          metadata: { markedAsSpoiler: false },
+        },
+      ],
+    })
+  );
+
+const ownedBy = async (account: string) =>
+  (await keysIn('submissions')).filter((key) => String(key).startsWith(`${account} `)).length;
+const filesOf = async (account: string) =>
+  (await keysIn('files')).filter((key) => (key as string[])[0] === account).length;
+
+test("a sign-out deletes its sign-in's records and files, and nothing of it is written after, in any tab", async () => {
+  const account = newAccount();
+  const first = await openTab();
+  const second = await openTab();
+  await writeFor(first, account, 'old', 'old');
+  assert.equal(await filesOf(account), 1);
+
+  await first.purgeSignIn(account, 'old');
+  assert.equal(await ownedBy(account), 0);
+  assert.equal(await filesOf(account), 0);
+  // A view of the old sign-in, in another tab, writes late: nothing lands.
+  await writeFor(second, account, 'old', 'late');
+  assert.equal(await ownedBy(account), 0);
+  assert.equal(await filesOf(account), 0);
+  // The same user signed in again keeps what it writes.
+  await writeFor(second, account, 'new', 'new');
+  assert.equal(await ownedBy(account), 1);
+  await first.purgeSignIn(account, 'old');
+  assert.equal(await ownedBy(account), 1, 'a later sign-in of the same user keeps its records');
+  assert.equal(await filesOf(account), 1);
+  await first.purgeSignIn(account, 'new');
+});
+
+test('the start sweeps records of sign-ins no longer listed, never those written after it read the list', async () => {
+  const account = newAccount();
+  const tab = await openTab();
+  const listedAt = Date.now();
+  await writeFor(tab, account, 'gone', 'gone', listedAt - 1000);
+  await writeFor(tab, account, 'started', 'started', listedAt + 1000);
+  await writeFor(tab, account, 'listed', 'listed', listedAt - 1000);
+  // At a start the account shows before its slot read which sign-in it
+  // holds: nothing of it goes yet.
+  await tab.purgeJournalExcept(new Map([[account, undefined]]), listedAt);
+  assert.equal(await ownedBy(account), 3);
+  await tab.purgeJournalExcept(new Map([[account, 'listed']]), listedAt);
+  const left = (await keysIn('submissions')).filter((key) => String(key).startsWith(`${account} `));
+  assert.deepEqual(left.map(String).sort(), [`${account} listed`, `${account} started`]);
+  assert.equal(await filesOf(account), 2);
+  await tab.purgeJournalExcept(new Map(), listedAt + 2000);
+  assert.equal(await ownedBy(account), 0, 'an account no longer listed');
+});
+
+// Last: once a view has looked at the account list, every tab opened later
+// hears what it holds.
+test('a sign-in that ended takes its records along in every tab, and one that ended while no tab ran goes at the next start', async () => {
+  const { watchSignIns } = await import('../signIns');
+  const [gone, kept, ended] = [newAccount(), newAccount(), newAccount()];
+  const first = await openTab();
+  const second = await openTab();
+  await write(first, gone, 'gone');
+  await write(first, kept, 'kept');
+  await write(second, ended, 'ended');
+  const summary = (slot: string, account: string) =>
+    ({ slot, account, phase: 'ready' } as AccountSummary);
+  let listedNow = [summary('s1', kept), summary('s2', ended)];
+  let notify = () => {};
+  const stop = watchSignIns(
+    () => listedNow,
+    (listener) => {
+      notify = listener;
+      return () => {};
+    }
+  );
+  const owners = async () =>
+    new Set((await keysIn('submissions')).map((key) => String(key).split(' ')[0]));
+  // The purges run on their own; looked at until done.
+  const until = async (done: (left: Set<string>) => boolean, tries = 100): Promise<Set<string>> => {
+    const left = await owners();
+    if (done(left) || tries === 0) return left;
+    await new Promise((resolve) => {
+      setTimeout(resolve, 10);
+    });
+    return until(done, tries - 1);
+  };
+  assert.ok(!(await until((left) => !left.has(gone))).has(gone), 'gone before the start');
+
+  listedNow = [summary('s1', kept)];
+  notify();
+  const left = await until((now) => !now.has(ended));
+  assert.ok(!left.has(ended), 'ended in another tab');
+  assert.ok(left.has(kept));
+  stop();
 });

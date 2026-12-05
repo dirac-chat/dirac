@@ -2321,7 +2321,7 @@ mod tests {
         let conn = crate::Connection::new(Arc::new(move |down| {
             let _ = sent.send(down);
         }));
-        account.request(&conn, 1, request, None);
+        account.request(&conn, 1, request, None, None);
         tokio::time::timeout(Duration::from_secs(10), received.recv())
             .await
             .expect("an answer")
