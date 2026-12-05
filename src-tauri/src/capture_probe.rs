@@ -82,6 +82,46 @@ pub fn probe_note(text: String) {
     note(&format!("page: {text}"));
 }
 
+/// Turns WebKit's mock capture devices on or off in the main window: a
+/// display request that WebKit's own path would show the system picker for
+/// is then answered with a mock screen, and the microphone and camera with
+/// mock devices. Everything before that choice (which documents have
+/// `getDisplayMedia`, whether the delegate refuses) is the shell's gate as in
+/// a release; only the choice of content is replaced. Test build only.
+#[tauri::command]
+pub fn probe_mock_capture<R: Runtime>(webview: tauri::Webview<R>, on: bool) -> Result<(), String> {
+    use objc2::{
+        msg_send,
+        runtime::{AnyObject, Bool},
+        sel,
+    };
+    let main = webview
+        .app_handle()
+        .get_webview_window("main")
+        .ok_or("no main window")?;
+    main.with_webview(move |platform| {
+        // SAFETY: the main window's WKWebView, on the main thread.
+        let answer = unsafe {
+            let view = platform.inner() as *mut AnyObject;
+            let configuration: *mut AnyObject = msg_send![&*view, configuration];
+            let preferences: *mut AnyObject = msg_send![&*configuration, preferences];
+            let known: Bool =
+                msg_send![&*preferences, respondsToSelector: sel!(_setMockCaptureDevicesEnabled:)];
+            if known.as_bool() {
+                let () = msg_send![&*preferences, _setMockCaptureDevicesEnabled: Bool::new(on)];
+                "set"
+            } else {
+                "this WebKit has no mock capture devices"
+            }
+        };
+        note(&format!(
+            "mock capture devices {}: {answer}",
+            if on { "on" } else { "off" }
+        ));
+    })
+    .map_err(|err| err.to_string())
+}
+
 /// A value of WebKit's bundle.
 fn webkit_version() -> String {
     use objc2::{class, msg_send, runtime::AnyObject};
