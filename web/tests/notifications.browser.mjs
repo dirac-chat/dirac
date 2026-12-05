@@ -144,18 +144,17 @@ const run = async (context, page) => {
     is_direct: true,
     invite: [me.userId],
   });
-  await page.getByTestId('inbox-tab').click();
-  await page.getByText('Doorstep', { exact: true }).waitFor(PATIENCE);
   const knock = await friend.send(doorstep, 'anyone home?');
+  // The invitation is accepted from the room's page, which offers to join
+  // it.
+  await page.goto(`${base}/#/home/${encodeURIComponent(doorstep)}/`);
   await page.evaluate(() => {
     document.hasFocus = () => false;
   });
   await page
-    .locator('div', { has: page.getByText('Doorstep', { exact: true }) })
-    .filter({ has: page.getByRole('button', { name: 'Accept', exact: true }) })
-    .last()
-    .getByRole('button', { name: 'Accept', exact: true })
-    .click();
+    .getByTestId('room-card')
+    .getByRole('button', { name: 'Join', exact: true })
+    .click(PATIENCE);
   const knocks = async () =>
     (await recorded(page)).notifications.filter((notification) => notification.tag === knock)
       .length;
