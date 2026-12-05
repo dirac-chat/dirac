@@ -988,9 +988,25 @@ impl Active {
         // reported created and not kept could get plaintext after a
         // restart. Memory holds it either way, and stores it again before
         // each send.
+        self.record_created_room(&id, encrypted).await?;
+        if !direct_with.is_empty()
+            && let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await
+        {
+            tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
+        }
+        Ok(RoomIdResult {
+            room_id: room_id.to_owned(),
+        })
+    }
+
+    /// What this device keeps of a room it just created: that it must be
+    /// encrypted, if it was created so, stored before the creation is
+    /// reported (memory holds it either way); and when it was made, for its
+    /// settle time.
+    pub(super) async fn record_created_room(&self, id: &RoomId, encrypted: bool) -> Result<()> {
         if encrypted {
             self.client
-                .require_room_encryption(&id)
+                .require_room_encryption(id)
                 .await
                 .map_err(|error| {
                     BackendError::new(
@@ -1002,17 +1018,10 @@ impl Active {
                     )
                 })?;
         }
-        if let Err(error) = self.client.room_created_here(&id).await {
+        if let Err(error) = self.client.room_created_here(id).await {
             tracing::warn!(room = %id, %error, "could not store when the new room was created");
         }
-        if !direct_with.is_empty()
-            && let Err(error) = self.client.account().mark_as_dm(&id, &direct_with).await
-        {
-            tracing::warn!(room = %id, %error, "could not record the room as a direct chat");
-        }
-        Ok(RoomIdResult {
-            room_id: room_id.to_owned(),
-        })
+        Ok(())
     }
 
     pub(super) async fn join(&self, params: JoinParams) -> Result<RoomIdResult> {

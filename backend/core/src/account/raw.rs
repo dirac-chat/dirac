@@ -51,25 +51,80 @@ impl Active {
                 "messages are sent with the timeline commands",
             ));
         }
-        // Nor does a room's encryption, or a room created encrypted: their
-        // commands record what this device asked for before it is asked.
-        if method == Method::PUT && writes_room_encryption(&params.path) {
-            return Err(BackendError::bad_request(
-                "a room's encryption is turned on with room.setState",
-            ));
-        }
-        if method == Method::POST
-            && params.path.trim_end_matches('/').ends_with("/createRoom")
-            && params
-                .body
-                .as_ref()
-                .is_some_and(super::room::creates_encrypted)
+        // A room's encryption, or a room created encrypted, is recorded as
+        // the ordinary commands record it, before it is asked for: the room
+        // never gets plaintext from this device from then on.
+        if method == Method::PUT
+            && let Some(room_id) = writes_room_encryption(&params.path)
         {
-            return Err(BackendError::bad_request(
-                "a room is created encrypted with room.create",
-            ));
+            return self.raw_encryption_write(room_id, params).await;
+        }
+        if method == Method::POST && params.path.trim_end_matches('/').ends_with("/createRoom") {
+            let encrypted = match &params.body {
+                Some(body) => {
+                    let readable = body.is_object()
+                        && body.get("initial_state").is_none_or(|state| {
+                            state
+                                .as_array()
+                                .is_some_and(|events| events.iter().all(Json::is_object))
+                        });
+                    if !readable {
+                        return Err(BackendError::bad_request(
+                            "the request body must be an object whose initial_state is a list of events",
+                        ));
+                    }
+                    super::room::creates_encrypted(body)
+                }
+                None => false,
+            };
+            let answer = self.raw_request(params).await?;
+            if let Some(room_id) = answer
+                .get("room_id")
+                .and_then(Json::as_str)
+                .and_then(|id| matrix_sdk::ruma::RoomId::parse(id).ok())
+            {
+                self.record_created_room(&room_id, encrypted).await?;
+            }
+            return Ok(answer);
         }
         self.raw_request(params).await
+    }
+
+    /// A write of a room's `m.room.encryption` state event through the raw
+    /// command, recorded as `room.setState` records it: the requirement and
+    /// the content are stored first, then the request goes once.
+    async fn raw_encryption_write(
+        &self,
+        room_id: matrix_sdk::ruma::OwnedRoomId,
+        params: RawRequestParams,
+    ) -> Result<Json> {
+        let content = params.body.clone().filter(Json::is_object).ok_or_else(|| {
+            BackendError::bad_request("the content of m.room.encryption must be an object")
+        })?;
+        let writing = self
+            .client
+            .begin_encryption_write(&room_id, content)
+            .await
+            .context("recording the encryption write")?;
+        match self.raw_request(params).await {
+            Ok(answer) => {
+                writing.succeeded().await;
+                Ok(answer)
+            }
+            Err(error) => {
+                let status = error.matrix.as_ref().map(|matrix| matrix.status);
+                if status.is_some_and(|status| {
+                    (400..500).contains(&status) && ![401, 408, 429].contains(&status)
+                }) {
+                    writing.refused().await;
+                } else {
+                    // It may have arrived: the journal finishes it.
+                    drop(writing);
+                    self.encryption_writes.notify_one();
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(crate) async fn raw_request(&self, params: RawRequestParams) -> Result<Json> {
@@ -281,18 +336,17 @@ fn sends_message(path: &str) -> bool {
     false
 }
 
-/// Whether `path` writes a room's `m.room.encryption` state event with the
-/// empty state key.
-fn writes_room_encryption(path: &str) -> bool {
-    let Some(rest) = path.split("/rooms/").nth(1) else {
-        return false;
-    };
+/// The room whose `m.room.encryption` state event with the empty state key
+/// `path` writes, if it does.
+fn writes_room_encryption(path: &str) -> Option<matrix_sdk::ruma::OwnedRoomId> {
+    let rest = path.split("/rooms/").nth(1)?;
     let mut parts = rest.split('/');
-    parts.next();
-    parts.next() == Some("state")
+    let room_id = matrix_sdk::ruma::RoomId::parse(percent_decoded(parts.next()?)?).ok()?;
+    (parts.next() == Some("state")
         && parts.next().and_then(percent_decoded).as_deref() == Some("m.room.encryption")
         && parts.next().unwrap_or("").is_empty()
-        && parts.next().is_none()
+        && parts.next().is_none())
+    .then_some(room_id)
 }
 
 /// The room whose state `path` reads, and whether it reads all of it
@@ -367,18 +421,22 @@ mod path_tests {
             "!old:b.c"
         );
         assert!(upgraded_room("/_matrix/client/v3/rooms/%21old%3Ab.c/state").is_none());
-        assert!(writes_room_encryption(
-            "/_matrix/client/v3/rooms/%21a%3Ab.c/state/m.room.encryption/"
-        ));
-        assert!(writes_room_encryption(
-            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption"
-        ));
-        assert!(!writes_room_encryption(
-            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/x"
-        ));
-        assert!(!writes_room_encryption(
-            "/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/"
-        ));
+        assert_eq!(
+            writes_room_encryption("/_matrix/client/v3/rooms/%21a%3Ab.c/state/m.room.encryption/")
+                .map(|room| room.to_string()),
+            Some("!a:b.c".to_owned())
+        );
+        assert!(
+            writes_room_encryption("/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption")
+                .is_some()
+        );
+        assert!(
+            writes_room_encryption("/_matrix/client/v3/rooms/!a:b.c/state/m.room.encryption/x")
+                .is_none()
+        );
+        assert!(
+            writes_room_encryption("/_matrix/client/v3/rooms/!a:b.c/state/m.room.name/").is_none()
+        );
         assert_eq!(
             state_read("/_matrix/client/v3/rooms/%21a%3Ab.c/state")
                 .map(|(r, f)| (r.to_string(), f)),

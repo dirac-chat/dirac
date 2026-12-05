@@ -437,7 +437,22 @@ pub(super) async fn release(active: Arc<Active>) {
             active.client.send_queue().set_enabled(true).await;
         }
     }
+    // Sends an older version held back for encryption are released after a
+    // moment, so that the page can first finish a move of one of them to
+    // another room (it cancels the original): a text the user moved away
+    // never goes in the room they moved it from.
+    sleep(HELD_ROWS_WAIT).await;
+    let mut wait = Duration::from_secs(5);
+    while let Err(error) = active.client.release_rows_held_by_older_versions().await {
+        tracing::warn!(%error, ?wait, "could not release the sends an older version held back");
+        sleep(wait).await;
+        wait = (wait * 2).min(Duration::from_secs(300));
+    }
 }
+
+/// How long the sends an older version held back for encryption wait at the
+/// start before they are decided again (see `release`).
+const HELD_ROWS_WAIT: Duration = Duration::from_secs(60);
 
 /// How often the rooms whose queue stopped are looked at, in case the
 /// notice of a stop was missed.

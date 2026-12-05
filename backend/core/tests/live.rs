@@ -10610,34 +10610,66 @@ async fn a_room_meant_to_be_encrypted_gets_no_message_in_clear() {
         sealed.push((room_id, txn));
     }
 
-    // The raw command neither creates a room encrypted nor turns encryption
-    // on: those go through the commands that record them first.
-    for (method, path, body) in [
-        (
-            "POST",
-            "/_matrix/client/v3/createRoom".to_owned(),
-            json!({ "name": "Raw", "initial_state": [encryption] }),
-        ),
-        (
+    // The raw command (as Developer Tools use it) creates a room encrypted,
+    // and turns encryption on, recorded as the ordinary commands record it:
+    // what is written at once goes encrypted. A body that cannot be read is
+    // refused.
+    let raw = |method: &str, path: String, body: Value| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body: Some(body),
+    };
+    let raw_created = r_str(
+        &ui.request::<p::RawRequest>(
+            Some(&lena),
+            raw(
+                "POST",
+                "/_matrix/client/v3/createRoom".to_owned(),
+                json!({ "name": "Raw sealed", "initial_state": [encryption] }),
+            ),
+        )
+        .await,
+        "room_id",
+    )
+    .to_owned();
+    left.push(raw_created.clone());
+    let raw_enabled = ui
+        .request::<p::RoomCreate>(
+            Some(&lena),
+            create(json!({ "name": "Raw turned", "preset": "private_chat" })),
+        )
+        .await
+        .room_id;
+    left.push(raw_enabled.clone());
+    ui.request::<p::RawRequest>(
+        Some(&lena),
+        raw(
             "PUT",
-            format!("/_matrix/client/v3/rooms/{plain}/state/m.room.encryption/"),
+            format!("/_matrix/client/v3/rooms/{raw_enabled}/state/m.room.encryption/"),
             encryption["content"].clone(),
         ),
-    ] {
-        let refused = ui
-            .try_request::<p::RawRequest>(
-                Some(&lena),
-                RawRequestParams {
-                    method: method.to_owned(),
-                    path,
-                    query: None,
-                    body: Some(body),
-                },
-            )
-            .await
-            .expect_err("refused");
-        assert_eq!(refused.code, ErrorCode::BadRequest, "{refused:?}");
+    )
+    .await;
+    for room_id in [&raw_created, &raw_enabled] {
+        ui.wait(rooms, "the room", |r| r.keyed.get(room_id).map(|_| ()))
+            .await;
+        let txn = format!("raw-{room_id}");
+        send_text_with_txn(&mut ui, &lena, room_id, "written at once", &txn).await;
+        sealed.push((room_id.clone(), txn));
     }
+    let unreadable = ui
+        .try_request::<p::RawRequest>(
+            Some(&lena),
+            raw(
+                "PUT",
+                format!("/_matrix/client/v3/rooms/{raw_enabled}/state/m.room.encryption/"),
+                json!("megolm"),
+            ),
+        )
+        .await
+        .expect_err("refused");
+    assert_eq!(unreadable.code, ErrorCode::BadRequest, "{unreadable:?}");
 
     // An encrypted creation whose answer is lost: the room is listed with
     // this account's create event, and the homeserver calls it unencrypted
