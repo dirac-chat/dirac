@@ -1728,35 +1728,11 @@ impl Active {
 
     pub(super) async fn user_rooms(&self, params: UserParams) -> Result<UserRooms> {
         let user_id = user_id(&params.user_id)?;
-        let mut rooms = UserRooms {
-            shared: Vec::new(),
-            banned_in: Vec::new(),
-        };
-        for room in self.client.joined_rooms() {
-            // Only what is stored: this must not fetch every member list.
-            let Ok(Some(member)) = room.get_member_no_sync(&user_id).await else {
-                continue;
-            };
-            match member.membership() {
-                MembershipState::Join => rooms.shared.push(room.room_id().to_string()),
-                MembershipState::Ban => rooms.banned_in.push(room.room_id().to_string()),
-                _ => {}
-            }
-        }
+        let mut rooms = self.stored_user_rooms(&user_id).await;
         // The stored member lists are incomplete for rooms that were never
         // opened. A homeserver that can tell fills the rest in.
         match self.server_mutual_rooms(&user_id).await {
-            MutualRooms::Answered(room_ids) => {
-                for room_id in room_ids {
-                    let joined = RoomId::parse(&room_id)
-                        .ok()
-                        .and_then(|id| self.client.get_room(&id))
-                        .is_some_and(|room| room.state() == RoomState::Joined);
-                    if joined && !rooms.shared.contains(&room_id) {
-                        rooms.shared.push(room_id);
-                    }
-                }
-            }
+            MutualRooms::Answered(room_ids) => self.add_server_rooms(&mut rooms, &room_ids),
             MutualRooms::NotOffered => {}
             // What the device holds is all there is. Rooms it knows of
             // answer; knowing of none is no answer, the homeserver's would
@@ -1768,6 +1744,127 @@ impl Active {
             }
         }
         Ok(rooms)
+    }
+
+    /// Where the account has met a user by what the device stores: the
+    /// joined rooms where the user's stored membership is a join or a ban.
+    /// Never fetches a member list.
+    async fn stored_user_rooms(&self, user_id: &UserId) -> UserRooms {
+        let mut rooms = UserRooms {
+            shared: Vec::new(),
+            banned_in: Vec::new(),
+        };
+        for room in self.client.joined_rooms() {
+            let Ok(Some(member)) = room.get_member_no_sync(user_id).await else {
+                continue;
+            };
+            match member.membership() {
+                MembershipState::Join => rooms.shared.push(room.room_id().to_string()),
+                MembershipState::Ban => rooms.banned_in.push(room.room_id().to_string()),
+                _ => {}
+            }
+        }
+        rooms
+    }
+
+    /// Adds the rooms a homeserver named that the account is joined to.
+    fn add_server_rooms(&self, rooms: &mut UserRooms, room_ids: &[String]) {
+        for room_id in room_ids {
+            let joined = RoomId::parse(room_id)
+                .ok()
+                .and_then(|id| self.client.get_room(&id))
+                .is_some_and(|room| room.state() == RoomState::Joined);
+            if joined && !rooms.shared.contains(room_id) {
+                rooms.shared.push(room_id.clone());
+            }
+        }
+    }
+
+    /// `user.rooms`, again whenever what it rests on changes: a sync that
+    /// brings a membership of the user's or of the account's, or a room the
+    /// account left. The homeserver's lookup is asked once and its answer
+    /// kept while the stream runs; one that failed is asked again after a
+    /// while (10 s, doubling up to 5 min), and meanwhile the stream says
+    /// what the device stores. Nothing is fetched on a change.
+    pub(super) async fn user_rooms_stream(
+        &self,
+        params: UserParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
+        const FIRST_RETRY: Duration = Duration::from_secs(10);
+        const LAST_RETRY: Duration = Duration::from_secs(300);
+        let user_id = user_id(&params.user_id)?;
+        let own = self.client.user_id().map(ToOwned::to_owned);
+        let mut updates = self.client.subscribe_to_all_room_updates();
+        // The account's own joins and leaves, also those a sync does not
+        // bring (a leave found by reconciling the room list).
+        let mut memberships = self.client.room_info_notable_update_receiver();
+        // The homeserver's answer, once it gave one, or nothing to add when
+        // it offers no lookup.
+        let mut server: Option<Vec<String>> = None;
+        let mut retry = FIRST_RETRY;
+        let mut last: Option<(Vec<String>, Vec<String>)> = None;
+        loop {
+            let mut wait = None;
+            if server.is_none() {
+                match self.server_mutual_rooms(&user_id).await {
+                    MutualRooms::Answered(room_ids) => server = Some(room_ids),
+                    MutualRooms::NotOffered => server = Some(Vec::new()),
+                    MutualRooms::Failed(_) => {
+                        wait = Some(retry);
+                        retry = (retry * 2).min(LAST_RETRY);
+                    }
+                }
+            }
+            let mut rooms = self.stored_user_rooms(&user_id).await;
+            if let Some(room_ids) = &server {
+                self.add_server_rooms(&mut rooms, room_ids);
+            }
+            let now = (rooms.shared.clone(), rooms.banned_in.clone());
+            if last.as_ref() != Some(&now) {
+                emitter.snap(&rooms);
+                last = Some(now);
+            }
+            let changed = async {
+                loop {
+                    tokio::select! {
+                        update = updates.recv() => match update {
+                            Ok(update) => {
+                                if touches_membership(&update, &user_id, own.as_deref()) {
+                                    return true;
+                                }
+                            }
+                            Err(RecvError::Lagged(_)) => return true,
+                            Err(RecvError::Closed) => return false,
+                        },
+                        notable = memberships.recv() => match notable {
+                            Ok(notable) => {
+                                if notable.reasons.contains(
+                                    matrix_sdk_base::RoomInfoNotableUpdateReasons::MEMBERSHIP,
+                                ) {
+                                    return true;
+                                }
+                            }
+                            Err(RecvError::Lagged(_)) => return true,
+                            Err(RecvError::Closed) => return false,
+                        },
+                    }
+                }
+            };
+            match wait {
+                Some(wait) => {
+                    tokio::select! {
+                        open = changed => if !open { return Ok(()) },
+                        () = matrix_sdk::sleep::sleep(wait) => {}
+                    }
+                }
+                None => {
+                    if !changed.await {
+                        return Ok(());
+                    }
+                }
+            }
+        }
     }
 
     /// The rooms the homeserver knows the account to share with a user, from
@@ -2329,6 +2426,42 @@ mod tests {
         redact_state(&mut redacted, &json!({ "content": { "redacts": "$mine" } }));
         assert_eq!(echoes.over(redacted)[0]["content"], json!({}));
     }
+}
+
+/// Whether a sync's room updates touch where the account meets `user`: a
+/// membership of the user's or of the account's in a joined room, or a room
+/// the account left.
+fn touches_membership(
+    update: &matrix_sdk::sync::RoomUpdates,
+    user: &UserId,
+    own: Option<&UserId>,
+) -> bool {
+    if !update.left.is_empty() {
+        return true;
+    }
+    let names = |raw: &Raw<AnySyncTimelineEvent>| {
+        raw.get_field::<String>("type").ok().flatten().as_deref() == Some("m.room.member")
+            && raw
+                .get_field::<String>("state_key")
+                .ok()
+                .flatten()
+                .is_some_and(|key| {
+                    key == user.as_str() || own.is_some_and(|own| key == own.as_str())
+                })
+    };
+    update.joined.values().any(|joined| {
+        let state = match &joined.state {
+            matrix_sdk::sync::State::Before(events) | matrix_sdk::sync::State::After(events) => {
+                events
+            }
+        };
+        state.iter().any(|raw| names(raw.cast_ref_unchecked()))
+            || joined
+                .timeline
+                .events
+                .iter()
+                .any(|event| names(event.raw()))
+    })
 }
 
 /// What a homeserver's lookup of the rooms shared with a user said.

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import {
   Avatar,
   Badge,
@@ -42,7 +42,12 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { RoomSummary, UserRooms } from '../../../../backend/protocol.gen';
 import { BackendError } from '../../../../backend/client';
-import { useAccount, useCommand, useStreamItems } from '../../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useStreamItems,
+  useStreamValuesOfMany,
+} from '../../../../backend/hooks';
 import { useAccountDataContent } from '../../../hooks/useRooms';
 import { useMediaUrl } from '../../../hooks/useMediaClient';
 import { memberName } from '../../../hooks/useMembers';
@@ -658,67 +663,26 @@ function SpamInvites({
 }
 
 /**
- * How long a lookup that failed waits before it is asked again, doubled
- * after each failure up to the last.
- */
-const SENDER_RETRY_MS = 10_000;
-const SENDER_RETRY_MAX_MS = 5 * 60_000;
-
-/**
  * Where the account has met the people who sent the invites, as far as this
- * device knows. `undefined` for a sender that is still being looked up. A
- * lookup that failed counts as no shared room for now and is asked again:
- * a failure is not an answer.
+ * device knows, again whenever that changes: a member arriving in a shared
+ * room or the last one left files the card again, as v1.9.3 filed it from
+ * its room store on every render. `undefined` for a sender that is still
+ * being looked up.
  */
-const useSenderRooms = (senderIds: string[]): Map<string, UserRooms> => {
-  const command = useCommand();
-  const [known, setKnown] = useState<Map<string, UserRooms>>(() => new Map());
-  const asked = useRef(new Set<string>());
-
-  const key = senderIds.join(' ');
-  useEffect(() => {
-    let alive = true;
-    const askedSenders = asked.current;
-    // Senders asked by this run and not answered yet, waiting or between
-    // tries. When the run ends, the next one asks them again.
-    const open = new Set<string>();
-    const retries = new Set<ReturnType<typeof setTimeout>>();
-    const ask = (userId: string, wait = SENDER_RETRY_MS) => {
-      open.add(userId);
-      command('user.rooms', { userId }).then(
-        (rooms) => {
-          if (!alive) return;
-          open.delete(userId);
-          setKnown((current) => new Map(current).set(userId, rooms));
-        },
-        () => {
-          if (!alive) return;
-          setKnown((current) =>
-            current.has(userId)
-              ? current
-              : new Map(current).set(userId, { shared: [], bannedIn: [] })
-          );
-          const timer = setTimeout(() => {
-            retries.delete(timer);
-            if (alive) ask(userId, Math.min(wait * 2, SENDER_RETRY_MAX_MS));
-          }, wait);
-          retries.add(timer);
-        }
-      );
-    };
-    (key ? key.split(' ') : []).forEach((userId) => {
-      if (askedSenders.has(userId)) return;
-      askedSenders.add(userId);
-      ask(userId);
+const useSenderRooms = (
+  senderIds: string[],
+  account: string | undefined
+): Map<string, UserRooms> => {
+  const paramsList = useMemo(() => senderIds.map((userId) => ({ userId })), [senderIds]);
+  const values = useStreamValuesOfMany('userRooms', paramsList, account);
+  return useMemo(() => {
+    const known = new Map<string, UserRooms>();
+    senderIds.forEach((userId, index) => {
+      const rooms = values[index];
+      if (rooms) known.set(userId, rooms);
     });
-    return () => {
-      alive = false;
-      retries.forEach((timer) => clearTimeout(timer));
-      open.forEach((userId) => askedSenders.delete(userId));
-    };
-  }, [command, key]);
-
-  return known;
+    return known;
+  }, [senderIds, values]);
 };
 
 export function Invites() {
@@ -744,7 +708,7 @@ export function Invites() {
       ),
     [invitesData]
   );
-  const senderRooms = useSenderRooms(senderIds);
+  const senderRooms = useSenderRooms(senderIds, account);
   // Sorting the invites needs every sender looked up, or an invite would
   // jump from one list to another while the user looks at it.
   const sorting = senderIds.some((senderId) => !senderRooms.has(senderId));

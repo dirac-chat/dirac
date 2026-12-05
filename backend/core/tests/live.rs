@@ -21286,3 +21286,201 @@ async fn the_rooms_shared_with_someone_come_from_the_homeserver() {
     friend_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Where the account meets someone, as the device stores it, follows the
+/// device's knowledge (reviewer's sequence 5): with no lookup on the
+/// homeserver (a proxy hides it), a shared room whose member the device does
+/// not hold yet is missing; once the member arrives the stream gives the
+/// room, and once the account leaves it, no room. Nothing is fetched for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 14, "this test needs fourteen accounts");
+    let friend_backend = start(&data_dir("shared-follow-friend")).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[13]).await;
+    let hide = Arc::new(AtomicBool::new(true));
+    let proxy = {
+        let (hide, friend) = (hide.clone(), friend.clone());
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.ends_with("/_matrix/client/versions") {
+                return Verdict::Edit(Box::new(|status, mut body| {
+                    if let Some(features) = body["unstable_features"].as_object_mut() {
+                        features.retain(|name, _| !name.contains("msc2666"));
+                    }
+                    (status, body)
+                }));
+            }
+            if seen.path.contains("mutual_rooms") {
+                return Verdict::Answer(404, json!({ "errcode": "M_UNRECOGNIZED" }));
+            }
+            if !hide.load(Ordering::SeqCst) {
+                return Verdict::Forward;
+            }
+            if seen.method == "GET" && seen.path.contains("/state/m.room.member/") {
+                if seen.path.ends_with(friend.as_str()) {
+                    return Verdict::Answer(
+                        404,
+                        json!({ "errcode": "M_NOT_FOUND", "error": "hidden" }),
+                    );
+                }
+                return Verdict::Forward;
+            }
+            let (friend, hide) = (friend.clone(), hide.clone());
+            if seen.method == "GET" && seen.path.ends_with("/members") {
+                return Verdict::Edit(Box::new(move |status, mut body| {
+                    if !hide.load(Ordering::SeqCst) {
+                        return (status, body);
+                    }
+                    if let Some(chunk) = body["chunk"].as_array_mut() {
+                        chunk.retain(|event| !membership_of(event, &friend));
+                    }
+                    (status, body)
+                }));
+            }
+            if seen.method == "POST" && seen.path.ends_with("/sync") {
+                // Decided when the answer comes: a long poll asked while
+                // hiding may bring the member after.
+                return Verdict::Edit(Box::new(move |status, mut body| {
+                    if !hide.load(Ordering::SeqCst) {
+                        return (status, body);
+                    }
+                    if let Some(rooms) = body["rooms"].as_object_mut() {
+                        for room in rooms.values_mut() {
+                            for part in [
+                                "required_state",
+                                "timeline",
+                                "invite_state",
+                                "stripped_state",
+                            ] {
+                                if let Some(events) =
+                                    room.get_mut(part).and_then(Value::as_array_mut)
+                                {
+                                    events.retain(|event| !membership_of(event, &friend));
+                                }
+                            }
+                        }
+                    }
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let dir = data_dir("shared-follow");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[12]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "shared-follow", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    let shared = ui
+        .subscribe::<p::UserRoomsStream>(
+            Some(&me),
+            UserParams {
+                user_id: friend.clone(),
+            },
+        )
+        .await;
+    let names = |r: &Replica, room: &str| {
+        r.value["shared"]
+            .as_array()
+            .is_some_and(|shared| shared.iter().any(|id| id == room))
+    };
+    ui.wait(shared, "no room known while the member is hidden", |r| {
+        (r.value["shared"].as_array().is_some() && !names(r, &room_id)).then_some(())
+    })
+    .await;
+
+    // The friend's member event comes: a new display name in the room.
+    hide.store(false, Ordering::SeqCst);
+    there
+        .request::<p::RawRequest>(
+            Some(&friend),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/state/m.room.member/{friend}"),
+                query: None,
+                body: Some(json!({ "membership": "join", "displayname": "Friend in the room" })),
+            },
+        )
+        .await;
+    // And says something, which brings the sender's membership along on a
+    // homeserver that sends members lazily.
+    put_event(
+        &mut there,
+        &friend,
+        &room_id,
+        "m.room.message",
+        "follow",
+        json!({ "msgtype": "m.text", "body": "hello again" }),
+    )
+    .await;
+    let started = std::time::Instant::now();
+    while !names(ui.replica(shared), &room_id) {
+        if started.elapsed() > PATIENCE {
+            let stored = ui
+                .try_request::<p::UserRoomsOf>(
+                    Some(&me),
+                    UserParams {
+                        user_id: friend.clone(),
+                    },
+                )
+                .await;
+            panic!(
+                "the stream never gave the room: {:?}; the stores say {stored:?}",
+                ui.replica(shared).value
+            );
+        }
+        ui.pump(std::time::Duration::from_millis(500)).await;
+    }
+
+    // The account leaves it: no room any more.
+    ui.request::<p::RoomLeave>(
+        Some(&me),
+        RoomParams {
+            room_id: room_id.clone(),
+        },
+    )
+    .await;
+    ui.wait(shared, "no room once the account left", |r| {
+        (!names(r, &room_id)).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(there);
+    friend_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
