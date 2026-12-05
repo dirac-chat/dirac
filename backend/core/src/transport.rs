@@ -13,6 +13,10 @@
 //! body is followed only to the same origin (scheme, host and port): it makes
 //! the client send the same body again, and a body can carry a password, a
 //! token or a client secret, whatever endpoint and path prefix it goes to.
+//!
+//! A picture a message links to, which the user saves, is fetched by a client
+//! of its own ([`linked_client`]): never with an account's token, only from
+//! public addresses, and over http as well as https, as a browser fetches it.
 
 use dirac_protocol::{BackendError, ErrorCode};
 use matrix_sdk::{ClientBuilder, reqwest};
@@ -257,9 +261,8 @@ pub(crate) fn client_where(
 }
 
 /// What the user sees for a linked picture that is not fetched: one not on
-/// a public website, or not over a secure connection.
-pub(crate) const NOT_PUBLIC: &str =
-    "Dirac saves a linked picture only from a public website over a secure connection.";
+/// a public website.
+pub(crate) const NOT_PUBLIC: &str = "Dirac saves a linked picture only from a public website.";
 
 /// A linked picture's address, or an address it redirects to, that
 /// [`linked_destination`] refuses, or a name that resolves to an address
@@ -345,9 +348,15 @@ pub(crate) fn public(ip: std::net::IpAddr) -> bool {
 }
 
 /// Whether a linked picture may be fetched from `url`, or followed to it on
-/// a redirect: https, no user name or password in the address, and a host
-/// that is not this device by name or a non-[`public`] address by number.
-/// A name is checked again on the addresses it resolves to ([`PublicOnly`]).
+/// a redirect: http or https, no user name or password in the address, and
+/// a host that is not this device by name or a non-[`public`] address by
+/// number. A name is checked again on the addresses it resolves to
+/// ([`PublicOnly`]).
+///
+/// Plain http is allowed here, unlike for a homeserver ([`secure`]): the
+/// request is a bodyless GET the user's Save asks for, carrying no token,
+/// cookie or credential, to a public website, as browsers and v1.9.3 fetch
+/// a linked picture. https still verifies the certificate as usual.
 pub(crate) fn linked_destination(url: &Url) -> std::result::Result<(), LinkedRefused> {
     let host_ok = match url.host() {
         Some(url::Host::Domain(name)) => {
@@ -358,7 +367,9 @@ pub(crate) fn linked_destination(url: &Url) -> std::result::Result<(), LinkedRef
         Some(url::Host::Ipv6(ip)) => public(ip.into()),
         None => false,
     };
-    let ok = url.scheme() == "https" && url.username().is_empty() && url.password().is_none();
+    let ok = matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none();
     if ok && host_ok {
         Ok(())
     } else {
@@ -1033,11 +1044,19 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_picture_is_fetched_only_over_https_from_a_public_host_and_without_credentials() {
+    fn a_linked_picture_is_fetched_only_from_a_public_host_and_without_credentials() {
         assert!(linked_destination(&url("https://example.org/a.png")).is_ok());
         assert!(linked_destination(&url("https://1.1.1.1:8443/a.png")).is_ok());
+        // Plain http too, as v1.9.3 saved a public cleartext picture.
+        assert!(linked_destination(&url("http://example.org/a.png")).is_ok());
+        assert!(linked_destination(&url("http://93.184.215.14/a.png")).is_ok());
         for refused in [
-            "http://example.org/a.png",
+            "http://user:secret@example.org/a.png",
+            "http://localhost/a.png",
+            "http://127.0.0.1:8080/a.png",
+            "http://10.20.30.4/a.png",
+            "http://[fd00::1]/a.png",
+            "http://169.254.169.254/latest/meta-data",
             "https://user:secret@example.org/a.png",
             "https://user@example.org/a.png",
             "https://localhost/a.png",
@@ -1115,7 +1134,9 @@ mod tests {
             "https://[fd00::1]/a.png",
             "https://localhost/a.png",
             "https://user:secret@example.org/a.png",
-            "http://example.org/a.png",
+            "http://10.1.2.3/a.png",
+            "http://localhost/a.png",
+            "http://user:secret@example.org/a.png",
         ] {
             let (address, mut requests) = linking(location.to_owned()).await;
             let client = linked_client_where(None, linked_destination, true).unwrap();

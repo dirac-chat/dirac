@@ -266,7 +266,7 @@ impl MediaDownload {
     /// A file at `url`, linked from a message instead of stored on a
     /// homeserver (the picture of a link preview or of a gallery), fetched
     /// without any account's token over the client for linked pictures
-    /// ([`crate::transport::linked_client`]): https only, from public
+    /// ([`crate::transport::linked_client`]): http or https, from public
     /// addresses only, redirects included, with no credentials in the
     /// address and no `Referer`. It may hold at most [`LINKED_LIMIT`] bytes
     /// and must be complete within [`LINKED_DEADLINE`].
