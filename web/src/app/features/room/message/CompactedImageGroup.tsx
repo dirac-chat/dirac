@@ -46,12 +46,11 @@ type GroupActions = {
   showDeveloperTools?: boolean;
   isPinned: (eventId: string) => boolean;
   canDelete: (item: EventItem) => boolean;
-  onReply: (item: EventItem) => void;
+  /** Picks the message to answer; `startThread` answers it in its thread. */
+  onReply: (item: EventItem, startThread?: boolean) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
   onEditId?: (itemId?: string) => void;
   onPinToggle?: (eventId: string) => void;
-  /** Opens the thread that starts at an event. Absent inside a thread. */
-  onOpenThread?: (eventId: string) => void;
   outlineAttachment?: boolean;
   onImageViewerRequest?: (eventId: string, alt: string) => void;
   thumbnailPreference?: ImageThumbnailPreference;
@@ -93,7 +92,6 @@ function CompactedImageTile({
   onReactionToggle,
   onEditId,
   onPinToggle,
-  onOpenThread,
   outlineAttachment,
   onImageViewerRequest,
   thumbnailPreference,
@@ -107,7 +105,10 @@ function CompactedImageTile({
   const redacted = item.body.t === 'redacted';
   const canReact = !!canSendReaction && !localEcho && !redacted;
   const canReply = !localEcho && item.canReply;
-  const threadEventId = onOpenThread && canReply && !item.threadRoot ? eventId : undefined;
+  // A thread starts at a message that is not itself in one. As in v1.9.3,
+  // "Reply in thread" picks the message as the one answered, in its thread;
+  // the thread opens once the answer is sent.
+  const canReplyInThread = canReply && !item.threadRoot;
   const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
 
   const longPressHandlers = useLongPress(
@@ -230,13 +231,13 @@ function CompactedImageTile({
                       </Text>
                     </MenuItem>
                   )}
-                  {threadEventId && (
+                  {canReplyInThread && (
                     <MenuItem
                       size="300"
                       after={<Icon src={Icons.ThreadPlus} size="100" />}
                       radii="300"
                       onClick={() => {
-                        onOpenThread?.(threadEventId);
+                        onReply(item, true);
                         closeMenu();
                       }}
                     >

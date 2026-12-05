@@ -551,7 +551,6 @@ function TimelineRowInner({
         onReactionToggle={ctx.onReactionToggle}
         onEditId={ctx.onEditId}
         onPinToggle={ctx.onPinToggle}
-        onOpenThread={ctx.onOpenThread}
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
         senderLook={ctx.senderLook(item.sender)}
@@ -575,7 +574,6 @@ function TimelineRowInner({
           onReactionToggle={ctx.onReactionToggle}
           onEditId={ctx.onEditId}
           onPinToggle={ctx.onPinToggle}
-          onOpenThread={ctx.onOpenThread}
           outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
           onImageViewerRequest={ctx.onImageViewerRequest}
           thumbnailPreference={ctx.thumbnailPreference}
