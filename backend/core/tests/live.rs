@@ -32,12 +32,13 @@ use dirac_core::protocol::{
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
-        JoinParams, MarkRoomReadParams, MemberActionParams, RoomParams, RoomStateParams,
-        SetAccountDataParams, SetStateParams, UserParams, WarmParams,
+        JoinParams, MarkRoomReadParams, MemberActionParams, MemberParams, RoomParams,
+        RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams, UserParams,
+        WarmParams,
     },
     timeline::{
-        Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams, ReactParams,
-        RedactParams, SendAttachmentParams, SendParams, TimelineParams,
+        CancelEditParams, Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams,
+        ReactParams, RedactParams, SendAttachmentParams, SendParams, TimelineParams,
     },
     verification::{
         AcceptVerificationParams, CancelVerificationParams, RequestDeviceVerificationParams,
@@ -203,6 +204,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     assert_eq!(summary["membership"], "joined");
     assert_eq!(summary["isSpace"], false);
     assert_eq!(summary["encrypted"], false);
+    assert_eq!(summary["encryptionKnown"], true);
 
     // Alice writes before Bob is there; the event keeps a field the SDK's
     // typed content does not know.
@@ -406,6 +408,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             item_id: first_item_id.clone(),
             content: json!({ "msgtype": "m.text", "body": "first, edited", "chat.dirac.test": { "kept": true } }),
             mentions: None,
+            edit_id: None,
         },
     )
     .await;
@@ -3914,6 +3917,469 @@ async fn verify_by_qr_code(
         .await;
 }
 
+/// The keys of an encrypted room's history go with an invite (MSC4268): the
+/// invitee reads what was written before they were invited, and each such
+/// message names who shared its keys. A message written after they joined
+/// names nobody. When the keys cannot be delivered, the invite stands, says
+/// so, and they can be shared again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invite_shares_the_keys_of_the_history() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // Accounts no other test signs in to: a new device of an account may set
+    // up its identity at any moment, which leaves a device of this test
+    // unable to share keys.
+    assert!(accounts.len() >= 12, "this test needs a twelfth account");
+    // Ivan's client goes through a proxy that can refuse the to-device
+    // messages that carry keys.
+    let refuse_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = {
+        let refuse_keys = refuse_keys.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method == "PUT"
+                && seen.path.contains("/sendToDevice/m.room.encrypted/")
+                && refuse_keys.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                // A refusal the client does not retry, so that the invite
+                // returns at once.
+                Verdict::Answer(
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "refused by the test" }),
+                )
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("keys-with-invite");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivan = login(&mut ui, &proxy.url, &accounts[10]).await;
+    let olga = login(&mut ui, &homeserver, &accounts[11]).await;
+    // Keys are shared only by a device of a cross-signed identity, and only
+    // with the devices the invitee's identity signed.
+    hold_the_identity(&mut ui, &ivan, &accounts[10].password).await;
+    hold_the_identity(&mut ui, &olga, &accounts[11].password).await;
+
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Field notes",
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let ivan_rooms = ui.subscribe::<p::Rooms>(Some(&ivan), Empty {}).await;
+    ui.wait(ivan_rooms, "the encrypted room", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let ivan_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    for body in ["the creek rose overnight", "moss on the north side"] {
+        ui.request::<p::TimelineSend>(Some(&ivan), send(body)).await;
+    }
+    ui.wait(ivan_timeline, "both notes to be sent", |r| {
+        let sent = messages(&r.list)
+            .iter()
+            .filter(|(item, _)| item["eventId"].is_string())
+            .count();
+        (sent == 2).then_some(())
+    })
+    .await;
+    // The inviter's own messages were never shared with them.
+    assert!(
+        messages(&ui.replica(ivan_timeline).list)
+            .iter()
+            .all(|(item, _)| item.get("keyForwarder").is_none())
+    );
+
+    let invited = ui
+        .request::<p::RoomInvite>(
+            Some(&ivan),
+            MemberActionParams {
+                room_id: room_id.clone(),
+                user_id: olga.clone(),
+                reason: Some("to read the notes".to_owned()),
+            },
+        )
+        .await;
+    assert!(
+        matches!(invited.history, Some(p::rooms::HistoryShare::Sent { devices }) if devices >= 1),
+        "{invited:?}"
+    );
+    let olga_rooms = ui.subscribe::<p::Rooms>(Some(&olga), Empty {}).await;
+    // The invite carries its reason.
+    ui.wait(olga_rooms, "the invite", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| {
+                room["membership"] == "invited" && room["inviteReason"] == "to read the notes"
+            })
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&olga),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let olga_timeline = ui
+        .subscribe::<p::Timeline>(Some(&olga), live_timeline(&room_id))
+        .await;
+    let readable = |r: &support::Replica| {
+        let notes: Vec<_> = messages(&r.list)
+            .into_iter()
+            .filter(|(_, body)| {
+                ["the creek rose overnight", "moss on the north side"].contains(body)
+            })
+            .map(|(item, _)| item.clone())
+            .collect();
+        (notes.len() == 2).then_some(notes)
+    };
+    let notes = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(notes) = readable(ui.replica(olga_timeline)) {
+                break notes;
+            }
+            ui.request::<p::TimelinePaginate>(
+                Some(&olga),
+                PaginateParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ui.wait(olga_timeline, "the notes to be readable", readable),
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("the notes written before the invite to be readable");
+    for note in &notes {
+        assert_eq!(note["keyForwarder"]["userId"], ivan.as_str(), "{note}");
+    }
+
+    // A message written once both are in the room is readable. It may use
+    // the session the bundle carried: then its keys count as shared or as
+    // Ivan's own depending on which reached Olga's device first.
+    ui.request::<p::TimelineSend>(Some(&ivan), send("bring boots"))
+        .await;
+    ui.wait(olga_timeline, "the new message", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(_, body)| *body == "bring boots")
+            .map(|_| ())
+    })
+    .await;
+
+    // Nothing is shared from a room whose history is now for members only,
+    // even what was written while it was shared: the invitee is shown that
+    // message by the homeserver, but cannot read it.
+    let closed = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Closed notes",
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(ivan_rooms, "the closed room", |r| {
+        r.keyed
+            .get(&closed)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let closed_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&closed))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&ivan),
+        SendParams {
+            room_id: closed.clone(),
+            ..send("written while shared")
+        },
+    )
+    .await;
+    ui.wait(closed_timeline, "the message to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| *body == "written while shared" && item["eventId"].is_string())
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::RoomSetState>(
+        Some(&ivan),
+        SetStateParams {
+            room_id: closed.clone(),
+            event_type: "m.room.history_visibility".to_owned(),
+            state_key: String::new(),
+            content: json!({ "history_visibility": "joined" }),
+        },
+    )
+    .await;
+    // The inviter's own client knows of the change before it invites.
+    let closed_details = ui
+        .subscribe::<p::RoomStream>(
+            Some(&ivan),
+            RoomParams {
+                room_id: closed.clone(),
+            },
+        )
+        .await;
+    ui.wait(closed_details, "history for members only", |r| {
+        (r.value["historyVisibility"] == "joined").then_some(())
+    })
+    .await;
+    ui.request::<p::RoomInvite>(
+        Some(&ivan),
+        MemberActionParams {
+            room_id: closed.clone(),
+            user_id: olga.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(olga_rooms, "the second invite", |r| {
+        r.keyed
+            .get(&closed)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&olga),
+        JoinParams {
+            id_or_alias: closed.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let olga_closed = ui
+        .subscribe::<p::Timeline>(Some(&olga), live_timeline(&closed))
+        .await;
+    let unreadable = |r: &support::Replica| {
+        r.list
+            .iter()
+            .any(|item| item["body"]["t"] == "utd")
+            .then_some(())
+    };
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if unreadable(ui.replica(olga_closed)).is_some() {
+                break;
+            }
+            ui.request::<p::TimelinePaginate>(
+                Some(&olga),
+                PaginateParams {
+                    room_id: closed.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ui.wait(olga_closed, "the message, unreadable", unreadable),
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("the message written while shared to be shown");
+    // Keys shared with an invite arrive within seconds, as above.
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert!(
+        messages(&ui.replica(olga_closed).list)
+            .iter()
+            .all(|(_, body)| *body != "written while shared")
+    );
+
+    // An invite whose keys could not be delivered stands and says so, and
+    // sharing again delivers them.
+    let late = ui
+        .request::<p::RoomCreate>(
+            Some(&ivan),
+            CreateRoomParams {
+                request: json!({
+                    "name": "Late notes",
+                    "preset": "private_chat",
+                    "initial_state": [{
+                        "type": "m.room.encryption",
+                        "state_key": "",
+                        "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    }],
+                }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(ivan_rooms, "the late room", |r| {
+        r.keyed
+            .get(&late)
+            .filter(|room| room["encrypted"] == true)
+            .map(|_| ())
+    })
+    .await;
+    let late_timeline = ui
+        .subscribe::<p::Timeline>(Some(&ivan), live_timeline(&late))
+        .await;
+    ui.request::<p::TimelineSend>(
+        Some(&ivan),
+        SendParams {
+            room_id: late.clone(),
+            ..send("the bridge is out")
+        },
+    )
+    .await;
+    ui.wait(late_timeline, "the late note to be sent", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(item, body)| *body == "the bridge is out" && item["eventId"].is_string())
+            .then_some(())
+    })
+    .await;
+    refuse_keys.store(true, std::sync::atomic::Ordering::SeqCst);
+    let invited = ui
+        .request::<p::RoomInvite>(
+            Some(&ivan),
+            MemberActionParams {
+                room_id: late.clone(),
+                user_id: olga.clone(),
+                reason: None,
+            },
+        )
+        .await;
+    assert!(
+        matches!(invited.history, Some(p::rooms::HistoryShare::Failed { .. })),
+        "{invited:?}"
+    );
+    ui.wait(olga_rooms, "the invite whose keys were refused", |r| {
+        r.keyed
+            .get(&late)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    refuse_keys.store(false, std::sync::atomic::Ordering::SeqCst);
+    let shared = ui
+        .request::<p::RoomShareHistory>(
+            Some(&ivan),
+            MemberParams {
+                room_id: late.clone(),
+                user_id: olga.clone(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(shared, p::rooms::HistoryShare::Sent { devices } if devices >= 1),
+        "{shared:?}"
+    );
+    // While the homeserver says Olga is invited, sharing again sends them
+    // again: nothing binds a share to one attempt.
+    let again = ui
+        .request::<p::RoomShareHistory>(
+            Some(&ivan),
+            MemberParams {
+                room_id: late.clone(),
+                user_id: olga.clone(),
+            },
+        )
+        .await;
+    assert!(
+        matches!(again, p::rooms::HistoryShare::Sent { devices } if devices >= 1),
+        "{again:?}"
+    );
+    ui.request::<p::RoomJoin>(
+        Some(&olga),
+        JoinParams {
+            id_or_alias: late.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let olga_late = ui
+        .subscribe::<p::Timeline>(Some(&olga), live_timeline(&late))
+        .await;
+    let late_readable = |r: &support::Replica| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "the bridge is out")
+            .then_some(())
+    };
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            if late_readable(ui.replica(olga_late)).is_some() {
+                break;
+            }
+            ui.request::<p::TimelinePaginate>(
+                Some(&olga),
+                PaginateParams {
+                    room_id: late.clone(),
+                    focus: Focus::Live,
+                    dir: Direction::Back,
+                    count: 20,
+                },
+            )
+            .await;
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                ui.wait(olga_late, "the late note to be readable", late_readable),
+            )
+            .await;
+        }
+    })
+    .await
+    .expect("the note to be readable once its keys were shared again");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A room with recent activity is ready before anyone opens it: what was
 /// written while this device was off is fetched in the background.
 #[tokio::test(flavor = "multi_thread")]
@@ -5471,6 +5937,697 @@ async fn a_thread_keeps_its_replies_together() {
             .any(|(_, body)| *body == "a boat"),
         "a thread reply does not show in the room's timeline"
     );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An edit answers with what the homeserver said. One it refuses is
+/// answered as an error, never shows on its message and holds nothing back;
+/// one it takes is answered with its event ID and shows once it comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_answers_with_what_the_homeserver_said() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The account of `an_edited_message_keeps_what_it_said_before`, in a
+    // room of its own.
+    assert!(accounts.len() >= 3, "this test needs a third account");
+    let refuse_edits = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // The edits that reached the proxy, by what they say, and the messages
+    // it holds back for a while, once it holds them.
+    let edits_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let held = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    const HELD: &str = "(held) the slides are in the shared folder";
+    const HELD_THEN_DELETED: &str = "(held) the slides are attached";
+    let proxy = {
+        let refuse_edits = refuse_edits.clone();
+        let edits_seen = edits_seen.clone();
+        let held = held.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.method != "PUT" || !seen.path.contains("/send/m.room.message/") {
+                return Verdict::Forward;
+            }
+            if let Some(new) = seen.body.get("m.new_content") {
+                edits_seen
+                    .lock()
+                    .unwrap()
+                    .push(new["body"].as_str().unwrap_or_default().to_owned());
+                if refuse_edits.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Verdict::Answer(
+                        403,
+                        json!({ "errcode": "M_FORBIDDEN", "error": "refused by the test" }),
+                    );
+                }
+            } else if let Some(body) = seen.body["body"]
+                .as_str()
+                .filter(|body| body.starts_with("(held) "))
+            {
+                held.lock().unwrap().push(body.to_owned());
+                return Verdict::Hold(std::time::Duration::from_secs(8));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let dir = data_dir("edit-answer");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let kim = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Corrections" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&kim), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let sent = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == body && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        }
+    };
+    let says =
+        |r: &support::Replica, body: &str| messages(&r.list).iter().any(|(_, text)| *text == body);
+    ui.request::<p::TimelineSend>(Some(&kim), send("the meeting is at noon"))
+        .await;
+    let item_id = ui
+        .wait(
+            timeline,
+            "the message to be sent",
+            sent("the meeting is at noon"),
+        )
+        .await;
+    let edit = |body: &str| EditParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        item_id: item_id.clone(),
+        content: json!({ "msgtype": "m.text", "body": body }),
+        mentions: None,
+        edit_id: None,
+    };
+
+    // Refused: an error, and the message never says what the edit said.
+    refuse_edits.store(true, std::sync::atomic::Ordering::SeqCst);
+    let id = ui.start::<p::TimelineEdit>(Some(&kim), edit("the meeting is at one"));
+    let mut shown = false;
+    ui.until("the refused edit's answer", |ui| {
+        shown |= says(ui.replica(timeline), "the meeting is at one");
+        ui.answered(id).then_some(())
+    })
+    .await;
+    let refused = ui.answer::<p::TimelineEdit>(id).await;
+    assert!(
+        refused.is_err(),
+        "the refused edit was answered as sent: {refused:?}"
+    );
+    assert!(!shown, "the refused edit showed on its message");
+    assert!(says(ui.replica(timeline), "the meeting is at noon"));
+
+    // Nothing waits behind it.
+    ui.request::<p::TimelineSend>(Some(&kim), send("bring the slides"))
+        .await;
+    ui.wait(
+        timeline,
+        "the next message to go out",
+        sent("bring the slides"),
+    )
+    .await;
+
+    // Taken: answered with its event ID, and shown once it comes back.
+    refuse_edits.store(false, std::sync::atomic::Ordering::SeqCst);
+    let taken = ui
+        .request::<p::TimelineEdit>(Some(&kim), edit("the meeting is at one"))
+        .await;
+    assert!(
+        taken
+            .event_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with('$')),
+        "{taken:?}"
+    );
+    ui.wait(timeline, "the edit to show", |r| {
+        says(r, "the meeting is at one").then_some(())
+    })
+    .await;
+
+    // An edit of a message whose request is on its way waits for its event
+    // ID, past the send queue, which leaves the message alone: held there,
+    // and cancelled, it is answered as cancelled, and never sent, also once
+    // that message is.
+    let room = matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).unwrap();
+    let on_its_way = |body: &'static str| {
+        move |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == body && !item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        }
+    };
+    let reached = async |held: dirac_core::test_hooks::Held| {
+        tokio::time::timeout(std::time::Duration::from_secs(60), held.reached)
+            .await
+            .expect("the edit to be left to wait by the send queue")
+            .unwrap();
+        held.go_on
+    };
+    ui.request::<p::TimelineSend>(Some(&kim), send(HELD)).await;
+    ui.until("the message to be on its way", |_| {
+        held.lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == HELD)
+            .then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(timeline, "the message's local echo", on_its_way(HELD))
+        .await;
+    let hold = dirac_core::test_hooks::hold_edit_left_to_wait(&room);
+    let id = ui.start::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: waiting,
+            edit_id: Some("cancelled-while-waiting".to_owned()),
+            ..edit("(edit) the slides are on the wiki")
+        },
+    );
+    let go_on = reached(hold).await;
+    ui.request::<p::TimelineCancelEdit>(
+        Some(&kim),
+        CancelEditParams {
+            edit_id: "cancelled-while-waiting".to_owned(),
+        },
+    )
+    .await;
+    let _ = go_on.send(());
+    let cancelled = ui.answer::<p::TimelineEdit>(id).await;
+    assert!(
+        matches!(&cancelled, Err(error) if error.code == ErrorCode::Cancelled),
+        "{cancelled:?}"
+    );
+    ui.wait(timeline, "the held message to be sent", sent(HELD))
+        .await;
+    // An edit that went anyway would follow its event ID at once.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "(edit) the slides are on the wiki"),
+        "the cancelled edit was sent"
+    );
+    assert!(!says(
+        ui.replica(timeline),
+        "(edit) the slides are on the wiki"
+    ));
+
+    // Held there while its message is sent and then deleted, it is refused
+    // once it goes on, and nothing is sent.
+    ui.request::<p::TimelineSend>(Some(&kim), send(HELD_THEN_DELETED))
+        .await;
+    ui.until("the second message to be on its way", |_| {
+        held.lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == HELD_THEN_DELETED)
+            .then_some(())
+    })
+    .await;
+    let waiting = ui
+        .wait(
+            timeline,
+            "the second message's local echo",
+            on_its_way(HELD_THEN_DELETED),
+        )
+        .await;
+    let hold = dirac_core::test_hooks::hold_edit_left_to_wait(&room);
+    let id = ui.start::<p::TimelineEdit>(
+        Some(&kim),
+        EditParams {
+            item_id: waiting,
+            ..edit("(edit) the slides are attached now")
+        },
+    );
+    let go_on = reached(hold).await;
+    let sent_id = ui
+        .wait(
+            timeline,
+            "the second message to be sent",
+            sent(HELD_THEN_DELETED),
+        )
+        .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&kim),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: sent_id.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the second message deleted", |r| {
+        r.list
+            .iter()
+            .any(|item| item["id"] == sent_id.as_str() && item["body"]["t"] == "redacted")
+            .then_some(())
+    })
+    .await;
+    let _ = go_on.send(());
+    let refused = ui.answer::<p::TimelineEdit>(id).await;
+    assert!(
+        matches!(&refused, Err(error) if error.code == ErrorCode::BadRequest),
+        "{refused:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "(edit) the slides are attached now"),
+        "the edit of a message deleted while it waited was sent"
+    );
+
+    // A deleted message is not edited: refused, and nothing is sent.
+    ui.request::<p::TimelineSend>(Some(&kim), send("wrong room, sorry"))
+        .await;
+    let deleted = ui
+        .wait(
+            timeline,
+            "the message to be sent",
+            sent("wrong room, sorry"),
+        )
+        .await;
+    ui.request::<p::TimelineRedact>(
+        Some(&kim),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            item_id: deleted.clone(),
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the message deleted", |r| {
+        r.list
+            .iter()
+            .any(|item| item["id"] == deleted.as_str() && item["body"]["t"] == "redacted")
+            .then_some(())
+    })
+    .await;
+    let refused = ui
+        .try_request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                item_id: deleted,
+                ..edit("right room")
+            },
+        )
+        .await;
+    assert!(
+        matches!(&refused, Err(error) if error.code == ErrorCode::BadRequest),
+        "{refused:?}"
+    );
+    assert!(
+        !edits_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body == "right room"),
+        "the edit of a deleted message was sent"
+    );
+
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An edited message says what it said before its latest edit, oldest
+/// first, and a sender whose name another member could have is flagged.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edited_message_keeps_what_it_said_before() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // An account no other test signs in to: the rooms and devices of the
+    // tests that share one slow its sync, and the 60 messages below then
+    // outlast the waits.
+    assert!(accounts.len() >= 13, "this test needs a thirteenth account");
+    let dir = data_dir("drafts");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let kim = login(&mut ui, &homeserver, &accounts[12]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Drafts" }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&kim), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&kim), live_timeline(&room_id))
+        .await;
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        content: json!({ "msgtype": "m.text", "body": body }),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    ui.request::<p::TimelineSend>(Some(&kim), send("first draft"))
+        .await;
+    let item_id = ui
+        .wait(timeline, "the message to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, body)| *body == "first draft" && item["eventId"].is_string())
+                .map(|(item, _)| item["id"].as_str().unwrap().to_owned())
+        })
+        .await;
+    // Whether the account's own name could be anyone's depends on what other
+    // runs left on these shared test accounts, so only a name that looks like
+    // a user ID is checked, below.
+    for (item, _) in messages(&ui.replica(timeline).list) {
+        assert!(item["previousContents"] == json!([]), "{item}");
+    }
+    // More messages between the message and its edits than a timeline
+    // focused on the message loads around it, so that one never holds the
+    // edits themselves.
+    for n in 0..60 {
+        ui.request::<p::TimelineSend>(Some(&kim), send(&format!("in between {n}")))
+            .await;
+    }
+    // Sent one after another, they take a while when every live test shares
+    // the homeserver.
+    ui.until_within(
+        std::time::Duration::from_secs(180),
+        "the messages in between to be sent",
+        |ui| {
+            messages(&ui.replica(timeline).list)
+                .iter()
+                .any(|(item, body)| *body == "in between 59" && item["eventId"].is_string())
+                .then_some(())
+        },
+    )
+    .await;
+    let bodies = |item: &Value| -> Vec<String> {
+        item["previousContents"]
+            .as_array()
+            .map(|contents| {
+                contents
+                    .iter()
+                    .map(|content| content["body"].as_str().unwrap_or_default().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for (body, before) in [
+        ("second draft", vec!["first draft"]),
+        ("final draft", vec!["first draft", "second draft"]),
+    ] {
+        ui.request::<p::TimelineEdit>(
+            Some(&kim),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                item_id: item_id.clone(),
+                content: json!({ "msgtype": "m.text", "body": body }),
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+        let shown = ui
+            .wait(timeline, "the edit with what came before", |r| {
+                messages(&r.list)
+                    .iter()
+                    .find(|(item, text)| *text == body && bodies(item) == before)
+                    .map(|(item, _)| (*item).clone())
+            })
+            .await;
+        assert_eq!(shown["edited"], true, "{shown}");
+    }
+    let edit = |body: &str| EditParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        item_id: item_id.clone(),
+        content: json!({ "msgtype": "m.text", "body": body }),
+        mentions: None,
+        edit_id: None,
+    };
+    let raw = |method: &str, path: String, body: Option<Value>| RawRequestParams {
+        method: method.to_owned(),
+        path,
+        query: None,
+        body,
+    };
+    let message_id = messages(&ui.replica(timeline).list)
+        .iter()
+        .find(|(item, _)| item["id"] == item_id.as_str())
+        .and_then(|(item, _)| item["eventId"].as_str().map(str::to_owned))
+        .expect("the message's event ID");
+
+    // An event of another type that claims to replace the message is not
+    // one of its versions.
+    ui.request::<p::RawRequest>(
+        Some(&kim),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/org.example.note/not-an-edit"),
+            Some(json!({
+                "body": "* not an edit",
+                "m.new_content": { "msgtype": "m.text", "body": "not an edit" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": message_id },
+            })),
+        ),
+    )
+    .await;
+    // Sent after it, a message in the timeline means the room's event cache
+    // has the other event too.
+    ui.request::<p::TimelineSend>(Some(&kim), send("one more thing"))
+        .await;
+    ui.wait(timeline, "the message after the other event", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "one more thing" && item["eventId"].is_string())
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::TimelineEdit>(Some(&kim), edit("last draft"))
+        .await;
+    ui.wait(timeline, "the versions without the other event", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| {
+                *text == "last draft"
+                    && bodies(item) == ["first draft", "second draft", "final draft"]
+            })
+            .map(|_| ())
+    })
+    .await;
+
+    // A timeline focused on the message, which loads none of its edits but
+    // the latest one bundled with it, finds the earlier ones in the room's
+    // event cache.
+    let focused = ui
+        .subscribe::<p::Timeline>(
+            Some(&kim),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: Focus::Event {
+                    event_id: message_id.clone(),
+                },
+                show_hidden: false,
+            },
+        )
+        .await;
+    // A homeserver that bundles a message's latest edit with it (Synapse)
+    // shows the message edited; one that does not (Tuwunel, Continuwuity)
+    // shows what it first said, with no versions to show, since the focused
+    // timeline holds none of its edits.
+    let focused_text = ui
+        .wait(focused, "the message in the focused timeline", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, _)| item["eventId"] == message_id.as_str())
+                .map(|(_, text)| text.to_string())
+        })
+        .await;
+    let bundled = focused_text == "last draft";
+    if bundled {
+        ui.wait(focused, "the versions in the focused timeline", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| {
+                    *text == "last draft"
+                        && bodies(item) == ["first draft", "second draft", "final draft"]
+                })
+                .map(|_| ())
+        })
+        .await;
+    } else {
+        assert_eq!(focused_text, "first draft");
+        eprintln!("this homeserver bundles no edit with the focused message");
+    }
+
+    // A version deleted since is not shown any more, in either timeline:
+    // the focused one has no item that changes with it.
+    let versions = ui
+        .request::<p::RawRequest>(
+            Some(&kim),
+            raw(
+                "GET",
+                format!("/_matrix/client/v1/rooms/{room_id}/relations/{message_id}/m.replace"),
+                None,
+            ),
+        )
+        .await;
+    let second = versions["chunk"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|event| event["content"]["m.new_content"]["body"] == "second draft")
+        .and_then(|event| event["event_id"].as_str())
+        .expect("the second draft's edit")
+        .to_owned();
+    ui.request::<p::RawRequest>(
+        Some(&kim),
+        raw(
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/redact/{second}/second-draft-gone"),
+            Some(json!({})),
+        ),
+    )
+    .await;
+    let without_deleted = |r: &support::Replica| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| {
+                *text == "last draft" && bodies(item) == ["first draft", "final draft"]
+            })
+            .map(|_| ())
+    };
+    ui.wait(
+        timeline,
+        "the versions without the deleted one",
+        without_deleted,
+    )
+    .await;
+    if bundled {
+        ui.wait(
+            focused,
+            "the focused timeline's versions without the deleted one",
+            without_deleted,
+        )
+        .await;
+    }
+
+    // A version deleted just after a focused timeline read the versions is
+    // not shown either: the timeline listened for deletions before it read.
+    if bundled {
+        let final_draft = versions["chunk"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|event| event["content"]["m.new_content"]["body"] == "final draft")
+            .and_then(|event| event["event_id"].as_str())
+            .expect("the final draft's edit")
+            .to_owned();
+        let held = dirac_core::test_hooks::hold_after_versions_read(
+            &matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).unwrap(),
+        );
+        let again = ui
+            .subscribe::<p::Timeline>(
+                Some(&kim),
+                TimelineParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Event {
+                        event_id: message_id.clone(),
+                    },
+                    show_hidden: false,
+                },
+            )
+            .await;
+        tokio::time::timeout(std::time::Duration::from_secs(60), held.reached)
+            .await
+            .expect("the focused timeline to read the versions")
+            .unwrap();
+        ui.request::<p::RawRequest>(
+            Some(&kim),
+            raw(
+                "PUT",
+                format!("/_matrix/client/v3/rooms/{room_id}/redact/{final_draft}/final-draft-gone"),
+                Some(json!({})),
+            ),
+        )
+        .await;
+        let only_first = |r: &support::Replica| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, text)| *text == "last draft" && bodies(item) == ["first draft"])
+                .map(|_| ())
+        };
+        // The room's event cache has the deletion before the timeline goes on.
+        ui.wait(timeline, "the versions without the final draft", only_first)
+            .await;
+        let _ = held.go_on.send(());
+        ui.wait(
+            again,
+            "the focused timeline's versions without the final draft",
+            only_first,
+        )
+        .await;
+    }
+
+    // A room name that looks like a user ID could be anyone's.
+    ui.request::<p::RoomSetState>(
+        Some(&kim),
+        SetStateParams {
+            room_id: room_id.clone(),
+            event_type: "m.room.member".to_owned(),
+            state_key: kim.clone(),
+            content: json!({ "membership": "join", "displayname": "@someone:example.org" }),
+        },
+    )
+    .await;
+    ui.request::<p::TimelineSend>(Some(&kim), send("who am I"))
+        .await;
+    ui.wait(timeline, "the sender's name flagged", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, body)| *body == "who am I" && item["senderNameAmbiguous"] == true)
+            .map(|_| ())
+    })
+    .await;
 
     drop(ui);
     backend.shutdown().await;
@@ -7255,6 +8412,7 @@ async fn a_room_lists_its_threads() {
             item_id: answer_item,
             content: json!({ "msgtype": "m.text", "body": "second answer, edited" }),
             mentions: None,
+            edit_id: None,
         },
     )
     .await;
@@ -7540,6 +8698,104 @@ async fn a_room_lists_its_threads() {
     new_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&new_dir);
+}
+
+/// Who is typing shows for every room at once, without the account itself,
+/// and a room leaves the list when nobody types in it any more.
+#[tokio::test(flavor = "multi_thread")]
+async fn typing_shows_for_every_room() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    // The accounts of `a_thread_keeps_its_replies_together` and
+    // `a_recent_room_is_ready_before_it_is_opened`, which do not look at
+    // the rooms made here.
+    assert!(accounts.len() >= 10, "this test needs a tenth account");
+    let dir = data_dir("typing-rooms");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let lena = login(&mut ui, &homeserver, &accounts[2]).await;
+    let max = login(&mut ui, &homeserver, &accounts[9]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&lena),
+            CreateRoomParams {
+                request: json!({ "name": "Porch", "preset": "public_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&max),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&lena), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let typing = ui.subscribe::<p::TypingRooms>(Some(&lena), Empty {}).await;
+    assert!(ui.replica(typing).keyed.is_empty());
+
+    let set_typing = |typing: bool| TypingParams {
+        room_id: room_id.clone(),
+        typing,
+    };
+    // The account's own typing is left out.
+    ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(true))
+        .await;
+    ui.request::<p::RoomSetTyping>(Some(&max), set_typing(true))
+        .await;
+    ui.wait(typing, "the other member typing", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["userIds"] == json!([max]))
+            .map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomSetTyping>(Some(&max), set_typing(false))
+        .await;
+    ui.wait(typing, "nobody else typing", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
+    })
+    .await;
+
+    // Someone whose "stopped typing" never comes is not shown for good: they
+    // go a few seconds after they started, although the homeserver still
+    // has them typing for half a minute.
+    ui.request::<p::RawRequest>(
+        Some(&max),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: format!("/_matrix/client/v3/rooms/{room_id}/typing/{max}"),
+            query: None,
+            body: Some(json!({ "typing": true, "timeout": 30_000 })),
+        },
+    )
+    .await;
+    ui.wait(typing, "the other member typing again", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    let shown = std::time::Instant::now();
+    ui.wait(typing, "the typing to expire", |r| {
+        (!r.keyed.contains_key(&room_id)).then_some(())
+    })
+    .await;
+    assert!(
+        shown.elapsed() < std::time::Duration::from_secs(15),
+        "shown for {:?}",
+        shown.elapsed()
+    );
+    ui.request::<p::RoomSetTyping>(Some(&lena), set_typing(false))
+        .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -9338,8 +10594,14 @@ async fn unread_counts_follow_the_rules() {
     if visible < BURST {
         eprintln!("the homeserver's history holds {visible} of {BURST} hurried messages");
     }
+    // Read that early, the history can also lack a message the homeserver
+    // takes in a moment later, and counts: then all of them count.
+    let mut settled = vec![AWAY + visible];
+    if visible < BURST {
+        settled.push(AWAY + BURST);
+    }
     let mut seen = Vec::new();
-    let mut follow = |ui: &mut Ui, wanted: u64| {
+    let mut follow = |ui: &mut Ui, wanted: &[u64]| {
         let r = ui.replica(rooms);
         let now = unread_of(r, &plain).map(|(m, n, h, _)| (m, n, h));
         let server = r
@@ -9351,26 +10613,25 @@ async fn unread_counts_follow_the_rules() {
         {
             seen.push((now, server));
         }
-        (now == Some((wanted, wanted, wanted))).then_some(())
+        wanted
+            .iter()
+            .copied()
+            .find(|&wanted| now == Some((wanted, wanted, wanted)))
     };
     let patience = std::time::Duration::from_secs(30);
     let hurried = tokio::time::timeout(
         patience,
-        ui.until("the hurried messages to count", |ui| {
-            follow(ui, AWAY + visible)
-        }),
+        ui.until("the hurried messages to count", |ui| follow(ui, &settled)),
     )
     .await;
     // One more, after things have settled: the SDK counts it on top of what
     // it holds, which must be everything back to the receipt.
     let last = match hurried {
-        Ok(()) => {
+        Ok(counted) => {
             say(&mut there, &plain, text("one more")).await;
             tokio::time::timeout(
                 patience,
-                ui.until("the last message to count", |ui| {
-                    follow(ui, AWAY + visible + 1)
-                }),
+                ui.until("the last message to count", |ui| follow(ui, &[counted + 1])),
             )
             .await
         }
@@ -12723,6 +13984,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
             item_id: fox.clone(),
             content: json!({ "msgtype": "m.text", "body": "the quick brown fox" }),
             mentions: None,
+            edit_id: None,
         },
     )
     .await;

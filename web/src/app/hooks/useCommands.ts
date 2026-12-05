@@ -15,6 +15,7 @@ import {
   convertToRoom,
   directChatIo,
 } from '../utils/directChat';
+import { historyShareDone, historyShareText, sendInvite } from '../state/historyShare';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
@@ -331,7 +332,20 @@ export const useCommands = (roomId: string): CommandRecord => {
           const users = parseUsers(content);
           const reason = parseFlags(flags).r;
           await Promise.all(
-            users.map((userId) => command('room.invite', { roomId, userId, reason }))
+            users.map(async (userId) => {
+              // Their profile offers to try again.
+              const history = await sendInvite(
+                account,
+                roomId,
+                userId,
+                async () => (await command('room.invite', { roomId, userId, reason })).history
+              );
+              // The invite stands; say what became of the room's earlier
+              // messages when they did not all go with it.
+              if (history && !historyShareDone(history)) {
+                pushNotice(`${userId} is invited. ${historyShareText(history, userId)}`, 'error');
+              }
+            })
           );
         },
       },

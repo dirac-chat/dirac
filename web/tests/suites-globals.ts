@@ -63,9 +63,12 @@ declare global {
     heldDatabase: any;
     pruneStarted: boolean;
     pruneStore: IDBDatabase;
+    heldIndexFile: any;
+    heldRoomVia: any;
     heldStore: any;
     hiddenListWrites: any;
     indexLockGranted: any;
+    holdRoomVia: any;
     logout: any;
     lookedUp: any;
     lookup: any;
@@ -74,8 +77,10 @@ declare global {
     mobileSurfaceTests: any;
     preparation?: PreparationBarrier;
     releaseIndexLock: any;
+    previewAsks: any;
     releaseLocks: any;
     releaseOlderHub: any;
+    releaseRoomVia: any;
     releaseTake: any;
     releaseWorkerLock: any;
     removals: any;

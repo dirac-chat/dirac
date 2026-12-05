@@ -1,0 +1,440 @@
+//! The homeserver's unread counts of a room, by scope: the room's own
+//! timeline and each thread apart, as the homeserver last counted them.
+//!
+//! Sliding sync gives one pair of counts for a whole room (Synapse gives
+//! placeholders), so it cannot tell an unread thread nobody has seen from
+//! the room's own timeline. Classic sync can: asked with
+//! `unread_thread_notifications`, Synapse and Tuwunel count the room's own
+//! timeline and each thread apart, a thread left out of the map counting
+//! nothing. So, on a homeserver that says it counts threads apart (it
+//! advertises `org.matrix.msc3771`), a room whose history is not all held
+//! here is sampled with a classic sync of its own: since-less, so it
+//! changes no position of the account's sync, for a few rooms at a time,
+//! with no timeout, presence left alone, and just the room's newest event
+//! and the account's receipts.
+//!
+//! Any other homeserver is never sampled: Continuwuity gives the same one
+//! pair for the whole room in either sync, and it hands a since-less classic
+//! sync the device's to-device messages, which then never reach the
+//! account's own sync (room keys, verification). There the room's pair from
+//! the account's own sync stands for the room's own timeline, as in v1.9.3.
+//!
+//! A sample is what the homeserver counted up to its newest event, read up
+//! to the receipts it lists. It stands for the room as long as that event
+//! is held here and the receipts it lists are the ones held here
+//! (`Sample::agrees`); otherwise the room is sampled again once something
+//! here moves (`Samples::want`).
+
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::Duration,
+};
+
+use matrix_sdk::{
+    Client,
+    ruma::{
+        OwnedEventId, OwnedRoomId, UInt,
+        api::client::{
+            filter::{Filter, FilterDefinition, RoomEventFilter, RoomFilter},
+            sync::sync_events::{UnreadNotificationsCount, v3},
+        },
+        presence::PresenceState,
+        time::Instant,
+    },
+    sleep::sleep,
+};
+use serde_json::Value;
+use tokio::sync::{Notify, broadcast};
+
+use crate::util::clamp_u32;
+
+/// How many rooms one sample asks for.
+const ROOMS_AT_ONCE: usize = 20;
+/// How long a wish for a sample waits for others to join it.
+const GATHER: Duration = Duration::from_millis(250);
+/// The shortest time between two samples when one no longer agrees with
+/// what is held (receipts moved, its newest event unloaded): a since-less
+/// sync is no small request (Synapse answers it for every room the account
+/// is in).
+const BETWEEN: Duration = Duration::from_secs(5);
+/// The shortest time between two samples when the last ones only aged:
+/// newer messages came in a room whose sample counted more than what is
+/// held, which may climb once it is sampled again. A busy room asks with
+/// every message.
+const AGED_BETWEEN: Duration = Duration::from_secs(10);
+/// The longest wait after failed samples.
+const BACKOFF_AT_MOST: Duration = Duration::from_secs(60);
+
+/// The account's own receipt in one slot: its kind (`m.read` or
+/// `m.read.private`), its thread (`""` for none, `"main"`, or a thread's
+/// root) and its event.
+pub(crate) type Slot = (String, String, OwnedEventId);
+
+/// What one sample of a room gave.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Sample {
+    /// The room's newest event when it was counted.
+    pub head: Option<OwnedEventId>,
+    /// The room's own timeline: (notifications, highlights). `None` when
+    /// the response had no counts for the room; a count left out of a pair
+    /// it gave counts nothing, as the spec's sync reads.
+    pub main: Option<(u32, u32)>,
+    /// Each thread with something counted, by its root.
+    pub threads: BTreeMap<OwnedEventId, (u32, u32)>,
+    /// The account's own receipts it counted from.
+    pub receipts: BTreeSet<Slot>,
+    /// The room's sliding sync counts when it was asked for: a change of
+    /// those since says the homeserver counts something else now.
+    pub sliding: (Option<u64>, Option<u64>),
+}
+
+impl Sample {
+    /// Whether it agrees with the receipts held here (`held`): every slot
+    /// it lists names the same event here. A slot it does not list says
+    /// nothing (one receipt event holds one entry per event, kind and user,
+    /// so a slot can drop out of it while the store keeps it).
+    pub fn agrees(&self, held: &BTreeSet<Slot>) -> bool {
+        self.receipts.iter().all(|slot| held.contains(slot))
+    }
+}
+
+#[derive(Default)]
+struct State {
+    by_room: HashMap<OwnedRoomId, Sample>,
+    /// Rooms to sample, with what was held here when it was wished for,
+    /// and whether the wish is urgent (`Samples::want`).
+    wanted: BTreeMap<OwnedRoomId, (u64, bool)>,
+    /// What was held here at each room's last wish: the same wish again
+    /// asks for nothing.
+    asked: HashMap<OwnedRoomId, u64>,
+    /// The homeserver counts threads apart: it advertised threaded receipts
+    /// (`org.matrix.msc3771`), or it sent a thread's count.
+    split: Option<bool>,
+}
+
+/// Every room's latest sample, and the rooms to sample.
+pub(crate) struct Samples {
+    state: Mutex<State>,
+    wake: Notify,
+    arrived: broadcast::Sender<OwnedRoomId>,
+    nonce: AtomicU64,
+}
+
+impl Default for Samples {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            wake: Notify::new(),
+            arrived: broadcast::channel(1024).0,
+            nonce: AtomicU64::new(0),
+        }
+    }
+}
+
+impl Samples {
+    pub fn get(&self, room_id: &OwnedRoomId) -> Option<Sample> {
+        self.state.lock().unwrap().by_room.get(room_id).cloned()
+    }
+
+    /// Whether the homeserver counts threads apart, as far as known.
+    pub fn splits(&self) -> bool {
+        self.state.lock().unwrap().split.unwrap_or(false)
+    }
+
+    /// Whether the homeserver counts threads apart, and so is sampled:
+    /// `None` until its features are known.
+    pub fn counts_apart(&self) -> Option<bool> {
+        self.state.lock().unwrap().split
+    }
+
+    /// Learns whether the homeserver counts threads apart, once.
+    async fn learn_split(&self, client: &Client) -> matrix_sdk::Result<bool> {
+        if let Some(split) = self.counts_apart() {
+            return Ok(split);
+        }
+        let split = client
+            .unstable_features()
+            .await?
+            .iter()
+            .any(|feature| feature.as_str() == "org.matrix.msc3771");
+        let mut state = self.state.lock().unwrap();
+        Ok(*state.split.get_or_insert(split))
+    }
+
+    /// Asks for a sample of the room, unless one was asked for with the
+    /// same `held` (a key of what the room holds here: its receipts and its
+    /// newest event) and came back.
+    ///
+    /// `urgent`: the last sample no longer agrees with what is held; it
+    /// goes out soon (`BETWEEN`). Otherwise the last one only aged, and the
+    /// next goes out within `AGED_BETWEEN`.
+    pub fn want(&self, room_id: &OwnedRoomId, held: u64, urgent: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.asked.get(room_id) == Some(&held) {
+            return;
+        }
+        let wish = state
+            .wanted
+            .entry(room_id.clone())
+            .or_insert((held, urgent));
+        *wish = (held, urgent || wish.1);
+        drop(state);
+        self.wake.notify_one();
+    }
+
+    /// Has the homeserver count threads apart, or not.
+    #[cfg(test)]
+    pub fn set_split(&self, split: bool) {
+        self.state.lock().unwrap().split = Some(split);
+    }
+
+    /// Whether a sample of the room is wished for.
+    #[cfg(test)]
+    pub fn is_wanted(&self, room_id: &OwnedRoomId) -> bool {
+        self.state.lock().unwrap().wanted.contains_key(room_id)
+    }
+
+    /// Forgets a room that is gone.
+    pub fn forget(&self, room_id: &OwnedRoomId) {
+        let mut state = self.state.lock().unwrap();
+        state.by_room.remove(room_id);
+        state.wanted.remove(room_id);
+        state.asked.remove(room_id);
+    }
+
+    /// Rooms whose sample came in.
+    pub fn arrived(&self) -> broadcast::Receiver<OwnedRoomId> {
+        self.arrived.subscribe()
+    }
+
+    /// Samples whatever is wished for, for as long as the account runs.
+    pub async fn run(&self, client: &Client) {
+        let mut failures = 0u32;
+        let mut last: Option<Instant> = None;
+        loop {
+            let notified = self.wake.notified();
+            let empty = self.state.lock().unwrap().wanted.is_empty();
+            if empty {
+                notified.await;
+                sleep(GATHER).await;
+            }
+            if let Some(last) = last {
+                // The wishes that come meanwhile join the next one; an
+                // urgent one shortens the wait.
+                loop {
+                    let notified = self.wake.notified();
+                    let urgent = self.state.lock().unwrap().wanted.values().any(|w| w.1);
+                    let between = if urgent { BETWEEN } else { AGED_BETWEEN };
+                    let left = between.saturating_sub(last.elapsed());
+                    if left.is_zero() {
+                        break;
+                    }
+                    let waited = sleep(left);
+                    futures_util::pin_mut!(waited, notified);
+                    futures_util::future::select(waited, notified).await;
+                }
+            }
+            let batch: Vec<(OwnedRoomId, (u64, bool))> = {
+                let mut state = self.state.lock().unwrap();
+                let batch: Vec<_> = state
+                    .wanted
+                    .iter()
+                    .take(ROOMS_AT_ONCE)
+                    .map(|(room_id, wish)| (room_id.clone(), *wish))
+                    .collect();
+                for (room_id, (held, _)) in &batch {
+                    state.wanted.remove(room_id);
+                    state.asked.insert(room_id.clone(), *held);
+                }
+                batch
+            };
+            if batch.is_empty() {
+                continue;
+            }
+            let rooms: Vec<OwnedRoomId> =
+                batch.iter().map(|(room_id, _)| room_id.clone()).collect();
+            let fetched = match self.learn_split(client).await {
+                Ok(true) => {
+                    last = Some(Instant::now());
+                    self.fetch(client, &rooms).await
+                }
+                Ok(false) => {
+                    // Never sampled: every room wished for is counted again
+                    // from the account's own sync.
+                    let rest: Vec<OwnedRoomId> = {
+                        let mut state = self.state.lock().unwrap();
+                        state.asked.clear();
+                        std::mem::take(&mut state.wanted).into_keys().collect()
+                    };
+                    for room_id in rooms.into_iter().chain(rest) {
+                        let _ = self.arrived.send(room_id);
+                    }
+                    continue;
+                }
+                Err(error) => Err(error),
+            };
+            if fetched.is_err() {
+                // Asked again: the same wish is no longer answered.
+                let mut state = self.state.lock().unwrap();
+                for (room_id, wish) in batch {
+                    state.asked.remove(&room_id);
+                    state.wanted.entry(room_id).or_insert(wish);
+                }
+            }
+            match fetched {
+                Ok(()) => failures = 0,
+                Err(error) => {
+                    failures = failures.saturating_add(1);
+                    tracing::debug!(%error, "sampling unread counts failed");
+                    let wait = Duration::from_secs(1)
+                        .saturating_mul(1 << failures.min(6))
+                        .min(BACKOFF_AT_MOST);
+                    sleep(wait).await;
+                }
+            }
+        }
+    }
+
+    /// Samples these rooms now, and keeps what comes back for every room
+    /// the response has (Synapse lists other rooms too). Only for a
+    /// homeserver that counts threads apart (`run`).
+    pub async fn fetch(&self, client: &Client, rooms: &[OwnedRoomId]) -> matrix_sdk::Result<()> {
+        let sliding: HashMap<OwnedRoomId, (Option<u64>, Option<u64>)> = rooms
+            .iter()
+            .filter_map(|room_id| {
+                let room = client.get_room(room_id)?;
+                Some((room_id.clone(), sliding_of(&room)))
+            })
+            .collect();
+        let request = request(rooms, self.nonce.fetch_add(1, Ordering::Relaxed));
+        let response = client.send(request).await?;
+        let user = client
+            .user_id()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        let mut came = Vec::new();
+        {
+            let mut state = self.state.lock().unwrap();
+            for (room_id, joined) in response.rooms.join {
+                let sample = Sample {
+                    head: joined.timeline.events.last().and_then(|event| {
+                        event.get_field::<OwnedEventId>("event_id").ok().flatten()
+                    }),
+                    main: pair(&joined.unread_notifications),
+                    threads: joined
+                        .unread_thread_notifications
+                        .iter()
+                        .filter_map(|(root, counts)| Some((root.clone(), pair(counts)?)))
+                        .filter(|(_, counts)| *counts != (0, 0))
+                        .collect(),
+                    receipts: joined
+                        .ephemeral
+                        .events
+                        .iter()
+                        .flat_map(|event| own_slots(event.json().get(), &user))
+                        .collect(),
+                    sliding: sliding.get(&room_id).copied().unwrap_or_else(|| {
+                        client
+                            .get_room(&room_id)
+                            .map(|room| sliding_of(&room))
+                            .unwrap_or_default()
+                    }),
+                };
+                if !sample.threads.is_empty() {
+                    state.split = Some(true);
+                }
+                state.by_room.insert(room_id.clone(), sample);
+                // Answered too where it was wished for in another batch.
+                if let Some((held, _)) = state.wanted.remove(&room_id) {
+                    state.asked.insert(room_id.clone(), held);
+                }
+                came.push(room_id);
+            }
+            // A room the response left out gave nothing to go by: its last
+            // wish is answered, and it is sampled again once it moves.
+        }
+        for room_id in came {
+            let _ = self.arrived.send(room_id);
+        }
+        Ok(())
+    }
+}
+
+/// The room's counts as sliding sync last gave them.
+pub(crate) fn sliding_of(room: &matrix_sdk::Room) -> (Option<u64>, Option<u64>) {
+    let counts = room.unread_notification_counts();
+    (
+        Some(counts.notification_count),
+        Some(counts.highlight_count),
+    )
+}
+
+/// A pair of counts as the response gives it: `None` when it gave
+/// neither, a count it left out of a pair counting nothing.
+fn pair(counts: &UnreadNotificationsCount) -> Option<(u32, u32)> {
+    if counts.notification_count.is_none() && counts.highlight_count.is_none() {
+        return None;
+    }
+    let count = |count: Option<UInt>| clamp_u32(count.map_or(0, u64::from));
+    Some((
+        count(counts.notification_count),
+        count(counts.highlight_count),
+    ))
+}
+
+/// The account's own receipts in a receipt event.
+pub(crate) fn own_slots(json: &str, user: &str) -> Vec<Slot> {
+    let Ok(event) = serde_json::from_str::<Value>(json) else {
+        return Vec::new();
+    };
+    if event["type"] != "m.receipt" {
+        return Vec::new();
+    }
+    let mut slots = Vec::new();
+    for (event_id, kinds) in event["content"].as_object().into_iter().flatten() {
+        let Ok(event_id) = OwnedEventId::try_from(event_id.as_str()) else {
+            continue;
+        };
+        for kind in ["m.read", "m.read.private"] {
+            let Some(receipt) = kinds.get(kind).and_then(|users| users.get(user)) else {
+                continue;
+            };
+            let thread = receipt["thread_id"].as_str().unwrap_or_default().to_owned();
+            slots.push((kind.to_owned(), thread, event_id.clone()));
+        }
+    }
+    slots
+}
+
+/// The sample request for these rooms: a since-less classic sync with no
+/// timeout and presence left alone, for each room its newest event, its
+/// counts by thread and the account's receipts, and nothing else. `nonce`
+/// makes each request differ: Synapse answers a since-less request it
+/// answered before with its earlier response for minutes.
+fn request(rooms: &[OwnedRoomId], nonce: u64) -> v3::Request {
+    let mut timeline = RoomEventFilter::default();
+    timeline.limit = Some(UInt::from(1u32));
+    timeline.unread_thread_notifications = true;
+    timeline.not_types = vec![format!("chat.dirac.sample.{nonce}")];
+    let mut ephemeral = RoomEventFilter::default();
+    ephemeral.types = Some(vec!["m.receipt".to_owned()]);
+    let mut room = RoomFilter::default();
+    room.rooms = Some(rooms.to_vec());
+    room.timeline = timeline;
+    room.ephemeral = ephemeral;
+    room.state = RoomEventFilter::ignore_all();
+    room.account_data = RoomEventFilter::ignore_all();
+    let mut filter = FilterDefinition::default();
+    filter.room = room;
+    filter.presence = Filter::ignore_all();
+    filter.account_data = Filter::ignore_all();
+    let mut request = v3::Request::new();
+    request.filter = Some(v3::Filter::FilterDefinition(filter));
+    request.set_presence = PresenceState::Offline;
+    request.timeout = Some(Duration::ZERO);
+    request
+}

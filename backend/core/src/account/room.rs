@@ -1,20 +1,22 @@
 //! One room: the `room`, `members`, `typing` and `accountData` streams, and
-//! the commands that act on a room.
+//! the commands that act on a room. Also `typingRooms`, the typing in every
+//! room.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use dirac_protocol::{
     BackendError, ErrorCode, Json, MatrixErrorInfo, RawRequestParams,
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, EventIdResult, GetStateParams,
-        GetStatesParams, JoinParams, Member, MemberActionParams, RoomDetails, RoomIdResult,
-        RoomParams, RoomStateEvent, RoomStateParams, RoomStates, RowRule, SetAccountDataParams,
-        SetStateParams, TypingParams, UserParams, UserRooms, UsersParams,
+        GetStatesParams, HistoryShare, InviteResult, JoinParams, Member, MemberActionParams,
+        MemberParams, RoomDetails, RoomIdResult, RoomParams, RoomStateEvent, RoomStateParams,
+        RoomStates, RoomTyping, RowRule, SetAccountDataParams, SetStateParams, TypingParams,
+        UserParams, UserRooms, UsersParams,
     },
 };
 use futures_util::StreamExt;
 use matrix_sdk::{
-    Room, RoomMemberships, RoomState,
+    HistoryNotShared, InviteHistory, Room, RoomMemberships, RoomState,
     deserialized_responses::{RawAnySyncOrStrippedState, TimelineEvent},
     event_handler::RawEvent,
     reqwest::Method,
@@ -22,19 +24,18 @@ use matrix_sdk::{
     ruma::{
         EventId, MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedRoomOrAliasId,
         OwnedServerName, OwnedUserId, RoomAliasId, RoomId, RoomOrAliasId, UInt, UserId,
-        api::client::{
-            membership::invite_user::{self, v3::InviteUserId},
-            room::{get_event_by_timestamp, get_room_event},
-        },
+        api::client::room::{get_event_by_timestamp, get_room_event},
         events::{
             AnyGlobalAccountDataEvent, AnyRoomAccountDataEvent, AnySyncTimelineEvent,
             GlobalAccountDataEventType, RoomAccountDataEventType, StateEventType,
             fully_read::FullyReadEventContent,
             room::{member::MembershipState, power_levels::UserPowerLevel},
+            typing::SyncTypingEvent,
         },
         room_version_rules::RoomVersionRules,
         serde::Raw,
     },
+    sleep::sleep,
     sync::RoomUpdate,
 };
 use matrix_sdk_base::store::redaction_targets::targets_of_json;
@@ -250,6 +251,8 @@ const STATE_REFETCH_AFTER_MS: u64 = 30_000;
 /// How long what the homeserver said about a room's state is used without
 /// asking again.
 const STATE_CACHE_MS: u64 = 60_000;
+/// How long someone is shown as typing in a room's row after they started.
+const TYPING_SHOWN_FOR_MS: u64 = 5_000;
 
 /// Takes in a state event that is newer than what is known under its key.
 fn upsert_state(known: &mut Vec<Value>, event: Value) {
@@ -737,6 +740,78 @@ impl Active {
         }
     }
 
+    pub(super) async fn typing_rooms_stream(&self, emitter: &Emitter) -> Result<()> {
+        let (sender, mut typing) = mpsc::unbounded_channel();
+        let own_user_id = self.user_id.clone();
+        let handle = self
+            .client
+            .add_event_handler(move |event: SyncTypingEvent, room: Room| {
+                let sender = sender.clone();
+                let own_user_id = own_user_id.clone();
+                async move {
+                    let user_ids: Vec<String> = event
+                        .content
+                        .user_ids
+                        .into_iter()
+                        .filter(|user_id| *user_id != own_user_id)
+                        .map(|user_id| user_id.to_string())
+                        .collect();
+                    // Fails only once the stream is gone.
+                    let _ = sender.send((room.room_id().to_string(), user_ids));
+                }
+            });
+        let _guard = self.client.event_handler_drop_guard(handle);
+        // Who is typing in each room, with when they started. Someone is shown
+        // for a few seconds after they start, even if the event that says
+        // they stopped never comes (a room that left the sliding sync window,
+        // a sync that restarted).
+        let mut rooms: HashMap<String, Vec<(String, u64)>> = HashMap::new();
+        let mut differ = KeyedDiffer::new();
+        emitter.snap(&Vec::<RoomTyping>::new());
+        let now = || u64::from(MilliSecondsSinceUnixEpoch::now().0);
+        loop {
+            let expiry = rooms
+                .values()
+                .flatten()
+                .map(|(_, started)| started + TYPING_SHOWN_FOR_MS)
+                .min();
+            let wait = expiry.map(|at| Duration::from_millis(at.saturating_sub(now())));
+            tokio::select! {
+                received = typing.recv() => {
+                    let Some((room_id, user_ids)) = received else {
+                        break;
+                    };
+                    let at = now();
+                    let typing = rooms.entry(room_id.clone()).or_default();
+                    typing.retain(|(user_id, _)| user_ids.contains(user_id));
+                    for user_id in user_ids {
+                        if !typing.iter().any(|(known, _)| *known == user_id) {
+                            typing.push((user_id, at));
+                        }
+                    }
+                }
+                () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
+                    let at = now();
+                    for typing in rooms.values_mut() {
+                        typing.retain(|(_, started)| started + TYPING_SHOWN_FOR_MS > at);
+                    }
+                }
+            }
+            rooms.retain(|_, typing| !typing.is_empty());
+            let ops = differ.update(rooms.iter().map(|(room_id, typing)| {
+                let room = RoomTyping {
+                    room_id: room_id.clone(),
+                    user_ids: typing.iter().map(|(user_id, _)| user_id.clone()).collect(),
+                };
+                (room_id.clone(), room)
+            }));
+            if !ops.is_empty() {
+                emitter.diff(&ops);
+            }
+        }
+        Ok(())
+    }
+
     async fn account_data(&self, params: &AccountDataParams) -> Result<Option<Json>> {
         match &params.room_id {
             None => {
@@ -1104,14 +1179,41 @@ impl Active {
         Ok(())
     }
 
-    pub(super) async fn invite(&self, params: MemberActionParams) -> Result<()> {
-        // The SDK's own call has no place for the reason.
-        let room = self.room(&params.room_id)?;
-        let mut recipient = InviteUserId::new(user_id(&params.user_id)?);
-        recipient.reason = params.reason;
-        let request = invite_user::v3::Request::new(room.room_id().to_owned(), recipient.into());
-        self.client.send(request).await.context("inviting")?;
-        Ok(())
+    pub(super) async fn invite(&self, params: MemberActionParams) -> Result<InviteResult> {
+        // Shares the keys of the room's history with the invitee once the
+        // invite is taken, when the room's history is visible to them
+        // (MSC4268). If only that part fails, the invite stands.
+        let history = match self
+            .room(&params.room_id)?
+            .invite_user_sharing_history(&user_id(&params.user_id)?, params.reason.as_deref())
+            .await
+        {
+            Ok(InviteHistory::Off | InviteHistory::NotShared(HistoryNotShared::NotVisible)) => None,
+            Ok(InviteHistory::NotShared(HistoryNotShared::NoKeys)) => Some(HistoryShare::NoKeys),
+            Ok(InviteHistory::NotShared(why)) => Some(HistoryShare::Failed {
+                error: why.to_string(),
+            }),
+            Ok(InviteHistory::Sent(devices)) => Some(HistoryShare::Sent {
+                devices: crate::util::clamp_u32(devices),
+            }),
+            Err(matrix_sdk::Error::InvitedWithoutHistory(error)) => {
+                tracing::warn!(%error, "invited, but the room's history was not shared");
+                Some(history_share(Err(*error)))
+            }
+            Err(error) => return Err(error).context("inviting"),
+        };
+        Ok(InviteResult { history })
+    }
+
+    pub(super) async fn share_history(&self, params: MemberParams) -> Result<HistoryShare> {
+        let shared = self
+            .room(&params.room_id)?
+            .share_history_with(&user_id(&params.user_id)?)
+            .await;
+        if let Err(error) = &shared {
+            tracing::warn!(%error, "the room's history was not shared");
+        }
+        Ok(history_share(shared))
     }
 
     pub(super) async fn kick(&self, params: MemberActionParams) -> Result<()> {
@@ -1622,6 +1724,23 @@ fn membership_lock(
     let lock = Arc::new(tokio::sync::Mutex::new(()));
     locks.insert(key, Arc::downgrade(&lock));
     lock
+}
+
+/// What became of the keys of a room's history, as the page is told.
+fn history_share(shared: matrix_sdk::Result<usize>) -> HistoryShare {
+    match shared {
+        Ok(devices) => HistoryShare::Sent {
+            devices: crate::util::clamp_u32(devices),
+        },
+        Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::NoKeys)) => HistoryShare::NoKeys,
+        Err(matrix_sdk::Error::HistorySentInPart { devices, error }) => HistoryShare::SentInPart {
+            devices: crate::util::clamp_u32(devices),
+            error: error.to_string(),
+        },
+        Err(error) => HistoryShare::Failed {
+            error: error.to_string(),
+        },
+    }
 }
 
 #[cfg(test)]

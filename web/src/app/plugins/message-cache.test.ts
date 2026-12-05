@@ -11,8 +11,11 @@ type MessageCacheModule = typeof import('./message-cache');
 
 const CACHE_KEY = 'dirac_message_cache';
 const MAX_CACHE_SIZE = 5000;
+const ME = '@me:example.org';
 
 let stored: string | null = null;
+// Every other key of the storage, which all tabs share as well.
+const otherKeys = new Map<string, string>();
 let setItemCalls = 0;
 let setItemImpl: (value: string) => void = (value) => {
   stored = value;
@@ -22,16 +25,24 @@ let setItemImpl: (value: string) => void = (value) => {
 let storageMode: 'ok' | 'missing' | 'throws' = 'ok';
 
 const storage = {
-  getItem: (key: string): string | null => (key === CACHE_KEY ? stored : null),
+  getItem: (key: string): string | null =>
+    key === CACHE_KEY ? stored : otherKeys.get(key) ?? null,
   setItem: (key: string, value: string) => {
-    assert.equal(key, CACHE_KEY);
+    if (key !== CACHE_KEY) {
+      otherKeys.set(key, value);
+      return;
+    }
     setItemCalls += 1;
     setItemImpl(value);
   },
   removeItem: (key: string) => {
     if (key === CACHE_KEY) stored = null;
+    else otherKeys.delete(key);
   },
-  clear: () => undefined,
+  clear: () => {
+    stored = null;
+    otherKeys.clear();
+  },
   key: () => null,
   length: 0,
 };
@@ -96,6 +107,7 @@ Object.defineProperty(globalThis, 'document', {
 let moduleCase = 0;
 async function loadFresh(): Promise<MessageCacheModule> {
   stored = null;
+  otherKeys.clear();
   setItemCalls = 0;
   setItemImpl = (value) => {
     stored = value;
@@ -178,14 +190,22 @@ function fireVisibility(state: string) {
   documentListeners.get('visibilitychange')?.forEach((listener) => listener());
 }
 
+/** The event IDs kept in storage for `ME`, and any other key as it is. */
 function storedKeys(): string[] {
-  return Object.keys(JSON.parse(stored ?? '{}'));
+  return Object.keys(JSON.parse(stored ?? '{}')).map((key) =>
+    key.startsWith(`${ME}|`) ? key.slice(ME.length + 1) : key
+  );
+}
+
+/** Persisted entries as `ME` kept them. */
+function mine(entries: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(entries).map(([key, value]) => [`${ME}|${key}`, value]));
 }
 
 test('many cacheMessage calls coalesce into a single idle-deferred write', async () => {
   const { cacheMessage, flushMessageCache, getCachedMessage } = await loadFresh();
   for (let i = 0; i < 100; i += 1) {
-    cacheMessage(`$a-${i}`, `body ${i}`, '@alice:example.org', 1000 + i, 'm.text');
+    cacheMessage(ME, `$a-${i}`, `body ${i}`, '@alice:example.org', 1000 + i, 'm.text');
   }
   assert.equal(setItemCalls, 0);
   assert.equal(idleCallbacks.size, 1);
@@ -194,7 +214,7 @@ test('many cacheMessage calls coalesce into a single idle-deferred write', async
   runIdle();
   assert.equal(setItemCalls, 1);
   assert.equal(storedKeys().length, 100);
-  assert.deepEqual(JSON.parse(stored ?? '{}')['$a-7'], {
+  assert.deepEqual(JSON.parse(stored ?? '{}')[`${ME}|$a-7`], {
     body: 'body 7',
     sender: '@alice:example.org',
     ts: 1007,
@@ -203,23 +223,23 @@ test('many cacheMessage calls coalesce into a single idle-deferred write', async
 
   // Nothing dirty: a flush is a no-op, and re-caching a known id schedules nothing.
   flushMessageCache();
-  cacheMessage('$a-0', 'changed', '@mallory:example.org', 1);
+  cacheMessage(ME, '$a-0', 'changed', '@mallory:example.org', 1);
   assert.equal(idleCallbacks.size, 0);
   assert.equal(setItemCalls, 1);
-  assert.equal(getCachedMessage('$a-0')?.body, 'body 0');
+  assert.equal(getCachedMessage(ME, '$a-0')?.body, 'body 0');
 });
 
 test('getCachedMessage reads entries that have not been flushed yet', async () => {
   const { cacheMessage, getCachedMessage } = await loadFresh();
-  cacheMessage('$b', 'unsaved', '@bob:example.org', 2000);
+  cacheMessage(ME, '$b', 'unsaved', '@bob:example.org', 2000);
   assert.equal(setItemCalls, 0);
-  assert.deepEqual(getCachedMessage('$b'), {
+  assert.deepEqual(getCachedMessage(ME, '$b'), {
     body: 'unsaved',
     sender: '@bob:example.org',
     ts: 2000,
     msgtype: undefined,
   });
-  assert.equal(getCachedMessage('$missing'), undefined);
+  assert.equal(getCachedMessage(ME, '$missing'), undefined);
 
   runIdle();
   assert.equal(setItemCalls, 1);
@@ -228,7 +248,7 @@ test('getCachedMessage reads entries that have not been flushed yet', async () =
 
 test('flushes when the document is hidden or the page unloads', async () => {
   const { cacheMessage } = await loadFresh();
-  cacheMessage('$c', 'hide me', '@carol:example.org', 3000);
+  cacheMessage(ME, '$c', 'hide me', '@carol:example.org', 3000);
   assert.equal(idleCallbacks.size, 1);
 
   fireVisibility('hidden');
@@ -241,7 +261,7 @@ test('flushes when the document is hidden or the page unloads', async () => {
   fireVisibility('visible');
   assert.equal(setItemCalls, 1);
 
-  cacheMessage('$c2', 'unload', '@carol:example.org', 3001);
+  cacheMessage(ME, '$c2', 'unload', '@carol:example.org', 3001);
   assert.equal(idleCallbacks.size, 1);
   firePagehide();
   assert.equal(setItemCalls, 2);
@@ -254,7 +274,7 @@ test('flushes when the document is hidden or the page unloads', async () => {
 test('installs the unload listeners exactly once', async () => {
   const { cacheMessage } = await loadFresh();
   for (let i = 0; i < 500; i += 1) {
-    cacheMessage(`$l-${i}`, 'x', '@lee:example.org', i);
+    cacheMessage(ME, `$l-${i}`, 'x', '@lee:example.org', i);
     if (i % 100 === 0) runIdle();
   }
   assert.equal(windowListeners.get('pagehide')?.length, 1);
@@ -268,8 +288,8 @@ test('falls back to setTimeout when requestIdleCallback is unavailable', async (
   try {
     idleAvailable = false;
 
-    cacheMessage('$t', 'timer', '@tim:example.org', 5000);
-    cacheMessage('$t2', 'timer', '@tim:example.org', 5001);
+    cacheMessage(ME, '$t', 'timer', '@tim:example.org', 5000);
+    cacheMessage(ME, '$t2', 'timer', '@tim:example.org', 5001);
     assert.equal(idleCallbacks.size, 0);
     assert.equal(timers.pending(), 1);
     assert.equal(setItemCalls, 0);
@@ -281,7 +301,7 @@ test('falls back to setTimeout when requestIdleCallback is unavailable', async (
     assert.deepEqual(storedKeys().sort(), ['$t', '$t2']);
 
     // A flush from pagehide clears the pending timer so it does not write twice.
-    cacheMessage('$t3', 'timer', '@tim:example.org', 5002);
+    cacheMessage(ME, '$t3', 'timer', '@tim:example.org', 5002);
     assert.equal(timers.pending(), 1);
     firePagehide();
     assert.equal(setItemCalls, 2);
@@ -296,7 +316,7 @@ test('falls back to setTimeout when requestIdleCallback is unavailable', async (
 test('a throwing setItem evicts half, retries once, and never propagates', async () => {
   const { cacheMessage, getCachedMessage } = await loadFresh();
   for (let i = 0; i < 10; i += 1) {
-    cacheMessage(`$old-${i}`, `old ${i}`, '@dave:example.org', 100 + i);
+    cacheMessage(ME, `$old-${i}`, `old ${i}`, '@dave:example.org', 100 + i);
   }
   runIdle();
   assert.equal(setItemCalls, 1);
@@ -304,20 +324,20 @@ test('a throwing setItem evicts half, retries once, and never propagates', async
   setItemImpl = () => {
     throw new Error('QuotaExceededError');
   };
-  cacheMessage('$d', 'too big', '@dave:example.org', 4000);
+  cacheMessage(ME, '$d', 'too big', '@dave:example.org', 4000);
 
   assert.doesNotThrow(() => runIdle());
   assert.equal(setItemCalls, 3);
   // Entry survives in memory even though persistence failed.
-  assert.equal(getCachedMessage('$d')?.body, 'too big');
+  assert.equal(getCachedMessage(ME, '$d')?.body, 'too big');
   // Oldest entries were dropped for the retry; the newest one was kept.
-  assert.equal(getCachedMessage('$old-0'), undefined);
-  assert.equal(getCachedMessage('$old-9')?.body, 'old 9');
+  assert.equal(getCachedMessage(ME, '$old-0'), undefined);
+  assert.equal(getCachedMessage(ME, '$old-9')?.body, 'old 9');
 
   setItemImpl = (value) => {
     stored = value;
   };
-  cacheMessage('$d2', 'fits', '@dave:example.org', 4001);
+  cacheMessage(ME, '$d2', 'fits', '@dave:example.org', 4001);
   assert.doesNotThrow(() => runIdle());
   assert.equal(setItemCalls, 4);
   assert.deepEqual(storedKeys().sort(), ['$d', '$d2', '$old-6', '$old-7', '$old-8', '$old-9']);
@@ -327,10 +347,10 @@ test('keeps only the newest entries once over capacity', async () => {
   const { cacheMessage, getCachedMessage } = await loadFresh();
   const base = 1_000_000;
   for (let i = 0; i <= MAX_CACHE_SIZE; i += 1) {
-    cacheMessage(`$cap-${i}`, `m${i}`, '@eve:example.org', base + i);
+    cacheMessage(ME, `$cap-${i}`, `m${i}`, '@eve:example.org', base + i);
   }
   // Over-cap entries remain readable until the flush evicts them.
-  assert.equal(getCachedMessage('$cap-0')?.body, 'm0');
+  assert.equal(getCachedMessage(ME, '$cap-0')?.body, 'm0');
   runIdle();
 
   const keys = storedKeys();
@@ -339,52 +359,186 @@ test('keeps only the newest entries once over capacity', async () => {
   assert.ok(!keys.includes('$cap-0'));
   assert.ok(keys.includes('$cap-1'));
   assert.ok(keys.includes(`$cap-${MAX_CACHE_SIZE}`));
-  assert.equal(getCachedMessage('$cap-0'), undefined);
+  assert.equal(getCachedMessage(ME, '$cap-0'), undefined);
 });
 
 test('enforces the cap in memory even when storage is unavailable', async () => {
   const { cacheMessage, getCachedMessage } = await loadFresh();
   storageMode = 'missing';
   for (let i = 0; i <= MAX_CACHE_SIZE; i += 1) {
-    cacheMessage(`$nostore-${i}`, `m${i}`, '@eve:example.org', i);
+    cacheMessage(ME, `$nostore-${i}`, `m${i}`, '@eve:example.org', i);
   }
   assert.doesNotThrow(() => runIdle());
   assert.equal(setItemCalls, 0);
-  assert.equal(getCachedMessage('$nostore-0'), undefined);
-  assert.equal(getCachedMessage('$nostore-1')?.body, 'm1');
-  assert.equal(getCachedMessage(`$nostore-${MAX_CACHE_SIZE}`)?.body, `m${MAX_CACHE_SIZE}`);
+  assert.equal(getCachedMessage(ME, '$nostore-0'), undefined);
+  assert.equal(getCachedMessage(ME, '$nostore-1')?.body, 'm1');
+  assert.equal(getCachedMessage(ME, `$nostore-${MAX_CACHE_SIZE}`)?.body, `m${MAX_CACHE_SIZE}`);
 });
 
 test('a localStorage getter that throws never surfaces to callers', async () => {
   const { cacheMessage, getCachedMessage, flushMessageCache, clearMessageCache } =
     await loadFresh();
   storageMode = 'throws';
-  assert.doesNotThrow(() => cacheMessage('$sec', 'blocked', '@sue:example.org', 1));
-  assert.equal(getCachedMessage('$sec')?.body, 'blocked');
+  assert.doesNotThrow(() => cacheMessage(ME, '$sec', 'blocked', '@sue:example.org', 1));
+  assert.equal(getCachedMessage(ME, '$sec')?.body, 'blocked');
   assert.doesNotThrow(() => runIdle());
   assert.doesNotThrow(() => flushMessageCache());
   assert.doesNotThrow(() => clearMessageCache());
-  assert.equal(getCachedMessage('$sec'), undefined);
+  assert.equal(getCachedMessage(ME, '$sec'), undefined);
 });
 
-test('loads the legacy persisted record format', async () => {
-  const legacy = {
-    '$legacy-1': { body: 'one', sender: '@old:example.org', ts: 10, msgtype: 'm.text' },
-    '$legacy-2': { body: 'two', sender: '@old:example.org', ts: 20 },
+test('loads what an account kept, and drops entries kept for no account', async () => {
+  const kept = {
+    '$kept-1': { body: 'one', sender: '@old:example.org', ts: 10, msgtype: 'm.text' },
+    '$kept-2': { body: 'two', sender: '@old:example.org', ts: 20 },
   };
   const { cacheMessage, getCachedMessage } = await loadFresh();
-  stored = JSON.stringify(legacy);
+  // Kept before texts were kept per account: nobody it could be shown to.
+  stored = JSON.stringify({
+    ...mine(kept),
+    $unowned: { body: 'whose?', sender: '@old:example.org', ts: 5 },
+  });
 
-  assert.deepEqual(getCachedMessage('$legacy-1'), legacy['$legacy-1']);
-  assert.deepEqual(getCachedMessage('$legacy-2'), legacy['$legacy-2']);
+  assert.deepEqual(getCachedMessage(ME, '$kept-1'), kept['$kept-1']);
+  assert.deepEqual(getCachedMessage(ME, '$kept-2'), kept['$kept-2']);
+  assert.equal(getCachedMessage(ME, '$unowned'), undefined);
 
-  // New entries are persisted alongside the loaded ones in the same format.
-  cacheMessage('$new', 'three', '@new:example.org', 30);
+  // New entries are persisted alongside the loaded ones, the unowned one gone.
+  cacheMessage(ME, '$new', 'three', '@new:example.org', 30);
   runIdle();
   assert.deepEqual(JSON.parse(stored ?? '{}'), {
-    ...legacy,
-    $new: { body: 'three', sender: '@new:example.org', ts: 30 },
+    ...mine(kept),
+    ...mine({ $new: { body: 'three', sender: '@new:example.org', ts: 30 } }),
   });
+});
+
+test('an account reads only what it kept, and forgetting it leaves the others', async () => {
+  const { cacheMessage, getCachedMessage, forgetAccountMessages } = await loadFresh();
+  const other = '@other:example.org';
+  cacheMessage(ME, '$shared', 'mine', '@friend:example.org', 1);
+  cacheMessage(other, '$shared', 'theirs', '@friend:example.org', 1);
+  cacheMessage(other, '$only-theirs', 'secret', '@friend:example.org', 2);
+  assert.equal(getCachedMessage(ME, '$shared')?.body, 'mine');
+  assert.equal(getCachedMessage(other, '$shared')?.body, 'theirs');
+  assert.equal(getCachedMessage(ME, '$only-theirs'), undefined);
+
+  // Written at once, not when the page next becomes idle.
+  forgetAccountMessages(other);
+  assert.equal(setItemCalls, 1);
+  assert.equal(idleCallbacks.size, 0);
+  assert.deepEqual(storedKeys(), ['$shared']);
+  assert.equal(getCachedMessage(other, '$shared'), undefined);
+  assert.equal(getCachedMessage(other, '$only-theirs'), undefined);
+  assert.equal(getCachedMessage(ME, '$shared')?.body, 'mine');
+});
+
+test('forgetting an account also drops what it kept in an earlier run', async () => {
+  const { getCachedMessage, forgetAccountMessages } = await loadFresh();
+  stored = JSON.stringify({
+    ...mine({ $mine: { body: 'stays', sender: '@x:example.org', ts: 1 } }),
+    '@gone:example.org|$theirs': { body: 'goes', sender: '@x:example.org', ts: 2 },
+  });
+  forgetAccountMessages('@gone:example.org');
+  assert.deepEqual(storedKeys(), ['$mine']);
+  assert.equal(getCachedMessage('@gone:example.org', '$theirs'), undefined);
+});
+
+/** A second tab of the page, sharing the first one's storage. */
+async function anotherTab(): Promise<MessageCacheModule> {
+  moduleCase += 1;
+  return import(`./message-cache.ts?case=${moduleCase}`);
+}
+
+test('a tab never writes the texts of an account removed in another tab, before it heard of it', async () => {
+  const other = '@other:example.org';
+  // Two tabs of the page, both showing both accounts. The second kept texts
+  // it has not written yet.
+  const first = await loadFresh();
+  const second = await anotherTab();
+  second.cacheMessage(other, '$theirs', 'secret', '@friend:example.org', 1);
+  second.cacheMessage(ME, '$mine', 'kept', '@friend:example.org', 2);
+
+  // The first tab removes the other account. The second has not processed
+  // anything since, and writes as the page goes away.
+  first.markAccountRemoving(other);
+  first.forgetAccountMessages(other);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys().sort(), ['$mine']);
+  assert.equal(second.getCachedMessage(other, '$theirs'), undefined);
+
+  // Nor does it keep one shown meanwhile.
+  second.cacheMessage(other, '$late', 'secret too', '@friend:example.org', 3);
+  second.flushMessageCache();
+  assert.equal(second.getCachedMessage(other, '$late'), undefined);
+  assert.deepEqual(storedKeys().sort(), ['$mine']);
+});
+
+test('a tab never writes a text it kept before the account was removed, also once it is back', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  second.cacheMessage(ME, '$before', 'from the old session', '@friend:example.org', 1);
+  first.markAccountRemoving(ME);
+  first.forgetAccountMessages(ME);
+  // Signed in again with a new session, in the first tab.
+  first.accountSignedIn(ME);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), []);
+  // What is shown from now on is kept again.
+  second.cacheMessage(ME, '$after', 'from the new session', '@friend:example.org', 2);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), ['$after']);
+});
+
+test('a tab that shows the account again while it is being removed keeps nothing of it', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  first.markAccountRemoving(ME);
+  // The second tab mounts the account's client once more (another account
+  // was shown, then this one), before the removal reaches it.
+  second.openMessageCache();
+  second.cacheMessage(ME, '$shown', 'secret', '@friend:example.org', 1);
+  second.flushMessageCache();
+  first.forgetAccountMessages(ME);
+  second.cacheMessage(ME, '$later', 'secret too', '@friend:example.org', 2);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), []);
+  assert.equal(second.getCachedMessage(ME, '$later'), undefined);
+});
+
+test('the removal of the last account holds in other tabs after the storage is cleared', async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  second.cacheMessage(ME, '$pending', 'secret', '@friend:example.org', 1);
+  first.markAccountRemoving(ME);
+  first.forgetAccountMessages(ME);
+  // The last account went: the whole storage is cleared.
+  localStorage.clear();
+  first.clearMessageCache();
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), []);
+});
+
+test("a removal that failed keeps the account's texts again", async () => {
+  const first = await loadFresh();
+  const second = await anotherTab();
+  first.markAccountRemoving(ME);
+  first.unmarkAccountRemoving(ME);
+  second.cacheMessage(ME, '$kept', 'still here', '@friend:example.org', 1);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys(), ['$kept']);
+});
+
+test('a tab keeps what another tab kept meanwhile', async () => {
+  const first = await loadFresh();
+  const second = await loadFresh();
+  // The second tab read the storage before the first wrote to it.
+  assert.equal(second.getCachedMessage(ME, '$first'), undefined);
+  first.cacheMessage(ME, '$first', 'one', '@friend:example.org', 1);
+  first.flushMessageCache();
+  second.cacheMessage(ME, '$second', 'two', '@friend:example.org', 2);
+  second.flushMessageCache();
+  assert.deepEqual(storedKeys().sort(), ['$first', '$second']);
+  assert.equal(second.getCachedMessage(ME, '$first')?.body, 'one');
 });
 
 const invalidPersistedValues: Array<[label: string, persisted: string]> = [
@@ -398,8 +552,8 @@ invalidPersistedValues.forEach(([label, persisted]) => {
   test(`starts empty when the persisted value is ${label}`, async () => {
     const { cacheMessage, getCachedMessage } = await loadFresh();
     stored = persisted;
-    assert.doesNotThrow(() => cacheMessage('$fresh', 'ok', '@f:example.org', 1));
-    assert.equal(getCachedMessage('0'), undefined);
+    assert.doesNotThrow(() => cacheMessage(ME, '$fresh', 'ok', '@f:example.org', 1));
+    assert.equal(getCachedMessage(ME, '0'), undefined);
     assert.doesNotThrow(() => runIdle());
     assert.deepEqual(storedKeys(), ['$fresh']);
   });
@@ -407,34 +561,36 @@ invalidPersistedValues.forEach(([label, persisted]) => {
 
 test('drops invalid persisted entries and still flushes without throwing', async () => {
   const { cacheMessage, getCachedMessage } = await loadFresh();
-  stored = JSON.stringify({
-    $null: null,
-    $string: 'text',
-    $number: 7,
-    $array: ['body', 'sender', 1],
-    $noBody: { sender: '@x:example.org', ts: 1 },
-    $bodyNotString: { body: 5, sender: '@x:example.org', ts: 1 },
-    $noSender: { body: 'b', ts: 1 },
-    $noTs: { body: 'b', sender: '@x:example.org' },
-    $tsString: { body: 'b', sender: '@x:example.org', ts: '1' },
-    $tsNaN: { body: 'b', sender: '@x:example.org', ts: 'NaN' },
-    $msgtypeNumber: { body: 'b', sender: '@x:example.org', ts: 1, msgtype: 7 },
-    $good: { body: 'b', sender: '@x:example.org', ts: 2 },
-    $goodTyped: { body: 'b', sender: '@x:example.org', ts: 3, msgtype: 'm.notice' },
-  });
+  stored = JSON.stringify(
+    mine({
+      $null: null,
+      $string: 'text',
+      $number: 7,
+      $array: ['body', 'sender', 1],
+      $noBody: { sender: '@x:example.org', ts: 1 },
+      $bodyNotString: { body: 5, sender: '@x:example.org', ts: 1 },
+      $noSender: { body: 'b', ts: 1 },
+      $noTs: { body: 'b', sender: '@x:example.org' },
+      $tsString: { body: 'b', sender: '@x:example.org', ts: '1' },
+      $tsNaN: { body: 'b', sender: '@x:example.org', ts: 'NaN' },
+      $msgtypeNumber: { body: 'b', sender: '@x:example.org', ts: 1, msgtype: 7 },
+      $good: { body: 'b', sender: '@x:example.org', ts: 2 },
+      $goodTyped: { body: 'b', sender: '@x:example.org', ts: 3, msgtype: 'm.notice' },
+    })
+  );
 
-  assert.equal(getCachedMessage('$null'), undefined);
-  assert.equal(getCachedMessage('$noBody'), undefined);
-  assert.equal(getCachedMessage('$tsString'), undefined);
-  assert.deepEqual(getCachedMessage('$good'), { body: 'b', sender: '@x:example.org', ts: 2 });
-  assert.deepEqual(getCachedMessage('$goodTyped'), {
+  assert.equal(getCachedMessage(ME, '$null'), undefined);
+  assert.equal(getCachedMessage(ME, '$noBody'), undefined);
+  assert.equal(getCachedMessage(ME, '$tsString'), undefined);
+  assert.deepEqual(getCachedMessage(ME, '$good'), { body: 'b', sender: '@x:example.org', ts: 2 });
+  assert.deepEqual(getCachedMessage(ME, '$goodTyped'), {
     body: 'b',
     sender: '@x:example.org',
     ts: 3,
     msgtype: 'm.notice',
   });
   // An invalid msgtype is dropped from an otherwise valid entry.
-  assert.deepEqual(getCachedMessage('$msgtypeNumber'), {
+  assert.deepEqual(getCachedMessage(ME, '$msgtypeNumber'), {
     body: 'b',
     sender: '@x:example.org',
     ts: 1,
@@ -442,7 +598,7 @@ test('drops invalid persisted entries and still flushes without throwing', async
 
   // Push over the cap so the eviction comparator runs over every entry.
   for (let i = 0; i < MAX_CACHE_SIZE; i += 1) {
-    cacheMessage(`$fill-${i}`, 'f', '@x:example.org', 100 + i);
+    cacheMessage(ME, `$fill-${i}`, 'f', '@x:example.org', 100 + i);
   }
   assert.doesNotThrow(() => runIdle());
   assert.doesNotThrow(() => firePagehide());
@@ -455,8 +611,8 @@ test('drops invalid persisted entries and still flushes without throwing', async
 
 test('clearMessageCache on logout stops the pagehide flush from resurrecting bodies', async () => {
   const { cacheMessage, getCachedMessage, clearMessageCache } = await loadFresh();
-  cacheMessage('$secret-1', 'plaintext one', '@me:example.org', 1);
-  cacheMessage('$secret-2', 'plaintext two', '@me:example.org', 2);
+  cacheMessage(ME, '$secret-1', 'plaintext one', '@me:example.org', 1);
+  cacheMessage(ME, '$secret-2', 'plaintext two', '@me:example.org', 2);
   assert.equal(idleCallbacks.size, 1);
   const before = setItemCalls;
 
@@ -465,7 +621,7 @@ test('clearMessageCache on logout stops the pagehide flush from resurrecting bod
   runIdle();
   assert.equal(setItemCalls, before + 1);
   assert.deepEqual(storedKeys().sort(), ['$secret-1', '$secret-2']);
-  cacheMessage('$secret-3', 'plaintext three', '@me:example.org', 3);
+  cacheMessage(ME, '$secret-3', 'plaintext three', '@me:example.org', 3);
   assert.equal(idleCallbacks.size, 1);
 
   clearMessageCache();
@@ -478,18 +634,18 @@ test('clearMessageCache on logout stops the pagehide flush from resurrecting bod
 
   assert.equal(setItemCalls, before + 1);
   assert.equal(stored, null);
-  assert.equal(getCachedMessage('$secret-1'), undefined);
-  assert.equal(getCachedMessage('$secret-2'), undefined);
-  assert.equal(getCachedMessage('$secret-3'), undefined);
+  assert.equal(getCachedMessage(ME, '$secret-1'), undefined);
+  assert.equal(getCachedMessage(ME, '$secret-2'), undefined);
+  assert.equal(getCachedMessage(ME, '$secret-3'), undefined);
 
   // The cache stays loaded-but-empty: stale persisted data is not re-read.
-  stored = JSON.stringify({ $stale: { body: 'stale', sender: '@me:example.org', ts: 1 } });
-  assert.equal(getCachedMessage('$stale'), undefined);
+  stored = JSON.stringify(mine({ $stale: { body: 'stale', sender: '@me:example.org', ts: 1 } }));
+  assert.equal(getCachedMessage(ME, '$stale'), undefined);
   stored = null;
 
   // It is closed afterward: new entries are neither kept nor scheduled.
-  cacheMessage('$after', 'after', '@me:example.org', 4);
-  assert.equal(getCachedMessage('$after'), undefined);
+  cacheMessage(ME, '$after', 'after', '@me:example.org', 4);
+  assert.equal(getCachedMessage(ME, '$after'), undefined);
   assert.equal(idleCallbacks.size, 0);
   runIdle();
   assert.equal(setItemCalls, before + 1);
@@ -501,7 +657,7 @@ test('a cacheMessage call after clearMessageCache never reaches storage', async 
     await loadFresh();
   // Prime once so the pagehide/visibilitychange listeners are installed, as
   // they would be in a real session before logout.
-  cacheMessage('$primed', 'primed', '@me:example.org', 1);
+  cacheMessage(ME, '$primed', 'primed', '@me:example.org', 1);
   runIdle();
   assert.equal(setItemCalls, 1);
   assert.equal(windowListeners.get('pagehide')?.length, 1);
@@ -511,8 +667,8 @@ test('a cacheMessage call after clearMessageCache never reaches storage', async 
   assert.equal(stored, null);
 
   // A React commit landing between the purge and the async reload.
-  cacheMessage('$late', 'plaintext after logout', '@me:example.org', 2);
-  assert.equal(getCachedMessage('$late'), undefined);
+  cacheMessage(ME, '$late', 'plaintext after logout', '@me:example.org', 2);
+  assert.equal(getCachedMessage(ME, '$late'), undefined);
   assert.equal(idleCallbacks.size, 0);
 
   firePagehide();
@@ -534,7 +690,7 @@ test('clearMessageCache also cancels a pending timer flush', async () => {
   const timers = installFakeTimers();
   try {
     idleAvailable = false;
-    cacheMessage('$timed', 'plaintext', '@me:example.org', 1);
+    cacheMessage(ME, '$timed', 'plaintext', '@me:example.org', 1);
     assert.equal(timers.pending(), 1);
     clearMessageCache();
     assert.equal(timers.pending(), 0);

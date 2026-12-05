@@ -6,7 +6,7 @@
 //! the JSON the SDK kept.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
@@ -14,11 +14,11 @@ use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
     timeline::{
-        Cancelled, Change, Direction, EditParams, Embedded, EncryptionHold, EventBody, EventItem,
-        EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams, PaginateParams,
-        Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams, ReactionGroup,
-        ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams, SendState, Sent,
-        Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
+        Cancelled, Change, Direction, EditParams, Edited, Embedded, EncryptionHold, EventBody,
+        EventItem, EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams,
+        PaginateParams, Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams,
+        ReactionGroup, ReactionSender, Receipt, RedactParams, SendAttachmentParams, SendParams,
+        SendState, Sent, Shield, ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -27,6 +27,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     TransmissionProgress,
     deserialized_responses::TimelineEvent,
+    event_cache::RoomEventCacheUpdate,
     room::Receipts,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId,
@@ -44,6 +45,7 @@ use matrix_sdk_ui::timeline::{
     TimelineItemKind, TimelineReadReceiptTracking, VirtualTimelineItem,
 };
 use serde_json::{Value, json};
+use tokio::sync::watch;
 
 use super::Active;
 use crate::{
@@ -57,6 +59,9 @@ use crate::{
 const KEPT: usize = 16;
 /// How many sent events' JSON is remembered for their local echoes.
 const REMEMBERED: usize = 64;
+/// How long an edit waits for the homeserver, and for the message it edits
+/// to be sent.
+const EDIT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 type SdkTimeline = matrix_sdk_ui::Timeline;
 type SdkItem = matrix_sdk_ui::timeline::TimelineItem;
@@ -66,9 +71,6 @@ struct Key {
     room_id: OwnedRoomId,
     focus: Focus,
     show_hidden: bool,
-    /// For a live timeline, how many pages of the room's history the
-    /// unread counts had fetched when it was built (`Pacer::building`).
-    paged: u64,
 }
 
 /// A built timeline, by what it was built for.
@@ -76,13 +78,7 @@ type Built = (Key, Arc<SdkTimeline>);
 
 #[derive(Default)]
 pub(crate) struct Timelines {
-    /// The timelines built. The unread counts page a room back only while
-    /// no timeline of it pages it back too (two of them paging one room back
-    /// at once were seen to leave the timeline without its newest events):
-    /// not while the room is open (`timeline_stream`), nor while a timeline
-    /// is readied (`warm`) or built. A built timeline nobody shows pages
-    /// nothing, so it does not hold the counts' history back; once they
-    /// fetched a page of its room it is built again when it is next used.
+    /// The timelines built, least recently used first.
     built: tokio::sync::Mutex<VecDeque<Built>>,
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
@@ -375,6 +371,145 @@ fn shown_content(item: &EventTimelineItem) -> Option<Value> {
         .cloned()
 }
 
+/// What edited messages said before their latest edit, by event ID: the
+/// latest edit it was looked up for, the contents, oldest first, and the
+/// earlier edits they came from.
+type Earlier = HashMap<OwnedEventId, (OwnedEventId, Vec<Json>, Vec<OwnedEventId>)>;
+
+/// The event ID of the latest edit of a message.
+fn latest_edit_id(item: &EventTimelineItem) -> Option<OwnedEventId> {
+    item.latest_edit_json()?
+        .get_field::<OwnedEventId>("event_id")
+        .ok()
+        .flatten()
+}
+
+/// The event a redaction in the room's event cache removes.
+fn redacted_by(event: &Value) -> Option<&str> {
+    if event["type"] != "m.room.redaction" {
+        return None;
+    }
+    event["content"]["redacts"]
+        .as_str()
+        .or_else(|| event["redacts"].as_str())
+}
+
+/// The events a change of the event cache's list adds or replaces.
+fn cache_diff_events(diff: &VectorDiff<TimelineEvent>) -> Vec<&TimelineEvent> {
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.iter().collect(),
+        VectorDiff::PushFront { value }
+        | VectorDiff::PushBack { value }
+        | VectorDiff::Insert { value, .. }
+        | VectorDiff::Set { value, .. } => vec![value],
+        _ => Vec::new(),
+    }
+}
+
+/// The messages whose earlier versions include one of `redacted`, or every
+/// message with earlier edits when the changes were missed (`None`).
+fn earlier_naming(earlier: &Earlier, redacted: Option<&HashSet<String>>) -> HashSet<OwnedEventId> {
+    earlier
+        .iter()
+        .filter(|(_, (_, _, edits))| match redacted {
+            Some(redacted) => edits.iter().any(|edit| redacted.contains(edit.as_str())),
+            None => !edits.is_empty(),
+        })
+        .map(|(event_id, _)| event_id.clone())
+        .collect()
+}
+
+/// What a message said before its latest edit, as `look_up_earlier` found.
+fn previous_contents(item: &EventTimelineItem, earlier: &Earlier) -> Vec<Json> {
+    let (Some(event_id), Some(edit_id)) = (item.event_id(), latest_edit_id(item)) else {
+        return Vec::new();
+    };
+    earlier
+        .get(event_id)
+        .filter(|(seen, _, _)| *seen == edit_id)
+        .map(|(_, contents, _)| contents.clone())
+        .unwrap_or_default()
+}
+
+/// Finds what the edited messages among the items said before their latest
+/// edit: the original content, and the earlier edits by the same sender
+/// that the room's event cache holds. A message is looked up once for each
+/// latest edit it gets. Returns the messages it looked up.
+async fn look_up_earlier(
+    room: &matrix_sdk::Room,
+    items: &eyeball_im::Vector<Arc<SdkItem>>,
+    earlier: &mut Earlier,
+    recheck: &HashSet<OwnedEventId>,
+) -> HashSet<OwnedEventId> {
+    let mut looked_up = HashSet::new();
+    let mut cache = None;
+    for event in items.iter().filter_map(|item| item.as_event()) {
+        let (Some(event_id), Some(edit_id)) = (event.event_id(), latest_edit_id(event)) else {
+            continue;
+        };
+        if earlier
+            .get(event_id)
+            .is_some_and(|(seen, _, _)| *seen == edit_id)
+            && !recheck.contains(event_id)
+        {
+            continue;
+        }
+        if cache.is_none() {
+            cache = Some(crate::util::room_event_cache(room).await);
+        }
+        // Without an event cache only the original is known, and it is
+        // still what the message said first.
+        let relations = match &cache {
+            Some(Some((cache, _))) => cache
+                .find_event_relations(event_id, Some(vec![RelationType::Replacement]))
+                .await
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let sender = event.sender().as_str();
+        let original = event.original_json().and_then(raw_value);
+        let original_type = original.as_ref().map(|original| &original["type"]);
+        let mut edits: Vec<(u64, OwnedEventId, Value)> = relations
+            .iter()
+            .filter_map(|edit| raw_value(edit.raw()))
+            .filter(|edit| edit["sender"] == sender && edit["event_id"] != edit_id.as_str())
+            // Only an edit of this very message, of the message's own type;
+            // one deleted since has no new content left.
+            .filter(|edit| {
+                edit.pointer("/content/m.relates_to/rel_type") == Some(&json!("m.replace"))
+                    && edit
+                        .pointer("/content/m.relates_to/event_id")
+                        .and_then(Value::as_str)
+                        == Some(event_id.as_str())
+                    && Some(&edit["type"]) == original_type
+            })
+            .filter_map(|edit| {
+                let ts = edit["origin_server_ts"].as_u64()?;
+                let id = OwnedEventId::try_from(edit["event_id"].as_str()?).ok()?;
+                Some((ts, id, edit.pointer("/content/m.new_content")?.clone()))
+            })
+            .collect();
+        edits.sort_by_key(|(ts, _, _)| *ts);
+        let original = original.and_then(|original| original.get("content").cloned());
+        let (ids, edits): (Vec<_>, Vec<_>) = edits
+            .into_iter()
+            .map(|(_, id, content)| (id, content))
+            .unzip();
+        let contents = original.into_iter().chain(edits).collect();
+        earlier.insert(event_id.to_owned(), (edit_id, contents, ids));
+        looked_up.insert(event_id.to_owned());
+    }
+    // Messages that left the timeline are forgotten, now and then.
+    if earlier.len() > 2 * items.len() + 64 {
+        let shown: HashSet<OwnedEventId> = items
+            .iter()
+            .filter_map(|item| Some(item.as_event()?.event_id()?.to_owned()))
+            .collect();
+        earlier.retain(|event_id, _| shown.contains(event_id));
+    }
+    looked_up
+}
+
 fn poll(state: &matrix_sdk_ui::timeline::PollState) -> PollState {
     let results = state.results();
     PollState {
@@ -540,7 +675,13 @@ fn shield(item: &EventTimelineItem) -> Option<Shield> {
 }
 
 impl Active {
-    fn event_item(&self, id: &str, item: &EventTimelineItem, marks: &Marks) -> EventItem {
+    fn event_item(
+        &self,
+        id: &str,
+        item: &EventTimelineItem,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) -> EventItem {
         let txn_id = item.transaction_id().map(|t| t.to_string());
         // A local echo has no JSON of its own; what was sent is remembered.
         let raw = shown_content(item).or_else(|| {
@@ -576,10 +717,24 @@ impl Active {
             txn_id,
             sender: item.sender().to_string(),
             sender_profile: user_ref(item.sender().as_str(), item.sender_profile()),
+            key_forwarder: item.forwarder().map(|forwarder| {
+                item.forwarder_profile()
+                    .and_then(|profile| user_ref(forwarder.as_str(), profile))
+                    .unwrap_or_else(|| UserRef {
+                        user_id: forwarder.to_string(),
+                        display_name: None,
+                        avatar_url: None,
+                    })
+            }),
+            sender_name_ambiguous: matches!(
+                item.sender_profile(),
+                TimelineDetails::Ready(profile) if profile.display_name_ambiguous
+            ),
             ts: item.timestamp().0.into(),
             is_own: item.is_own(),
             editable: item.is_editable(),
             edited: content.as_message().is_some_and(|m| m.is_edited()),
+            previous_contents: previous_contents(item, earlier),
             can_reply: item.can_be_replied_to(),
             highlighted: item.is_highlighted(),
             matched: if item.is_own() {
@@ -648,11 +803,11 @@ impl Active {
         marks.matched(event, &content)
     }
 
-    fn item(&self, item: &SdkItem, marks: &Marks) -> TimelineItem {
+    fn item(&self, item: &SdkItem, marks: &Marks, earlier: &Earlier) -> TimelineItem {
         let id = item.unique_id().0.clone();
         match item.kind() {
             TimelineItemKind::Event(event) => {
-                TimelineItem::Event(Box::new(self.event_item(&id, event, marks)))
+                TimelineItem::Event(Box::new(self.event_item(&id, event, marks, earlier)))
             }
             TimelineItemKind::Virtual(v) => TimelineItem::Virtual {
                 id,
@@ -667,27 +822,35 @@ impl Active {
         }
     }
 
-    fn list_op(&self, diff: VectorDiff<Arc<SdkItem>>, marks: &Marks) -> ListOp<TimelineItem> {
+    fn list_op(
+        &self,
+        diff: VectorDiff<Arc<SdkItem>>,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) -> ListOp<TimelineItem> {
         match diff {
             VectorDiff::Append { values } => ListOp::Append {
-                values: values.iter().map(|i| self.item(i, marks)).collect(),
+                values: values
+                    .iter()
+                    .map(|i| self.item(i, marks, earlier))
+                    .collect(),
             },
             VectorDiff::Clear => ListOp::Clear,
             VectorDiff::PushFront { value } => ListOp::PushFront {
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::PushBack { value } => ListOp::PushBack {
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::PopFront => ListOp::PopFront,
             VectorDiff::PopBack => ListOp::PopBack,
             VectorDiff::Insert { index, value } => ListOp::Insert {
                 index: clamp_u32(index),
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::Set { index, value } => ListOp::Set {
                 index: clamp_u32(index),
-                value: self.item(&value, marks),
+                value: self.item(&value, marks, earlier),
             },
             VectorDiff::Remove { index } => ListOp::Remove {
                 index: clamp_u32(index),
@@ -696,7 +859,10 @@ impl Active {
                 length: clamp_u32(length),
             },
             VectorDiff::Reset { values } => ListOp::Reset {
-                values: values.iter().map(|i| self.item(i, marks)).collect(),
+                values: values
+                    .iter()
+                    .map(|i| self.item(i, marks, earlier))
+                    .collect(),
             },
         }
     }
@@ -710,13 +876,6 @@ impl Active {
         show_hidden: Option<bool>,
     ) -> Result<Arc<SdkTimeline>> {
         let room_id = Self::room_id(room_id)?;
-        // A live timeline is built while the counts fetch none of the room's
-        // history, and found only if they fetched none since.
-        let paging = match focus {
-            Focus::Live => Some(self.book.pacer().building(&room_id).await),
-            _ => None,
-        };
-        let paged = paging.as_ref().map_or(0, |(_, paged)| *paged);
         let mut built = self.timelines.built.lock().await;
         let found = built.iter().position(|(key, ..)| {
             key.room_id == room_id
@@ -726,13 +885,9 @@ impl Active {
         if let Some(index) = found {
             // Most recently used last.
             let entry = built.remove(index).expect("index was just found");
-            // Taken in pages it did not ask for, and held by nothing: built
-            // again. One something holds is in use as it is.
-            if entry.0.paged == paged || Arc::strong_count(&entry.1) > 1 {
-                let timeline = entry.1.clone();
-                built.push_back(entry);
-                return Ok(timeline);
-            }
+            let timeline = entry.1.clone();
+            built.push_back(entry);
+            return Ok(timeline);
         }
 
         let room = self
@@ -769,7 +924,6 @@ impl Active {
                 room_id,
                 focus: focus.clone(),
                 show_hidden,
-                paged,
             },
             timeline.clone(),
         ));
@@ -818,15 +972,9 @@ impl Active {
         emitter: &Emitter,
     ) -> Result<()> {
         let room = self.room(&params.room_id)?;
-        // While the room is open, the unread counts fetch none of its
-        // history: the timeline does, as the user scrolls. From before the
-        // timeline is found or built, so that it stays as built.
-        let _viewing = self.book.pacer().viewing(room.room_id());
-        let acting = self.book.pacer().acting();
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
-        drop(acting);
         let mut rules = self.unread_rules.subscribe();
         let mut renamed = self.book.matcher.renamed();
         let mut refreshed = self.book.matcher.refreshed();
@@ -843,19 +991,108 @@ impl Active {
             }
         };
         let mut marks = marks_now().await;
+        let mut earlier = Earlier::new();
+        // An earlier version deleted shows in the room's event cache, also
+        // when the timeline has no item that changes with it (a timeline
+        // focused on an event, an edit it never loaded): the messages that
+        // listed it are looked up again. The stream listens before it reads
+        // the versions, so that no deletion falls between the two.
+        let cache = crate::util::room_event_cache(&room).await;
+        let (cached, mut cache_updates) = match &cache {
+            Some((cache, _)) => match cache.subscribe().await {
+                Ok((events, updates)) => (events, Some(updates)),
+                Err(_) => (Vec::new(), None),
+            },
+            None => (Vec::new(), None),
+        };
         let (mut items, mut diffs) = timeline.subscribe().await;
+        // What edited messages said before is looked up in the event cache
+        // after the items are out, so that opening a room never waits for it;
+        // the messages it finds are sent again.
         emitter.snap(
             &items
                 .iter()
-                .map(|item| self.item(item, &marks))
+                .map(|item| self.item(item, &marks, &earlier))
                 .collect::<Vec<_>>(),
         );
+        let looked_up = look_up_earlier(&room, &items, &mut earlier, &HashSet::new()).await;
+        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+        // A version the cache knew deleted as the stream started listening is
+        // read again, whatever the lookup found.
+        let deleted: HashSet<String> = cached
+            .iter()
+            .filter_map(|event| raw_value(event.raw()))
+            .filter_map(|raw| redacted_by(&raw).map(str::to_owned))
+            .collect();
+        drop(cached);
+        let recheck = if deleted.is_empty() {
+            HashSet::new()
+        } else {
+            earlier_naming(&earlier, Some(&deleted))
+        };
+        if !recheck.is_empty() {
+            let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+            self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+        }
+        #[cfg(feature = "test-hooks")]
+        crate::test_hooks::versions_read(room.room_id()).await;
         loop {
             let changed = tokio::select! {
+                update = async {
+                    match cache_updates.as_mut() {
+                        Some(updates) => updates.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let recheck = match update {
+                        Ok(RoomEventCacheUpdate::UpdateTimelineEvents(update)) => {
+                            let redacted: HashSet<String> = update
+                                .diffs
+                                .iter()
+                                .flat_map(cache_diff_events)
+                                .filter_map(|event| raw_value(event.raw()))
+                                .filter_map(|raw| redacted_by(&raw).map(str::to_owned))
+                                .collect();
+                            if redacted.is_empty() {
+                                continue;
+                            }
+                            earlier_naming(&earlier, Some(&redacted))
+                        }
+                        Ok(_) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            earlier_naming(&earlier, None)
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            cache_updates = None;
+                            continue;
+                        }
+                    };
+                    if !recheck.is_empty() {
+                        let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+                        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+                    }
+                    false
+                }
                 batch = diffs.next() => {
                     let Some(batch) = batch else {
                         return Ok(());
                     };
+                    // A message replaced in the timeline may have lost an
+                    // earlier edit, deleted since: it is looked up again.
+                    let recheck: HashSet<OwnedEventId> = batch
+                        .iter()
+                        .filter_map(|diff| match diff {
+                            VectorDiff::Set { value, .. } => {
+                                Some(value.as_event()?.event_id()?.to_owned())
+                            }
+                            _ => None,
+                        })
+                        .filter(|event_id| {
+                            earlier
+                                .get(event_id)
+                                .is_some_and(|(_, _, edits)| !edits.is_empty())
+                        })
+                        .collect();
                     // The items as the UI has them, to mark again when the
                     // rules or the name change.
                     for diff in &batch {
@@ -864,9 +1101,11 @@ impl Active {
                     emitter.diff(
                         &batch
                             .into_iter()
-                            .map(|diff| self.list_op(diff, &marks))
+                            .map(|diff| self.list_op(diff, &marks, &earlier))
                             .collect::<Vec<_>>(),
                     );
+                    let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
+                    self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
                     false
                 }
                 Ok(()) = rules.changed() => true,
@@ -885,7 +1124,7 @@ impl Active {
                     .filter(|(_, item)| self.mark(item, &marks) != self.mark(item, &now))
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,
-                        value: self.item(item, &now),
+                        value: self.item(item, &now, &earlier),
                     })
                     .collect();
                 marks = now;
@@ -896,9 +1135,37 @@ impl Active {
         }
     }
 
+    /// Sends again the items whose earlier versions were just looked up.
+    fn send_earlier(
+        &self,
+        emitter: &Emitter,
+        items: &eyeball_im::Vector<Arc<SdkItem>>,
+        looked_up: &HashSet<OwnedEventId>,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) {
+        if looked_up.is_empty() {
+            return;
+        }
+        let ops: Vec<ListOp<TimelineItem>> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                item.as_event()
+                    .and_then(|event| event.event_id())
+                    .is_some_and(|event_id| looked_up.contains(event_id))
+            })
+            .map(|(index, item)| ListOp::Set {
+                index: index as u32,
+                value: self.item(item, marks, earlier),
+            })
+            .collect();
+        if !ops.is_empty() {
+            emitter.diff(&ops);
+        }
+    }
+
     pub(super) async fn paginate(&self, params: PaginateParams) -> Result<Paginated> {
-        // History for the unread counts waits for this.
-        let _acting = self.book.pacer().acting();
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let reached_end = match params.dir {
             Direction::Back => timeline.paginate_backwards(params.count).await,
@@ -1219,10 +1486,23 @@ impl Active {
         })
     }
 
-    pub(super) async fn edit(&self, params: EditParams) -> Result<()> {
-        let _queueing = self.queue_gate.queueing().await?;
+    /// Edits a message, answering with what the homeserver said. The edit
+    /// goes past the room's send queue, so it never holds back what is sent
+    /// after it, and it is not shown before the homeserver has it.
+    ///
+    /// `cancel`, set by `timeline.cancelEdit`, stops it while it waits and
+    /// has not been sent; once sending has started it is not taken back.
+    pub(super) async fn edit(
+        &self,
+        params: EditParams,
+        cancel: Option<watch::Receiver<bool>>,
+    ) -> Result<Edited> {
+        let cancel = EditCancel(cancel);
         let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
         let item = self.find(&timeline, &params.item_id).await?;
+        if item.content().is_redacted() {
+            return Err(BackendError::bad_request("the message was deleted"));
+        }
         let event_type = item
             .content()
             .event_type_str()
@@ -1233,25 +1513,47 @@ impl Active {
                 .context("the content")
         };
 
-        // An event still in the send queue is changed there.
+        // A message still in the send queue is changed there. One whose
+        // request is on its way is left alone there, and edited below once
+        // the homeserver has it, so that this edit can still be cancelled or
+        // refused, and answers with what the homeserver said.
         if let Some(handle) = item.local_echo_send_handle() {
+            let _queueing = self.queue_gate.queueing().await?;
+            cancel.check()?;
             let edited = handle
-                .edit_raw(to_raw(&params.content)?, event_type.clone())
+                .edit_raw_unless_being_sent(to_raw(&params.content)?, event_type.clone())
                 .await
                 .map_err(|e| BackendError::internal(format!("editing the queued event: {e}")))?;
             if edited {
                 if let Some(txn_id) = item.transaction_id() {
                     self.timelines.remember(txn_id.as_str(), params.content);
                 }
-                return Ok(());
+                return Ok(Edited { event_id: None });
             }
+            #[cfg(feature = "test-hooks")]
+            crate::test_hooks::edit_left_to_wait(timeline.room().room_id()).await;
         }
 
-        let target = item
-            .event_id()
-            .ok_or_else(|| BackendError::bad_request("the event has not been sent yet"))?;
-        // What the message shows now, for the emoji the edit adds.
-        if let Some(event) = item.latest_json().and_then(raw_value)
+        // One on its way is edited once the homeserver has it.
+        let target = match item.event_id() {
+            Some(id) => id.to_owned(),
+            None => {
+                cancel
+                    .unless(self.sent_event_id(&timeline, &params.item_id))
+                    .await?
+            }
+        };
+        // What the message shows now, for the emoji the edit adds. One that
+        // was on its way shows it from the event the homeserver gave it.
+        let sent_item = match item.latest_json() {
+            Some(_) => None,
+            None => timeline.item_by_event_id(&target).await,
+        };
+        if let Some(event) = sent_item
+            .as_ref()
+            .unwrap_or(&item)
+            .latest_json()
+            .and_then(raw_value)
             && let Some(content) = event.get("content")
         {
             let shown = content.get("m.new_content").unwrap_or(content);
@@ -1277,13 +1579,79 @@ impl Active {
             json!({ "rel_type": "m.replace", "event_id": target }),
         );
 
-        timeline
-            .room()
-            .send_queue()
-            .send_raw(to_raw(&replacement)?, event_type)
+        // Like the queue, sent only after this run's first sync: the room may
+        // have turned encryption on while this device was away.
+        // The SDK's sleep: the web has no Tokio timer.
+        cancel
+            .unless(async {
+                tokio::select! {
+                    released = self.queue_gate.released() => released,
+                    () = matrix_sdk::sleep::sleep(EDIT_WAIT) => Err(BackendError::internal(
+                        "not connected to the homeserver yet",
+                    )),
+                }
+            })
+            .await?;
+        // Deleted while the edit waited: not sent either, whether the
+        // timeline shows the deletion on the item edited or on the event the
+        // homeserver gave it.
+        let deleted = self
+            .find(&timeline, &params.item_id)
             .await
-            .map_err(|e| BackendError::internal(format!("queueing the edit: {e}")))?;
-        Ok(())
+            .is_ok_and(|item| item.content().is_redacted())
+            || timeline
+                .item_by_event_id(&target)
+                .await
+                .is_some_and(|item| item.content().is_redacted());
+        if deleted {
+            return Err(BackendError::bad_request("the message was deleted"));
+        }
+        // The last moment the edit can be cancelled: past it, it is on its
+        // way.
+        cancel.check()?;
+        let sent = timeline
+            .room()
+            .send_raw(&event_type, to_raw(&replacement)?)
+            .with_request_config(
+                matrix_sdk::config::RequestConfig::default()
+                    .retry_limit(3)
+                    .timeout(EDIT_WAIT),
+            )
+            .await
+            .context("sending the edit")?;
+        Ok(Edited {
+            event_id: Some(sent.response.event_id.to_string()),
+        })
+    }
+
+    /// The event ID of a message of the account's that is being sent, once
+    /// the homeserver has it.
+    async fn sent_event_id(&self, timeline: &SdkTimeline, item_id: &str) -> Result<OwnedEventId> {
+        // Counted in steps rather than read from a clock: the web has no
+        // Tokio timer.
+        const STEP: std::time::Duration = std::time::Duration::from_millis(200);
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            let item = self.find(timeline, item_id).await?;
+            if let Some(id) = item.event_id() {
+                return Ok(id.to_owned());
+            }
+            if matches!(
+                item.send_state(),
+                Some(EventSendState::SendingFailed { .. })
+            ) {
+                return Err(BackendError::bad_request(
+                    "the message being edited was not sent",
+                ));
+            }
+            if waited >= EDIT_WAIT {
+                return Err(BackendError::internal(
+                    "still waiting for the message being edited to be sent",
+                ));
+            }
+            matrix_sdk::sleep::sleep(STEP).await;
+            waited += STEP;
+        }
     }
 
     pub(super) async fn redact(&self, params: RedactParams) -> Result<()> {
@@ -1600,10 +1968,27 @@ impl Active {
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         };
+        let key_forwarder = event
+            .encryption_info()
+            .and_then(|info| info.forwarder.as_ref())
+            .map(|forwarder| forwarder.user_id.clone());
         let content = TimelineItemContent::from_event(room, event).await?;
-        let sender_profile = Profile::load(room, &sender)
-            .await
-            .map(|profile| loaded_user_ref(sender.as_str(), profile));
+        let profile = Profile::load(room, &sender).await;
+        let sender_name_ambiguous = profile
+            .as_ref()
+            .is_some_and(|profile| profile.display_name_ambiguous);
+        let sender_profile = profile.map(|profile| loaded_user_ref(sender.as_str(), profile));
+        let key_forwarder = match key_forwarder {
+            Some(forwarder) => Some(match Profile::load(room, &forwarder).await {
+                Some(profile) => loaded_user_ref(forwarder.as_str(), profile),
+                None => UserRef {
+                    user_id: forwarder.to_string(),
+                    display_name: None,
+                    avatar_url: None,
+                },
+            }),
+            None => None,
+        };
         let in_reply_to = match reply_to {
             Some(reply_to) => Some(InReplyTo {
                 event_id: reply_to.to_string(),
@@ -1619,9 +2004,14 @@ impl Active {
             is_own: sender == self.user_id,
             sender: sender.to_string(),
             sender_profile,
+            key_forwarder,
+            sender_name_ambiguous,
             ts,
             editable: false,
             edited,
+            // A list of events that is not a timeline shows no earlier
+            // versions.
+            previous_contents: Vec::new(),
             can_reply: false,
             highlighted: false,
             matched: None,
@@ -1782,6 +2172,42 @@ fn attachment_config(
         extra_content: Some(std::mem::take(object)),
         ..Default::default()
     })
+}
+
+/// Whether `timeline.cancelEdit` cancelled an edit, for the edit to look at
+/// while it waits and right before it sends.
+struct EditCancel(Option<watch::Receiver<bool>>);
+
+impl EditCancel {
+    fn cancelled_error() -> BackendError {
+        BackendError::new(ErrorCode::Cancelled, "the edit was cancelled")
+    }
+
+    /// Fails `cancelled` once the edit was cancelled.
+    fn check(&self) -> Result<()> {
+        match &self.0 {
+            Some(cancel) if *cancel.borrow() => Err(Self::cancelled_error()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Runs `wait` unless the edit is cancelled first, or meanwhile.
+    async fn unless<T>(&self, wait: impl Future<Output = Result<T>>) -> Result<T> {
+        self.check()?;
+        let Some(mut cancel) = self.0.clone() else {
+            return wait.await;
+        };
+        let cancelled = async move {
+            if cancel.wait_for(|cancelled| *cancelled).await.is_err() {
+                // No one can cancel it any more.
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            result = wait => result,
+            () = cancelled => Err(Self::cancelled_error()),
+        }
+    }
 }
 
 #[cfg(test)]

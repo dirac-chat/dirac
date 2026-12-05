@@ -45,8 +45,9 @@ import { EmojiBoard } from '../../../components/emoji-board';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { getMessageEdit, getMessageEditInitialValue } from './messageEdit';
 import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
-import { useAccount, useCommand } from '../../../../backend/hooks';
+import { useAccount } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
+import { useEditSave } from './useEditSave';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 
@@ -59,7 +60,6 @@ type MessageEditorProps = {
 export const MessageEditor = as<'div', MessageEditorProps>(
   ({ roomId, focus, item, onCancel, ...props }, ref) => {
     const ownUserId = useAccount();
-    const command = useCommand();
     const editor = useEditor();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [globalToolbar] = useSetting(settingsAtom, 'editorToolbar');
@@ -67,8 +67,14 @@ export const MessageEditor = as<'div', MessageEditorProps>(
     const [toolbar, setToolbar] = useState(globalToolbar);
     const isComposing = useComposingCheck();
     const saving = useRef(false);
+    // The edit on its way, if any: Cancel, Escape and closing the editor
+    // stop it, so it is not sent later, once its message is.
+    const { save: saveEdit, cancel: cancelPendingEdit } = useEditSave();
     const initializedKey = useRef<string>(undefined);
-    const handleCancel = onCancel;
+    const handleCancel = useCallback(() => {
+      cancelPendingEdit();
+      onCancel();
+    }, [cancelPendingEdit, onCancel]);
 
     const [autocompleteQuery, setAutocompleteQuery] =
       useState<AutocompleteQuery<AutocompletePrefix>>();
@@ -80,7 +86,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         if (!edit) return true;
         saving.current = true;
         try {
-          await command('timeline.edit', {
+          await saveEdit({
             roomId,
             focus,
             itemId: item.id,
@@ -93,7 +99,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         } finally {
           saving.current = false;
         }
-      }, [command, ownUserId, editor, roomId, focus, item, isMarkdown])
+      }, [saveEdit, ownUserId, editor, roomId, focus, item, isMarkdown])
     );
 
     const handleSave = useCallback(() => {

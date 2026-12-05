@@ -80,7 +80,7 @@ import { mediaStableId } from '../../../utils/downloadName';
 import { useMediaDownload } from '../../../hooks/useMediaDownload';
 import { MessageEmojisItem } from './MessageEmojisItem';
 import { messageContent } from './messageEmojis';
-import { EventItem, Focus, SendQueueWait } from '../../../../backend/protocol.gen';
+import { EventItem, Focus, SendQueueWait, UserRef } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
@@ -632,6 +632,33 @@ const useEchoActions = (roomId: string, focus: Focus, item: EventItem) => {
   return { resend, discard };
 };
 
+type MessageKeyForwarderProps = {
+  forwarder: UserRef;
+};
+// Keys received with an invite (encrypted history sharing) are only as trustworthy
+// as the user who shared them, so the spec requires naming that user.
+function MessageKeyForwarder({ forwarder }: MessageKeyForwarderProps) {
+  const { userId } = forwarder;
+  const name = memberName(forwarder, userId);
+  const caveat = `${userId} shared the keys to this message when they invited you. Its authenticity can't be verified.`;
+
+  return (
+    <Box
+      className={css.MessageKeyForwarder}
+      alignItems="Center"
+      gap="100"
+      role="note"
+      aria-label={`Keys shared by ${name}. ${caveat}`}
+      title={caveat}
+    >
+      <Icon size="50" src={Icons.ShieldUser} />
+      <Text as="span" size="T200" priority="300" truncate>
+        Keys shared by {name}
+      </Text>
+    </Box>
+  );
+}
+
 type EchoProps = {
   roomId: string;
   focus: Focus;
@@ -823,6 +850,10 @@ export type MessageProps = {
   onPinToggle?: (eventId: string) => void;
   /** Opens the thread that starts at an event. Absent inside a thread. */
   onOpenThread?: (eventId: string) => void;
+  /** The message has something it no longer says to show: deleted text. */
+  canToggleHiddenContent?: boolean;
+  hiddenContentVisible?: boolean;
+  onToggleHiddenContent?: (eventId: string) => void;
   reply?: ReactNode;
   reactions?: ReactNode;
   /** What a thread that starts at this message holds. */
@@ -857,6 +888,9 @@ export const Message = as<'div', MessageProps>(
       onEditId,
       onPinToggle,
       onOpenThread,
+      canToggleHiddenContent,
+      hiddenContentVisible,
+      onToggleHiddenContent,
       reply,
       reactions,
       threadSummary,
@@ -1074,6 +1108,7 @@ export const Message = as<'div', MessageProps>(
           )}
         </div>
         {failedToSend && <MessageFailedToSend roomId={roomId} focus={focus} item={item} />}
+        {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
         {isUploading(item) && <MessageUploading roomId={roomId} focus={focus} item={item} />}
         {reactions}
         {threadSummary}
@@ -1380,6 +1415,33 @@ export const Message = as<'div', MessageProps>(
                                 truncate
                               >
                                 Edit Message
+                              </Text>
+                            </MenuItem>
+                          )}
+                          {canToggleHiddenContent && onToggleHiddenContent && item.eventId && (
+                            <MenuItem
+                              size="300"
+                              after={
+                                <Icon
+                                  size="100"
+                                  src={hiddenContentVisible ? Icons.EyeBlind : Icons.Eye}
+                                />
+                              }
+                              radii="300"
+                              onClick={() => {
+                                if (item.eventId) onToggleHiddenContent(item.eventId);
+                                closeMenu();
+                              }}
+                            >
+                              <Text
+                                className={css.MessageMenuItemText}
+                                as="span"
+                                size="T300"
+                                truncate
+                              >
+                                {hiddenContentVisible
+                                  ? 'Hide Hidden Content'
+                                  : 'Show Hidden Content'}
                               </Text>
                             </MenuItem>
                           )}

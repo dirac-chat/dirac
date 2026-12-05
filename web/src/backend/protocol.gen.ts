@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 17;
+export const PROTOCOL_VERSION = 19;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; method: string; params: unknown }
@@ -195,6 +195,15 @@ url: string, };
  */
 export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
 
+/**
+ * The parameters of `timeline.cancelEdit`.
+ */
+export type CancelEditParams = {
+/**
+ * The `editId` the edit was started with.
+ */
+editId: string, };
+
 export type CancelResetParams = {
 /**
  * The `resetId` of the `session` stream the user saw.
@@ -313,7 +322,22 @@ content: JsonValue,
  * which is usually only who was not mentioned before. The mentions of
  * the content when absent.
  */
-mentions?: JsonValue, };
+mentions?: JsonValue,
+/**
+ * A name for this edit, by which `timeline.cancelEdit` cancels it while
+ * it has not been sent.
+ */
+editId?: string, };
+
+/**
+ * What `timeline.edit` did, answered once the homeserver has answered.
+ */
+export type Edited = {
+/**
+ * The edit's event ID. Absent when the message was still in the send
+ * queue and was changed there.
+ */
+eventId?: string, };
 
 /**
  * An event shown inside another: the target of a reply, the latest reply of
@@ -451,7 +475,22 @@ export type EventItem = {
  * Stable and unique within the timeline; survives a local echo becoming
  * a remote event.
  */
-id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef, ts: number, isOwn: boolean, editable: boolean, edited: boolean, canReply: boolean,
+id: string, eventId?: string, txnId?: string, sender: string, senderProfile?: UserRef,
+/**
+ * Who shared the keys to this event with the user when they invited
+ * them to the room (MSC4268): the event's authenticity rests on them.
+ */
+keyForwarder?: UserRef,
+/**
+ * Another member of the room has the same display name as the sender.
+ */
+senderNameAmbiguous: boolean, ts: number, isOwn: boolean, editable: boolean, edited: boolean,
+/**
+ * What an edited message said before its latest edit, oldest first: its
+ * original content, then the `m.new_content` of each earlier edit by its
+ * sender that this device has. Empty when it was not edited.
+ */
+previousContents: Array<JsonValue>, canReply: boolean,
 /**
  * A push rule highlighted this event for the user.
  */
@@ -578,6 +617,13 @@ export type HelloParams = {
  * The protocol version the UI was built against.
  */
 protocolVersion: number, };
+
+/**
+ * What became of the keys of a room's encrypted history sent to a user, by
+ * `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
+ * `room.shareHistory` tries the others again.
+ */
+export type HistoryShare = { "t": "sent", devices: number, } | { "t": "noKeys" } | { "t": "sentInPart", devices: number, error: string, } | { "t": "failed", error: string, };
 
 /**
  * How far a room's history is indexed.
@@ -721,6 +767,17 @@ error?: string,
  * history fetched again.
  */
 missing: number, };
+
+/**
+ * What an invite did besides inviting.
+ */
+export type InviteResult = {
+/**
+ * What became of the keys of the room's encrypted history, when the
+ * invite was to share them; absent when the room's history is not for
+ * new members.
+ */
+history?: HistoryShare, };
 
 export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
 
@@ -938,6 +995,8 @@ nameAmbiguous: boolean, ignored: boolean, };
 
 export type MemberActionParams = { roomId: string, userId: string, reason?: string, };
 
+export type MemberParams = { roomId: string, userId: string, };
+
 export type Membership = "joined" | "invited" | "knocked" | "left" | "banned";
 
 /**
@@ -1106,6 +1165,13 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
  * A page of the homeserver's record of notifications, newest first.
  */
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
+
+/**
+ * A message the homeserver notified about: its room, its own event ID
+ * (an edit's own, not the message it edits), and the thread it is a reply
+ * in, if any.
+ */
+export type NotifiedMessage = { roomId: string, eventId: string, threadRootId?: string, };
 
 /**
  * What the account last told its homeserver about itself.
@@ -1600,7 +1666,12 @@ inviter?: UserRef,
 /**
  * The reason the inviter gave, for invites.
  */
-inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean, tombstoned: boolean,
+inviteReason?: string, heroes: Array<UserRef>, joinedCount: number, invitedCount: number, encrypted: boolean,
+/**
+ * Whether the room's encryption is known. While it is not, `encrypted`
+ * is false, but the room may well be encrypted.
+ */
+encryptionKnown: boolean, tombstoned: boolean,
 /**
  * The room that replaces this one, when it has been upgraded.
  */
@@ -1646,6 +1717,11 @@ ts: number,
  * What is unread in the thread.
  */
 unread: ThreadUnread, };
+
+/**
+ * The users typing in one room, without the account itself.
+ */
+export type RoomTyping = { roomId: string, userIds: Array<string>, };
 
 export type RoomUnreadRule = { roomId: string, level?: MessageLevel,
 /**
@@ -2159,6 +2235,12 @@ action?: SsoAction, };
  */
 export type StagedRecoveryKey = { key?: RecoveryKey, };
 
+/**
+ * Messages of the homeserver's record of notifications, to be told which
+ * of them may still be unread.
+ */
+export type StillUnreadParams = { messages: Array<NotifiedMessage>, };
+
 export type StopMentionsParams = { scan: string, };
 
 /**
@@ -2567,7 +2649,8 @@ export interface Commands {
   'timeline.paginate': { params: PaginateParams; result: Paginated };
   'timeline.send': { params: SendParams; result: Sent };
   'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
-  'timeline.edit': { params: EditParams; result: null };
+  'timeline.edit': { params: EditParams; result: Edited };
+  'timeline.cancelEdit': { params: CancelEditParams; result: null };
   'timeline.redact': { params: RedactParams; result: null };
   'timeline.react': { params: ReactParams; result: null };
   'emoji.importUsage': { params: ImportEmojiUsageParams; result: null };
@@ -2580,7 +2663,8 @@ export interface Commands {
   'room.join': { params: JoinParams; result: RoomIdResult };
   'room.leave': { params: RoomParams; result: null };
   'room.forget': { params: RoomParams; result: null };
-  'room.invite': { params: MemberActionParams; result: null };
+  'room.invite': { params: MemberActionParams; result: InviteResult };
+  'room.shareHistory': { params: MemberParams; result: HistoryShare };
   'room.kick': { params: MemberActionParams; result: null };
   'room.ban': { params: MemberActionParams; result: null };
   'room.unban': { params: MemberActionParams; result: null };
@@ -2592,8 +2676,8 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
-  'rooms.listShown': { params: Empty; result: null };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
+  'notifications.stillUnread': { params: StillUnreadParams; result: Array<boolean> };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
@@ -2675,6 +2759,7 @@ export interface Streams {
   'typing': { params: RoomParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
+  'typingRooms': { params: Empty; shape: 'keyed'; item: RoomTyping; snapshot: Array<RoomTyping>; op: KeyedOp<RoomTyping> };
   'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
@@ -2712,6 +2797,7 @@ export const COMMANDS = {
   'timeline.send': { scope: 'account' },
   'timeline.sendAttachment': { scope: 'account' },
   'timeline.edit': { scope: 'account' },
+  'timeline.cancelEdit': { scope: 'account' },
   'timeline.redact': { scope: 'account' },
   'timeline.react': { scope: 'account' },
   'emoji.importUsage': { scope: 'account' },
@@ -2725,6 +2811,7 @@ export const COMMANDS = {
   'room.leave': { scope: 'account' },
   'room.forget': { scope: 'account' },
   'room.invite': { scope: 'account' },
+  'room.shareHistory': { scope: 'account' },
   'room.kick': { scope: 'account' },
   'room.ban': { scope: 'account' },
   'room.unban': { scope: 'account' },
@@ -2736,8 +2823,8 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
-  'rooms.listShown': { scope: 'account' },
   'notifications.list': { scope: 'account' },
+  'notifications.stillUnread': { scope: 'account' },
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
@@ -2813,6 +2900,7 @@ export const STREAMS = {
   'typing': { scope: 'account', shape: 'value' },
   'sendQueueWait': { scope: 'account', shape: 'value' },
   'eventChanges': { scope: 'account', shape: 'value' },
+  'typingRooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
   'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },

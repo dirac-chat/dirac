@@ -43,9 +43,7 @@ const SUITES = {
  * Suites that fail until a change outside them lands, with what they wait
  * for. They run only when named; remove a line when its change is in.
  */
-const WAITING = {
-  'notification-highlights': 'the backend NotificationTextProvider',
-};
+const WAITING = {};
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = Number(process.env.HARNESS_PORT ?? 8099);

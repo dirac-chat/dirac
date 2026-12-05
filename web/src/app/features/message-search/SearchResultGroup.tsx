@@ -39,7 +39,7 @@ import {
   Username,
   UsernameBold,
 } from '../../components/message';
-import { MessageContent } from '../../components/RenderMessageContent';
+import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import * as customHtmlCss from '../../styles/CustomHtml.css';
@@ -66,6 +66,7 @@ import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { RoomSummary } from '../../../backend/protocol.gen';
+import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 
 const POLL_START_TYPES = ['m.poll.start', 'org.matrix.msc3381.poll.start'];
 
@@ -75,7 +76,6 @@ type SearchResultGroupProps = {
   highlights: string[];
   searchTerm?: string;
   items: ResultItem[];
-  urlPreview?: boolean;
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   legacyUsernameColor?: boolean;
   hour24Clock: boolean;
@@ -186,7 +186,6 @@ export function SearchResultGroup({
   highlights,
   searchTerm,
   items,
-  urlPreview,
   onOpen,
   legacyUsernameColor,
   hour24Clock,
@@ -199,6 +198,9 @@ export function SearchResultGroup({
   const media = useMediaClient();
   const mediaUrl = useMediaUrl();
   const mediaAutoLoad = useRoomMediaAutoLoad(room.roomId);
+  // As the room's own timeline would: the encrypted rooms' answer for
+  // messages that were encrypted.
+  const urlPreview = useLinkPreviews(room);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [debugMenuAnchor, setDebugMenuAnchor] = useState<RectCords>();
   const [debugSelection, setDebugSelection] = useState<DebugSelection>();
@@ -274,8 +276,9 @@ export function SearchResultGroup({
     if (event.type === 'm.room.message') {
       const content = event.content['m.new_content'] ?? event.content;
       const getContent = <T,>() => content as T;
+      // Marked as in the timeline: what names the account, and its keywords.
       return (
-        <MessageContent
+        <RenderMessageContent
           roomId={room.roomId}
           displayName={displayName}
           senderId={event.sender}

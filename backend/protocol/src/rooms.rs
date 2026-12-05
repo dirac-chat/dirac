@@ -54,6 +54,9 @@ pub struct RoomSummary {
     pub joined_count: u32,
     pub invited_count: u32,
     pub encrypted: bool,
+    /// Whether the room's encryption is known. While it is not, `encrypted`
+    /// is false, but the room may well be encrypted.
+    pub encryption_known: bool,
     pub tombstoned: bool,
     /// The room that replaces this one, when it has been upgraded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -390,6 +393,46 @@ pub struct MemberActionParams {
     pub reason: Option<String>,
 }
 
+/// What an invite did besides inviting.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct InviteResult {
+    /// What became of the keys of the room's encrypted history, when the
+    /// invite was to share them; absent when the room's history is not for
+    /// new members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub history: Option<HistoryShare>,
+}
+
+/// What became of the keys of a room's encrypted history sent to a user, by
+/// `room.invite` or `room.shareHistory`. Only `sent` and `noKeys` are done;
+/// `room.shareHistory` tries the others again.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(tag = "t", rename_all = "camelCase")]
+#[ts(export)]
+pub enum HistoryShare {
+    /// The homeserver took the keys for this many of the user's devices,
+    /// never zero. Whether a device got them, nothing says.
+    Sent { devices: u32 },
+    /// This device holds no keys to the room's history: there were none to
+    /// share.
+    NoKeys,
+    /// The keys went to `devices` of the user's devices, then sending stopped
+    /// (`error`, why).
+    SentInPart { devices: u32, error: String },
+    /// Nothing was sent: why ("none of their devices can receive the keys",
+    /// "the user is neither invited to nor in the room", ...).
+    Failed { error: String },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberParams {
+    pub room_id: String,
+    pub user_id: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SetStateParams {
@@ -501,4 +544,12 @@ pub struct UserRooms {
 pub struct TypingParams {
     pub room_id: String,
     pub typing: bool,
+}
+
+/// The users typing in one room, without the account itself.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomTyping {
+    pub room_id: String,
+    pub user_ids: Vec<String>,
 }
