@@ -17,6 +17,8 @@ test('finds a classic sync request in Rust and TypeScript', () => {
     '        path: "/_matrix/client/v3/sync".to_owned(),',
     '  const url = `${base}/_matrix/client/r0/sync?timeout=0`;',
     "  fetch(base + '/_matrix/client/api/v1/sync');",
+    '  const url = `${base}/_matrix/client/v3/sync/`;',
+    '    let url = format!("{base}/_matrix/client/v3/sync");',
     '    client.sync_once(SyncSettings::default()).await?;',
     '    client.sync(SyncSettings::new()).await',
     '    client.sync_with_callback(settings, |_| async { LoopCtrl::Continue }).await',
@@ -34,6 +36,11 @@ test('leaves the sliding syncs and other requests alone', () => {
     '    let sync = SyncService::builder(client.clone()).build().await?;',
     '    path: "/_matrix/client/v3/sync_tokens".to_owned(),',
     "    execute: (script, ...args) => call('POST', s('/execute/sync'), { script, args }),",
+    "  get('/_matrix/client/v3/rooms/!room:hs.example.org/state/im.ponies.room_emotes/sync');",
+    "  const path = '/_matrix/client/v3/user/@me:hs.example.org/account_data/sync';",
+    '    path: "/_matrix/client/v3/sync-status".to_owned(),',
+    '    path: "/_matrix/client/v3/sync.json".to_owned(),',
+    '    path: "/_matrix/client/v3/sync/extra".to_owned(),',
   ]) {
     assert.deepEqual(classicSyncRequests(line), [], line);
   }

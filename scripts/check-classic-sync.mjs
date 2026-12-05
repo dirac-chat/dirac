@@ -27,8 +27,13 @@ import { fileURLToPath } from 'node:url';
 
 /** What a request to the classic sync endpoint looks like in the sources. */
 export const CLASSIC_SYNC = [
-  // The path itself, as a string a raw request is made with.
-  { what: 'the classic sync path', pattern: /\/_matrix\/client\/(?:v\d+|r0|api\/v1)\/sync\b/ },
+  // The path itself, as a string a raw request is made with: the whole
+  // endpoint, ending there (a slash, a query or the string's end may
+  // follow), not a longer path such as a state event whose key is `sync`.
+  {
+    what: 'the classic sync path',
+    pattern: /\/_matrix\/client\/(?:v\d+|r0|api\/v1)\/sync\/?(?![\w.~%/-])/,
+  },
   // matrix-rust-sdk's classic sync loop and its one-shot request.
   { what: 'a classic sync of the Rust SDK', pattern: /\.(?:sync_once|sync_with_callback|sync_with_result_callback)\s*\(/ },
   { what: 'a classic sync of the Rust SDK', pattern: /\.sync\s*\(\s*SyncSettings/ },
