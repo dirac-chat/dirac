@@ -18927,3 +18927,368 @@ fn urlencode(text: &str) -> String {
         })
         .collect()
 }
+
+/// Alice makes a direct chat and invites Bob; once the invitation has reached
+/// Bob, `before` writes to the room as Alice; then Bob joins from the
+/// invitation. Returns the room.
+async fn join_after(
+    ui: &mut Ui,
+    alice: &str,
+    bob: &str,
+    name: &str,
+    before: impl AsyncFnOnce(&mut Ui, &str),
+) -> String {
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(alice),
+            CreateRoomParams {
+                request: json!({
+                    "name": name,
+                    "invite": [bob],
+                    "is_direct": true,
+                    "preset": "trusted_private_chat",
+                }),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(bob), Empty {}).await;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed
+            .get(&room_id)
+            .filter(|room| room["membership"] == "invited")
+            .map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(rooms);
+    before(ui, &room_id).await;
+    ui.request::<p::RoomJoin>(
+        Some(bob),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    room_id
+}
+
+/// Sends an event to the room as `sender`, straight to the homeserver, and
+/// returns its ID.
+async fn put_event(
+    ui: &mut Ui,
+    sender: &str,
+    room_id: &str,
+    event_type: &str,
+    content: Value,
+) -> String {
+    let txn = dirac_core::util::random_id();
+    let sent = ui
+        .request::<p::RawRequest>(
+            Some(sender),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/send/{event_type}/{txn}"),
+                query: None,
+                body: Some(content),
+            },
+        )
+        .await;
+    sent["event_id"].as_str().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_joined_from_its_invitation_holds_what_came_before() {
+    const QUESTION: &str = "Lunch where?";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let dir = data_dir("join-history");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+
+    // Written while Bob is invited: three messages and a poll.
+    let room_id = join_after(
+        &mut ui,
+        &alice,
+        &bob,
+        "Before the join",
+        async |ui: &mut Ui, room_id: &str| {
+            for body in ["first before", "second before", "third before"] {
+                put_event(
+                    ui,
+                    &alice,
+                    room_id,
+                    "m.room.message",
+                    json!({ "msgtype": "m.text", "body": body }),
+                )
+                .await;
+            }
+            put_event(
+                ui,
+                &alice,
+                room_id,
+                "org.matrix.msc3381.poll.start",
+                json!({
+                    "org.matrix.msc3381.poll.start": {
+                        "question": { "org.matrix.msc1767.text": QUESTION },
+                        "kind": "org.matrix.msc3381.poll.disclosed",
+                        "max_selections": 1,
+                        "answers": [
+                            { "id": "park", "org.matrix.msc1767.text": "The park" },
+                            { "id": "pier", "org.matrix.msc1767.text": "The pier" },
+                        ],
+                    },
+                    "org.matrix.msc1767.text": QUESTION,
+                }),
+            )
+            .await;
+        },
+    )
+    .await;
+
+    // The room list shows the join as the room's latest event, as on every
+    // homeserver, not the invitation it answered (on Continuwuity, whose
+    // answer to the sync crossing the join leaves the join out, the
+    // invitation stayed), and nothing from before the join is unread.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&bob), Empty {}).await;
+    ui.wait(rooms, "the join as the latest event", |r| {
+        let room = r.keyed.get(&room_id)?;
+        let latest = &room["latest"]["body"];
+        (room["membership"] == "joined"
+            && latest["t"] == "membership"
+            && latest["change"] == "join"
+            && latest["userId"] == bob.as_str())
+        .then_some(())
+    })
+    .await;
+    assert_eq!(
+        unread_of(ui.replica(rooms), &room_id).map(|u| (u.0, u.1, u.2)),
+        Some((0, 0, 0)),
+        "nothing from before the join is unread"
+    );
+
+    // Opened, the room shows what was said before the join at once, the
+    // poll with it, without asking for more (on Tuwunel, only once more was
+    // asked for).
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.wait(timeline, "what was said before the join", |r| {
+        let said: Vec<&str> = messages(&r.list).iter().map(|(_, body)| *body).collect();
+        (said == ["first before", "second before", "third before"]
+            && poll_item(&r.list, QUESTION).is_some())
+        .then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_just_before_a_join_notifies_once() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let dir = data_dir("join-notifies");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+    // Every message in a direct chat notifies Bob.
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.dm = p::notifications::MessageLevel::NotifySilent;
+    ui.request::<p::NotificationsSetRules>(Some(&bob), rules)
+        .await;
+    let notifications = ui.subscribe::<p::Notifications>(Some(&bob), Empty {}).await;
+
+    let mut before = String::new();
+    let room_id = join_after(
+        &mut ui,
+        &alice,
+        &bob,
+        "Knock knock",
+        async |ui: &mut Ui, room_id: &str| {
+            before = put_event(
+                ui,
+                &alice,
+                room_id,
+                "m.room.message",
+                json!({ "msgtype": "m.text", "body": "are you there?" }),
+            )
+            .await;
+        },
+    )
+    .await;
+    let announced = std::cell::RefCell::new(Vec::<Value>::new());
+    let heard = |r: &support::Replica, event_id: &str| -> Option<()> {
+        let value = &r.value;
+        let mut announced = announced.borrow_mut();
+        if value["roomId"] == room_id.as_str() && !announced.contains(value) {
+            announced.push(value.clone());
+        }
+        announced
+            .iter()
+            .any(|n| n["eventId"] == event_id)
+            .then_some(())
+    };
+    // Sent while Bob was invited, it notifies once he joins, as a message
+    // the join's sync brought would (v1.9.3 on Synapse), before the room is
+    // opened.
+    ui.wait(notifications, "the message from before the join", |r| {
+        heard(r, &before)
+    })
+    .await;
+
+    // Opening the room asks for its latest events again (Continuwuity then
+    // sends them): they are no news.
+    ui.request::<p::RoomWarm>(
+        Some(&bob),
+        WarmParams {
+            room_id: room_id.clone(),
+            show_hidden: false,
+        },
+    )
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&bob), live_timeline(&room_id))
+        .await;
+    ui.wait(timeline, "the message in the open room", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == "are you there?")
+            .then_some(())
+    })
+    .await;
+    let after = put_event(
+        &mut ui,
+        &alice,
+        &room_id,
+        "m.room.message",
+        json!({ "msgtype": "m.text", "body": "hello?" }),
+    )
+    .await;
+    ui.wait(notifications, "the message after the join", |r| {
+        heard(r, &after)
+    })
+    .await;
+    let bodies: Vec<Value> = announced
+        .borrow()
+        .iter()
+        .map(|n| n["content"]["body"].clone())
+        .collect();
+    assert_eq!(
+        bodies,
+        vec![json!("are you there?"), json!("hello?")],
+        "each message is announced once"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
+    const MEMBER: &str = "org.matrix.msc3401.call.member";
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let dir = data_dir("join-rings");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let alice = login(&mut ui, &homeserver, &accounts[0]).await;
+    let bob = login(&mut ui, &homeserver, &accounts[1]).await;
+    let whoami = raw_get(
+        &mut ui,
+        &alice,
+        "/_matrix/client/v3/account/whoami".to_owned(),
+    )
+    .await;
+    let device_id = whoami["device_id"].as_str().unwrap().to_owned();
+    let incoming = ui
+        .subscribe::<p::IncomingCalls>(Some(&bob), Empty {})
+        .await;
+
+    // Alice starts a call in the direct chat while Bob is invited, and it
+    // rings him, as Element Call rings: her device's membership in the
+    // call, then the ring that names it.
+    let mut ring = String::new();
+    let room_id = join_after(
+        &mut ui,
+        &alice,
+        &bob,
+        "Ring ring",
+        async |ui: &mut Ui, room_id: &str| {
+            let key = format!("_{alice}_{device_id}_m.call");
+            let membership = ui
+                .request::<p::RawRequest>(
+                    Some(&alice),
+                    RawRequestParams {
+                        method: "PUT".to_owned(),
+                        path: format!(
+                            "/_matrix/client/v3/rooms/{room_id}/state/{MEMBER}/{}",
+                            urlencode(&key)
+                        ),
+                        query: None,
+                        body: Some(json!({
+                            "application": "m.call", "call_id": "", "scope": "m.room",
+                            "device_id": device_id,
+                            "membershipID": format!("{alice}:{device_id}"),
+                            "focus_active": { "type": "livekit", "focus_selection": "multi_sfu" },
+                            "foci_preferred": [],
+                        })),
+                    },
+                )
+                .await;
+            let now: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+                .get()
+                .into();
+            ring = put_event(
+                ui,
+                &alice,
+                room_id,
+                "org.matrix.msc4075.rtc.notification",
+                json!({
+                    "sender_ts": now,
+                    "lifetime": 60_000,
+                    "notification_type": "ring",
+                    "m.mentions": { "user_ids": [bob.as_str()], "room": false },
+                    "m.call.intent": "audio",
+                    "m.relates_to": {
+                        "rel_type": "m.reference",
+                        "event_id": membership["event_id"].as_str().unwrap(),
+                    },
+                }),
+            )
+            .await;
+        },
+    )
+    .await;
+
+    // Once Bob has joined, the call rings him, as it would have had he
+    // joined before it started (v1.9.3 on Synapse, whose sync brings the
+    // ring with the join).
+    ui.wait(incoming, "the ring from before the join", |r| {
+        r.value
+            .as_array()?
+            .iter()
+            .any(|call| call["notification"] == ring.as_str() && call["roomId"] == room_id.as_str())
+            .then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
