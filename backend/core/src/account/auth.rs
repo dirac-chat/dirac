@@ -2254,6 +2254,7 @@ impl Inner {
             ),
             emoji: Default::default(),
             own_typing: Default::default(),
+            joins: Default::default(),
             profile_asks: Default::default(),
             preparing: Default::default(),
             keeping_ready: Default::default(),
@@ -2306,8 +2307,11 @@ impl Inner {
             active.clone(),
             client.subscribe_to_all_room_updates(),
         )));
-        let (live, handle) =
-            notifications::live_updates(&client, active.sync.room_list_service().state());
+        let (live, handle) = notifications::live_updates(
+            &client,
+            active.sync.room_list_service().state(),
+            active.joins.newest.clone(),
+        );
         active.keep(spawn(notifications::announce_task(
             active.clone(),
             live,

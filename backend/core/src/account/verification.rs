@@ -778,7 +778,11 @@ impl Verifications {
 
         // The sync gives a room that was just joined only its latest event,
         // the join, so a request sent to the room before it never comes that
-        // way. It is looked for among the room's latest events.
+        // way. The room's latest events are read once after a join
+        // (`Active::read_after_join`), which hands them here
+        // (`take_in_history`). A join this device made is read from there
+        // too, whether or not the sync brings it: Continuwuity's answer to a
+        // sync that crosses the join can leave it out.
         let this = Arc::downgrade(self);
         client.add_event_handler(
             move |event: OriginalSyncRoomMemberEvent, room: Room, client: Client| {
@@ -799,11 +803,20 @@ impl Verifications {
                             .lock()
                             .unwrap()
                             .insert(event.event_id.clone(), now() + REQUEST_LIFETIME);
-                    if new {
-                        let looking = this.clone();
-                        this.keep(spawn(async move {
-                            looking.look_back_for_requests(&client, &room).await
-                        }));
+                    if !new {
+                        return;
+                    }
+                    match this.active.get().and_then(Weak::upgrade) {
+                        Some(active) => active.read_after_join(
+                            room.room_id(),
+                            super::joined::Join::Seen(event.event_id.clone()),
+                        ),
+                        None => {
+                            let looking = this.clone();
+                            this.keep(spawn(async move {
+                                looking.look_back_for_requests(&client, &room).await
+                            }));
+                        }
                     }
                 }
             },
@@ -877,16 +890,17 @@ impl Verifications {
         true
     }
 
-    /// Takes in the requests to the account among the latest events of a
-    /// room that was just joined. The SDK takes them only from a direct
-    /// chat, from its other member, with the checks of a request the sync
-    /// brings. What came after a request in the same history is handed over
-    /// too, in the room's order, as the sync would have: a cancel or done of
-    /// either side ends it, and so does an answer from another device of the
-    /// account, unless this device answered first. A request still open then
-    /// is asked. A room whose history held a request that could not be taken
-    /// yet, or an event that could not be read yet, is looked through again
-    /// when keys arrive.
+    /// Reads the latest events of a room that was just joined, or whose history
+    /// held a request that could not be taken yet, and takes in the requests to
+    /// the account among them. The SDK takes them only from a direct chat, from
+    /// its other member, with the checks of a request the sync brings. What
+    /// came after a request in the same history is handed over too, in the
+    /// room's order, as the sync would have: a cancel or done of either side
+    /// ends it, and so does an answer from another device of the account,
+    /// unless this device answered first. A request still open then is asked. A
+    /// room whose history held a request that could not be taken yet, or an
+    /// event that could not be read yet, is looked through again when keys
+    /// arrive.
     async fn look_back_for_requests(self: &Arc<Self>, client: &Client, room: &Room) {
         // Only a direct chat is read, see above.
         if room.active_members_count() > 2 {
@@ -902,17 +916,35 @@ impl Verifications {
             }
         };
         // Oldest first, so that what ends a request comes after it.
-        let events: Vec<_> = messages
-            .chunk
-            .iter()
-            .rev()
-            .filter_map(message_like)
-            .collect();
+        let events: Vec<_> = messages.chunk.into_iter().rev().collect();
+        let joined = || room.state() == matrix_sdk::RoomState::Joined;
+        self.take_in_history(client, room, &events, &joined).await;
+    }
+
+    /// Takes in the requests to the account among `events`, the latest of a
+    /// room, oldest first, as `look_back_for_requests` reads them, or as they
+    /// were read once after a join (`Active::read_after_join`). Nothing is
+    /// handed on once `still` says the room is no longer joined as it was.
+    pub(crate) async fn take_in_history(
+        self: &Arc<Self>,
+        client: &Client,
+        room: &Room,
+        events: &[TimelineEvent],
+        still: &impl Fn() -> bool,
+    ) {
+        // Only a direct chat is read, see above.
+        if room.active_members_count() > 2 {
+            return;
+        }
+        let events: Vec<_> = events.iter().filter_map(message_like).collect();
         let encryption = client.encryption();
         let mut synced = client.subscribe_to_room_updates(room.room_id());
         let mut unfinished = false;
         let mut handed = Vec::new();
         for (event, info) in &events {
+            if !still() {
+                return;
+            }
             let request = match event {
                 // A request may be among the events that cannot be read yet,
                 // unless it is too old to be answered anyway.
@@ -968,6 +1000,15 @@ impl Verifications {
             let next_sync = pin!(synced.recv());
             let at_most = pin!(sleep(SETTLE));
             future::select(next_sync, at_most).await;
+        }
+        if !still() {
+            // Left meanwhile: nothing is asked, and what was handed is free
+            // to be handed again, should the account join again.
+            let mut handed_ids = self.requests_handed.lock().unwrap();
+            for message in &handed {
+                handed_ids.remove(&message.event_id);
+            }
+            return;
         }
         for message in handed {
             if !self.take_room_request(client, message).await {

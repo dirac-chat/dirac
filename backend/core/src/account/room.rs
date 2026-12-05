@@ -1195,7 +1195,7 @@ impl Active {
         Ok(())
     }
 
-    pub(super) async fn join(&self, params: JoinParams) -> Result<RoomIdResult> {
+    pub(super) async fn join(self: &Arc<Self>, params: JoinParams) -> Result<RoomIdResult> {
         let _writing = self.membership_write().await?;
         let target = OwnedRoomOrAliasId::try_from(params.id_or_alias.as_str())
             .map_err(|e| BackendError::bad_request(format!("room ID or alias: {e}")))?;
@@ -1232,6 +1232,9 @@ impl Active {
         };
         let lock = membership_lock(&self.user_id, &room_id);
         let _held = lock.lock().await;
+        let since: u64 = matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now()
+            .get()
+            .into();
         self.note_membership_action(&room_id);
         let joined = self
             .client
@@ -1239,6 +1242,9 @@ impl Active {
             .await;
         self.note_membership_action(&room_id);
         let room = joined.context("joining")?;
+        // What the room held before the join comes through no sync, or
+        // not on every homeserver: it is read once.
+        self.read_after_join(room.room_id(), super::joined::Join::Local { since });
         // The room takes text again from here, under a new cut.
         self.search_joined_here(room.room_id().as_str()).await;
         Ok(RoomIdResult {

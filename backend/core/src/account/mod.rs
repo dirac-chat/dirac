@@ -19,6 +19,7 @@ mod emoji;
 pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;
+mod joined;
 mod ledger;
 #[cfg(not(target_family = "wasm"))]
 mod loopback;
@@ -305,6 +306,8 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
+    /// The joins whose room was read, and the events announced.
+    pub joins: joined::Joins,
     /// The asks for the account's own profile.
     pub profile_asks: session::ProfileAsks,
     /// The rooms being got ready for an encrypted message now.

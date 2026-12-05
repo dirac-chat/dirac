@@ -201,6 +201,7 @@ internal_error!(
     serde_json::Error,
     matrix_sdk::ClientBuildError,
     matrix_sdk::StoreError,
+    matrix_sdk::event_cache::EventCacheError,
     matrix_sdk::IdParseError,
     matrix_sdk_ui::sync_service::Error,
     matrix_sdk_ui::room_list_service::Error,

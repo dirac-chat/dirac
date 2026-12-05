@@ -125,6 +125,7 @@ struct Event {
 pub(super) fn live_updates(
     client: &matrix_sdk::Client,
     states: eyeball::Subscriber<matrix_sdk_ui::room_list_service::State>,
+    newest: Arc<std::sync::Mutex<Newest>>,
 ) -> (
     tokio::sync::mpsc::UnboundedReceiver<RoomUpdates>,
     matrix_sdk::event_handler::EventHandlerHandle,
@@ -133,7 +134,6 @@ pub(super) fn live_updates(
         client.subscribe_to_all_room_updates(),
     ));
     let states = Arc::new(states);
-    let newest = Arc::new(std::sync::Mutex::new(Newest::new()));
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
         let live = super::session::announces(&states.get());
@@ -148,8 +148,12 @@ pub(super) fn live_updates(
     (receiver, handle)
 }
 
-/// The newest event of each room that a sync of this run brought.
-type Newest = HashMap<OwnedRoomId, OwnedEventId>;
+/// The newest event of each room that a sync of this run brought. The read
+/// after a join (`Active::read_after_join`) puts the join there when no sync
+/// brought it (Continuwuity's answer that crosses the join leaves it out), as
+/// the sync would have: what a later sync brings again up to the join is no
+/// news then either.
+pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 
 /// Takes the rooms sent so far, leaves out of each the events up to the
 /// newest one an earlier sync brought (`newest`), and hands on those with
