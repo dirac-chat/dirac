@@ -41,3 +41,31 @@ pub struct RenameDeviceParams {
 pub struct DeleteDevicesParams {
     pub device_ids: Vec<String>,
 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountManagementParams {
+    /// The devices whose removal page is wanted.
+    #[serde(default)]
+    pub device_ids: Vec<String>,
+}
+
+/// The pages of the account's identity provider for its devices, from the
+/// homeserver's account management metadata: `https` addresses of the
+/// issuer, none when the homeserver names no provider or one whose metadata
+/// does not validate.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountManagement {
+    /// The page that lists the account's devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub devices: Option<String>,
+    /// The page that removes each device asked for, by device ID.
+    #[serde(default)]
+    pub remove: std::collections::BTreeMap<String, String>,
+    /// The homeserver could not be asked: whether it names a provider is not
+    /// known.
+    #[serde(default)]
+    pub unreachable: bool,
+}

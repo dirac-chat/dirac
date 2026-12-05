@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 27;
+export const PROTOCOL_VERSION = 28;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -53,6 +53,33 @@ roomId?: string,
  * homeserver cannot be reached.
  */
 afterSync?: boolean, };
+
+/**
+ * The pages of the account's identity provider for its devices, from the
+ * homeserver's account management metadata: `https` addresses of the
+ * issuer, none when the homeserver names no provider or one whose metadata
+ * does not validate.
+ */
+export type AccountManagement = {
+/**
+ * The page that lists the account's devices.
+ */
+devices?: string,
+/**
+ * The page that removes each device asked for, by device ID.
+ */
+remove: { [key in string]: string },
+/**
+ * The homeserver could not be asked: whether it names a provider is not
+ * known.
+ */
+unreachable: boolean, };
+
+export type AccountManagementParams = {
+/**
+ * The devices whose removal page is wanted.
+ */
+deviceIds: Array<string>, };
 
 export type AccountParams = { account: string, };
 
@@ -2912,6 +2939,7 @@ export interface Commands {
   'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
+  'devices.accountManagement': { params: AccountManagementParams; result: AccountManagement };
   'verification.request': { params: RequestVerificationParams; result: null };
   'verification.requestUser': { params: RequestUserVerificationParams; result: null };
   'crypto.requestDeviceVerification': { params: RequestDeviceVerificationParams; result: null };
@@ -3064,6 +3092,7 @@ export const COMMANDS = {
   'crypto.importKeys': { scope: 'account' },
   'devices.rename': { scope: 'account' },
   'devices.delete': { scope: 'account' },
+  'devices.accountManagement': { scope: 'account' },
   'verification.request': { scope: 'account' },
   'verification.requestUser': { scope: 'account' },
   'crypto.requestDeviceVerification': { scope: 'account' },

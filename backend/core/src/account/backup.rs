@@ -10,12 +10,14 @@ use dirac_protocol::{
         RestoredBackup,
     },
 };
-use futures_util::{StreamExt, stream::select_all};
+use std::{sync::Arc, time::Duration};
+
+use futures_util::{StreamExt, future, stream::select_all};
 use matrix_sdk::{
     encryption::{
         backups::{
-            BackupDeletion as SdkDeletion, BackupState, BackupToDelete as SdkBackup, RestoreError,
-            UploadState,
+            BackupDeletion as SdkDeletion, BackupRestore, BackupState, BackupToDelete as SdkBackup,
+            RestoreError, RestorePolicy, UploadState,
         },
         recovery::RecoveryState,
     },
@@ -23,11 +25,21 @@ use matrix_sdk::{
         client::backup::{delete_backup_version, get_backup_info, get_latest_backup_info},
         error::ErrorKind,
     },
+    sleep::sleep,
 };
 
 /// The custom value of the state store that holds the version of the backup
 /// Set Up Message Backup made and has not saved the key of to recovery yet.
 const BACKUP_SETUP: &[u8] = b"dirac.backup_setup";
+
+/// The custom value of the state store that holds the version of the key
+/// backup whose every key this device has fetched, by itself or when asked.
+const BACKUP_RESTORED: &[u8] = b"dirac.backup_restored";
+
+/// How long the automatic restore waits before it tries again after a
+/// failure, at first and at most; the wait doubles with each failure.
+const RESTORE_RETRY_FIRST: Duration = Duration::from_secs(30);
+const RESTORE_RETRY_MOST: Duration = Duration::from_secs(30 * 60);
 
 use super::{
     Active,
@@ -79,6 +91,85 @@ impl Upload {
 enum Change {
     Upload(UploadState),
     Other,
+}
+
+/// The one restore of the key backup that runs at a time, and the outcome of
+/// each, which a request that came while it ran takes as its own.
+pub struct Restoring {
+    lock: tokio::sync::Mutex<()>,
+    done: tokio::sync::watch::Sender<Option<Result<RestoredBackup>>>,
+}
+
+impl Default for Restoring {
+    fn default() -> Self {
+        Self {
+            lock: Default::default(),
+            done: tokio::sync::watch::channel(None).0,
+        }
+    }
+}
+
+/// What a restore came to, as the protocol says it; whether it may be tried
+/// again by itself, when it failed; and whether it was recorded.
+struct Run {
+    restore: Result<BackupRestore>,
+    retry: bool,
+    recorded: Result<()>,
+}
+
+/// What a look at the key backup by the automatic restore came to.
+#[derive(Debug, PartialEq, Eq)]
+enum AutoRestore {
+    /// Nothing to restore now.
+    Idle,
+    /// A restore ran: the backup is looked at again at once.
+    Again,
+    /// The backup could not be read or restored: tried again later.
+    Failed,
+}
+
+/// Restores each version of the key backup once, in the background, as soon
+/// as this device can use it: its key is known and opens the homeserver's
+/// current backup, which is trusted. Keys missing after that are fetched one
+/// by one, when a message cannot be read. A restore cut short, by a failure
+/// or the end of the app, is done again, the next time here.
+pub(super) async fn auto_restore_task(active: Arc<Active>) {
+    let encryption = active.client.encryption();
+    encryption.wait_for_e2ee_initialization_tasks().await;
+    let backups = encryption.backups();
+    let mut changes = select_all([
+        boxed(backups.state_stream().map(|_| ())),
+        boxed(encryption.verification_state().map(|_| ())),
+    ]);
+    let mut retry = RESTORE_RETRY_FIRST;
+    loop {
+        let wait = match Box::pin(active.restore_new_backup()).await {
+            AutoRestore::Again => continue,
+            AutoRestore::Idle => {
+                retry = RESTORE_RETRY_FIRST;
+                None
+            }
+            AutoRestore::Failed => {
+                let wait = retry;
+                retry = (retry * 2).min(RESTORE_RETRY_MOST);
+                Some(wait)
+            }
+        };
+        let later = async {
+            match wait {
+                Some(wait) => sleep(wait).await,
+                None => future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            change = changes.next() => {
+                if change.is_none() {
+                    return;
+                }
+            }
+            () = later => {}
+        }
+    }
 }
 
 impl Active {
@@ -214,9 +305,110 @@ impl Active {
 
     /// Fetches every room key of the homeserver's current backup, once the
     /// key this device holds is found to open it. One restore runs at a
-    /// time; a second call waits for it and fetches again.
+    /// time: a request made while one runs, asked for or automatic, gets
+    /// that one's outcome, and one made after it fetches again.
     pub(super) async fn restore_backup(&self) -> Result<RestoredBackup> {
-        let _restoring = self.restoring.lock().await;
+        let mut done = self.restoring.done.subscribe();
+        done.mark_unchanged();
+        let Ok(_restoring) = self.restoring.lock.try_lock() else {
+            return match done.changed().await {
+                Ok(()) => done.borrow().clone().unwrap_or_else(|| {
+                    Err(BackendError::internal(
+                        "the restore under way ended without an outcome",
+                    ))
+                }),
+                Err(_) => Err(BackendError::internal("the restore under way was dropped")),
+            };
+        };
+        let run = self.run_restore(RestorePolicy::MatchingKey).await;
+        if let Err(error) = run.recorded {
+            tracing::warn!(error = %error.message, "could not record the restored key backup");
+        }
+        run.restore.map(|restore| restored_backup(&restore))
+    }
+
+    /// The version of the key backup this device restored in full, see
+    /// `BACKUP_RESTORED`.
+    async fn restored_backup(&self) -> Result<Option<String>> {
+        let value = self
+            .client
+            .state_store()
+            .get_custom_value(BACKUP_RESTORED)
+            .await
+            .context("reading which key backup was restored")?;
+        Ok(value.and_then(|value| String::from_utf8(value).ok()))
+    }
+
+    /// Restores the homeserver's current key backup in the background,
+    /// unless this device restored that version before: only one this
+    /// device can use, whose key it holds and whose signature it trusts.
+    /// The SDK checks the version it restores again, as it downloads it.
+    async fn restore_new_backup(&self) -> AutoRestore {
+        let backups = self.client.encryption().backups();
+        if backups.state() != BackupState::Enabled {
+            return AutoRestore::Idle;
+        }
+        let current = match backups.current_backup().await {
+            Ok(Some(current)) => current,
+            Ok(None) => return AutoRestore::Idle,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the key backup to restore it");
+                return AutoRestore::Failed;
+            }
+        };
+        if current.key_matches != Some(true) || !current.trusted {
+            return AutoRestore::Idle;
+        }
+        let _restoring = self.restoring.lock.lock().await;
+        // A restore that was asked for may have taken it meanwhile.
+        match self.restored_backup().await {
+            Ok(restored) if restored.as_deref() == Some(current.version.as_str()) => {
+                return AutoRestore::Idle;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(error = %error.message, "could not read which key backup was restored");
+                return AutoRestore::Failed;
+            }
+        }
+        tracing::info!(version = current.version, "restoring the key backup");
+        let run = self.run_restore(RestorePolicy::Trusted).await;
+        match (run.restore, run.recorded) {
+            (Ok(restored), Ok(())) => {
+                tracing::info!(
+                    total = restored.total,
+                    imported = restored.imported,
+                    failed = restored.failed,
+                    "restored the key backup"
+                );
+                // The backup may have been replaced meanwhile: the new one
+                // is looked at in turn.
+                match self.latest_backup_version().await {
+                    Ok(Some(latest)) if latest != restored.version => AutoRestore::Again,
+                    Ok(_) => AutoRestore::Idle,
+                    Err(_) => AutoRestore::Failed,
+                }
+            }
+            (Ok(_), Err(error)) => {
+                tracing::warn!(error = %error.message, "could not record the restored key backup");
+                AutoRestore::Failed
+            }
+            // The version changed, the answer was cut, the homeserver or the
+            // store failed: what was stored stays, the rest is tried again.
+            (Err(error), _) if run.retry => {
+                tracing::warn!(error = %error.message, "could not restore the key backup");
+                AutoRestore::Failed
+            }
+            // Nothing this device may restore by itself now.
+            (Err(_), _) => AutoRestore::Idle,
+        }
+    }
+
+    /// Under `restoring`: restores the current backup as `policy` allows,
+    /// with progress on the stream, records a restore that went through
+    /// every key of its version, and gives the outcome to the requests that
+    /// came meanwhile.
+    async fn run_restore(&self, policy: RestorePolicy) -> Run {
         let backups = self.client.encryption().backups();
         if let Err(error) = backups.follow_server().await {
             tracing::warn!(%error, "could not compare the backup with the server's");
@@ -236,29 +428,41 @@ impl Active {
                 }));
             }
         };
-        let result = backups.restore_current(progress).await;
+        let restore = backups.restore_current(policy, progress).await;
+        let recorded = match &restore {
+            Ok(restore) => self.remember_restore(restore).await,
+            Err(_) => Ok(()),
+        };
         self.restore.set(None);
-        match result {
-            Ok(restore) => Ok(RestoredBackup {
-                total: restore.total as u64,
-                imported: restore.imported as u64,
-                skipped: restore.skipped as u64,
-                failed: restore.failed as u64,
-            }),
-            Err(RestoreError::NoBackup) => Err(BackendError::bad_request(
-                "the homeserver has no key backup",
-            )),
-            Err(RestoreError::NoKey) => Err(BackendError::bad_request(
-                "this device holds no key for the key backup; verify it with your recovery key \
-                 first",
-            )),
-            Err(RestoreError::WrongKey) => Err(BackendError::bad_request(
-                "the key this device holds does not open the current key backup",
-            )),
-            Err(RestoreError::Sdk(error)) => {
-                Err(error.into_backend_error()).context("fetching keys from the backup")
-            }
+        let retry = !matches!(
+            restore,
+            Err(RestoreError::NoBackup
+                | RestoreError::NoKey
+                | RestoreError::WrongKey
+                | RestoreError::Untrusted)
+        );
+        let restore = restore.map_err(restore_error);
+        self.restoring.done.send_replace(Some(
+            restore.as_ref().map(restored_backup).map_err(Clone::clone),
+        ));
+        Run {
+            restore,
+            retry,
+            recorded,
         }
+    }
+
+    /// Records a restore as done for its version. Only a restore that went
+    /// through every key of the version, as it was checked, comes here: a key
+    /// that could not be read stays unreadable, while one the homeserver or
+    /// the store failed to give fails the restore.
+    async fn remember_restore(&self, restore: &BackupRestore) -> Result<()> {
+        self.client
+            .state_store()
+            .set_custom_value(BACKUP_RESTORED, restore.version.clone().into_bytes())
+            .await
+            .context("recording the restored key backup")?;
+        Ok(())
     }
 
     /// Gives recovery a new key. Only a device that holds every secret can
@@ -429,6 +633,43 @@ impl Active {
             .await
             .context("ending the backup setup")?;
         Ok(())
+    }
+}
+
+/// What a restore brought, as the protocol says it.
+fn restored_backup(restore: &BackupRestore) -> RestoredBackup {
+    RestoredBackup {
+        total: restore.total as u64,
+        imported: restore.imported as u64,
+        skipped: restore.skipped as u64,
+        failed: restore.failed as u64,
+    }
+}
+
+/// Why a restore restored nothing, or stopped, as the protocol says it.
+fn restore_error(error: RestoreError) -> BackendError {
+    match error {
+        RestoreError::NoBackup => BackendError::bad_request("the homeserver has no key backup"),
+        RestoreError::NoKey => BackendError::bad_request(
+            "this device holds no key for the key backup; verify it with your recovery key first",
+        ),
+        RestoreError::WrongKey => BackendError::bad_request(
+            "the key this device holds does not open the current key backup",
+        ),
+        RestoreError::Untrusted => {
+            BackendError::bad_request("the current key backup is not trusted")
+        }
+        RestoreError::Changed => BackendError::bad_request(
+            "the key backup changed while it was being restored; try again",
+        ),
+        RestoreError::Malformed(error) => {
+            BackendError::internal(format!("fetching keys from the backup: {error}"))
+        }
+        RestoreError::Sdk(error) => {
+            let mut error = error.into_backend_error();
+            error.message = format!("fetching keys from the backup: {}", error.message);
+            error
+        }
     }
 }
 

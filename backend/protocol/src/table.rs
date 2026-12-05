@@ -567,6 +567,11 @@ commands! {
     /// is answered by the user through `ask` (`uia`); a user who gives up
     /// fails the command `cancelled`.
     "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
+    /// The pages of the account's identity provider that list the account's
+    /// devices and remove each device asked for, when the homeserver
+    /// publishes account management metadata (whatever way the account
+    /// signed in). Opened outside the app.
+    "devices.accountManagement" => DevicesAccountManagement(AccountManagementParams) -> AccountManagement, Account;
     /// Asks the account's other devices to verify this one. The
     /// `verification` stream reports how it goes; asking again gives up on
     /// the verification `replaces` names, if it is still under way, and on

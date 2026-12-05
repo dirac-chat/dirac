@@ -2594,6 +2594,424 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let _ = std::fs::remove_dir_all(&second_dir);
 }
 
+/// Taken by every test that uses the sixteenth account: the profile tests
+/// change its profile, and do nothing with encryption, but a device of them
+/// that starts while the account has no key backup makes one of its own.
+static SIXTEENTH_ACCOUNT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Each version of the key backup is restored once, by itself, as soon as a
+/// device can use it. A device whose keys are only in the backup reads the
+/// old messages without fetching their keys one by one; a restore cut short
+/// by a restart is done again; one of a version replaced meanwhile goes on
+/// with the new version; a version restored is not restored again.
+#[tokio::test(flavor = "multi_thread")]
+async fn each_key_backup_is_restored_once_by_itself() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(15)
+        .expect("this test needs a sixteenth account");
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+
+    // The first device holds the identity and recovery and writes in an
+    // encrypted room; then it stops, so that no device can hand the room's
+    // key over: it is only in the backup.
+    let first_dir = data_dir("restore-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &homeserver, account).await;
+    let recovery_key = hold_recovery(&mut first, &me, &account.password).await;
+    let room_id = diary(&mut first, &me).await;
+    every_key_backed_up(&mut first, &me).await;
+    drop(first);
+    first_backend.shutdown().await;
+    drop(first_backend);
+
+    // A second device, through a gate that gives no room key of a single
+    // room or message from the backup, opens recovery. The restore starts by
+    // itself, and shows as one asked for does.
+    let gate = UploadGate::start(&homeserver).await;
+    gate.refuse_single_keys(true);
+    gate.hold_whole_backup(true);
+    let second_dir = data_dir("restore-second");
+    let second_backend = start(&second_dir).await;
+    let mut second = Ui::connect(&second_backend);
+    assert_eq!(login(&mut second, &gate.url, account).await, me);
+    let backup = second
+        .subscribe::<p::KeyBackupStream>(Some(&me), Empty {})
+        .await;
+    second
+        .request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await;
+    let version = gate.wait_whole_backup_asked(1).await[0].clone();
+    assert!(!version.is_empty(), "the restore names its version");
+    second
+        .wait(backup, "the restore to show", |r| {
+            r.value["restore"].is_object().then_some(())
+        })
+        .await;
+
+    // The app stops in the middle of it and starts again: the restore is
+    // done again. Restore Backup, asked for while it runs, joins it rather
+    // than fetching the backup once more.
+    drop(second);
+    second_backend.shutdown().await;
+    drop(second_backend);
+    let (second_backend, mut second) = restart(&second_dir, &me).await;
+    let asked = gate.wait_whole_backup_asked(2).await;
+    assert_eq!(asked, [version.clone(), version.clone()]);
+    let asked_for = second.start::<p::CryptoRestoreBackup>(Some(&me), Empty {});
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    gate.hold_whole_backup(false);
+    let joined = second
+        .answer::<p::CryptoRestoreBackup>(asked_for)
+        .await
+        .expect("the restore asked for");
+    assert!(joined.imported >= 1, "{joined:?}");
+    assert_eq!(gate.whole_backup_asked().len(), 2, "fetched once more");
+    // To the end, and the old message can be read.
+    restore_over(&mut second, &me).await;
+    read_diary(&mut second, &me, &room_id).await;
+
+    // Restored, the version is not restored again, after a restart either.
+    drop(second);
+    second_backend.shutdown().await;
+    drop(second_backend);
+    let (second_backend, mut second) = restart(&second_dir, &me).await;
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert_eq!(gate.whole_backup_asked().len(), 2, "restored again");
+
+    // The backup is replaced by a new one, which is restored in turn; that
+    // one is replaced while its keys are on their way, and the restore goes
+    // on with the newest.
+    gate.hold_whole_backup(true);
+    replace_backup(&mut second, &me, &recovery_key).await;
+    let replaced = gate.wait_whole_backup_asked(3).await[2].clone();
+    assert_ne!(replaced, version);
+    replace_backup(&mut second, &me, &recovery_key).await;
+    gate.hold_whole_backup(false);
+    let newest = gate.wait_whole_backup_asked(4).await[3].clone();
+    assert_ne!(newest, replaced);
+    assert_eq!(
+        backup_and_recovery(&mut second, &me).await.0,
+        json!(newest),
+        "the newest backup is the homeserver's"
+    );
+    restore_over(&mut second, &me).await;
+
+    // Neither is restored again after a restart.
+    drop(second);
+    second_backend.shutdown().await;
+    drop(second_backend);
+    let (second_backend, second) = restart(&second_dir, &me).await;
+    tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    assert_eq!(gate.whole_backup_asked().len(), 4, "restored again");
+
+    drop(second);
+    second_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// The Devices screen opens the account's devices, or the removal of one,
+/// at the identity provider the homeserver's account management metadata
+/// names: only an `https` page of the issuer. Of the test homeservers only
+/// Continuwuity publishes such metadata; the gate answers for the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_identity_provider_manages_the_devices() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = accounts
+        .get(15)
+        .expect("this test needs a sixteenth account");
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let gate = UploadGate::start(&homeserver).await;
+    let dir = data_dir("account-management");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &gate.url, account).await;
+    let pages = async |ui: &mut Ui| {
+        let pages = ui
+            .request::<p::DevicesAccountManagement>(
+                Some(&me),
+                p::devices::AccountManagementParams {
+                    device_ids: vec!["PHONE".to_owned()],
+                },
+            )
+            .await;
+        (pages.devices, pages.remove.get("PHONE").cloned())
+    };
+
+    // What the homeserver itself publishes.
+    let published = ui
+        .try_request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: "/_matrix/client/v1/auth_metadata".to_owned(),
+                query: None,
+                body: None,
+            },
+        )
+        .await
+        .ok()
+        .and_then(|metadata| {
+            metadata["account_management_uri"]
+                .as_str()
+                .or(metadata["issuer"].as_str())
+                .map(str::to_owned)
+        });
+    eprintln!("account management published by the homeserver: {published:?}");
+    match &published {
+        Some(published) => {
+            let (devices, remove) = pages(&mut ui).await;
+            let devices = devices.expect("the published page");
+            assert!(devices.starts_with(published.as_str()), "{devices}");
+            assert!(
+                devices.contains("action=org.matrix.devices_list"),
+                "{devices}"
+            );
+            let remove = remove.expect("the published removal page");
+            assert!(remove.starts_with(published.as_str()), "{remove}");
+            assert!(remove.contains("device_id=PHONE"), "{remove}");
+        }
+        None => assert_eq!(pages(&mut ui).await, (None, None)),
+    }
+
+    // None: nothing is offered.
+    gate.answer_auth_metadata(Some((404, json!({ "errcode": "M_UNRECOGNIZED" }))));
+    assert_eq!(pages(&mut ui).await, (None, None));
+    // A homeserver that cannot answer now is told apart from one that has
+    // no provider.
+    gate.answer_auth_metadata(Some((503, json!({ "errcode": "M_UNKNOWN" }))));
+    let unreachable = ui
+        .request::<p::DevicesAccountManagement>(
+            Some(&me),
+            p::devices::AccountManagementParams {
+                device_ids: vec!["PHONE".to_owned()],
+            },
+        )
+        .await;
+    assert!(
+        unreachable.unreachable && unreachable.devices.is_none(),
+        "{unreachable:?}"
+    );
+
+    // A provider that is not served over https, or an account page that is
+    // not the issuer's, is not opened.
+    let metadata = |issuer: &str, account_page: &str| {
+        json!({
+            "issuer": issuer,
+            "authorization_endpoint": format!("{issuer}authorize"),
+            "token_endpoint": format!("{issuer}token"),
+            "revocation_endpoint": format!("{issuer}revoke"),
+            "registration_endpoint": format!("{issuer}register"),
+            "response_types_supported": ["code"],
+            "response_modes_supported": ["query", "fragment"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "account_management_uri": account_page,
+            "account_management_actions_supported": [
+                "org.matrix.devices_list",
+                "org.matrix.device_delete",
+            ],
+        })
+    };
+    for (issuer, account_page) in [
+        (
+            "http://auth.example.org/",
+            "http://auth.example.org/account/",
+        ),
+        (
+            "https://auth.example.org/",
+            "https://elsewhere.example.net/account/",
+        ),
+    ] {
+        gate.answer_auth_metadata(Some((200, metadata(issuer, account_page))));
+        assert_eq!(pages(&mut ui).await, (None, None), "{account_page}");
+    }
+
+    // Metadata without a registration endpoint, which v1.9.3 refused, offers
+    // nothing: devices are signed out in the app, as there.
+    let mut incomplete = metadata(
+        "https://auth.example.org/",
+        "https://auth.example.org/account/",
+    );
+    incomplete
+        .as_object_mut()
+        .unwrap()
+        .remove("registration_endpoint");
+    gate.answer_auth_metadata(Some((200, incomplete)));
+    assert_eq!(pages(&mut ui).await, (None, None));
+
+    // A provider that names only the older actions gets those.
+    let mut older = metadata(
+        "https://auth.example.org/",
+        "https://auth.example.org/account/",
+    );
+    older["account_management_actions_supported"] = json!(["sessions_list", "session_end"]);
+    gate.answer_auth_metadata(Some((200, older)));
+    assert_eq!(
+        pages(&mut ui).await,
+        (
+            Some("https://auth.example.org/account/?action=sessions_list".to_owned()),
+            Some("https://auth.example.org/account/?action=session_end&device_id=PHONE".to_owned()),
+        )
+    );
+
+    // A valid one gives the page of the devices, and that of removing one.
+    gate.answer_auth_metadata(Some((
+        200,
+        metadata(
+            "https://auth.example.org/",
+            "https://auth.example.org/account/",
+        ),
+    )));
+    assert_eq!(
+        pages(&mut ui).await,
+        (
+            Some("https://auth.example.org/account/?action=org.matrix.devices_list".to_owned()),
+            Some(
+                "https://auth.example.org/account/?action=org.matrix.device_delete&device_id=PHONE"
+                    .to_owned()
+            ),
+        )
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Makes this device hold the account's identity and recovery, by resetting
+/// the identity if another device made it, and returns the recovery key.
+async fn hold_recovery(ui: &mut Ui, user: &str, password: &str) -> String {
+    let session = ui.subscribe::<p::SessionStream>(Some(user), Empty {}).await;
+    let verified = |r: &support::Replica| (r.value["verified"] == true).then_some(());
+    let held = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ui.wait(session, "the device to hold the identity", verified),
+    )
+    .await
+    .is_ok();
+    let key = if held {
+        ui.request::<p::CryptoEnableRecovery>(Some(user), EnableRecoveryParams::default())
+            .await
+    } else {
+        eprintln!("{user} has an identity another device made, and resets it");
+        answer_passwords::<p::CryptoResetIdentity>(
+            ui,
+            user,
+            ResetIdentityParams { passphrase: None },
+            &[password],
+        )
+        .await
+        .expect("the reset with the password")
+        .0
+    };
+    keep_key(ui, user, &key).await;
+    ui.wait(session, "recovery to be on", |r| {
+        (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
+    })
+    .await;
+    ui.unsubscribe(session);
+    key.recovery_key
+}
+
+/// Waits until this device has backed up every room key it holds, and the
+/// homeserver's backup holds some.
+async fn every_key_backed_up(ui: &mut Ui, user: &str) {
+    let backup = ui
+        .subscribe::<p::KeyBackupStream>(Some(user), Empty {})
+        .await;
+    ui.wait(backup, "every key to be backed up", |r| {
+        (r.value["state"] == "enabled" && r.value["waiting"] == 0).then_some(())
+    })
+    .await;
+    ui.unsubscribe(backup);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let info = ui
+            .request::<p::CryptoBackupInfo>(Some(user), Empty {})
+            .await;
+        if info.count.is_some_and(|count| count >= 1) {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the backup to hold a key: {info:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+}
+
+/// Starts a backend again on its stores and waits until its account backs
+/// keys up and is verified again.
+async fn restart(dir: &std::path::PathBuf, user: &str) -> (Backend, Ui) {
+    let backend = start(dir).await;
+    let mut ui = Ui::connect(&backend);
+    let session = ui.subscribe::<p::SessionStream>(Some(user), Empty {}).await;
+    ui.wait(session, "the device to be verified again", |r| {
+        (r.value["verified"] == true).then_some(())
+    })
+    .await;
+    ui.unsubscribe(session);
+    let backup = ui
+        .subscribe::<p::KeyBackupStream>(Some(user), Empty {})
+        .await;
+    ui.wait(backup, "the device to back keys up again", |r| {
+        (r.value["state"] == "enabled").then_some(())
+    })
+    .await;
+    ui.unsubscribe(backup);
+    (backend, ui)
+}
+
+/// Waits until no restore of the backup runs, with the device backing keys
+/// up.
+async fn restore_over(ui: &mut Ui, user: &str) {
+    let backup = ui
+        .subscribe::<p::KeyBackupStream>(Some(user), Empty {})
+        .await;
+    ui.wait(backup, "the restore to be over", |r| {
+        (r.value.get("restore").is_none_or(Value::is_null) && r.value["state"] == "enabled")
+            .then_some(())
+    })
+    .await;
+    ui.unsubscribe(backup);
+}
+
+/// Deletes the homeserver's key backup from this device and sets up a new
+/// one with recovery, as the user would on the Devices screen.
+async fn replace_backup(ui: &mut Ui, user: &str, recovery_key: &str) {
+    let plan = ui
+        .request::<p::CryptoBackupDeletionPlan>(Some(user), Empty {})
+        .await;
+    let BackupDeletionPlan::Delete(confirmed) = plan else {
+        panic!("a backup to delete: {plan:?}");
+    };
+    let deleted = ui
+        .request::<p::CryptoDeleteBackup>(Some(user), confirmed)
+        .await;
+    assert_eq!(deleted, BackupDeletion::Deleted);
+    ui.request::<p::CryptoSetUpBackup>(
+        Some(user),
+        RecoverParams {
+            key: recovery_key.to_owned(),
+        },
+    )
+    .await;
+}
+
 /// The key backup as a device that opened recovery sees it: details, every
 /// key fetched again. Then recovery gets a new key, and is
 /// turned off, set up again without a backup (the user turned it off), and
@@ -4493,7 +4911,8 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
 /// device, without a restart.
 ///
 /// Use a dedicated account because a profile change sends a member event
-/// into every room the account has joined.
+/// into every room the account has joined. The other tests of that account
+/// take it in turn (`SIXTEENTH_ACCOUNT`).
 #[tokio::test(flavor = "multi_thread")]
 async fn the_profile_follows_a_change_made_elsewhere() {
     let Some((homeserver, accounts)) = live() else {
@@ -4503,7 +4922,7 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let account = accounts
         .get(15)
         .expect("this test needs a dedicated sixteenth account");
-    let _sixteenth = SIXTEENTH.lock().await;
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
     let here_dir = data_dir("profile-here");
     let there_dir = data_dir("profile-there");
     let here_backend = start(&here_dir).await;
@@ -4583,9 +5002,6 @@ async fn the_profile_follows_a_change_made_elsewhere() {
     let _ = std::fs::remove_dir_all(&there_dir);
 }
 
-/// The tests that use the sixteenth account, whose profile they change.
-static SIXTEENTH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 /// The account's own profile is read when asked (`profile.refresh`, as the
 /// Account settings ask when they open): in no room, a change made on
 /// another device reaches this one only so, on a homeserver that does not
@@ -4599,7 +5015,7 @@ async fn a_roomless_account_reads_its_profile_when_asked() {
     let account = accounts
         .get(15)
         .expect("this test needs a dedicated sixteenth account");
-    let _sixteenth = SIXTEENTH.lock().await;
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
     let here_dir = data_dir("roomless-here");
     let there_dir = data_dir("roomless-there");
     let here_backend = start(&here_dir).await;
@@ -17540,6 +17956,17 @@ struct UploadGate {
     /// answered as sent but kept here, and those kept so far.
     keys_kept: Arc<std::sync::atomic::AtomicBool>,
     kept: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+    /// Whether the room keys of one room or one message are answered as not
+    /// in the backup.
+    single_keys_refused: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether requests for every room key of a backup wait before they are
+    /// passed.
+    whole_backup_held: tokio::sync::watch::Sender<bool>,
+    /// The backup versions every room key was asked for of, in order.
+    whole_backup_asked: tokio::sync::watch::Sender<Vec<String>>,
+    /// What the gate answers for the homeserver's account management
+    /// metadata, as status and body, instead of passing the request.
+    auth_metadata: Arc<std::sync::Mutex<Option<(u16, String)>>>,
 }
 
 impl UploadGate {
@@ -17569,6 +17996,10 @@ impl UploadGate {
             verification_waited: tokio::sync::watch::channel(0).0,
             keys_kept: Default::default(),
             kept: Default::default(),
+            single_keys_refused: Default::default(),
+            whole_backup_held: tokio::sync::watch::channel(false).0,
+            whole_backup_asked: tokio::sync::watch::channel(Vec::new()).0,
+            auth_metadata: Default::default(),
         };
         let relay = gate.clone();
         tokio::spawn(async move {
@@ -17685,6 +18116,45 @@ impl UploadGate {
         self.passed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// Answers the homeserver's account management metadata with this status
+    /// and body, or passes it again.
+    fn answer_auth_metadata(&self, answer: Option<(u16, Value)>) {
+        *self.auth_metadata.lock().unwrap() =
+            answer.map(|(status, body)| (status, body.to_string()));
+    }
+
+    /// Answers requests for the room keys of one room or one message from
+    /// the backup as if it held none, or passes them again.
+    fn refuse_single_keys(&self, refused: bool) {
+        self.single_keys_refused
+            .store(refused, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Holds requests for every room key of a backup back, or lets them and
+    /// the held ones through.
+    fn hold_whole_backup(&self, held: bool) {
+        self.whole_backup_held.send_replace(held);
+    }
+
+    /// The backup versions every room key was asked for of so far.
+    fn whole_backup_asked(&self) -> Vec<String> {
+        self.whole_backup_asked.borrow().clone()
+    }
+
+    /// Waits until every room key of a backup has been asked for `count`
+    /// times in all, and returns the versions asked for.
+    async fn wait_whole_backup_asked(&self, count: usize) -> Vec<String> {
+        let mut asked = self.whole_backup_asked.subscribe();
+        tokio::time::timeout(
+            support::PATIENCE,
+            asked.wait_for(|asked| asked.len() >= count),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("every key of a backup asked for {count} times"))
+        .expect("the gate")
+        .clone()
+    }
+
     async fn relay(self, mut client: tokio::net::TcpStream, upstream: &str) -> std::io::Result<()> {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -17757,6 +18227,43 @@ impl UploadGate {
                         ),
                     };
                     return answer(&mut client, status, body).await;
+                }
+            }
+        }
+        if line.starts_with(b"GET ") && has(b"/auth_metadata") {
+            let mocked = self.auth_metadata.lock().unwrap().clone();
+            if let Some((status, body)) = mocked {
+                let status = match status {
+                    200 => "200 OK",
+                    503 => "503 Service Unavailable",
+                    _ => "404 Not Found",
+                };
+                return answer(&mut client, status, &body).await;
+            }
+        }
+        if line.starts_with(b"GET ") && has(b"/room_keys/keys") {
+            let line = String::from_utf8_lossy(line);
+            let path = line.split(' ').nth(1).unwrap_or_default();
+            let after = path.split("/room_keys/keys").nth(1).unwrap_or_default();
+            if after.starts_with('/') {
+                if self
+                    .single_keys_refused
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    let body = r#"{"errcode":"M_NOT_FOUND","error":"refused by the test gate"}"#;
+                    return answer(&mut client, "404 Not Found", body).await;
+                }
+            } else {
+                let version = after
+                    .split(['?', '&'])
+                    .find_map(|part| part.strip_prefix("version="))
+                    .unwrap_or_default()
+                    .to_owned();
+                self.whole_backup_asked
+                    .send_modify(|asked| asked.push(version));
+                let mut held = self.whole_backup_held.subscribe();
+                if held.wait_for(|held| !*held).await.is_err() {
+                    return Ok(());
                 }
             }
         }

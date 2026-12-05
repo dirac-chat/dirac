@@ -1,0 +1,285 @@
+// Drives the automatic restore of the key backup in the real app against a
+// real homeserver, with two browsers as two devices of one account. The
+// first device sets recovery up, writes in an encrypted room and closes, so
+// that the room's key is in the backup alone. The second reaches the
+// homeserver through a gate the suite runs, opens recovery and is refused
+// every room key of a single room or message from the backup: it
+// reads the old messages and finds them with the search only because it
+// restored the whole backup by itself, without the room being opened. Restore
+// Backup on the Devices page still fetches it again. It needs what the `app`
+// suite needs, and an account that has never used encryption; see the README.
+
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 1) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = await launchBackendBrowser(browserName);
+
+const PATIENCE = { timeout: 60_000 };
+const MESSAGES = ['The keeper logs a storm at dusk', 'The keeper logs calm seas at dawn'];
+
+const errors = [];
+const consoleLines = [];
+const pages = [];
+
+/**
+ * A gate in front of the homeserver, for the second device: every room key
+ * of a single room or message is refused, as if the backup held none, and
+ * each request for the whole backup is counted. It stands between the
+ * browser and the homeserver, so it sees what any engine's backend worker
+ * asks, shared or not.
+ */
+const whole = [];
+const gate = http.createServer((request, response) => {
+  const url = new URL(request.url ?? '/', 'http://gate');
+  const answer = (status, body) => {
+    response.writeHead(status, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+    });
+    response.end(JSON.stringify(body));
+  };
+  // Discovery stays with the gate's address.
+  if (url.pathname.startsWith('/.well-known/')) {
+    answer(404, { errcode: 'M_NOT_FOUND' });
+    return;
+  }
+  if (request.method === 'GET' && url.pathname.includes('/room_keys/keys')) {
+    if (url.pathname.split('/room_keys/keys')[1]) {
+      answer(404, { errcode: 'M_NOT_FOUND', error: 'refused by the suite' });
+      return;
+    }
+    const asked = { version: url.searchParams.get('version'), answered: false };
+    whole.push(asked);
+    response.on('finish', () => {
+      asked.answered = true;
+    });
+  }
+  const upstream = new URL(homeserver);
+  const forwarded = http.request(
+    {
+      host: upstream.hostname,
+      port: upstream.port,
+      method: request.method,
+      path: request.url,
+      headers: { ...request.headers, host: upstream.host },
+    },
+    (reply) => {
+      response.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(response);
+    }
+  );
+  forwarded.on('error', () => response.destroy());
+  request.pipe(forwarded);
+});
+await new Promise((resolve) => {
+  gate.listen({ port: 0, host: '127.0.0.1' }, () => resolve(undefined));
+});
+const gated = `http://127.0.0.1:${
+  /** @type {import('node:net').AddressInfo} */ (gate.address()).port
+}`;
+
+/**
+ * A browser of its own: to the homeserver, or to `server`, another device of
+ * the account.
+ */
+const newDevice = async (server = homeserver) => {
+  const context = await browser.newContext();
+  // The test homeserver is the app's only and default one, so that no step
+  // of the suite looks up a public homeserver.
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [server],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  pages.push(page);
+
+  await page.goto(`${base}/#/login/${encodeURIComponent(server)}/`);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  return page;
+};
+
+let indexState = 'available';
+
+const run = async () => {
+  const outside = await device(homeserver, accounts[0]);
+  const vault = await outside.createRoom({
+    name: 'Logbook',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
+  const roomRow = (page) =>
+    page.locator(`[data-room-id="${vault}"]:not([data-testid])`).getByText('Logbook', {
+      exact: true,
+    });
+
+  // The first device gives the account its recovery, writes in the
+  // encrypted room, waits until the backup holds the room's key, and closes.
+  const first = await newDevice();
+  await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
+  await first.getByTestId('recovery-tab').click();
+  const setup = first.getByTestId('recovery-dialog');
+  await setup.getByRole('button', { name: 'Continue' }).click();
+  await setup.getByText('Show', { exact: true }).click(PATIENCE);
+  const recoveryKey = (await setup.getByTestId('recovery-key').innerText()).trim();
+  await setup.getByRole('button', { name: 'Download', exact: true }).click();
+  await setup.getByRole('button', { name: 'I Have Saved It' }).click();
+  await setup.waitFor({ state: 'detached', ...PATIENCE });
+  await roomRow(first).click();
+  await first.getByTestId('room-title').getByText('Logbook', { exact: true }).waitFor(PATIENCE);
+  // eslint-disable-next-line no-restricted-syntax
+  for (const text of MESSAGES) {
+    // eslint-disable-next-line no-await-in-loop
+    await say(first, text);
+    // eslint-disable-next-line no-await-in-loop
+    await first.getByTestId('timeline').getByText(text, { exact: true }).waitFor(PATIENCE);
+  }
+  await eventually(async () => {
+    const version = await outside.get('/room_keys/version').catch(() => undefined);
+    return version && version.count > 0;
+  }, PATIENCE);
+  await first.context().close();
+
+  // The second device reaches the homeserver through the gate.
+  const second = await newDevice(gated);
+
+  // It opens recovery, and restores the whole backup by itself, before the
+  // room is ever opened.
+  await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+  await second.getByTestId('recovery-tab').click();
+  const verify = second.getByTestId('recovery-dialog');
+  await verify.locator('input[name="keyInput"]').fill(recoveryKey);
+  await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(async () => whole.some((asked) => asked.answered), PATIENCE);
+  const version = (await outside.get('/room_keys/version')).version;
+  assert.deepEqual(
+    whole.map((asked) => asked.version),
+    [version],
+    'the backup is restored once, by itself'
+  );
+
+  // The search finds the old messages once the room is picked for the index:
+  // its history is read with the keys the restore brought.
+  await second.getByTestId('search-tab').click();
+  await second.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
+  const available = await Promise.race([
+    second
+      .locator('input[name="searchInput"]')
+      .waitFor(PATIENCE)
+      .then(() => true),
+    second
+      .getByText(
+        /Encrypted search is unavailable in this window because Dirac cannot access the private storage/
+      )
+      .waitFor(PATIENCE)
+      .then(() => false),
+  ]);
+  if (available) {
+    await second.getByTestId('account-tab').click();
+    await second.getByRole('button', { name: 'Search', exact: true }).click();
+    await second.getByText('Index a Room', { exact: true }).click(PATIENCE);
+    const picker = second.getByTestId('index-room-picker');
+    await picker.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
+    await picker.waitFor({ state: 'detached', ...PATIENCE });
+    await second.keyboard.press('Escape');
+    await second.getByTestId('search-tab').click();
+    await second.getByRole('tab', { name: 'Encrypted Channels', exact: true }).click();
+    const input = second.locator('input[name="searchInput"]');
+    await input.fill('keeper');
+    const results = second
+      .locator(`[data-testid="search-result-group"][data-room-id="${vault}"]`)
+      .getByTestId('search-result');
+    await eventually(async () => {
+      await input.press('Enter');
+      await second.waitForTimeout(500);
+      return (await results.count()) === MESSAGES.length;
+    }, PATIENCE);
+  } else {
+    indexState = 'unavailable';
+  }
+
+  // The room opens with the old messages readable.
+  await roomRow(second).click();
+  // eslint-disable-next-line no-restricted-syntax
+  for (const text of MESSAGES) {
+    // eslint-disable-next-line no-await-in-loop
+    await second.getByTestId('timeline').getByText(text, { exact: true }).waitFor(PATIENCE);
+  }
+
+  // Restore Backup on the Devices page fetches the backup again, and says
+  // that this device held every key already.
+  await second.getByTestId('account-tab').click();
+  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  const backup = second.locator('[data-testid="key-backup"][data-state="enabled"]');
+  await backup.waitFor(PATIENCE);
+  await backup.getByLabel('Backup Options').click();
+  await second
+    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
+    .click(PATIENCE);
+  await second
+    .getByTestId('backup-restored')
+    .getByText(
+      /^Restored [1-9]\d* keys? of the \d+ in the backup: 0 new, \d+ already on this device\.$/
+    )
+    .waitFor(PATIENCE);
+  assert.equal(whole.length, 2, 'Restore Backup fetches the backup again');
+
+  assert.deepEqual(errors, []);
+};
+
+try {
+  try {
+    await run();
+  } catch (error) {
+    // What the pages showed when a step failed says more than the failure.
+    const texts = await Promise.all(
+      pages.map((page) => page.evaluate(() => document.body.innerText).catch(() => ''))
+    );
+    pages.forEach((page, index) => {
+      console.error(['URL', page.url()].join(': '));
+      console.error(['PAGE', texts[index].slice(0, 1500)].join(': '));
+    });
+    const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-25);
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...lines].join(' | '));
+    throw error;
+  }
+  console.log(
+    JSON.stringify({
+      browser: browserName,
+      restoredByItself: true,
+      readable: true,
+      index: indexState,
+      found: indexState === 'available',
+      restoreAgain: true,
+    })
+  );
+} finally {
+  await browser.close();
+  gate.close();
+  gate.closeAllConnections();
+}

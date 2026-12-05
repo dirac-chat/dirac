@@ -2,8 +2,9 @@
 // homeserver: one device sets recovery up and writes in an encrypted room, a
 // second device of the same account reads the message once it has been given
 // the recovery key. The second device then looks at the account's devices,
-// renames itself and signs the others out. It needs what the `app` suite
-// needs; see the README.
+// renames itself and signs the others out: here, or at the identity
+// provider the homeserver names, if it names one. It needs what the `app`
+// suite needs; see the README.
 
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign as signWith } from 'node:crypto';
@@ -81,6 +82,58 @@ const openVault = async (page, vault) => {
 };
 
 let asked = false;
+
+/**
+ * The account management page of the identity provider the homeserver
+ * names, when it names one whose page is the issuer's, over https.
+ */
+const accountManagement = async () => {
+  const response = await fetch(`${homeserver}/_matrix/client/v1/auth_metadata`).catch(
+    () => undefined
+  );
+  if (!response?.ok) return undefined;
+  const metadata = await response.json();
+  const page = metadata.account_management_uri ?? metadata.issuer;
+  if (typeof page !== 'string' || typeof metadata.issuer !== 'string') return undefined;
+  const at = new URL(page);
+  return at.protocol === 'https:' && at.origin === new URL(metadata.issuer).origin
+    ? page
+    : undefined;
+};
+const provider = await accountManagement();
+
+/** Signs devices of the account out over the homeserver's API, with the password. */
+const signOutOutside = async (deviceIds) => {
+  const { access_token: token, device_id: own } = await (
+    await fetch(`${homeserver}/_matrix/client/v3/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'm.login.password',
+        identifier: { type: 'm.id.user', user: accounts[0].user },
+        password: accounts[0].password,
+      }),
+    })
+  ).json();
+  const remove = (auth) =>
+    fetch(`${homeserver}/_matrix/client/v3/delete_devices`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      // With the device this login made, which would be listed otherwise.
+      body: JSON.stringify({ devices: [...deviceIds, own], auth }),
+    });
+  let response = await remove(undefined);
+  if (response.status === 401) {
+    const { session } = await response.json();
+    response = await remove({
+      type: 'm.login.password',
+      identifier: { type: 'm.id.user', user: accounts[0].user },
+      password: accounts[0].password,
+      session,
+    });
+  }
+  assert.ok(response.ok, `the devices are signed out: ${await response.text()}`);
+};
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
@@ -206,7 +259,10 @@ const run = async () => {
     .getByTestId('backup-details')
     .getByText(/Keys: [1-9]/)
     .waitFor(PATIENCE);
-  await second.getByRole('button', { name: 'Restore Backup' }).click();
+  // Offered once the restore this device started by itself is over.
+  await second
+    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
+    .click(PATIENCE);
   await second
     .getByTestId('backup-restored')
     .getByText(
@@ -321,28 +377,68 @@ const run = async () => {
   await second.keyboard.press('Escape');
   await second.getByTestId('backup-details').waitFor({ state: 'detached', ...PATIENCE });
 
-  // Both other devices are signed out at once. A homeserver that asks who is
-  // there gets the password: a wrong one is refused, the right one goes
-  // through.
-  await stranger.getByText('Sign Out', { exact: true }).click();
-  await sibling.getByText('Sign Out', { exact: true }).click();
-  const bar = second.getByTestId('sign-out-bar');
-  await bar.getByText('Sign 2 devices out?').waitFor(PATIENCE);
-  await bar.getByRole('button', { name: 'Sign Out', exact: true }).click();
-  const confirm = second.getByTestId('devices-password');
-  await Promise.race([
-    confirm.waitFor(PATIENCE),
-    others.waitFor({ state: 'detached', ...PATIENCE }),
-  ]);
-  asked = (await confirm.count()) > 0;
-  if (asked) {
-    const passwordInput = confirm.locator('input[name="passwordInput"]');
-    await passwordInput.fill('not the password');
-    await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
-    await confirm.getByText('That is not your password.').waitFor(PATIENCE);
-    await passwordInput.fill(accounts[0].password);
-    await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
-    await confirm.waitFor({ state: 'detached', ...PATIENCE });
+  if (provider) {
+    // A homeserver that names an identity provider for the account's devices
+    // (Continuwuity does): the page offers the provider's device dashboard,
+    // and signing a device out opens its removal there.
+    const pageAt = new URL(provider);
+    await second
+      .context()
+      .route(`${pageAt.origin}/**`, (route) =>
+        route.fulfill({ contentType: 'text/html', body: '<p>The identity provider</p>' })
+      );
+    const opened = async (click) => {
+      const [page] = await Promise.all([second.context().waitForEvent('page', PATIENCE), click()]);
+      await page.waitForURL((url) => url.origin === pageAt.origin, PATIENCE);
+      const url = new URL(page.url());
+      await page.close();
+      return url;
+    };
+    const dashboard = await opened(() =>
+      second.getByTestId('device-dashboard').getByRole('button', { name: 'Open' }).click()
+    );
+    assert.equal(dashboard.pathname, pageAt.pathname);
+    assert.equal(dashboard.searchParams.get('action'), 'org.matrix.devices_list');
+    // eslint-disable-next-line no-restricted-syntax
+    for (const tile of [stranger, sibling]) {
+      // eslint-disable-next-line no-await-in-loop
+      const id = await tile.getAttribute('data-device-id');
+      // eslint-disable-next-line no-await-in-loop
+      const removal = await opened(() => tile.getByTestId('remove-at-provider').click());
+      assert.equal(removal.pathname, pageAt.pathname);
+      assert.equal(removal.searchParams.get('action'), 'org.matrix.device_delete');
+      assert.equal(removal.searchParams.get('device_id'), id);
+    }
+    assert.equal(await second.getByTestId('sign-out-bar').count(), 0);
+    // The suite signs them out where the provider would.
+    const ids = await others
+      .locator('[data-device-id]')
+      .evaluateAll((tiles) => tiles.map((tile) => tile.getAttribute('data-device-id')));
+    await signOutOutside(ids);
+  } else {
+    // Both other devices are signed out at once. A homeserver that asks who
+    // is there gets the password: a wrong one is refused, the right one goes
+    // through.
+    await stranger.getByText('Sign Out', { exact: true }).click();
+    await sibling.getByText('Sign Out', { exact: true }).click();
+    const bar = second.getByTestId('sign-out-bar');
+    await bar.getByText('Sign 2 devices out?').waitFor(PATIENCE);
+    await bar.getByRole('button', { name: 'Sign Out', exact: true }).click();
+    const confirm = second.getByTestId('devices-password');
+    await Promise.race([
+      confirm.waitFor(PATIENCE),
+      others.waitFor({ state: 'detached', ...PATIENCE }),
+    ]);
+    asked = (await confirm.count()) > 0;
+    if (asked) {
+      const passwordInput = confirm.locator('input[name="passwordInput"]');
+      await passwordInput.fill('not the password');
+      await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
+      await confirm.getByText('That is not your password.').waitFor(PATIENCE);
+      await passwordInput.fill(accounts[0].password);
+      await confirm.getByRole('button', { name: 'Sign Out', exact: true }).click();
+      await confirm.waitFor({ state: 'detached', ...PATIENCE });
+    }
   }
   await others.waitFor({ state: 'detached', ...PATIENCE });
 
