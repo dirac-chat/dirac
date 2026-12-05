@@ -34,6 +34,7 @@ import { stopPropagation } from '../../utils/keyboard';
 import { LogoutDialog } from '../../components/LogoutDialog';
 import { isDesktopApp } from '../../utils/desktop';
 import { useSettingsNavigation } from '../../hooks/useSettingsNavigation';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 
 export enum SettingsPages {
   GeneralPage,
@@ -264,7 +265,12 @@ export function Settings({ initialPage, requestClose }: SettingsProps) {
         <DeveloperTools requestClose={handlePageRequestClose} />
       )}
       {activePage === SettingsPages.AboutPage && (
-        <About requestClose={handlePageRequestClose} closeSettings={requestClose} />
+        <About
+          requestClose={handlePageRequestClose}
+          // From a page on a narrow screen: the settings' own history
+          // entries go first, so that Back has none of them left to spend.
+          closeSettings={() => navigateAfterModalHistory(requestClose)}
+        />
       )}
     </SettingsPageRoot>
   );

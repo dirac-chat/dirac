@@ -1800,9 +1800,19 @@ const run = async () => {
   await clearButton.click(PATIENCE);
   // Done once the account runs again: no splash, no error, no reload.
   await page.getByTestId('client-restarting').waitFor({ state: 'detached', ...PATIENCE });
-  await eventually(async () => !(await clearButton.isDisabled().catch(() => false)), PATIENCE);
+  // The whole settings close once the clear is done, as on wide screens, with
+  // none of their history entries left for Back to spend.
+  await clearButton.waitFor({ state: 'detached', ...PATIENCE });
+  await page
+    .getByRole('button', { name: 'About', exact: true })
+    .waitFor({ state: 'detached', ...PATIENCE });
   assert.equal(await page.getByTestId('clear-cache-error').count(), 0, 'the clear failed');
   assert.equal(await page.evaluate('window.diracKept'), true, 'the page reloaded');
+  assert.doesNotMatch(
+    await page.evaluate('JSON.stringify(window.history.state)'),
+    /__diracModalHistoryToken/,
+    'a settings history entry is left'
+  );
   await toRoomList();
   await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
   assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
