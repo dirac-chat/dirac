@@ -30,6 +30,15 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   private controlMutationObserver: MutationObserver;
 
+  // Element Call's controls, for its Share button coming and going.
+  private footerObserver: MutationObserver;
+
+  // Whether the frame was loaded with Element Call's screen sharing.
+  private screenshareOffered = false;
+
+  // Whether Element Call's controls are there to be read.
+  private observing = false;
+
   // New participants bring new audio elements, which must follow the sound switch.
   private audioObserver: MutationObserver;
 
@@ -105,6 +114,7 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.iframe = iframe;
 
     this.controlMutationObserver = new MutationObserver(this.onControlMutation.bind(this));
+    this.footerObserver = new MutationObserver(() => this.onFooterMutation());
     this.audioObserver = new MutationObserver(() => {
       if (!this.sound) this.setSound(false);
     });
@@ -134,6 +144,41 @@ export class CallControl extends EventEmitter implements CallControlState {
     return this.state.spotlight;
   }
 
+  public get screenshareAvailable(): boolean {
+    return this.state.screenshareAvailable;
+  }
+
+  /**
+   * Share is shown where the frame was loaded with Element Call's screen sharing and, once
+   * its controls are there, while its own Share button is: the host's only presses that one.
+   */
+  private computeScreenshareAvailable(): boolean {
+    return this.screenshareOffered && (!this.observing || this.screenshareButton !== undefined);
+  }
+
+  /** Whether the frame is loaded with Element Call's screen sharing. */
+  public setScreenshareOffered(offered: boolean) {
+    this.screenshareOffered = offered;
+    this.onControlMutation();
+  }
+
+  private onFooterMutation() {
+    const button = this.screenshareButton;
+    if (button !== this.observedScreenshareButton) {
+      this.controlMutationObserver.disconnect();
+      this.observedScreenshareButton = button;
+      if (button) {
+        this.controlMutationObserver.observe(button, {
+          attributes: true,
+          attributeFilter: ['data-kind'],
+        });
+      }
+    }
+    if (this.screenshareAvailable !== this.computeScreenshareAvailable()) this.onControlMutation();
+  }
+
+  private observedScreenshareButton: HTMLElement | undefined;
+
   public async applyState() {
     await this.setMediaState({
       audio_enabled: this.desiredMedia.audio,
@@ -147,12 +192,17 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.stopObserving();
 
     const screenshareBtn = this.screenshareButton;
+    this.observedScreenshareButton = screenshareBtn;
     if (screenshareBtn) {
       this.controlMutationObserver.observe(screenshareBtn, {
         attributes: true,
         attributeFilter: ['data-kind'],
       });
     }
+    const footer = this.document?.querySelector('[data-testid="incall_leave"]')?.parentElement
+      ?.parentElement;
+    if (footer) this.footerObserver.observe(footer, { childList: true, subtree: true });
+    this.observing = true;
     // React sets the layout radios' `checked` as a property, which is not an attribute
     // mutation, so follow their `change` events instead.
     this.observedDocument = this.document;
@@ -168,6 +218,8 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   private stopObserving() {
     this.controlMutationObserver.disconnect();
+    this.footerObserver.disconnect();
+    this.observedScreenshareButton = undefined;
     this.audioObserver.disconnect();
     this.observedDocument?.removeEventListener('change', this.onDocumentChange, true);
     this.observedDocument?.removeEventListener('keydown', this.onDocumentKey, true);
@@ -216,7 +268,8 @@ export class CallControl extends EventEmitter implements CallControlState {
       video.shown,
       this.sound,
       this.screenshare,
-      this.spotlight
+      this.spotlight,
+      this.screenshareAvailable
     );
 
     this.state = state;
@@ -260,7 +313,8 @@ export class CallControl extends EventEmitter implements CallControlState {
       this.video,
       this.sound,
       screenshare,
-      spotlight
+      spotlight,
+      this.computeScreenshareAvailable()
     );
     this.emitStateUpdate();
   }
@@ -284,7 +338,8 @@ export class CallControl extends EventEmitter implements CallControlState {
       this.video,
       sound,
       this.screenshare,
-      this.spotlight
+      this.spotlight,
+      this.screenshareAvailable
     );
     this.state = state;
     this.emitStateUpdate();

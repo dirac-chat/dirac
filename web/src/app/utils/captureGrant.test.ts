@@ -1,23 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { callCapture, captureGrant, Invoke } from './captureGrant';
+import {
+  callCapture,
+  captureGrant,
+  Invoke,
+  keepLateScreensOut,
+  offersScreenSharing,
+} from './captureGrant';
 
 /** A stand-in shell that answers `capture_begin` when told to. */
-const shell = () => {
+const shell = (screen?: boolean) => {
   const said: string[] = [];
   let next = 0;
   const waiting: Array<() => void> = [];
   const invoke = ((command: string, args: Record<string, unknown>): Promise<unknown> => {
-    if (command === 'capture_end') {
-      said.push(`end ${args.grant}`);
+    if (command === 'capture_end' || command === 'capture_loaded') {
+      said.push(`${command === 'capture_end' ? 'end' : 'loaded'} ${args.grant}`);
       return Promise.resolve(undefined);
     }
     next += 1;
     const grant = next;
     said.push(`begin ${grant} ${args.purpose}${'video' in args ? ' with video' : ''}`);
     return new Promise((resolve) => {
-      waiting.push(() => resolve(grant));
+      waiting.push(() => resolve(screen === undefined ? grant : { grant, screen }));
     });
   }) as Invoke;
   const settle = () =>
@@ -91,4 +97,76 @@ test('a call frame takes one entry, with no camera of its own, and gives it back
   const embed = readFileSync(new URL('../plugins/call/CallEmbed.ts', import.meta.url), 'utf8');
   assert.match(embed, /public async hangup\(\) \{[^}]*?this\.capture\.hangUp\(\);/);
   assert.match(embed, /private onCallHangup\(\): void \{\s*this\.capture\.hangUp\(\);/);
+});
+
+test("the shell's word on the screen comes with the entry, and a frame's load is told once", async () => {
+  // The macOS app says whether the call's frame may capture the screen.
+  const mac = shell(true);
+  const capture = callCapture(mac.invoke);
+  assert.equal(capture.screen, undefined, 'not known before the shell answers');
+  // Loaded before the answer came: told once it does.
+  capture.loaded();
+  await mac.answer();
+  await capture.ready;
+  assert.equal(capture.screen, true);
+  capture.loaded();
+  assert.equal(capture.ended, false);
+  capture.hangUp();
+  assert.equal(capture.ended, true);
+  capture.loaded();
+  assert.deepEqual(mac.said, ['begin 1 call', 'loaded 1', 'end 1']);
+  // A shell that cannot keep it to the call: no screen.
+  const closed = shell(false);
+  const refused = callCapture(closed.invoke);
+  await closed.answer();
+  assert.equal(refused.screen, false);
+  // Elsewhere the shell answers with the number alone: the engine decides.
+  const linux = shell();
+  const other = callCapture(linux.invoke);
+  await linux.answer();
+  assert.equal(other.screen, undefined);
+  // In a browser there is no shell.
+  const browser = callCapture(null);
+  await browser.ready;
+  assert.equal(browser.screen, undefined);
+  browser.loaded();
+});
+
+test('Share is offered as the shell says where it decides, else where the engine can', () => {
+  // macOS app: the page itself has no getDisplayMedia; the shell decides.
+  assert.equal(offersScreenSharing(false, true), true);
+  assert.equal(offersScreenSharing(true, false), false);
+  assert.equal(offersScreenSharing(false, false), false);
+  // Linux, Windows, Android and browsers: the engine, as before.
+  assert.equal(offersScreenSharing(true, undefined), true);
+  assert.equal(offersScreenSharing(false, undefined), false);
+});
+
+test('a screen picked after the call ended is stopped and refused', async () => {
+  const stopped: string[] = [];
+  const track = (kind: string) => ({ kind, stop: () => stopped.push(kind) });
+  let answers = 0;
+  const mediaDevices = {
+    getDisplayMedia(this: unknown) {
+      assert.equal(this, mediaDevices, 'called on its own object');
+      answers += 1;
+      return Promise.resolve({
+        getTracks: () => [track('video'), track('audio')],
+      } as unknown as MediaStream);
+    },
+  };
+  let ended = false;
+  keepLateScreensOut(mediaDevices, () => ended);
+  // During the call: the stream goes to the call.
+  const stream = await mediaDevices.getDisplayMedia();
+  assert.equal(stream.getTracks().length, 2);
+  assert.deepEqual(stopped, []);
+  // The picker answers after the hang-up: nothing reaches the call.
+  ended = true;
+  await assert.rejects(mediaDevices.getDisplayMedia(), { name: 'NotAllowedError' });
+  assert.deepEqual(stopped, ['video', 'audio']);
+  assert.equal(answers, 2);
+  // A frame without getDisplayMedia is left alone.
+  keepLateScreensOut(undefined, () => true);
+  keepLateScreensOut({} as MediaDevices, () => true);
 });

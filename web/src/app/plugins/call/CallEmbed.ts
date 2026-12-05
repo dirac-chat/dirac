@@ -1,5 +1,10 @@
 import { trimTrailingSlash } from '../../utils/common';
-import { CallCapture, callCapture } from '../../utils/captureGrant';
+import {
+  CallCapture,
+  callCapture,
+  keepLateScreensOut,
+  offersScreenSharing,
+} from '../../utils/captureGrant';
 import type { BackendClient } from '../../../backend/client';
 import type { RingRef } from '../../../backend/protocol.gen';
 import {
@@ -13,8 +18,6 @@ import { CallControlState } from './CallControlState';
 import { CallErrorReason, CallTeardown } from './CallTeardown';
 import { CallBridge, WidgetActionEvent, WidgetMessage } from './CallBridge';
 import { FrameJoins } from './FrameJoins';
-import { isDesktopApp } from '../../utils/desktop';
-import { isMacOS } from '../../utils/user-agent';
 
 /** The widget's ID; the bridge and the driver only take messages that carry it. */
 const WIDGET_ID = 'call-embed';
@@ -43,21 +46,10 @@ export type CallEmbedOptions = {
   launch?: string;
 };
 
-/**
- * Whether a call offers to share the screen: where the engine can (Android's
- * WebView cannot), but not in the macOS app, whose shell turns WKWebView's
- * screen capture off, or cannot say it keeps it to a call
- * (`src-tauri/src/wkwebview_capture.rs`).
- */
-export const offersScreenSharing = (engineCan: boolean, macApp: boolean): boolean =>
-  engineCan && !macApp;
-
-const canShareScreen = (): boolean =>
-  offersScreenSharing(
-    typeof navigator !== 'undefined' &&
-      typeof navigator.mediaDevices?.getDisplayMedia === 'function',
-    isDesktopApp() && isMacOS()
-  );
+/** Whether the webview's engine gives the app's page `getDisplayMedia`. */
+const engineCanShareScreen = (): boolean =>
+  typeof navigator !== 'undefined' &&
+  typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
 /**
  * Element Call's own log store. It starts at load, whatever its URL says, and
@@ -141,12 +133,16 @@ export class CallEmbed {
     return video ? ElementCallIntent.StartCall : ElementCallIntent.StartCallVoice;
   }
 
-  /** The address Element Call is loaded from, with what it needs to know in its query. */
+  /**
+   * The address Element Call is loaded from, with what it needs to know in its query;
+   * `shareScreen` false hides its screen sharing.
+   */
   static getWidgetUrl(
     identity: CallIdentity,
     roomId: string,
     intent: ElementCallIntent,
-    themeKind: ElementCallThemeKind
+    themeKind: ElementCallThemeKind,
+    shareScreen = true
   ): string {
     const params = new URLSearchParams({
       widgetId: WIDGET_ID,
@@ -163,7 +159,7 @@ export class CallEmbed {
       // EC >= 0.22 draws a gradient by default; the host view already provides the background.
       background: 'solid',
     });
-    if (!canShareScreen()) params.set('hideScreensharing', 'true');
+    if (!shareScreen) params.set('hideScreensharing', 'true');
 
     const widgetUrl = new URL(
       `${trimTrailingSlash(import.meta.env.BASE_URL)}/public/element-call/index.html`,
@@ -205,7 +201,8 @@ export class CallEmbed {
     launch,
   }: CallEmbedOptions) {
     const url = CallEmbed.getWidgetUrl(identity, roomId, intent, theme);
-    // Loaded once the shell holds the frame's capture entry (below).
+    // Loaded once the shell holds the frame's capture entry, and has said whether the frame
+    // may capture the screen (below).
     const iframe = CallEmbed.getIframe();
 
     this.roomId = roomId;
@@ -228,10 +225,36 @@ export class CallEmbed {
 
     const controlState = initialControlState ?? new CallControlState(true, false, true);
     this.capture = callCapture();
-    this.capture.ready.then(() => {
-      if (!this.disposed) iframe.src = url;
-    });
     this.control = new CallControl(controlState, this.call, iframe);
+    let loading = false;
+    this.capture.ready.then(() => {
+      if (this.disposed) return;
+      const shareScreen = offersScreenSharing(engineCanShareScreen(), this.capture.screen);
+      this.control.setScreenshareOffered(shareScreen);
+      loading = true;
+      iframe.src = shareScreen
+        ? url
+        : CallEmbed.getWidgetUrl(identity, roomId, intent, theme, false);
+    });
+    const onLoad = () => {
+      // The frame's first document, before Element Call's, is not the call's.
+      let path: string | undefined;
+      try {
+        path = iframe.contentWindow?.location.pathname;
+      } catch {
+        path = undefined;
+      }
+      if (!loading || !path?.endsWith('/element-call/index.html')) return;
+      iframe.removeEventListener('load', onLoad);
+      try {
+        keepLateScreensOut(iframe.contentWindow?.navigator.mediaDevices, () => this.capture.ended);
+      } catch {
+        // A frame the page cannot reach captures nothing for it.
+      }
+      this.capture.loaded();
+    };
+    iframe.addEventListener('load', onLoad);
+    this.disposables.push(() => iframe.removeEventListener('load', onLoad));
 
     let initialMediaEvent = true;
     this.disposables.push(

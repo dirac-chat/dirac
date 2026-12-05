@@ -47,9 +47,8 @@ export function CallControls({ callEmbed }: CallControlsProps) {
     useCallback(() => controlRef.current, [])
   );
 
-  const { microphone, video, sound, screenshare, spotlight } = useCallControlState(
-    callEmbed.control
-  );
+  const { microphone, video, sound, screenshare, spotlight, screenshareAvailable } =
+    useCallControlState(callEmbed.control);
 
   const [cords, setCords] = useState<RectCords>();
 
@@ -104,10 +103,12 @@ export function CallControls({ callEmbed }: CallControlsProps) {
           {!compact && <ControlDivider />}
           <Box shrink="No" alignItems="Inherit" justifyContent="Inherit" gap="200">
             <VideoButton enabled={video} onToggle={() => callEmbed.control.toggleVideo()} />
-            <ScreenShareButton
-              enabled={screenshare}
-              onToggle={() => callEmbed.control.toggleScreenshare()}
-            />
+            {screenshareAvailable && (
+              <ScreenShareButton
+                enabled={screenshare}
+                onToggle={() => callEmbed.control.toggleScreenshare()}
+              />
+            )}
           </Box>
         </Box>
         {!compact && <ControlDivider />}

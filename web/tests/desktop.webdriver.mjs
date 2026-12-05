@@ -1430,7 +1430,9 @@ const run = async () => {
     const begin = async (purpose) => {
       const { value, error } = await invoke('capture_begin', { purpose });
       assert.equal(error, undefined, error);
-      return value;
+      // Off macOS the shell leaves the screen to the engine: no word on it.
+      assert.equal(value.screen, undefined, 'the screen is left to WebKitGTK');
+      return value.grant;
     };
     const end = async (grant) => {
       const { error } = await invoke('capture_end', { grant });
