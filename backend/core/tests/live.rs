@@ -5970,12 +5970,100 @@ async fn a_room_joined_from_its_invitation_takes_a_message_at_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The connection of the sliding sync that asks about one room's membership.
+const MEMBERSHIP_QUESTION: &str = "chat.dirac.membership";
+
+/// The room ID in a client-server API path, such as `/rooms/{roomId}/...`
+/// or `/join/{roomId}`, decoded.
+fn room_in_path(path: &str) -> Option<String> {
+    path.split('/').find_map(|segment| {
+        let mut bytes = Vec::new();
+        let mut rest = segment.as_bytes();
+        while let Some((&first, tail)) = rest.split_first() {
+            if first == b'%'
+                && let Some(byte) = tail
+                    .get(..2)
+                    .and_then(|hex| std::str::from_utf8(hex).ok())
+                    .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+            {
+                bytes.push(byte);
+                rest = &tail[2..];
+            } else {
+                bytes.push(first);
+                rest = tail;
+            }
+        }
+        String::from_utf8(bytes)
+            .ok()
+            .filter(|id| id.starts_with('!'))
+    })
+}
+
+/// Where the read of the account's own member event puts it, if the read
+/// decides the question: joined, left or banned ("leave"), or a failure. A
+/// read the homeserver does not show (`403`, `404`), and an invitation or a
+/// knock, leave it to the sliding sync.
+fn question_read_place(status: u16, body: &Value) -> Option<String> {
+    match (status, body["content"]["membership"].as_str()) {
+        (200, Some("join")) => Some("join".to_owned()),
+        (200, Some("leave" | "ban")) => Some("leave".to_owned()),
+        (200 | 403 | 404, _) => None,
+        _ => Some("none".to_owned()),
+    }
+}
+
+/// Where the sliding sync of one room puts the account: "join", "invite",
+/// "knock", "leave", or "none" for a room it does not serve.
+fn question_subscription_place(status: u16, body: &Value, user_id: &str) -> String {
+    let Some((_, entry)) = body["rooms"]
+        .as_object()
+        .and_then(|rooms| rooms.iter().next())
+    else {
+        return "none".to_owned();
+    };
+    if status != 200 {
+        return "none".to_owned();
+    }
+    let own = |events: &Value| {
+        events.as_array().and_then(|events| {
+            events
+                .iter()
+                .rev()
+                .find(|event| event["type"] == "m.room.member" && event["state_key"] == user_id)
+                .and_then(|event| event["content"]["membership"].as_str().map(str::to_owned))
+        })
+    };
+    if let Some(stripped) = entry.get("invite_state") {
+        return if own(stripped).as_deref() == Some("knock") {
+            "knock"
+        } else {
+            "invite"
+        }
+        .to_owned();
+    }
+    match own(&entry["timeline"])
+        .or_else(|| own(&entry["required_state"]))
+        .as_deref()
+    {
+        Some("leave" | "ban") => "leave",
+        Some("invite") => "invite",
+        Some("knock") => "knock",
+        _ => "join",
+    }
+    .to_owned()
+}
+
 /// What the proxy in front of Grace's homeserver does with her room-list
 /// sync answers in `the_homeserver_settles_a_membership_the_sync_contradicts`.
 #[derive(Default)]
 struct RoomListRule {
     /// The room the rule looks for.
     room: std::sync::Mutex<String>,
+    /// How many questions about each room were asked (by room ID).
+    questions: std::sync::Mutex<std::collections::HashMap<String, usize>>,
+    /// The rooms whose next read of Grace's own member event is her join's,
+    /// which reads it once answered, and no question.
+    joined_reads: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Grace's user ID.
     user_id: std::sync::Mutex<String>,
     /// Holds the next answer that carries the room's invitation (`true`) or
@@ -6142,27 +6230,50 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                     json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
                 );
             }
-            if seen.method == "GET" && seen.path == "/_matrix/client/v3/sync" {
-                // The question about one room's membership. The search of
-                // the account's data for emoji journals is a sync request
-                // too, about no room, and may come before a case names one.
+            // The question about one room's membership: the read of Grace's
+            // own member event, then, unless that read decides it, the
+            // sliding sync of the room alone on a connection of its own.
+            let read = seen.method == "GET" && seen.path.contains("/state/m.room.member/");
+            let subscription = seen.method == "POST"
+                && seen.path.ends_with("simplified_msc3575/sync")
+                && seen.body["conn_id"] == MEMBERSHIP_QUESTION;
+            if read {
+                let room = room_in_path(seen.path).unwrap_or_default();
+                if rule.joined_reads.lock().unwrap().remove(&room) {
+                    return Verdict::Forward;
+                }
+                *rule.questions.lock().unwrap().entry(room).or_default() += 1;
+            }
+            if read || subscription {
                 let asked_about = {
                     let room = rule.room.lock().unwrap();
-                    (!room.is_empty() && seen.query.contains(localpart(&room)))
-                        .then(|| room.clone())
+                    let about = if read {
+                        seen.path.contains(localpart(&room))
+                    } else {
+                        seen.body["room_subscriptions"].get(room.as_str()).is_some()
+                    };
+                    (!room.is_empty() && about).then(|| room.clone())
                 };
                 let (asks, answered, rule) = (asks.clone(), answered.clone(), rule.clone());
                 return Verdict::Later(Box::new(move |status, body| {
                     Box::pin(async move {
+                        let user_id = rule.user_id.lock().unwrap().clone();
+                        // Where the answer puts the account, if it decides
+                        // the question; a read not shown leaves it to the
+                        // sliding sync.
+                        let place = if read {
+                            question_read_place(status, &body)
+                        } else {
+                            Some(question_subscription_place(status, &body, &user_id))
+                        };
+                        let Some(place) = place else {
+                            return (status, body);
+                        };
                         // A late answer about the room an earlier case looked
                         // for is not one about the room this case looks for.
                         let room = rule.room.lock().unwrap().clone();
                         let about = asked_about.is_some_and(|asked| asked == room);
                         if about {
-                            let place = ["join", "invite", "knock", "leave"]
-                                .into_iter()
-                                .find(|place| body["rooms"][place].get(&room).is_some())
-                                .unwrap_or("none");
                             rule.answers
                                 .lock()
                                 .unwrap()
@@ -6184,6 +6295,9 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                             json!({ "errcode": "M_UNKNOWN", "error": "lost on the way" }),
                         )
                     }));
+                }
+                if let Some(room) = room_in_path(seen.path) {
+                    rule.joined_reads.lock().unwrap().insert(room);
                 }
                 return joins.answer(|_| true);
             }
@@ -6336,9 +6450,19 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
                 .map(|_| ())
         }
     };
-    let asked =
-        |room_id: &str| proxy.count_all(&["GET /_matrix/client/v3/sync?", localpart(room_id)]);
-    let asked_in_all = || proxy.count("GET /_matrix/client/v3/sync?");
+    // Each question begins with the read of Grace's own member event (her
+    // join reads it too, once, which the proxy leaves out); no classic sync
+    // is ever sent.
+    let asked = |room_id: &str| {
+        rule.questions
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .copied()
+            .unwrap_or(0)
+    };
+    let asked_in_all = || rule.questions.lock().unwrap().values().sum::<usize>();
+    let classic_syncs = || proxy.count("GET /_matrix/client/v3/sync?");
 
     eprintln!("case 1");
     // 1. The invitation's first delivery is held while Grace joins from the
@@ -7123,6 +7247,21 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
         !evidence.is_empty(),
         "no held answer carried the account's own membership"
     );
+    // Every question went without a classic sync, which on Continuwuity
+    // takes what is queued for the device. (On Synapse and Tuwunel the
+    // unread counts sample rooms with one, which they answer without taking
+    // anything; see `ledger/samples.rs`.)
+    let about_rooms: usize = [
+        &porch, &hall, &gate, &stoop, &shed, &loft, &yard, &attic, &porch2, &cellar,
+    ]
+    .iter()
+    .map(|room_id| proxy.count_all(&["GET /_matrix/client/v3/sync?", localpart(room_id)]))
+    .sum();
+    if continuwuity {
+        assert_eq!(about_rooms, 0, "classic syncs about the test's rooms");
+    }
+    eprintln!("classic syncs about the test's rooms: {about_rooms}");
+    eprintln!("classic syncs about no room: {}", classic_syncs());
 
     for room_id in [&hall, &yard, &gate, &shed, &porch2, &cellar] {
         let leaving = ui.start::<p::RoomLeave>(
