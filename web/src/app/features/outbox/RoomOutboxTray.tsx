@@ -221,7 +221,7 @@ function OutboxEntryCard({ entry, waiting, threadBadge, onDiscard }: OutboxEntry
 type RoomOutboxTrayProps = {
   roomId: string;
   threadRootId?: string;
-  /** Cheap undo: hands the cancelled entry's composer text and reply back. */
+  /** Cheap undo: hands the canceled entry's composer text and reply back. */
   onRestoreEntry: (entry: MediaOutboxEntry) => void;
 };
 /**

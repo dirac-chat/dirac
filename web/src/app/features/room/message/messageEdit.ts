@@ -179,7 +179,7 @@ export const getMessageEdit = (
 /** Raised when a save was aborted before it was handed to the backend. */
 export class EditAborted extends Error {
   constructor() {
-    super('Edit cancelled');
+    super('Edit canceled');
     this.name = 'EditAborted';
   }
 }

@@ -513,7 +513,7 @@ export const CAPTURE_QUEUE = `package chat.dirac.capture
 // or scanner it came under is still open in the same page
 // (src-tauri/src/media_permission.rs), and only what Android itself allows
 // the app now. The app's token for the request is kept for that request
-// alone; a request the webview cancelled is never granted, and each is
+// alone; a request the webview canceled is never granted, and each is
 // answered once. The webview's client keeps one Android prompt at a time,
 // answering the last request it asked for: capture requests go to it one by
 // one, the next once the one before was answered.
@@ -540,7 +540,7 @@ class CaptureQueue<R : Any>(private val gate: Gate, private val webview: Webview
 
     fun deny(request: R)
 
-    // Tells the webview's client that \`request\` was cancelled.
+    // Tells the webview's client that \`request\` was canceled.
     fun canceled(request: R)
   }
 

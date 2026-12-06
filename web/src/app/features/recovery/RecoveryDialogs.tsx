@@ -834,7 +834,7 @@ export function ResetProgressNotice({
   onReset,
 }: ResetProgressNoticeProps) {
   const command = useCommand();
-  // Only the reset shown is cancelled: one another window started since
+  // Only the reset shown is canceled: one another window started since
   // is not.
   const [cancelState, cancel] = useAsyncCallback(
     useCallback(async () => {

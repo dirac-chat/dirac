@@ -119,7 +119,7 @@ const run = async (first) => {
     return a >= 0 && b >= 0 && a < b;
   };
   const card = (text, tab = page) => tab.locator('[data-outbox-entry]').filter({ hasText: text });
-  /** Waits for a cancelled message's text in the composer, and clears it. */
+  /** Waits for a canceled message's text in the composer, and clears it. */
   const clearComposer = async (text) => {
     await composer.getByText(text).waitFor(PATIENCE);
     // Key by key: WebKit's editor selects nothing on Control+A.
@@ -236,7 +236,7 @@ const run = async (first) => {
   };
 
   // A file shows in the timeline at once, from the device, while its upload
-  // is held; cancelling it means the homeserver never gets the message.
+  // is held; canceling it means the homeserver never gets the message.
   gate.mode = 'hold';
   await sendPicture('held.png', 'a held picture', [200, 40, 40]);
   await uploading('a held picture').waitFor(PATIENCE);
@@ -360,7 +360,7 @@ const run = async (first) => {
   await openRoom();
   await eventually(async () => (await withBody('after a restart')).length === 1);
   await uploading('after a restart').waitFor({ state: 'detached', ...PATIENCE });
-  // The cancelled one never went.
+  // The canceled one never went.
   assert.deepEqual(await withBody('a held picture'), []);
 
   // Several files and their text go out in the order they were sent, and a
@@ -409,8 +409,8 @@ const run = async (first) => {
     });
   }
 
-  // A message cancelled while it is prepared is not handed over at all, nor
-  // is a picture's thumbnail once the picture itself was cancelled while
+  // A message canceled while it is prepared is not handed over at all, nor
+  // is a picture's thumbnail once the picture itself was canceled while
   // being handed over.
   {
     // A lossless WebP of one pixel: pictures in WebP always get a thumbnail.
@@ -667,9 +667,9 @@ const run = async (first) => {
       assert.equal(gate.seen, seenBeforeHuge, 'a file over the limit was uploaded');
 
       // A takeover of the journal (on coming back to the tab) never brings a
-      // cancelled submission back. The app once read the records, asked which
+      // canceled submission back. The app once read the records, asked which
       // tabs are open, and wrote what it read: here the question is held, the
-      // file cancelled meanwhile, and then the question answered.
+      // file canceled meanwhile, and then the question answered.
       gate.mode = 'hold';
       await sendBig('revived.bin', 'not to come back');
       await card('not to come back').locator('[data-outbox-state="uploading"]').waitFor(PATIENCE);

@@ -76,7 +76,7 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
   assert.match(activity, /--android-cutout-bottom-scale/);
     // A capture request is asked of the app when it comes, and again with
     // that request's own token right before either grant of the webview's
-    // client; cancelled or denied, its token is dropped.
+    // client; canceled or denied, its token is dropped.
     assert.match(activity, /class GatedChromeClient/);
     assert.match(activity, /webView.webChromeClient = GatedChromeClient\(inner, webView\.context\)/);
     assert.match(activity, /queue\.request\(request, request\.origin\.toString\(\), request\.resources\)/);

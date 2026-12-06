@@ -175,7 +175,7 @@ function Harness() {
         fail: () => saves.shift()?.reject(backendError('matrix', 'Synthetic send failure')),
         succeed: () => saves.shift()?.resolve({ eventId: '$saved-edit' }),
         /** The answer of a save the backend stopped on Cancel. */
-        stop: () => saves.shift()?.reject(backendError('cancelled', 'The edit was cancelled')),
+        stop: () => saves.shift()?.reject(backendError('cancelled', 'The edit was canceled')),
         open: () => setOpen(true),
         snapshot: () => ({
           sends: backend.callsOf('timeline.edit'),

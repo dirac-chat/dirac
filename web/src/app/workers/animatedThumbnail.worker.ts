@@ -702,7 +702,7 @@ const handleStart = async (jobId: string, file: Blob): Promise<void> => {
           startedAt,
           attempted: true,
           progress: 1,
-          reason: 'Animated thumbnail generation was cancelled',
+          reason: 'Animated thumbnail generation was canceled',
         })
       : createPrepResult('failed', {
           startedAt,
@@ -829,7 +829,7 @@ const handleCompress = async (
       error instanceof Error && (error.message === CANCELLED_ERROR || cancelledJobs.has(jobId));
     let reason = 'Animated compression failed';
     if (cancelled) {
-      reason = 'Animated compression was cancelled';
+      reason = 'Animated compression was canceled';
     } else if (error instanceof Error) {
       reason = error.message;
     }

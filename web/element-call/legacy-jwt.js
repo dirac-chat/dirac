@@ -211,7 +211,7 @@
         );
       },
       function (error) {
-        // Cancelled: no second request.
+        // Canceled: no second request.
         if (aborted(signal) || (error && error.name === 'AbortError')) throw error;
         return legacy(found, signal).then(
           function (older) {

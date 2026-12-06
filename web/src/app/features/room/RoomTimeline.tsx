@@ -2041,7 +2041,7 @@ export function RoomTimeline({
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {
     if (!eventId || !live || inThread || status !== 'ready' || loadingBack) return;
-    // A jump the user cancelled by scrolling is not taken up again.
+    // A jump the user canceled by scrolling is not taken up again.
     if (routeJump.target() !== eventId) return;
     if (placedLinkRef.current !== eventId && !findItem((item) => item.eventId === eventId)) {
       onJump(eventId);

@@ -1448,7 +1448,7 @@ async fn restrict_then_open(_: &tauri::WebviewWindow, _: Url) -> Result<(), Stri
 }
 
 /// WebView2 puts no screen capture to the permission handler: the private
-/// window's are cancelled by one of their own, and a window that cannot
+/// window's are canceled by one of their own, and a window that cannot
 /// have it closes. On macOS screen capture is turned off in it.
 fn deny_screen(window: &tauri::WebviewWindow) {
     #[cfg(windows)]

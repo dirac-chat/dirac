@@ -119,7 +119,7 @@ export function useOptimizePack(
     } catch {
       if (mounted.current)
         setStatus(
-          `Cancelled · ${done} images processed. Completed changes remain available to apply.`
+          `Canceled · ${done} images processed. Completed changes remain available to apply.`
         );
     } finally {
       if (active.current === controller) {

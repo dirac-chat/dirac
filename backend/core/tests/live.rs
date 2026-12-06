@@ -10105,7 +10105,7 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
 
     // An edit of a message whose request is on its way waits for its event
     // ID, past the send queue, which leaves the message alone: held there,
-    // and cancelled, it is answered as cancelled, and never sent, also once
+    // and canceled, it is answered as canceled, and never sent, also once
     // that message is.
     let room = matrix_sdk::ruma::OwnedRoomId::try_from(room_id.as_str()).unwrap();
     let on_its_way = |body: &'static str| {
@@ -10872,7 +10872,7 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
 
     // An end the homeserver doesn't have closes nothing: it may yet be
-    // cancelled, and the poll is open for everyone else.
+    // canceled, and the poll is open for everyone else.
     ends_fail.store(true, Ordering::SeqCst);
     ui.request::<p::TimelineSend>(
         Some(&frank),
@@ -19965,7 +19965,7 @@ async fn attachments_go_through_the_send_queue() {
     )
     .await;
 
-    // Cancelling an upload under way stops it; nothing reaches the room.
+    // Canceling an upload under way stops it; nothing reaches the room.
     gate.set(Uploads::Hold);
     host.put_file("third", some_bytes(1024 * 1024, 3));
     ui.request::<p::TimelineSendAttachment>(
@@ -20055,7 +20055,7 @@ async fn attachments_go_through_the_send_queue() {
     }
 
     // A file the device cannot keep goes up at once, with its progress, and
-    // only its event is queued. Cancelled while it goes up, nothing of it
+    // only its event is queued. Canceled while it goes up, nothing of it
     // reaches the room; let through, it is sent encrypted, once.
     let direct = |file: &str, filename: &str| SendAttachmentParams {
         direct: Some(format!("direct-{file}")),

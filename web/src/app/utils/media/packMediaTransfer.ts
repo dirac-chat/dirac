@@ -67,7 +67,7 @@ export const transferPackMedia = (
   maxBytes = Infinity,
   automatic = false
 ): Promise<Blob> => {
-  if (signal?.aborted) return Promise.reject(new DOMException('Cancelled', 'AbortError'));
+  if (signal?.aborted) return Promise.reject(new DOMException('Canceled', 'AbortError'));
   // A bounded automatic probe must not cancel/fail an explicit full preview.
   const transferKey = JSON.stringify([key, maxBytes, automatic]);
   let entry = transfers.get(transferKey);
@@ -142,7 +142,7 @@ export const transferPackMedia = (
       if (blob) resolve(blob);
       else reject(error);
     };
-    const abort = () => finish(undefined, new DOMException('Cancelled', 'AbortError'));
+    const abort = () => finish(undefined, new DOMException('Canceled', 'AbortError'));
     signal?.addEventListener('abort', abort, { once: true });
     current.promise.then(
       (blob) => finish(blob),

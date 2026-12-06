@@ -35,7 +35,7 @@ import {
 import { namingType, resolveDownloadName } from '../utils/downloadName';
 import { FALLBACK_MIMETYPE } from '../utils/mimeTypes';
 
-// How long a finished/cancelled bar lingers before removing itself.
+// How long a finished/canceled bar lingers before removing itself.
 const AUTO_DISMISS_MS = 4000;
 
 // Native download fetch. Tries the webview fetch first (works for same-origin

@@ -924,7 +924,7 @@ impl Active {
             self.refresh_reset_progress().await;
             return Err(BackendError::new(
                 ErrorCode::NotFound,
-                "this reset was cancelled or replaced meanwhile, in another window",
+                "this reset was canceled or replaced meanwhile, in another window",
             ));
         };
         if self.reset_follow_up().await?.is_some() {
@@ -939,7 +939,7 @@ impl Active {
                 .encryption()
                 .close_identity_attempt_tagged(recorded.id, Ended::Cancelled)
                 .await
-                .context("cancelling the reset")?;
+                .context("canceling the reset")?;
         }
         self.record_identity_reset(None).await?;
         self.staged_reset_key.lock().unwrap().take();
@@ -1453,7 +1453,7 @@ impl Active {
                 Err(error) => {
                     // Our SDK fork keeps the new identity aside until the
                     // homeserver takes it. Only an upload the homeserver
-                    // certainly did not take is cancelled: the user gave up,
+                    // certainly did not take is canceled: the user gave up,
                     // or it was refused. One whose answer was lost stays
                     // open, and the SDK puts its keys in use once an answer
                     // serves them, after a restart too; `resetProgress`

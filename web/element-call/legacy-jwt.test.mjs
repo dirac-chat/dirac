@@ -175,7 +175,7 @@ test('a cancelled request is not made again', async () => {
   const cancelled = frame([abort]);
   await assert.rejects(cancelled.fetch(...subscriber({}, controller.signal)));
   assert.ok(cancelled.calls.length <= 1);
-  // Cancelled as the first answer arrives: nothing more either.
+  // Canceled as the first answer arrives: nothing more either.
   const aborting = new AbortController();
   const later = frame([
     () => {
@@ -198,7 +198,7 @@ test('a cancelled request is not made again', async () => {
   ]);
   await assert.rejects(failedLater.fetch(...subscriber({}, failingLater.signal)));
   assert.equal(failedLater.calls.length, 1);
-  // The cancelling goes with the second request.
+  // The canceling goes with the second request.
   const live = new AbortController();
   const passed = frame([json(404, {}), json(200, { url: 'wss://x', jwt: 'y' })]);
   await passed.fetch(...subscriber({}, live.signal));

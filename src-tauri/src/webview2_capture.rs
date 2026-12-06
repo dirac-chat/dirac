@@ -5,10 +5,10 @@
 //! decisions an earlier build let the profile store for the app's own
 //! origin are cleared at start, and other origins' are kept. Until that is
 //! done every request for the microphone or the camera is refused and every
-//! screen capture cancelled, and the window opens the app only once it is
+//! screen capture canceled, and the window opens the app only once it is
 //! done (`guard`'s `done`). After it, a request for the microphone or the
 //! camera is refused unless the frame that asks is of the app's origin, and
-//! a screen capture is cancelled unless the frame that starts it is and
+//! a screen capture is canceled unless the frame that starts it is and
 //! `screen` says it may start. The three are set up one by one, so that one
 //! that fails leaves the others in place; if any fails, nothing is ever
 //! captured (`done(false)`).

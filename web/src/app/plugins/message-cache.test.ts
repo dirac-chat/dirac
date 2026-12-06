@@ -254,7 +254,7 @@ test('flushes when the document is hidden or the page unloads', async () => {
   fireVisibility('hidden');
   assert.equal(setItemCalls, 1);
   assert.ok(storedKeys().includes('$c'));
-  // The flush cancelled the pending idle callback for real.
+  // The flush canceled the pending idle callback for real.
   assert.equal(idleCallbacks.size, 0);
 
   // Becoming visible again does not write.

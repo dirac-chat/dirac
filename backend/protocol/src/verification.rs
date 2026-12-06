@@ -134,15 +134,15 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub decimals: Option<Vec<u16>>,
-    /// Why it was cancelled, in English, said from its code; none when the
+    /// Why it was canceled, in English, said from its code; none when the
     /// code adds nothing to the phase.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub cancel_reason: Option<String>,
-    /// Whether it was this device that cancelled.
+    /// Whether it was this device that canceled.
     #[serde(default)]
     pub cancelled_here: bool,
-    /// Whether it was cancelled because the keys compared did not match what
+    /// Whether it was canceled because the keys compared did not match what
     /// the devices know: someone may stand between the two sides.
     #[serde(default)]
     pub keys_mismatched: bool,
@@ -193,7 +193,7 @@ pub struct RequestVerificationParams {
     #[serde(default)]
     pub can_scan: bool,
     /// The verification the UI shows, which the new request replaces: it is
-    /// cancelled if it is still under way, and no other is. Fails
+    /// canceled if it is still under way, and no other is. Fails
     /// `not_found`, asking nothing, when another one is under way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

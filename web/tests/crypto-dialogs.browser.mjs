@@ -207,10 +207,10 @@ try {
   );
   await reset.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
   await waitingFor(reset, 'crypto.cancelReset');
-  // Another window cancelled it, or started another one: nothing starts.
+  // Another window canceled it, or started another one: nothing starts.
   await answer(reset, 'crypto.cancelReset', null, {
     code: 'not_found',
-    message: 'this reset was cancelled or replaced meanwhile, in another window',
+    message: 'this reset was canceled or replaced meanwhile, in another window',
   });
   await reset.getByText('replaced meanwhile, in another window').waitFor(PATIENCE);
   assert.equal(await reset.evaluate(() => window.cryptoDialogs.resetAsked), false);

@@ -1,6 +1,6 @@
 import { DeviceOnly, Verification } from '../../../backend/protocol.gen';
 
-/** Under way: not done, in full or for the device only, nor cancelled. */
+/** Under way: not done, in full or for the device only, nor canceled. */
 export const isLive = (verification: Pick<Verification, 'phase'>): boolean =>
   verification.phase !== 'done' &&
   verification.phase !== 'deviceOnly' &&

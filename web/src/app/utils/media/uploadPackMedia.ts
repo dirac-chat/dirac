@@ -14,7 +14,7 @@ export type PackUploadClient = {
 };
 
 // Scoped to a pack editing session. Only completed uploads are reused, so
-// cancelling one item never aborts another item's shared upload.
+// canceling one item never aborts another item's shared upload.
 export class PackUploadSession {
   private uploaded = new Map<string, string>();
 

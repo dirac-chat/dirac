@@ -13,7 +13,7 @@ const MAX_DELAY_MS = 30_000;
 /**
  * How long to wait before trying a direct upload again, after it failed with
  * `error` and was already tried again `retries` times; undefined when it is
- * not tried again: the homeserver refused the file, the user cancelled it,
+ * not tried again: the homeserver refused the file, the user canceled it,
  * or the tries are used up. Nothing was uploaded when the room's encryption
  * was not settled yet (`encryption_pending`): that is tried again for as long
  * as it takes, the file kept, with no limit on the tries.

@@ -499,10 +499,10 @@ commands! {
     /// forgotten, and an upload of its keys that reaches the homeserver later
     /// doesn't put them in use on this device; only a verification does. The
     /// identity in use stays, if the homeserver still has it. A reset whose
-    /// identity this device holds (`finishRecovery`) is not cancelled: its
+    /// identity this device holds (`finishRecovery`) is not canceled: its
     /// recovery is set up with `crypto.enableRecovery`. Fails `not_found`
     /// when `resetId` no longer names the reset recorded: another window
-    /// cancelled it, or started another one.
+    /// canceled it, or started another one.
     "crypto.cancelReset" => CryptoCancelReset(CancelResetParams) -> (), Account;
     /// The new recovery key of the reset `resetProgress` shows as
     /// `finishRecovery`, as it was shown in another window, if this backend

@@ -564,7 +564,7 @@ try {
     s.items.some((i) => i.kind === 'event' && i.eventId && i.body.content?.body === 'held.png')
   );
 
-  // Cancelling an upload under way stops its request: the browser closes the
+  // Canceling an upload under way stops its request: the browser closes the
   // connection itself, and the answer says the message was taken back.
   uploads.mode = 'hold';
   const seenBeforeCancel = uploads.seen;
@@ -601,7 +601,7 @@ try {
   assert.equal(uploads.aborted, abortedBefore + 1, 'the browser abandoned the upload');
   uploads.mode = 'pass';
 
-  // A plain upload (an avatar's) stops the same way when cancelled.
+  // A plain upload (an avatar's) stops the same way when canceled.
   uploads.mode = 'hold';
   const avatarFile = await stage(picture);
   const seenBeforeAvatar = uploads.seen;

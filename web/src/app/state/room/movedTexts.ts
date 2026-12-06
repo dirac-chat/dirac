@@ -6,8 +6,8 @@
  * until then a page start puts the text back (see `RestoreMovedTexts`).
  *
  * A record also names the held message by its transaction ID: a move cut
- * off between writing it down and cancelling the message is finished at the
- * next page start, by cancelling the message first (see `reconcileMoves`),
+ * off between writing it down and canceling the message is finished at the
+ * next page start, by canceling the message first (see `reconcileMoves`),
  * so that the text is never in both places.
  *
  * Kept in `localStorage`, which the app clears when an account is removed.
@@ -31,7 +31,7 @@ export type MovedText = {
   to: string;
   text: string;
   at: number;
-  /** The held message is cancelled. */
+  /** The held message is canceled. */
   cancelled: boolean;
   /** The text left the composer it was moved to. */
   sent: boolean;
@@ -66,7 +66,7 @@ const change = (id: string, update: Partial<MovedText>): void => {
 };
 
 /**
- * Writes a move down, before the held message is cancelled. Throws if it
+ * Writes a move down, before the held message is canceled. Throws if it
  * cannot be written: the message then stays where it is.
  */
 export const rememberMove = (
@@ -83,10 +83,10 @@ export const rememberMove = (
   return record;
 };
 
-/** The held message is cancelled. */
+/** The held message is canceled. */
 export const moveCancelled = (id: string): void => change(id, { cancelled: true });
 
-/** The held message could not be cancelled (it is on its way): no move. */
+/** The held message could not be canceled (it is on its way): no move. */
 export const forgetMove = (id: string): void => {
   try {
     write(read().filter((record) => record.id !== id));
@@ -95,7 +95,7 @@ export const forgetMove = (id: string): void => {
   }
 };
 
-/** A move of this held message that was cut off before it was cancelled. */
+/** A move of this held message that was cut off before it was canceled. */
 export const unfinishedMoveOf = (account: string, txnId: string): MovedText | undefined =>
   read().find(
     (record) => record.account === account && record.txnId === txnId && !record.cancelled
@@ -132,13 +132,13 @@ export const composerSent = (account: string, roomId: string | undefined, sent: 
   }
 };
 
-/** What became of the held message of a move cut off before it was cancelled. */
+/** What became of the held message of a move cut off before it was canceled. */
 export type HeldMessageCancel = 'cancelled' | 'sending' | 'gone' | 'unknown';
 
 /**
  * Puts the text of each move back in its composer, after finishing the moves
- * cut off before their held message was cancelled: the message is cancelled
- * first. One no longer queued (sent, cancelled by another tab, or before the
+ * cut off before their held message was canceled: the message is canceled
+ * first. One no longer queued (sent, canceled by another tab, or before the
  * record said so) cannot be told apart, so its text is put back; one being
  * sent right now, or whose fate is not known, keeps its record and is looked
  * at again at the next start: the record is never dropped here, so the text

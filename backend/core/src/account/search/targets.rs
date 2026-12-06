@@ -343,7 +343,7 @@ impl Kept {
 
     /// Past [`CAP`], the room with the most targets has them replaced by
     /// one invalidation, placed after everything there is: an older
-    /// acknowledgement cannot take it.
+    /// acknowledgment cannot take it.
     fn hold(&mut self) {
         while self.entries.len() > CAP {
             let Some((room_id, _)) = self
@@ -1125,7 +1125,7 @@ mod tests {
         let one = revision.total();
         store.acknowledge(read[1].seq).await.unwrap();
         assert!(store.pending_rooms().unwrap().is_empty());
-        // Once for the acknowledgement, and not again for the same one.
+        // Once for the acknowledgment, and not again for the same one.
         assert_eq!(revision.total(), one + 1);
         store.acknowledge(read[1].seq).await.unwrap();
         assert_eq!(revision.total(), one + 1);
@@ -1287,7 +1287,7 @@ mod tests {
 
     /// The release of a redaction whose target the index applied, in the
     /// drainer's order (released, then acknowledged), survives a stop at
-    /// any point: before the acknowledgement, the target is applied again
+    /// any point: before the acknowledgment, the target is applied again
     /// and the release changes nothing; and the send queue, which still
     /// holds the redaction whose answer was lost, telling of it again at
     /// the next start or after missed updates withholds nothing.
@@ -1313,7 +1313,7 @@ mod tests {
         client.redaction_targets().record(synced()).await.unwrap();
         assert_eq!(first.read(10).await.unwrap().len(), 1);
         first.applied(&event).await.unwrap();
-        // Stopped before the acknowledgement.
+        // Stopped before the acknowledgment.
         drop(first);
 
         let second = SdkTargets::new(Arc::new(Revision::new()), client.clone());

@@ -1754,7 +1754,7 @@ export type RequestVerificationParams = {
 canScan: boolean,
 /**
  * The verification the UI shows, which the new request replaces: it is
- * cancelled if it is still under way, and no other is. Fails
+ * canceled if it is still under way, and no other is. Fails
  * `not_found`, asking nothing, when another one is under way.
  */
 replaces?: string, };
@@ -2915,16 +2915,16 @@ emojis?: Array<VerificationEmoji>,
  */
 decimals?: Array<number>,
 /**
- * Why it was cancelled, in English, said from its code; none when the
+ * Why it was canceled, in English, said from its code; none when the
  * code adds nothing to the phase.
  */
 cancelReason?: string,
 /**
- * Whether it was this device that cancelled.
+ * Whether it was this device that canceled.
  */
 cancelledHere: boolean,
 /**
- * Whether it was cancelled because the keys compared did not match what
+ * Whether it was canceled because the keys compared did not match what
  * the devices know: someone may stand between the two sides.
  */
 keysMismatched: boolean,

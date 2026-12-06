@@ -67,7 +67,7 @@ export class CallRetry<P extends CallStartParams> {
     return this.current;
   }
 
-  /** The user starts a call: a fresh set of attempts, cancelling any pending retry. */
+  /** The user starts a call: a fresh set of attempts, canceling any pending retry. */
   public start(params: P): void {
     this.clearTimer();
     this.inProgress = false;

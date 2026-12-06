@@ -609,7 +609,7 @@ fn poll(state: &matrix_sdk_ui::timeline::PollState, viewer: &PollViewer<'_>) -> 
     // Unknown kinds keep their votes to themselves, as MSC3381 says.
     let mut undisclosed = !matches!(results.kind, PollKind::Disclosed);
     // An end of ours the homeserver doesn't have yet may fail and be
-    // cancelled, and the poll is open for everyone else meanwhile: one whose
+    // canceled, and the poll is open for everyone else meanwhile: one whose
     // votes are undisclosed is closed, and shows them, only by an end the
     // homeserver has. It can't be changed once any end that counts is there.
     let any_ending = ending.is_some();
@@ -2025,7 +2025,7 @@ impl Active {
         if !claim() {
             return Err(BackendError::new(
                 ErrorCode::Cancelled,
-                "the upload was cancelled",
+                "the upload was canceled",
             ));
         }
 
@@ -2096,7 +2096,7 @@ impl Active {
 
         // A message still in the send queue is changed there. One whose
         // request is on its way is left alone there, and edited below once
-        // the homeserver has it, so that this edit can still be cancelled or
+        // the homeserver has it, so that this edit can still be canceled or
         // refused, and answers with what the homeserver said.
         if let Some(handle) = item.local_echo_send_handle() {
             let _queueing = self.queue_gate.queueing().await?;
@@ -2187,12 +2187,12 @@ impl Active {
         if deleted {
             return Err(BackendError::bad_request("the message was deleted"));
         }
-        // The last moment the edit can be cancelled: past it, it is on its
+        // The last moment the edit can be canceled: past it, it is on its
         // way.
         cancel.check()?;
         // Held for the room's encryption, or not sent again after a token
         // refresh: decided and sent anew after a pause, as the queue would,
-        // until it goes or is cancelled.
+        // until it goes or is canceled.
         let mut pauses = EDIT_PAUSES.iter();
         loop {
             let sent = timeline
@@ -2972,16 +2972,16 @@ fn attachment_config(
     })
 }
 
-/// Whether `timeline.cancelEdit` cancelled an edit, for the edit to look at
+/// Whether `timeline.cancelEdit` canceled an edit, for the edit to look at
 /// while it waits and right before it sends.
 struct EditCancel(Option<watch::Receiver<bool>>);
 
 impl EditCancel {
     fn cancelled_error() -> BackendError {
-        BackendError::new(ErrorCode::Cancelled, "the edit was cancelled")
+        BackendError::new(ErrorCode::Cancelled, "the edit was canceled")
     }
 
-    /// Fails `cancelled` once the edit was cancelled.
+    /// Fails `cancelled` once the edit was canceled.
     fn check(&self) -> Result<()> {
         match &self.0 {
             Some(cancel) if *cancel.borrow() => Err(Self::cancelled_error()),
@@ -2989,7 +2989,7 @@ impl EditCancel {
         }
     }
 
-    /// Runs `wait` unless the edit is cancelled first, or meanwhile.
+    /// Runs `wait` unless the edit is canceled first, or meanwhile.
     async fn unless<T>(&self, wait: impl Future<Output = Result<T>>) -> Result<T> {
         self.check()?;
         let Some(mut cancel) = self.0.clone() else {

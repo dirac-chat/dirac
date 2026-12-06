@@ -61,7 +61,7 @@ const encode = async (
       const interrupted = new Promise<never>((_, reject) => {
         abort = () => {
           client.terminate();
-          reject(signal.reason ?? new DOMException('Cancelled', 'AbortError'));
+          reject(signal.reason ?? new DOMException('Canceled', 'AbortError'));
         };
         signal.addEventListener('abort', abort, { once: true });
         timer = setTimeout(() => {

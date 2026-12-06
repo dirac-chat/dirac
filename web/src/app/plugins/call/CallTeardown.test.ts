@@ -60,7 +60,7 @@ test('a hangup without a close is a failure, and nothing tears the embed down', 
     assert.equal(teardown.error, 'failed');
     assert.equal(counts.errorChanges, 1);
 
-    // The hangup fallback was cancelled: EC's error page stays up.
+    // The hangup fallback was canceled: EC's error page stays up.
     mock.timers.tick(HANGUP_DEADLINE_MS * 2);
     assert.equal(counts.torn, 0);
 

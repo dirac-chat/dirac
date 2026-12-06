@@ -266,7 +266,7 @@ export function Toolbar() {
 
   // Keep the soft keyboard up while toggling formatting. A pointer-down on a
   // toolbar button would otherwise blur the Slate input (dismissing the mobile
-  // keyboard and bouncing the layout) before onClick re-focuses it. Cancelling
+  // keyboard and bouncing the layout) before onClick re-focuses it. Canceling
   // the default focus shift on mousedown keeps focus on the editor the whole
   // time; the per-button `ReactEditor.focus` calls become harmless no-ops.
   // preventDefault still applies when called during the bubble phase, so one

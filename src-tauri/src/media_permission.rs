@@ -21,12 +21,12 @@
 //! right before the request is granted (`CaptureGate.live`): it is granted
 //! only if one of those same entries, in the same page, still covers each
 //! capture. A newer call or scanner does not authorize an older request, and
-//! a request the webview cancelled is never granted.
+//! a request the webview canceled is never granted.
 //!
 //! On Windows the decisions are never stored in the WebView2 profile, those
 //! an earlier build stored for the app's origin are cleared at start (and
 //! nothing is given before that is done), a request of a frame of another
-//! origin is refused, and a screen capture is cancelled unless a frame of
+//! origin is refused, and a screen capture is canceled unless a frame of
 //! the app's origin starts it while a call's entry is live
 //! (`webview2_capture`).
 //!
@@ -200,7 +200,7 @@ impl Grants {
             })
     }
 
-    /// An Android request the webview cancelled.
+    /// An Android request the webview canceled.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     fn forget(&mut self, token: u64) {
         self.tokens.remove(&token);
@@ -522,7 +522,7 @@ mod gate {
         u8::from(grants().still_live(token as u64, &captures))
     }
 
-    /// The webview cancelled a request, or it was denied.
+    /// The webview canceled a request, or it was denied.
     #[no_mangle]
     pub extern "system" fn Java_chat_dirac_capture_CaptureGate_forget<'local>(
         _: JNIEnv<'local>,
@@ -633,7 +633,7 @@ mod tests {
         grants.page_started("main");
         grants.begin("main", Kind::Call);
         assert!(!grants.still_live(token, &[Camera]));
-        // A cancelled request is never granted.
+        // A canceled request is never granted.
         let token = grants.ask("main", &[Camera], true);
         grants.forget(token);
         assert!(!grants.still_live(token, &[Camera]));

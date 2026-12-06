@@ -147,7 +147,7 @@ export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
   createReplyDraftAtom()
 );
 
-/** Restore a cancelled submission only to a completely empty parked draft. */
+/** Restore a canceled submission only to a completely empty parked draft. */
 export const restoreRoomInputDraftAtom = atom(
   null,
   (get, set, key: string, text: Descendant[], reply?: IReplyDraft): boolean => {

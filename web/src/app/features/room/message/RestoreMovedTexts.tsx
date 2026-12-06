@@ -11,7 +11,7 @@ const restored = new Set<string>();
 /**
  * Puts the text of each held message an earlier version moved to an
  * encrypted room back in that room's composer when the page starts again,
- * until the text has left it, after cancelling a held message whose move was
+ * until the text has left it, after canceling a held message whose move was
  * cut off (see `movedTexts`).
  */
 export function RestoreMovedTexts() {

@@ -1066,7 +1066,7 @@ impl Verifications {
             previous
                 .cancel()
                 .await
-                .context("cancelling the verification asked again")?;
+                .context("canceling the verification asked again")?;
         }
         Ok(reserved)
     }
@@ -1075,7 +1075,7 @@ impl Verifications {
     /// account, `asked`, or else to the account or another user, in the
     /// place of the flow `give_up_for` found, `reserved`. Fails `not_found`
     /// if another flow came in place meanwhile, such as a request from
-    /// another device: the request just sent is cancelled then, and the flow
+    /// another device: the request just sent is canceled then, and the flow
     /// in place stays.
     fn follow_asked(
         self: &Arc<Self>,
@@ -1154,7 +1154,7 @@ impl Verifications {
                 return false;
             }
             if incoming {
-                // One cancelled or done before it could be shown asks
+                // One canceled or done before it could be shown asks
                 // nothing, nor one another device of the account took up or
                 // ended, which the SDK ended.
                 if request.is_cancelled() || request.is_done() {
@@ -1175,7 +1175,7 @@ impl Verifications {
                 }
             }
             // A request it replaces, ours waiting for an answer or an older
-            // one asked of us, is cancelled, so that the other side does not
+            // one asked of us, is canceled, so that the other side does not
             // wait for it.
             let replaced = flow
                 .as_ref()
@@ -1623,10 +1623,10 @@ impl Verifications {
         }));
     }
 
-    /// Says that the request, or the method it went on with, was cancelled,
+    /// Says that the request, or the method it went on with, was canceled,
     /// unless the UIs were told it ended already: what another device of the
     /// account did with it, if that ended it in the SDK, or why it was
-    /// cancelled. The request, the comparison and the QR code each call this
+    /// canceled. The request, the comparison and the QR code each call this
     /// when they end, and say the same.
     fn ended(&self, request: &VerificationRequest, info: &CancelInfo) -> bool {
         // Read with the end itself, under the request's lock; an end of the
@@ -1718,8 +1718,8 @@ struct Handles {
 }
 
 /// What the UIs are told of a request another device of the account took up,
-/// cancelled or finished, which ended it here: no reason, as nothing was
-/// cancelled here.
+/// canceled or finished, which ended it here: no reason, as nothing was
+/// canceled here.
 fn ended_elsewhere(verification: &mut Verification, elsewhere: &SdkEndedElsewhere) {
     verification.phase = VerificationPhase::Cancelled;
     verification.cancel_reason = None;
@@ -2107,7 +2107,7 @@ impl Active {
             (None, Some(qr)) if !qr.is_done() => qr.cancel().await,
             _ => handles.request.cancel().await,
         }
-        .context("cancelling the verification")
+        .context("canceling the verification")
     }
 }
 
@@ -2362,8 +2362,8 @@ mod tests {
     }
 
     /// What the UIs are told of a request another device of the account took
-    /// up, cancelled or finished, which ended it in the SDK: it ended, saying
-    /// what that device did, with no reason, and nothing was cancelled here.
+    /// up, canceled or finished, which ended it in the SDK: it ended, saying
+    /// what that device did, with no reason, and nothing was canceled here.
     #[test]
     fn what_an_end_from_another_device_says() {
         for (action, said) in [
@@ -2516,7 +2516,7 @@ mod tests {
 
     /// Asking again waits on the network. A request from another device that
     /// comes in place meanwhile stays shown, and the request just sent for
-    /// the flow given up on is cancelled rather than shown over it. Asking
+    /// the flow given up on is canceled rather than shown over it. Asking
     /// again for a flow no longer in place fails, also when the one in place
     /// ended, and a command naming the flow given up on acts on nothing.
     #[tokio::test]

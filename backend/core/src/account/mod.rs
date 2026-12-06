@@ -610,7 +610,7 @@ impl Uploads {
 
     /// The attempt is over, or claims the name for its result: forgets its
     /// handle. Says whether the handle was still the attempt's (not
-    /// cancelled, not taken over by a later attempt).
+    /// canceled, not taken over by a later attempt).
     fn end(&mut self, name: &str, attempt: u64) -> bool {
         if self
             .by_name
@@ -772,7 +772,7 @@ async fn command(
     };
     // A homeserver that never signals a kick or a ban still refuses what
     // the account then does in the room. Only for the session that was
-    // refused, while it still runs: a command cancelled by a sign-out
+    // refused, while it still runs: a command canceled by a sign-out
     // has no homeserver refusal to go by, and a session signed in since
     // is not the one that was refused.
     if let (Some(room_id), Err(error)) = (&room, &result)
@@ -917,7 +917,7 @@ impl AccountBackend {
                 .unwrap_or_else(|_| {
                     Err(BackendError::new(
                         ErrorCode::Cancelled,
-                        "the upload was cancelled",
+                        "the upload was canceled",
                     ))
                 });
                 if let (Some(name), Some(attempt)) = (name, attempt) {
@@ -1931,7 +1931,7 @@ mod tests {
         assert!(uploads.end("progress", took_over));
         assert!(!uploads.end("progress", took_over), "claimed once");
 
-        // A cancelled upload cannot claim its result.
+        // A canceled upload cannot claim its result.
         let cancelled = uploads.start("other".into(), handle());
         assert!(uploads.cancel("other").is_some());
         assert!(!uploads.end("other", cancelled));

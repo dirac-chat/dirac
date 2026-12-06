@@ -37,7 +37,7 @@ export const isTouchActivation = (event: MouseEvent, gesture: TouchGesture): boo
   );
 };
 
-/** Native scrolling stays passive; only the resulting activation is cancelled. */
+/** Native scrolling stays passive; only the resulting activation is canceled. */
 export function observeTimelineTouches(el: HTMLElement): () => void {
   const doc = el.ownerDocument;
   let gesture: TouchGesture | undefined;

@@ -219,7 +219,7 @@ try {
             const timer = setTimeout(() => resolve(new Response(png)), 150);
             init.signal.addEventListener('abort', () => {
               clearTimeout(timer);
-              reject(new DOMException('Cancelled', 'AbortError'));
+              reject(new DOMException('Canceled', 'AbortError'));
             });
           });
         const key = resource.packResourceKey(mx, 'mxc://remount/item', 64, true);

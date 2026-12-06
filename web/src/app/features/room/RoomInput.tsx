@@ -619,7 +619,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       handleRemoveUpload(uploads.map((upload) => upload.file));
     };
 
-    // A cancelled message goes back to the view it was composed in, if
+    // A canceled message goes back to the view it was composed in, if
     // there is room for it. Earlier journal records only know the destination.
     const restoreCancelledEntry = useCallback(
       (entry: MediaOutboxEntry) => {
@@ -1241,7 +1241,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     // While the search box is focused, keep it focused (and the keyboard up)
     // when tapping anything in the board that isn't itself a text field — the
-    // tab switch, the category sidebar, or an emoji to insert. Cancelling the
+    // tab switch, the category sidebar, or an emoji to insert. Canceling the
     // default focus shift on those presses stops them stealing the search focus.
     const handleEmojiPanelMouseDown = useCallback(
       (evt: React.MouseEvent) => {

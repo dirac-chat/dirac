@@ -1004,7 +1004,7 @@ pub(crate) async fn respond(
     let head = method == tauri::http::Method::HEAD;
     // The file of an unsent attachment, from the send queue. It is the
     // queue's for as long as it is queued, and gone once the upload is done
-    // or cancelled: it is neither kept in the shared cache nor by the
+    // or canceled: it is neither kept in the shared cache nor by the
     // webview's.
     let queued = queued_media(&media.request.source);
     // Where memory is short, a file is read only up to what may be held of

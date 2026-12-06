@@ -74,12 +74,12 @@ pub enum ResetProgress {
     /// The homeserver serves an identity this device did not make: this
     /// device has to be verified to go on.
     ChangedElsewhere,
-    /// The homeserver refused the new identity, or the reset was cancelled
+    /// The homeserver refused the new identity, or the reset was canceled
     /// before it took it.
     Refused,
     /// No answer served the new identity, nor another one, for as long as
     /// the device waits for one: the homeserver may never have taken it. The
-    /// reset can be cancelled, or made again.
+    /// reset can be canceled, or made again.
     Unconfirmed,
 }
 

@@ -440,7 +440,7 @@ export function OutboxManager() {
           }
         }
       } catch (error) {
-        // A direct upload the card cancelled.
+        // A direct upload the card canceled.
         if (isCancelled(error) && !wanted()) return false;
         throw error;
       }
