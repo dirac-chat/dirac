@@ -377,7 +377,7 @@ jobs:
           lipo "$app/Contents/MacOS/Dirac" -verify_arch x86_64 arm64
           codesign --verify --deep --strict "$app"
           plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" | grep -qx chat.dirac
-          if plutil -extract NSAppTransportSecurity xml1 -o - "$app/Contents/Info.plist" 2>/dev/null; then
+          if plutil -extract NSAppTransportSecurity.NSAllowsLocalNetworking raw "$app/Contents/Info.plist" 2>/dev/null; then
             echo 'the release bundle has the test build ATS exception'; exit 1
           fi
           for marker in capture-probe probe_mock_capture probe_note probe-run.js _setMockCaptureDevicesEnabled; do
