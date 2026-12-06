@@ -23,8 +23,42 @@ concurrency:
   queue: max
 
 jobs:
+  preflight:
+    name: Verify the release commit and publication state
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.publication.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/master
+          fetch-depth: 0
+      - name: Require the triggering commit to be on master
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::The release commit must be on master"
+            exit 1
+          fi
+          git checkout --detach "$GITHUB_SHA"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Check whether this tag is already published
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: node scripts/release-publication.mjs preflight
+
   check:
     name: Check the release version
+    needs: preflight
+    if: needs.preflight.outputs.build == 'true'
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -77,6 +111,8 @@ jobs:
   backend:
     name: Backend for the web client
     needs: check
+    outputs:
+      web-artifact: ${{ steps.production-web.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -100,13 +136,13 @@ jobs:
           printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
           node scripts/check-web-dist.mjs
       - uses: actions/upload-artifact@v7
+        id: production-web
         with:
-          name: production-web
+          name: production-web-${{ github.run_attempt }}
           path: web/dist
           include-hidden-files: true
           if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
       - uses: actions/upload-artifact@v7
         with:
           name: backend-web
@@ -118,6 +154,9 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     needs: [check, backend]
+    environment:
+      name: release
+      deployment: false
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -201,6 +240,9 @@ jobs:
   android:
     name: Android
     needs: [check, backend]
+    environment:
+      name: release
+      deployment: false
     runs-on: ubuntu-24.04
     env:
       NDK_VERSION: 27.2.12479018
@@ -271,7 +313,7 @@ jobs:
           APK="${apks[0]}"
           entries="$(unzip -Z1 "$APK")"
           for abi in arm64-v8a armeabi-v7a; do
-            grep -q "^lib/$abi/[^/]*\.so$" <<< "$entries" || {
+            grep -Fxq "lib/$abi/libdirac_lib.so" <<< "$entries" || {
               echo "::error::The release APK lacks its $abi native library"
               exit 1
             }
@@ -280,6 +322,12 @@ jobs:
           package_badging="$(grep '^package: ' <<< "$badging")"
           grep -Fq " versionName='${RELEASE_TAG#v}'" <<< "$package_badging" || {
             echo "::error::The APK versionName does not match the release version"
+            exit 1
+          }
+          IFS=. read -r major minor patch <<< "${RELEASE_TAG#v}"
+          version_code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          grep -Fq " versionCode='$version_code'" <<< "$package_badging" || {
+            echo "::error::The APK versionCode does not match the release version"
             exit 1
           }
           # Without the certificate verifier's classes every https request would fail.
@@ -353,10 +401,12 @@ jobs:
   publish:
     name: Publish the release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: assemble
+    needs: [assemble, backend]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+    outputs:
+      web-artifact: ${{ needs.backend.outputs.web-artifact }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -371,60 +421,10 @@ jobs:
           name: notes
           path: built/notes
       - name: Publish the release
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          check_latest() {
-            local latest
-            latest="$(gh release view --json tagName --jq .tagName)"
-            node --input-type=module - "$tag" "$latest" <<'JS'
-          import { compareReleaseTags } from './scripts/changelog.mjs';
-          if (compareReleaseTags(process.argv[2], process.argv[3]) < 0) {
-            throw new Error('Release tag is older than Latest');
-          }
-          JS
-          }
-          check_latest
-          ref="refs/tags/$tag"
-          check_tag() {
-            local refs remote
-            refs="$(git ls-remote --exit-code origin "$ref" "$ref^{}")"
-            remote="$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { commit = $1 }
-              END { print (commit ? commit : tag) }' <<< "$refs")"
-            test "$remote" = "$(git rev-parse HEAD)" || {
-              echo "::error::The release tag no longer points at this workflow's commit"
-              exit 1
-            }
-          }
-          check_tag
-
-          if ! state="$(gh release view "$tag" --json isDraft,assets 2>&1)"; then
-            if [ "$state" != "release not found" ]; then
-              printf '%s\n' "$state" >&2
-              exit 1
-            fi
-            gh release create "$tag" --verify-tag --draft \
-              --title "Dirac $tag" --notes-file built/notes/notes.md
-            state='{"isDraft":true}'
-          fi
-
-          draft="$(jq -er '.isDraft | tostring' <<< "$state")"
-          if [ "$draft" = true ]; then
-            gh release upload "$tag" --clobber release/*
-            state="$(gh release view "$tag" --json isDraft,assets)"
-          fi
-          jq -er '.assets[] | if .state == "uploaded" and .size > 0 then .name
-            else error("Incomplete release asset: " + .name) end' <<< "$state" \
-            | sort > hosted-assets.txt
-          find release -maxdepth 1 -type f -printf '%f\n' | sort | diff -u - hosted-assets.txt
-          if [ "$draft" = true ]; then
-            check_tag
-            check_latest
-            gh release edit "$tag" --draft=false --latest \
-              --title "Dirac $tag" --notes-file built/notes/notes.md
-          fi
+          WEB_ARTIFACT_ID: ${{ needs.backend.outputs.web-artifact }}
+        run: node scripts/release-publication.mjs publish release built/notes/notes.md
 
   # A release created with the workflow token does not trigger other workflows,
   # so the production deployment of the web client is called from here.
@@ -432,7 +432,10 @@ jobs:
     name: Web client
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: publish
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/web.yml
     with:
       target: production
-    secrets: inherit
+      web_artifact_id: ${{ needs.publish.outputs.web-artifact }}
