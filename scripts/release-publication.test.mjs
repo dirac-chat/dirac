@@ -34,7 +34,7 @@ test('a public release must match its recorded commit, run, artifact and complet
   }
 });
 
-test('only the original run can finish publication or retry the original web deployment', { skip: process.platform === 'win32' }, (t) => {
+function publicationFixture(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'dirac-publication-'));
   t.after(() => rmSync(cwd, { force: true, recursive: true }));
   const bin = join(cwd, 'bin');
@@ -54,11 +54,25 @@ const crypto = require('node:crypto');
 const [kind, operation, tag] = process.argv.slice(2);
 const state = JSON.parse(fs.readFileSync('state.json'));
 if (kind === 'api') {
-  if (operation === '--paginate') {
+  if (operation === '--paginate' && tag === 'repos/example/dirac/releases?per_page=100') {
+    if (process.env.MOCK_LIST_ERROR) {
+      process.exitCode = 1;
+      console.error('fixture cannot access repository releases');
+    } else console.log(JSON.stringify(process.env.MOCK_NO_LATEST_WITH_RELEASE ?
+      [{ draft: false, prerelease: false }] : state ? [state] : []));
+  } else if (operation === '--paginate') {
     if (process.env.MOCK_DEPLOYED === 'yes') console.log('100');
+  } else if (operation === '--include' && tag === 'repos/example/dirac/releases/latest') {
+    const latest = process.env.MOCK_LATEST;
+    const status = process.env.MOCK_LATEST_STATUS || (latest ? '200' : '404');
+    console.log('HTTP/2.0 ' + status + '\\r\\nContent-Type: application/json\\r\\n');
+    console.log(process.env.MOCK_LATEST_BODY || JSON.stringify(status === '200' ?
+      { tag_name: latest } : { message: 'Not Found' }));
+    if (status !== '200') {
+      process.exitCode = 1;
+      console.error('fixture HTTP ' + status);
+    }
   } else console.log(JSON.stringify(state));
-} else if (operation === 'view' && tag === '--json') {
-  console.log(JSON.stringify({ tagName: process.env.MOCK_LATEST }));
 } else if (operation === 'view') {
   if (process.env.MOCK_LOOKUP_ERROR) {
     process.exitCode = 1;
@@ -104,7 +118,11 @@ if (kind === 'api') {
     if (result.status !== 0) return { error: result.stderr };
     return { output: readFileSync(output, 'utf8') };
   };
+  return { cwd, call };
+}
 
+test('only the original run can finish publication or retry the original web deployment', { skip: process.platform === 'win32' }, (t) => {
+  const { cwd, call } = publicationFixture(t);
   const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'master',
     VERSION_INPUT: '2.0.0' };
   assert.deepEqual(call('preflight'), { output: 'build=true\n' });
@@ -143,4 +161,19 @@ if (kind === 'api') {
   assert.match(call('preflight').error, /asset digests do not match/);
   assert.match(call('deploy', retry).error, /asset digests do not match/);
   assert.equal(readFileSync(join(cwd, 'writes.log'), 'utf8'), 'create\nupload\nupload\nedit\n');
+});
+
+test('the first release can publish and must be latest before deployment', { skip: process.platform === 'win32' }, (t) => {
+  const { cwd, call } = publicationFixture(t);
+  const empty = { MOCK_LATEST: '' };
+  assert.match(call('preflight', { ...empty, MOCK_LATEST_STATUS: '403' }).error, /fixture HTTP 403/);
+  assert.match(call('preflight', { ...empty, MOCK_LIST_ERROR: 'yes' }).error, /cannot access repository releases/);
+  assert.match(call('preflight', { ...empty, MOCK_NO_LATEST_WITH_RELEASE: 'yes' }).error, /published releases but no latest/);
+  assert.ok(call('preflight', { ...empty, MOCK_LATEST_BODY: '<html>' }).error);
+  assert.deepEqual(call('preflight', empty), { output: 'build=true\n' });
+  assert.deepEqual(call('publish', empty), { output: '' });
+  assert.equal(readFileSync(join(cwd, 'writes.log'), 'utf8'), 'create\nupload\nedit\n');
+  assert.match(call('deploy', empty).error, /fixture HTTP 404/);
+  assert.match(call('deploy', { MOCK_LATEST: 'v1.9.3' }).error, /Latest does not permit/);
+  assert.deepEqual(call('deploy', { MOCK_LATEST: 'v2.0.0' }), { output: 'deploy=true\n' });
 });

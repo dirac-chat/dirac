@@ -52,8 +52,32 @@ function checkTag(tag, commit) {
   }
 }
 
-function checkLatest(tag, publishing = false) {
-  const { tagName } = JSON.parse(gh('view', '--json', 'tagName'));
+function checkLatest(repository, tag, publishing = false) {
+  const releases = `repos/${repository}/releases`;
+  const body = /\r?\n\r?\n([\s\S]*)$/;
+  let response;
+  try {
+    response = command('gh', ['api', '--include', `${releases}/latest`]);
+  } catch (error) {
+    const notFound = /^HTTP\/\S+ 404(?: [^\r\n]*)?\r?\n/.test(error.stdout ?? '');
+    if (!publishing || error.status !== 1 || !notFound) throw error;
+
+    if (JSON.parse(body.exec(error.stdout)?.[1])?.message !== 'Not Found') throw error;
+    // Verify access to this repository's releases separately. Drafts may already exist.
+    const list = JSON.parse(command('gh', ['api', '--paginate', `${releases}?per_page=100`]));
+    if (!Array.isArray(list) ||
+        list.some((release) => typeof release?.draft !== 'boolean' || typeof release.prerelease !== 'boolean')) {
+      throw new Error('GitHub returned an invalid release list');
+    }
+    if (list.some(({ draft, prerelease }) => !draft && !prerelease)) {
+      throw new Error('GitHub returned published releases but no latest release');
+    }
+    return;
+  }
+  if (!/^HTTP\/\S+ 200(?: [^\r\n]*)?\r?\n/.test(response)) {
+    throw new Error('GitHub returned an unexpected latest release status');
+  }
+  const { tag_name: tagName } = JSON.parse(body.exec(response)?.[1]);
   if (typeof tagName !== 'string' || tagName !== tagName.trim() || !tagPattern.test(tagName) ||
       (publishing ? compareReleaseTags(tag, tagName) < 0 : tag !== tagName)) {
     throw new Error('Latest does not permit this release');
@@ -142,7 +166,7 @@ async function main([operation, dir, notes], env) {
       console.log(`${tag} is already published with the expected commit and asset digests.`);
       appendFileSync(output, 'build=false\n');
     } else {
-      if (!rehearsal) checkLatest(tag, true);
+      if (!rehearsal) checkLatest(repository, tag, true);
       appendFileSync(output, 'build=true\n');
     }
     return;
@@ -150,7 +174,7 @@ async function main([operation, dir, notes], env) {
   if (!id.test(run ?? '') || !id.test(artifact ?? '')) throw new Error('Expected a run and web artifact ID');
   if (operation === 'deploy') {
     verifyPublishedRelease(state, { commit, run, artifact });
-    checkLatest(tag);
+    checkLatest(repository, tag);
     if (!id.test(attempt ?? '')) throw new Error('Expected a run attempt');
     const alreadyDeployed = deployedInAnEarlierAttempt(repository, run, attempt);
     appendFileSync(output, `deploy=${!alreadyDeployed}\n`);
@@ -165,7 +189,7 @@ async function main([operation, dir, notes], env) {
     verifyPublishedRelease(state, expected);
     return;
   }
-  checkLatest(tag, true);
+  checkLatest(repository, tag, true);
   const title = `Dirac ${tag}`;
   const bodyFile = join(env.RUNNER_TEMP, 'dirac-release-notes.md');
   writeFileSync(bodyFile, `${readFileSync(notes, 'utf8').trimEnd()}\n\n${releaseMarker(expected)}\n`);
@@ -176,7 +200,7 @@ async function main([operation, dir, notes], env) {
     throw new Error('The uploaded draft asset digests do not match');
   }
   checkTag(tag, commit);
-  checkLatest(tag, true);
+  checkLatest(repository, tag, true);
   gh('edit', tag, '--draft=false', '--latest', '--title', title, '--notes-file', bodyFile);
   checkTag(tag, commit);
   verifyPublishedRelease(readRelease(repository, tag), expected);
