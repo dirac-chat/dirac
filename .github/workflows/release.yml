@@ -66,9 +66,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: ./.github/actions/backend-web
       - name: Install the web client's dependencies
         run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
       - name: Every file of the web client fits its deployment
         # Production is deployed after the release is published (the web job below). A file
         # too big for Cloudflare must stop the release here, before anything is public.
