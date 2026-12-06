@@ -137,7 +137,13 @@ export const startRtcProxy = ({ homeserver, focus, port, frontJwt = false }) =>
           reply.pipe(response);
         }
       );
+      response.once('close', () => {
+        // A canceled long poll must release the homeserver's sync connection
+        // before the app can start another poll on it.
+        if (!response.writableFinished) forward.destroy();
+      });
       forward.on('error', () => {
+        if (response.destroyed) return;
         response.writeHead(502);
         response.end();
       });
