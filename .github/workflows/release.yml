@@ -242,6 +242,8 @@ jobs:
             --out out/Dirac.apk "$APK"
           rm -f "$KEYSTORE"
           "$TOOLS/apksigner" verify --print-certs out/Dirac.apk | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          node scripts/check-android-page-size.mjs out/Dirac.apk "$TOOLS/zipalign" \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
       - uses: actions/upload-artifact@v7
         with:
           name: android

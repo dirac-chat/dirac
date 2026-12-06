@@ -24,6 +24,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Changed
 
 - The desktop update prompt points to the full release notes on GitHub in one short line.
+- The Android app supports devices that use 16 KB memory pages.
 
 - When your identity is reset on another device, this device stays signed in, says so, and asks to be verified again. An old answer of your homeserver that shows the identity it had before no longer puts that identity back in use here: only verifying this device does.
 - Closing the verification dialog no longer cancels the verification: it goes on, and "Verification in Progress" brings the dialog back. Cancel or Decline end it.
