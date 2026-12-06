@@ -19,7 +19,13 @@
 //!   shows the system's picker as it would with no delegate, which offers a
 //!   screen or a window.
 //!
-//! Where this WebKit has either part missing, nothing is turned on: screen
+//! Every other window (single sign-on, a homeserver's step) has the
+//! preference off, read back, before it loads anything, and its delegate
+//! refuses display capture always, call or no call.
+//!
+//! Both parts are private, so the gate is installed only where they were
+//! seen to work: a WebKit at least as new as [`OLDEST_WEBKIT`], with the
+//! preference read back as set. Elsewhere nothing is turned on: screen
 //! capture stays off, and the web client offers no screen sharing.
 
 use std::{
@@ -34,7 +40,7 @@ use block2::Block;
 use objc2::{
     ffi, msg_send,
     runtime::{AnyClass, AnyObject, Bool, Imp, NSObject, Sel},
-    sel, ClassType,
+    sel, ClassType, Encode,
 };
 
 /// The delegate's answer to a display request: refused.
@@ -50,6 +56,17 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 static OPEN: AtomicBool = AtomicBool::new(false);
 /// The main window's `WKWebView`.
 static MAIN_VIEW: AtomicUsize = AtomicUsize::new(0);
+/// The main window's UI delegate: the only one that ever lets WebKit show its
+/// picker. Every other window's refuses display capture always.
+static MAIN_DELEGATE: AtomicUsize = AtomicUsize::new(0);
+
+/// The oldest WebKit (its bundle version's first number) on which the shell
+/// has seen both parts work: the preference taking effect on a live web view,
+/// and WebKit asking the delegate about each display request (macOS 26.6.2,
+/// WebKit 21624.5.1.11.3). Older engines take other paths (Safari 17's WebKit
+/// refuses a display request when the delegate says it does not decide it),
+/// so there the gate is not installed and screen sharing is not offered.
+pub const OLDEST_WEBKIT: u32 = 21624;
 
 /// Where a display request comes from, as the delegate is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,11 +168,14 @@ unsafe fn text(string: *mut AnyObject) -> String {
 /// answered by the delegate only while the gate is closed.
 unsafe extern "C-unwind" fn responds(this: &AnyObject, _cmd: Sel, asked: Sel) -> Bool {
     if asked == selector() {
-        let answers = !OPEN.load(Ordering::SeqCst);
-        tell(if answers {
-            "WebKit asked whether the delegate decides: yes (no call)"
-        } else {
-            "WebKit asked whether the delegate decides: no (a call is live: WebKit's picker)"
+        let main = this as *const AnyObject as usize == MAIN_DELEGATE.load(Ordering::SeqCst);
+        let answers = !(main && OPEN.load(Ordering::SeqCst));
+        tell(match (main, answers) {
+            (false, _) => "WebKit asked whether another window's delegate decides: yes (always)",
+            (true, true) => "WebKit asked whether the delegate decides: yes (no call)",
+            (true, false) => {
+                "WebKit asked whether the delegate decides: no (a call is live: WebKit's picker)"
+            }
         });
         return Bool::new(answers);
     }
@@ -249,6 +269,15 @@ pub unsafe fn set_screen_capture(view: *mut c_void, on: bool) -> Result<(), &'st
         return Err("this WebKit cannot turn screen capture off");
     }
     let () = unsafe { msg_send![preferences, _setScreenCaptureEnabled: Bool::new(on)] };
+    let readable: Bool =
+        unsafe { msg_send![preferences, respondsToSelector: sel!(_screenCaptureEnabled)] };
+    if !readable.as_bool() {
+        return Err("this WebKit cannot say whether screen capture is off");
+    }
+    let now: Bool = unsafe { msg_send![preferences, _screenCaptureEnabled] };
+    if now.as_bool() != on {
+        return Err("this WebKit did not take the screen capture setting");
+    }
     if view as usize == MAIN_VIEW.load(Ordering::SeqCst) {
         tell(if on {
             "main window: new documents get getDisplayMedia"
@@ -293,6 +322,13 @@ pub unsafe fn install(view: *mut c_void) -> Result<(), &'static str> {
 /// As `install`.
 unsafe fn add_methods(view: *mut c_void) -> Result<(), &'static str> {
     unsafe { screen_capture_off(view) }?;
+    if !webkit_version()
+        .as_deref()
+        .and_then(webkit_build)
+        .is_some_and(|build| build >= OLDEST_WEBKIT)
+    {
+        return Err("this WebKit is older than the one screen sharing was shown to work on");
+    }
     let object = unsafe { (view as *mut AnyObject).as_ref() }.ok_or("no web view")?;
     let delegate: *mut AnyObject = unsafe { msg_send![object, UIDelegate] };
     if delegate.is_null() {
@@ -302,6 +338,12 @@ unsafe fn add_methods(view: *mut c_void) -> Result<(), &'static str> {
     if class.is_null() {
         return Err("the UI delegate has no class");
     }
+    // The method types with this target's BOOL (a C bool on Apple silicon, a
+    // signed char on Intel).
+    let request_types = std::ffi::CString::new(format!("v@:@@@{}@?", Bool::ENCODING))
+        .map_err(|_| "no method types")?;
+    let responds_types =
+        std::ffi::CString::new(format!("{}@::", Bool::ENCODING)).map_err(|_| "no method types")?;
     // class_addMethod refuses a method the class has itself: the delegate
     // must not have had either, or they are not the shell's.
     let request = unsafe {
@@ -320,7 +362,7 @@ unsafe fn add_methods(view: *mut c_void) -> Result<(), &'static str> {
                 ),
                 Imp,
             >(display_request),
-            c"v@:@@@B@?".as_ptr(),
+            request_types.as_ptr(),
         )
     };
     if !request.as_bool() {
@@ -333,7 +375,7 @@ unsafe fn add_methods(view: *mut c_void) -> Result<(), &'static str> {
             std::mem::transmute::<unsafe extern "C-unwind" fn(&AnyObject, Sel, Sel) -> Bool, Imp>(
                 responds,
             ),
-            c"B@::".as_ptr(),
+            responds_types.as_ptr(),
         )
     };
     if !answers.as_bool() {
@@ -341,7 +383,45 @@ unsafe fn add_methods(view: *mut c_void) -> Result<(), &'static str> {
         return Err("the UI delegate already answers respondsToSelector:");
     }
     MAIN_VIEW.store(view as usize, Ordering::SeqCst);
+    MAIN_DELEGATE.store(delegate as usize, Ordering::SeqCst);
     INSTALLED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// WebKit's bundle version (`CFBundleVersion`), as `21624.5.1.11.3`.
+pub fn webkit_version() -> Option<String> {
+    use objc2::class;
+    // SAFETY: NSBundle and NSString calls on objects that exist or are nil.
+    unsafe {
+        let make = |text: &CStr| -> *mut AnyObject {
+            msg_send![class!(NSString), stringWithUTF8String: text.as_ptr()]
+        };
+        let bundle: *mut AnyObject =
+            msg_send![class!(NSBundle), bundleWithIdentifier: make(c"com.apple.WebKit")];
+        let bundle = bundle.as_ref()?;
+        let value: *mut AnyObject =
+            msg_send![bundle, objectForInfoDictionaryKey: make(c"CFBundleVersion")];
+        let version = text(value);
+        (!version.is_empty()).then_some(version)
+    }
+}
+
+/// The first number of a WebKit bundle version.
+pub fn webkit_build(version: &str) -> Option<u32> {
+    version.split('.').next()?.parse().ok()
+}
+
+/// Sets up a window that shows other sites' pages (single sign-on, a
+/// homeserver's step): no `getDisplayMedia` for any document it makes, read
+/// back from WebKit. Its UI delegate, where the gate is installed, refuses
+/// display capture always (`responds`). Run before the window loads anything.
+///
+/// # Safety
+///
+/// `view` is a live `WKWebView`, and this runs on the main thread.
+pub unsafe fn restrict_other_window(view: *mut c_void) -> Result<(), &'static str> {
+    unsafe { screen_capture_off(view) }?;
+    tell("another window: no getDisplayMedia, its delegate refuses always");
     Ok(())
 }
 
@@ -366,6 +446,16 @@ pub fn set_open(open: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screen_sharing_needs_a_webkit_it_was_shown_to_work_on() {
+        assert_eq!(webkit_build("21624.5.1.11.3"), Some(21624));
+        assert!(webkit_build("21624.5.1.11.3").unwrap() >= OLDEST_WEBKIT);
+        // macOS 15's and macOS 14's WebKit.
+        assert!(webkit_build("20621.1.15.11.10").unwrap() < OLDEST_WEBKIT);
+        assert!(webkit_build("19618.3.11.11.5").unwrap() < OLDEST_WEBKIT);
+        assert_eq!(webkit_build("unknown"), None);
+    }
 
     #[test]
     fn only_the_call_frame_of_the_main_window_is_ever_answered_with_a_picker() {

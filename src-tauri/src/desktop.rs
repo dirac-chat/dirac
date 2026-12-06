@@ -544,19 +544,26 @@ fn apply_screen_gate<R: tauri::Runtime>(
     manager: &impl Manager<R>,
     done: impl FnOnce(bool) + Send + 'static,
 ) {
-    let open = crate::media_permission::has_call(MAIN_WINDOW_LABEL) && !calls_disabled(manager);
-    crate::wkwebview_capture::set_open(open);
-    let open = open && crate::wkwebview_capture::installed();
-    let loading = !CALL_FRAMES_LOADING
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .is_empty();
     let Some(main) = manager.get_webview_window(MAIN_WINDOW_LABEL) else {
+        crate::wkwebview_capture::set_open(false);
         done(false);
         return;
     };
+    let app = manager.app_handle().clone();
+    // Decided on the main thread, where WebKit asks the delegate and the
+    // preference is set, from the entries as they are then: a decision taken
+    // earlier on another thread could be older than a page load that came
+    // between.
     let applied = main.with_webview(move |webview| {
+        let open = crate::wkwebview_capture::installed()
+            && crate::media_permission::has_call(MAIN_WINDOW_LABEL)
+            && !calls_disabled(&app);
+        let loading = !CALL_FRAMES_LOADING
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_empty();
         if !crate::wkwebview_capture::installed() {
+            crate::wkwebview_capture::set_open(false);
             done(false);
             return;
         }
@@ -564,7 +571,10 @@ fn apply_screen_gate<R: tauri::Runtime>(
         match unsafe {
             crate::wkwebview_capture::set_screen_capture(webview.inner(), open && loading)
         } {
-            Ok(()) => done(open),
+            Ok(()) => {
+                crate::wkwebview_capture::set_open(open);
+                done(open);
+            }
             Err(why) => {
                 eprintln!("screen capture could not follow the call: {why}");
                 crate::wkwebview_capture::set_open(false);
@@ -612,23 +622,6 @@ pub fn call_frame_settled<R: tauri::Runtime>(webview: &tauri::Webview<R>, grant:
         .unwrap_or_else(|p| p.into_inner())
         .retain(|loading| *loading != grant);
     apply_screen_gate(webview, |_| {});
-}
-
-/// Turns screen capture off in a window's WKWebView (see
-/// `wkwebview_capture`).
-#[cfg(target_os = "macos")]
-fn screen_capture_off(window: &tauri::WebviewWindow) {
-    let label = window.label().to_owned();
-    let attached = window.with_webview(move |webview| {
-        // SAFETY: Wry's WKWebView, on the main thread, where `with_webview`
-        // runs.
-        if let Err(why) = unsafe { crate::wkwebview_capture::screen_capture_off(webview.inner()) } {
-            eprintln!("screen capture stays to WebKit in the {label} window: {why}");
-        }
-    });
-    if let Err(err) = attached {
-        eprintln!("failed to turn screen capture off: {err}");
-    }
 }
 
 /// Answers the main window's requests for the microphone, the camera and the
@@ -1374,7 +1367,7 @@ fn private_window_unavailable() -> Option<String> {
 /// provider that signs in through a popup fails there, and the user signs
 /// in in the browser instead. `on_navigation` sees every navigation and
 /// decides whether it goes ahead.
-fn open_private_window(
+async fn open_private_window(
     app: &AppHandle,
     url: Url,
     title: &str,
@@ -1391,7 +1384,18 @@ fn open_private_window(
     if let Some(previous) = app.get_webview_window(SSO_WINDOW_LABEL) {
         let _ = previous.destroy();
     }
-    WebviewWindowBuilder::new(app, SSO_WINDOW_LABEL, WebviewUrl::External(url))
+    // On macOS the window opens on a blank page, and goes to `url` once
+    // screen capture is off in it, read back from WebKit (see
+    // `wkwebview_capture`); if that cannot be done, it closes and the user
+    // signs in in the browser instead.
+    #[cfg(target_os = "macos")]
+    let (first, then) = (
+        WebviewUrl::External("about:blank".parse().expect("an address")),
+        Some(url),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (first, then) = (WebviewUrl::External(url), None::<Url>);
+    let window = WebviewWindowBuilder::new(app, SSO_WINDOW_LABEL, first)
         .title(title)
         .inner_size(520.0, 720.0)
         .incognito(true)
@@ -1402,7 +1406,45 @@ fn open_private_window(
         .on_permission_request(|_, _| tauri::webview::PermissionResponse::Deny)
         .build()
         .map_err(|err| format!("{UNAVAILABLE}opening the sign-on window: {err}"))
-        .inspect(deny_screen)
+        .inspect(deny_screen)?;
+    if let Some(url) = then {
+        restrict_then_open(&window, url).await?;
+    }
+    Ok(window)
+}
+
+/// Turns screen capture off in the private window, checks that it is, and
+/// only then opens `url` in it (macOS). The window closes when it cannot.
+#[cfg(target_os = "macos")]
+async fn restrict_then_open(window: &tauri::WebviewWindow, url: Url) -> Result<(), String> {
+    let (done, mut restricted) = tauri::async_runtime::channel::<Result<(), String>>(1);
+    let attached = window.with_webview(move |webview| {
+        // SAFETY: Wry's WKWebView of the private window, on the main thread.
+        let result = unsafe { crate::wkwebview_capture::restrict_other_window(webview.inner()) };
+        let _ = done.try_send(result.map_err(str::to_owned));
+    });
+    let result = match attached {
+        Ok(()) => restricted
+            .recv()
+            .await
+            .unwrap_or_else(|| Err("no answer".to_owned())),
+        Err(err) => Err(err.to_string()),
+    };
+    if let Err(why) = result {
+        let _ = window.destroy();
+        return Err(format!(
+            "{UNAVAILABLE}screen capture could not be turned off: {why}"
+        ));
+    }
+    window.navigate(url).map_err(|err| {
+        let _ = window.destroy();
+        format!("{UNAVAILABLE}opening the page: {err}")
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+async fn restrict_then_open(_: &tauri::WebviewWindow, _: Url) -> Result<(), String> {
+    Ok(())
 }
 
 /// WebView2 puts no screen capture to the permission handler: the private
@@ -1425,9 +1467,8 @@ fn deny_screen(window: &tauri::WebviewWindow) {
             let _ = window.destroy();
         }
     }
-    #[cfg(target_os = "macos")]
-    screen_capture_off(window);
-    #[cfg(not(any(windows, target_os = "macos")))]
+    // macOS: `restrict_then_open`, before the window loads the page.
+    #[cfg(not(windows))]
     let _ = window;
 }
 
@@ -1454,7 +1495,8 @@ pub async fn sso_in_app(app: AppHandle, url: String, back: String) -> Result<Str
             }
             None => true,
         },
-    )?;
+    )
+    .await?;
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             let _ = done.try_send(None);
@@ -1473,7 +1515,7 @@ pub async fn sso_in_app(app: AppHandle, url: String, back: String) -> Result<Str
 pub async fn page_in_app(app: AppHandle, url: String) -> Result<(), String> {
     let url = Url::parse(&url).map_err(|err| format!("invalid page address: {err}"))?;
     let (done, mut finished) = tauri::async_runtime::channel::<()>(1);
-    let window = open_private_window(&app, url, "Dirac", |_| true)?;
+    let window = open_private_window(&app, url, "Dirac", |_| true).await?;
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
             let _ = done.try_send(());
