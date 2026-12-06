@@ -218,6 +218,8 @@ const run = async (page) => {
     });
   await page.evaluate(
     async ({ keys, bytes }) => {
+      // Runs in the page, where the dev server serves the module at this path.
+      // eslint-disable-next-line import/no-absolute-path
       const store = await import('/src/app/utils/pack-media-store.ts');
       const picture = new Blob([new Uint8Array(bytes)], { type: 'image/png' });
       const written = await Promise.all(keys.map((key) => store.putPackMedia(key, picture)));
