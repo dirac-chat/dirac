@@ -56,9 +56,6 @@ jobs:
     name: Check the release version
     needs: preflight
     if: needs.preflight.outputs.build == 'true'
-    environment:
-      name: release
-      deployment: false
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -154,9 +151,6 @@ jobs:
   desktop:
     name: Desktop (${{ matrix.name }})
     needs: [check, backend]
-    environment:
-      name: release
-      deployment: false
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -240,9 +234,6 @@ jobs:
   android:
     name: Android
     needs: [check, backend]
-    environment:
-      name: release
-      deployment: false
     runs-on: ubuntu-24.04
     env:
       NDK_VERSION: 27.2.12479018
@@ -439,3 +430,6 @@ jobs:
     with:
       target: production
       web_artifact_id: ${{ needs.publish.outputs.web-artifact }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

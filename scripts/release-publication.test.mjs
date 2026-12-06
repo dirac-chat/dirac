@@ -16,15 +16,18 @@ const script = fileURLToPath(new URL('./release-publication.mjs', import.meta.ur
 test('a public release must match its recorded commit, run, artifact and complete asset digests', () => {
   const assets = names.map((name) => ({ name, state: 'uploaded', size: 2, digest: `sha256:${'f'.repeat(64)}` }));
   const expected = { commit, run: '123', artifact: '456', assets: hostedDigest(assets) };
-  const state = { draft: false, prerelease: false, immutable: true, assets, body: `Notes\n\n${releaseMarker(expected)}\n` };
+  const state = { draft: false, prerelease: false, immutable: false, assets, body: `Notes\n\n${releaseMarker(expected)}\n` };
   assert.doesNotThrow(() => verifyPublishedRelease(state, expected));
   assert.doesNotThrow(() => verifyPublishedRelease(state, { commit }));
+  assert.doesNotThrow(() => verifyPublishedRelease({ ...state, immutable: true }, expected));
+  assert.doesNotThrow(() => verifyPublishedRelease({ ...state, immutable: undefined }, expected));
   assert.throws(() => verifyPublishedRelease(state, { ...expected, commit: other }), /different commit/);
   assert.throws(() => verifyPublishedRelease(state, { ...expected, run: '777' }), /different run or web artifact/);
   assert.throws(() => verifyPublishedRelease(state, { ...expected, artifact: '888' }), /different run or web artifact/);
   assert.throws(() => verifyPublishedRelease({ ...state, body: 'Notes' }, expected), /no verifiable build provenance/);
-  assert.throws(() => verifyPublishedRelease({ ...state, immutable: false }, expected), /has not locked/);
   assert.throws(() => verifyPublishedRelease({ ...state, assets: assets.slice(1) }, expected), /eight Dirac release files/);
+  const changed = [{ ...assets[0], digest: `sha256:${'0'.repeat(64)}` }, ...assets.slice(1)];
+  assert.throws(() => verifyPublishedRelease({ ...state, assets: changed }, expected), /asset digests do not match/);
   for (const change of [{ digest: 'sha256:invalid' }, { size: 0 }, { state: 'starter' }]) {
     assert.throws(() => verifyPublishedRelease({ ...state, assets: [{ ...assets[0], ...change }, ...assets.slice(1)] }, expected),
       /Incomplete release asset/);
@@ -81,7 +84,7 @@ if (kind === 'api') {
     if (process.env.MOCK_WRONG_DIGEST) state.assets[0].digest = 'sha256:' + '0'.repeat(64);
     fs.writeFileSync('state.json', JSON.stringify(state));
   } else if (operation === 'edit') {
-    fs.writeFileSync('state.json', JSON.stringify({ ...state, draft: false, immutable: true, body: body() }));
+    fs.writeFileSync('state.json', JSON.stringify({ ...state, draft: false, immutable: false, body: body() }));
     if (process.env.MOCK_LOST_EDIT) process.exitCode = 1;
   } else process.exitCode = 1;
 }
@@ -134,5 +137,10 @@ if (kind === 'api') {
   assert.match(call('deploy', { ...retry, GITHUB_RUN_ID: '999' }).error, /different run or web artifact/);
   assert.match(call('deploy', { ...retry, MOCK_LATEST: 'v2.0.0 ' }).error, /Latest does not permit/);
   assert.match(call('deploy', { ...retry, MOCK_LATEST: 'v2.1.0' }).error, /Latest does not permit/);
+  const modified = JSON.parse(readFileSync(join(cwd, 'state.json'), 'utf8'));
+  modified.assets[0].digest = 'sha256:' + '0'.repeat(64);
+  writeFileSync(join(cwd, 'state.json'), JSON.stringify(modified));
+  assert.match(call('preflight').error, /asset digests do not match/);
+  assert.match(call('deploy', retry).error, /asset digests do not match/);
   assert.equal(readFileSync(join(cwd, 'writes.log'), 'utf8'), 'create\nupload\nupload\nedit\n');
 });

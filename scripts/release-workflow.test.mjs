@@ -50,9 +50,6 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
     assert.doesNotMatch(releaseJobs.get(name), /^    if:/m, name);
     assert.ok(releaseJobs.get(name).split('\n').includes(`    needs: ${dependencies}`), name);
   }
-  for (const name of ['check', 'desktop', 'android']) {
-    assert.match(releaseJobs.get(name), /^    environment:\n      name: release\n      deployment: false$/m, name);
-  }
   const tagPush = "github.event_name == 'push' && github.ref_type == 'tag'";
   for (const [name, job] of releaseJobs) {
     if (['publish', 'web'].includes(name)) {
@@ -70,14 +67,35 @@ test('a rehearsal and a tag use the same gated builds, with publication reserved
   const deployments = jobs(workflow('web'));
   for (const name of ['staging', 'production']) {
     const job = deployments.get(name);
-    const environment = name === 'production' ? 'release' : 'staging';
     assert.ok(job.includes(`    needs: route\n    if: needs.route.outputs.target == '${name}'\n`));
-    assert.ok(job.includes(`    environment: ${environment}\n`));
     assert.ok(job.includes(`          command: deploy --env ${name}\n`));
   }
   assert.match(deployments.get('production'), /^    name: Deploy production$/m);
   assert.match(deployments.get('production'), /^          artifact-ids: \$\{\{ inputs\.web_artifact_id \}\}$/m);
   assert.match(deployments.get('production'), /name: Deploy to Cloudflare\n        if: steps\.publication\.outputs\.deploy == 'true'/);
+});
+
+test('release and staging use the existing repository secrets without environments', () => {
+  const release = workflow('release');
+  const web = workflow('web');
+  const releaseJobs = jobs(release);
+  const webJobs = jobs(web);
+  const references = (job) => [...job.matchAll(/\bsecrets\.([A-Z_]+)/g)].map(([, name]) => name).sort();
+  const cloudflare = ['CLOUDFLARE_ACCOUNT_ID', 'CLOUDFLARE_API_TOKEN'];
+  const android = ['ANDROID_KEYSTORE', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
+  const tauri = 'TAURI_SIGNING_PRIVATE_KEY';
+  assert.doesNotMatch(release + web, /^    environment:/m);
+  assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri].sort());
+  assert.deepEqual(references(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`]);
+  assert.deepEqual(references(releaseJobs.get('android')), android);
+  assert.deepEqual(references(releaseJobs.get('web')), cloudflare);
+  assert.deepEqual(references(webJobs.get('staging')), cloudflare);
+  assert.deepEqual(references(webJobs.get('production')), cloudflare);
+  for (const name of cloudflare) {
+    const secret = '$' + `{{ secrets.${name} }}`;
+    assert.ok(web.includes(`      ${name}:\n        required: true\n`));
+    assert.ok(releaseJobs.get('web').includes(`      ${name}: ${secret}\n`));
+  }
 });
 
 test('the ancestry step approves master and its ancestor but rejects an existing side commit', { skip: process.platform === 'win32' }, (t) => {
