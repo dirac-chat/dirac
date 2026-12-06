@@ -38,7 +38,7 @@ const root = createRoot(document.getElementById('root')!);
 const store = createStore();
 let uploads: { size: number; url: string }[] = [];
 let failUpload = false;
-const mx: MediaClient = {
+const mx = {
   getHomeserverUrl: () => location.origin,
   getUserId: () => '@avatar:test',
   getAccessToken: () => 'avatar-test-token',
@@ -54,7 +54,7 @@ const mx: MediaClient = {
     `${location.origin}/_matrix/${authentication ? 'client/v1/media' : 'media/v3'}/${
       width ? 'thumbnail' : 'download'
     }/${mxc.slice(6)}${width ? `?width=${width}&height=${height}&method=${method}` : ''}`,
-};
+} satisfies MediaClient;
 // Uploads go through the backend: a stand-in that takes a staged file and
 // answers with its address after a moment, unless told to fail.
 const staged = new Map<string, Blob>();
