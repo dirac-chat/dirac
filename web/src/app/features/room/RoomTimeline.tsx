@@ -962,25 +962,32 @@ export function RoomTimeline({
   // follows the room, and as the user scrolls, rows join at the edge the view
   // nears and leave at the other. The window is kept by the rows at its ends,
   // so that rows loaded or removed elsewhere do not move it. Without one of
-  // its own it is the newest rows; around an event, all that is loaded (the
-  // backend loads a little on both sides of it).
-  type RowWindow = { params: typeof params; first: string; last: string };
+  // its own, or while the view follows the room, it is the newest rows;
+  // around an event, all that is loaded (the backend loads a little on both
+  // sides of it).
+  // Following: the view stays at the newest message as the room grows.
+  const [following, setFollowing] = useState(live);
+  const followingRef = useRef(live);
+  // A window that reaches the newest loaded row takes the rows that arrive
+  // after it, as v1.9.3's did; one further back does not.
+  type RowWindow = { params: typeof params; first: string; last: string; toEnd: boolean };
   const [rowWindow, setRowWindow] = useState<RowWindow>();
   const allRowsRef = useRef(allRows);
   allRowsRef.current = allRows;
   const rangeRef = useRef<ItemRange>({ start: 0, end: 0 });
   const range = useMemo<ItemRange>(() => {
     const count = allRows.length;
-    const own = rowWindow?.params === params ? rowWindow : undefined;
+    const own = rowWindow?.params === params && !(live && following) ? rowWindow : undefined;
     if (!own) return { start: live ? Math.max(0, count - LATEST_ROWS) : 0, end: count };
     const indexOf = (id: string) => allRows.findIndex((row) => row.item.id === id);
     const first = indexOf(own.first);
     const last = indexOf(own.last);
     const previous = rangeRef.current;
     const start = first >= 0 ? first : Math.min(previous.start, count);
-    const end = last >= 0 ? last + 1 : Math.min(previous.end, count);
+    let end = last >= 0 ? last + 1 : Math.min(previous.end, count);
+    if (own.toEnd) end = count;
     return { start: Math.min(start, end), end };
-  }, [allRows, rowWindow, params, live]);
+  }, [allRows, rowWindow, params, live, following]);
   rangeRef.current = range;
   const rows = useMemo(
     () =>
@@ -995,13 +1002,35 @@ export function RoomTimeline({
       const start = Math.max(0, Math.min(next.start, all.length));
       const end = Math.max(start, Math.min(next.end, all.length));
       if (end === start) return;
-      setRowWindow({ params, first: all[start].item.id, last: all[end - 1].item.id });
+      const wanted: RowWindow = {
+        params,
+        first: all[start].item.id,
+        last: all[end - 1].item.id,
+        toEnd: end === all.length,
+      };
+      // The same window again changes nothing.
+      setRowWindow((current) =>
+        current &&
+        current.params === wanted.params &&
+        current.first === wanted.first &&
+        current.last === wanted.last &&
+        current.toEnd === wanted.toEnd
+          ? current
+          : wanted
+      );
     },
     [params]
   );
-  /** Moves the window to the rows around one, so that it is mounted. */
+  /**
+   * Moves the window to the rows around one, so that it is mounted. The view
+   * no longer follows the newest message then: it goes to that row.
+   */
   const showRowsAround = useCallback(
-    (index: number) => setRange({ start: index - AROUND_ROWS, end: index + AROUND_ROWS + 1 }),
+    (index: number) => {
+      followingRef.current = false;
+      setFollowing(false);
+      setRange({ start: index - AROUND_ROWS, end: index + AROUND_ROWS + 1 });
+    },
     [setRange]
   );
   const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
@@ -1037,9 +1066,6 @@ export function RoomTimeline({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  // Following: the view stays at the newest message as the room grows.
-  const [following, setFollowing] = useState(live);
-  const followingRef = useRef(live);
   // The row at the top of the view and where it sits, kept so the view can be
   // put back after rows were added above it or changed their height.
   const anchorRef = useRef<{ id: string; top: number }>(undefined);
@@ -1157,23 +1183,28 @@ export function RoomTimeline({
   const atStartRef = useRef(atStart);
   atStartRef.current = atStart;
 
-  const loadOlder = useCallback(() => {
-    if (rangeRef.current.start > PAGE_ROWS) return;
-    if (atStartRef.current || loadingBackRef.current) return;
-    loadingBackRef.current = true;
-    setLoadingBack(true);
-    command('timeline.paginate', { roomId, focus, dir: 'back', count: PAGE_ROWS })
-      .then(({ reachedEnd }) => {
-        if (reachedEnd) setStartReachedFor(params);
-      })
-      .catch((error) => {
-        console.error('[RoomTimeline] Failed to load older events:', error);
-      })
-      .finally(() => {
-        loadingBackRef.current = false;
-        setLoadingBack(false);
-      });
-  }, [command, roomId, focus, params]);
+  // A seek for an event further back (`force`) loads older events wherever
+  // the window is.
+  const loadOlder = useCallback(
+    (force?: boolean) => {
+      if (!force && rangeRef.current.start > PAGE_ROWS) return;
+      if (atStartRef.current || loadingBackRef.current) return;
+      loadingBackRef.current = true;
+      setLoadingBack(true);
+      command('timeline.paginate', { roomId, focus, dir: 'back', count: PAGE_ROWS })
+        .then(({ reachedEnd }) => {
+          if (reachedEnd) setStartReachedFor(params);
+        })
+        .catch((error) => {
+          console.error('[RoomTimeline] Failed to load older events:', error);
+        })
+        .finally(() => {
+          loadingBackRef.current = false;
+          setLoadingBack(false);
+        });
+    },
+    [command, roomId, focus, params]
+  );
 
   // Newer events, which only a timeline around an event lacks.
   const [atEnd, setAtEnd] = useState(live);
@@ -1216,7 +1247,10 @@ export function RoomTimeline({
     eventAnchorRef.current = undefined;
     if (live) {
       const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
-      const atBottom = distance < BOTTOM_SLACK;
+      // The bottom of the mounted rows is the newest message only when the
+      // window reaches the newest loaded row.
+      const atBottom =
+        distance < BOTTOM_SLACK && rangeRef.current.end === allRowsRef.current.length;
       if (atBottom !== followingRef.current) setFollowingState(atBottom);
     }
     recordAnchor();
@@ -1288,7 +1322,7 @@ export function RoomTimeline({
   }, []);
   // A window the user moved loads ahead as it nears the end of what is loaded
   // (the one a room opens with waits for the user to scroll, as before).
-  const movedWindow = rowWindow?.params === params;
+  const movedWindow = rowWindow?.params === params && !(live && following);
   useEffect(() => {
     if (!movedWindow || status !== 'ready' || !positionedRef.current) return;
     if (range.start <= PAGE_ROWS) loadOlder();
@@ -1575,7 +1609,7 @@ export function RoomTimeline({
       if (manualSeekJump) setReveal(manualSeek);
       return undefined;
     }
-    if (atStart && range.start === 0) {
+    if (atStart) {
       // A thread knows its start from what loading older events answered,
       // which can come before those events do. Its root comes with its
       // oldest replies, so once the root is there the thread does not hold
@@ -1594,7 +1628,7 @@ export function RoomTimeline({
       }, SEEK_SETTLE_MS);
       return () => window.clearTimeout(timer);
     }
-    if (!loadingBack) loadOlder();
+    if (!loadingBack) loadOlder(true);
     return undefined;
   }, [
     seekId,
@@ -1602,7 +1636,6 @@ export function RoomTimeline({
     status,
     items,
     atStart,
-    range.start,
     loadingBack,
     focus,
     findItem,
