@@ -106,7 +106,8 @@ const run = async (browserName, name, origin) => {
         undefined,
         PATIENCE
       );
-    await markScroller(ids.at(-1));
+    // The room's newest event: an earlier run may have added messages.
+    await markScroller(lastEvent.event_id);
     const timeline = page.locator('[data-timeline-measurement]');
     await page.evaluate((events) => {
       Reflect.set(window, 'historyDepths', new Map(events.map((id, i) => [id, events.length - i])));
@@ -291,22 +292,37 @@ const run = async (browserName, name, origin) => {
     console.log(JSON.stringify({ browserName, name, depth: 'paused+150', ...(await metrics()) }));
 
     // Around an old event, walking a thousand rows toward newer messages:
-    // the window stays bounded.
-    const linked = ids[200];
-    await page.goto(`${origin}/#/home/${encodeURIComponent(room)}/${encodeURIComponent(linked)}/`);
-    await markScroller(linked);
-    await page.evaluate((events) => {
-      Reflect.set(window, 'historyDepths', new Map(events.map((id, i) => [id, events.length - i])));
-    }, ids);
-    await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
-    const started = (await snapshot()).visibleDepth;
-    const walkStart = performance.now();
-    while (performance.now() - walkStart < 90_000) {
-      // eslint-disable-next-line no-await-in-loop
-      const position = await wheel(-viewport.height * 0.8);
-      if (started - position.visibleDepth >= 1000) break;
+    // the window stays bounded. A build whose link to the event does not
+    // show it says so and goes on.
+    try {
+      const linked = ids[200];
+      await page.goto(
+        `${origin}/#/home/${encodeURIComponent(room)}/${encodeURIComponent(linked)}/`
+      );
+      await markScroller(linked);
+      await page.evaluate((events) => {
+        Reflect.set(
+          window,
+          'historyDepths',
+          new Map(events.map((id, i) => [id, events.length - i]))
+        );
+      }, ids);
+      await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
+      const started = (await snapshot()).visibleDepth;
+      const walkStart = performance.now();
+      while (performance.now() - walkStart < 90_000) {
+        // eslint-disable-next-line no-await-in-loop
+        const position = await wheel(-viewport.height * 0.8);
+        if (started - position.visibleDepth >= 1000) break;
+      }
+      console.log(
+        JSON.stringify({ browserName, name, depth: 'context+1000', ...(await metrics()) })
+      );
+    } catch (error) {
+      console.log(
+        JSON.stringify({ browserName, name, depth: 'context+1000', error: error.message })
+      );
     }
-    console.log(JSON.stringify({ browserName, name, depth: 'context+1000', ...(await metrics()) }));
   } finally {
     await context?.close();
     await rm(profile, { recursive: true, force: true });

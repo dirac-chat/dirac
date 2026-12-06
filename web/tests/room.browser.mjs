@@ -1211,7 +1211,7 @@ const run = async (page) => {
           const box = row.getBoundingClientRect();
           return box.bottom > view.top && box.top < view.bottom;
         })
-        .map((row) => row.textContent ?? '')
+        .map((row) => row.innerText)
         .filter((text) => !text.includes('a look back'))
         .map((text) => /entry (\d+)/.exec(text)?.[1])
         .filter(Boolean)
