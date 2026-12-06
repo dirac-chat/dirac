@@ -99,6 +99,7 @@ On Android, the same applies when you restore a phone backup or switch phones. A
 
 ### Fixed
 
+- Scrolling the timeline cancels a jump to a linked message that is still loading.
 - The `/delete` command now continues through gaps in a room's history and tells you if it cannot finish reading the history.
 
 - On Continuwuity, looking up your most-used emoji no longer interrupts delivery of encryption keys or verification messages while your device comes back online.

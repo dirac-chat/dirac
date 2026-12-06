@@ -1,0 +1,31 @@
+export const timelineJump = (target: string | undefined) => {
+  let pending = target;
+  return {
+    target: () => pending,
+    cancel: () => {
+      pending = undefined;
+    },
+  };
+};
+
+const scrollKeys = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
+
+export const watchTimelineScrollInput = (scroll: HTMLElement, onScrollInput: () => void) => {
+  const onKey = (event: KeyboardEvent) => {
+    if (!event.defaultPrevented && scrollKeys.has(event.key)) onScrollInput();
+  };
+  const onPointer = (event: PointerEvent) => {
+    if (event.button === 1 || (event.button === 0 && event.target === scroll)) onScrollInput();
+  };
+
+  scroll.addEventListener('wheel', onScrollInput, { passive: true });
+  scroll.addEventListener('touchmove', onScrollInput, { passive: true });
+  scroll.addEventListener('keydown', onKey);
+  scroll.addEventListener('pointerdown', onPointer);
+  return () => {
+    scroll.removeEventListener('wheel', onScrollInput);
+    scroll.removeEventListener('touchmove', onScrollInput);
+    scroll.removeEventListener('keydown', onKey);
+    scroll.removeEventListener('pointerdown', onPointer);
+  };
+};

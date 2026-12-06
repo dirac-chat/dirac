@@ -74,6 +74,7 @@ import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
+import { timelineJump, watchTimelineScrollInput } from './timelineJump';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
 import {
@@ -997,9 +998,16 @@ export function RoomTimeline({
   const placedLinkRef = useRef<string>(undefined);
   const eventAnchorRef = useRef<{ id: string; top: number; scrollTop: number }>(undefined);
   const [highlightId, setHighlightId] = useState<string>();
-  const [reveal, setReveal] = useState<{ route?: string; target: string }>();
-  const revealId = reveal?.route === eventId ? reveal?.target : undefined;
-  const linkedId = revealId ?? focusedEventId ?? eventId;
+  type ManualJump = { route?: string; jump: ReturnType<typeof timelineJump> };
+  const [reveal, setReveal] = useState<ManualJump>();
+  const [manualSeek, setManualSeek] = useState<ManualJump>();
+  const routeJump = useMemo(
+    () => timelineJump(focusedEventId ?? eventId),
+    [focusedEventId, eventId]
+  );
+  const revealJump = reveal?.route === eventId ? reveal?.jump : undefined;
+  const linkedJump = revealJump ?? routeJump;
+  const linkedId = linkedJump.target();
   const linkedRow = useMemo(
     () => (linkedId ? rowForEvent(items, allRows, linkedId) : undefined),
     [items, allRows, linkedId]
@@ -1009,8 +1017,23 @@ export function RoomTimeline({
     placedLinkRef.current = undefined;
     eventAnchorRef.current = undefined;
     setReveal(undefined);
+    setManualSeek(undefined);
     setHighlightId(undefined);
   }, [eventId]);
+
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+    return watchTimelineScrollInput(scroll, () => {
+      eventAnchorRef.current = undefined;
+      if (!contentRef.current?.querySelector('[data-item-id]')) return;
+      routeJump.cancel();
+      revealJump?.cancel();
+      manualSeek?.jump.cancel();
+      setReveal(undefined);
+      setManualSeek(undefined);
+    });
+  }, [routeJump, revealJump, manualSeek]);
 
   const setFollowingState = useCallback((value: boolean) => {
     followingRef.current = value;
@@ -1151,8 +1174,9 @@ export function RoomTimeline({
   // Keep the address pending until its row has a viewport to scroll in.
   const placeLinked = useCallback(() => {
     const scroll = scrollRef.current;
-    if (!scroll || status !== 'ready' || !linkedId) return false;
-    if (!revealId && placedLinkRef.current === linkedId) return false;
+    if (!scroll || status !== 'ready' || !linkedId || linkedJump.target() !== linkedId)
+      return false;
+    if (!revealJump && placedLinkRef.current === linkedId) return false;
     if (!linkedRow) return false;
 
     const { row, exact } = linkedRow;
@@ -1180,11 +1204,20 @@ export function RoomTimeline({
     positionedRef.current = true;
     setFollowingState(false);
     setHighlightId(exact ? id : undefined);
-    if (revealId) setReveal(undefined);
+    if (revealJump) setReveal(undefined);
     else placedLinkRef.current = linkedId;
     recordAnchor();
     return true;
-  }, [status, linkedId, linkedRow, allRows, revealId, recordAnchor, setFollowingState]);
+  }, [
+    status,
+    linkedId,
+    linkedJump,
+    linkedRow,
+    allRows,
+    revealJump,
+    recordAnchor,
+    setFollowingState,
+  ]);
 
   // After every change to what is rendered, put the view back where it was.
   useLayoutEffect(() => {
@@ -1438,16 +1471,15 @@ export function RoomTimeline({
   // A thread has no timeline around an event: an event it has not loaded is
   // looked for further back in it, page by page, as v1.9.3 loaded the
   // thread around it. One the thread does not hold is shown in the room.
-  const [manualSeek, setManualSeek] = useState<{ route?: string; target: string }>();
-  useLayoutEffect(() => setManualSeek(undefined), [eventId]);
-  const manualSeekId = manualSeek?.route === eventId ? manualSeek?.target : undefined;
-  const seekId = manualSeekId ?? (inThread && eventId && !linkedRow ? eventId : undefined);
+  const manualSeekJump = manualSeek?.route === eventId ? manualSeek?.jump : undefined;
+  const seekJump = manualSeekJump ?? (inThread && !linkedRow ? routeJump : undefined);
+  const seekId = seekJump?.target();
   useEffect(() => {
-    if (!seekId || status !== 'ready') return undefined;
+    if (!seekId || seekJump?.target() !== seekId || status !== 'ready') return undefined;
     const target = findItem((item) => item.eventId === seekId);
     if (target) {
       setManualSeek(undefined);
-      if (manualSeekId) setReveal({ route: eventId, target: seekId });
+      if (manualSeekJump) setReveal(manualSeek);
       return undefined;
     }
     if (atStart && hiddenRows === 0) {
@@ -1463,6 +1495,7 @@ export function RoomTimeline({
         return undefined;
       }
       const timer = window.setTimeout(() => {
+        if (seekJump.target() !== seekId) return;
         setManualSeek(undefined);
         onJump(seekId);
       }, SEEK_SETTLE_MS);
@@ -1472,7 +1505,7 @@ export function RoomTimeline({
     return undefined;
   }, [
     seekId,
-    eventId,
+    seekJump,
     status,
     items,
     atStart,
@@ -1480,7 +1513,8 @@ export function RoomTimeline({
     loadingBack,
     focus,
     findItem,
-    manualSeekId,
+    manualSeek,
+    manualSeekJump,
     loadOlder,
     onJump,
   ]);
@@ -1489,14 +1523,15 @@ export function RoomTimeline({
   const showEvent = useCallback(
     (targetId: string) => {
       const target = findItem((item) => item.eventId === targetId);
+      const request = { route: eventId, jump: timelineJump(targetId) };
       if (!target) {
         // Not among the loaded events: further back in the thread, or the
         // timeline around it.
-        if (inThread) setManualSeek({ route: eventId, target: targetId });
+        if (inThread) setManualSeek(request);
         else onJump(targetId);
         return;
       }
-      setReveal({ route: eventId, target: targetId });
+      setReveal(request);
     },
     [eventId, findItem, inThread, onJump]
   );
