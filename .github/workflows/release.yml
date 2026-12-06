@@ -50,6 +50,7 @@ jobs:
           name: notes
           path: notes.md
           if-no-files-found: error
+          overwrite: true
 
   # The web client inside every app needs the backend compiled to WebAssembly.
   # It is the same on every platform, so it is built once and handed on.
@@ -82,6 +83,7 @@ jobs:
           name: backend-web
           path: web/backend-pkg
           if-no-files-found: error
+          overwrite: true
 
   desktop:
     name: Desktop (${{ matrix.name }})
@@ -163,6 +165,7 @@ jobs:
           name: desktop-${{ matrix.name }}
           path: out/
           if-no-files-found: error
+          overwrite: true
 
   android:
     name: Android
@@ -272,6 +275,7 @@ jobs:
           name: android
           path: out/Dirac.apk
           if-no-files-found: error
+          overwrite: true
 
   publish:
     name: Publish the release
@@ -307,11 +311,48 @@ jobs:
             minisign -Vm "release/${url##*/}" -p "$key" -x "$signature"
           done <<< "$signatures"
       - name: Publish the release
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "Dirac $GITHUB_REF_NAME" --notes-file built/notes/notes.md release/*
+          tag="$GITHUB_REF_NAME"
+          ref="refs/tags/$tag"
+          check_tag() {
+            local refs remote
+            refs="$(git ls-remote --exit-code origin "$ref" "$ref^{}")"
+            remote="$(awk -v ref="$ref" '$2 == ref { tag = $1 } $2 == ref "^{}" { commit = $1 }
+              END { print (commit ? commit : tag) }' <<< "$refs")"
+            test "$remote" = "$(git rev-parse HEAD)" || {
+              echo "::error::The release tag no longer points at this workflow's commit"
+              exit 1
+            }
+          }
+          check_tag
+
+          if ! state="$(gh release view "$tag" --json isDraft,assets 2>&1)"; then
+            if [ "$state" != "release not found" ]; then
+              printf '%s\n' "$state" >&2
+              exit 1
+            fi
+            gh release create "$tag" --verify-tag --draft \
+              --title "Dirac $tag" --notes-file built/notes/notes.md
+            state='{"isDraft":true}'
+          fi
+
+          draft="$(jq -er '.isDraft | tostring' <<< "$state")"
+          if [ "$draft" = true ]; then
+            gh release upload "$tag" --clobber release/*
+            state="$(gh release view "$tag" --json isDraft,assets)"
+          fi
+          jq -er '.assets[] | if .state == "uploaded" and .size > 0 then .name
+            else error("Incomplete release asset: " + .name) end' <<< "$state" \
+            | sort > hosted-assets.txt
+          find release -maxdepth 1 -type f -printf '%f\n' | sort | diff -u - hosted-assets.txt
+          if [ "$draft" = true ]; then
+            check_tag
+            gh release edit "$tag" --draft=false --latest \
+              --title "Dirac $tag" --notes-file built/notes/notes.md
+          fi
 
   # A release created with the workflow token does not trigger other workflows,
   # so the production deployment of the web client is called from here.
