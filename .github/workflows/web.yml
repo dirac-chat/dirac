@@ -66,6 +66,16 @@ jobs:
         # Cloudflare refuses any file over 25 MiB. Fail here, naming the file, and list the
         # largest ones when all fit, so growth shows in the log before it fails.
         run: node scripts/check-web-dist.mjs
+      - name: Require this tag to be the latest published release
+        if: inputs.target == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest="$(gh release view --json tagName --jq .tagName)"
+          test "$latest" = "$GITHUB_REF_NAME" || {
+            echo "::error::Production deploy tag $GITHUB_REF_NAME is no longer Latest"
+            exit 1
+          }
       - name: Deploy to Cloudflare
         uses: cloudflare/wrangler-action@v4
         with:

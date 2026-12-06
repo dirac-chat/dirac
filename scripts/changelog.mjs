@@ -2,7 +2,7 @@
 // Keeps CHANGELOG.md machine-readable and feeds release notes from it.
 //
 //   node scripts/changelog.mjs validate
-//   node scripts/changelog.mjs extract <tag> [--out <file>]   notes of one release (GitHub release, updater)
+//   node scripts/changelog.mjs extract <tag> [--out <file>]   notes for the GitHub release
 //   node scripts/changelog.mjs release <version> [--date YYYY-MM-DD]
 //                                                              turns [Unreleased] into that version's section
 //
@@ -19,6 +19,15 @@ const VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
 export class ChangelogError extends Error {}
 
 const compare = (a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2];
+
+export function compareReleaseTags(first, second) {
+  const versionOf = (tag) => {
+    const version = VERSION.exec(tag);
+    if (!version) throw new ChangelogError(`not a release tag: ${tag}`);
+    return { parts: version.slice(1).map(Number) };
+  };
+  return compare(versionOf(first), versionOf(second));
+}
 
 function isRealDate(year, month, day) {
   const date = new Date(Date.UTC(year, month - 1, day));

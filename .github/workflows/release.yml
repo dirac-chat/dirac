@@ -12,8 +12,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: dirac-production-release
+  queue: max
 
 jobs:
   check:
@@ -316,6 +316,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="$GITHUB_REF_NAME"
+          check_latest() {
+            local latest
+            latest="$(gh release view --json tagName --jq .tagName)"
+            node --input-type=module - "$tag" "$latest" <<'JS'
+          import { compareReleaseTags } from './scripts/changelog.mjs';
+          if (compareReleaseTags(process.argv[2], process.argv[3]) < 0) {
+            throw new Error('Release tag is older than Latest');
+          }
+          JS
+          }
+          check_latest
           ref="refs/tags/$tag"
           check_tag() {
             local refs remote
@@ -350,6 +361,7 @@ jobs:
           find release -maxdepth 1 -type f -printf '%f\n' | sort | diff -u - hosted-assets.txt
           if [ "$draft" = true ]; then
             check_tag
+            check_latest
             gh release edit "$tag" --draft=false --latest \
               --title "Dirac $tag" --notes-file built/notes/notes.md
           fi
