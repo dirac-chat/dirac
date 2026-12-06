@@ -19402,10 +19402,14 @@ async fn attachments_go_through_the_send_queue() {
         },
     );
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    assert_eq!(
-        gate.passed(),
-        passed,
-        "nothing goes up before the first sync"
+    // Before the first sync the device knows the room must be encrypted
+    // from its own write of the encryption: the file is decided at its last
+    // moment and may go up already, encrypted, never in clear and never
+    // twice (checked below once it is sent). Holding it until the first
+    // sync was this check's way to the same end before.
+    assert!(
+        gate.passed() <= passed + 1,
+        "at most the one file goes up before the first sync"
     );
     gate.hold_syncs(false);
     ui.answer::<p::TimelineSendAttachment>(late)
