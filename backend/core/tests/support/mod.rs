@@ -384,9 +384,14 @@ impl Ui {
             if let Some(value) = done(self) {
                 return value;
             }
-            match tokio::time::timeout_at(deadline, self.incoming.recv()).await {
+            // Looked at again at least every 100 ms: what `done` asks about
+            // can change with no message from the backend (a proxy saw a
+            // request, which the backend tells nothing of until it ends).
+            let next = deadline.min(tokio::time::Instant::now() + Duration::from_millis(100));
+            match tokio::time::timeout_at(next, self.incoming.recv()).await {
                 Ok(Some(down)) => self.apply(down),
                 Ok(None) => panic!("the backend went away while waiting for: {what}"),
+                Err(_) if next < deadline => {}
                 Err(_) => panic!("timed out waiting for: {what}"),
             }
         }
