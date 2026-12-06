@@ -23750,7 +23750,7 @@ async fn the_rooms_shared_with_someone_come_from_the_homeserver() {
             let friend = friend.clone();
             if seen.method == "GET" && seen.path.ends_with("/members") {
                 return Verdict::Edit(Box::new(move |status, mut body| {
-                    if let Some(chunk) = body["chunk"].as_array_mut() {
+                    if let Some(chunk) = body.get_mut("chunk").and_then(Value::as_array_mut) {
                         chunk.retain(|event| !membership_of(event, &friend));
                     }
                     (status, body)
@@ -23758,7 +23758,9 @@ async fn the_rooms_shared_with_someone_come_from_the_homeserver() {
             }
             if seen.method == "POST" && seen.path.ends_with("/sync") {
                 return Verdict::Edit(Box::new(move |status, mut body| {
-                    if let Some(rooms) = body["rooms"].as_object_mut() {
+                    // Looked up, not indexed: indexing would add `"rooms": null` to
+                    // an answer without rooms, which the client cannot read.
+                    if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
                         for room in rooms.values_mut() {
                             for part in [
                                 "required_state",
@@ -23929,7 +23931,7 @@ async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
                     if !hide.load(Ordering::SeqCst) {
                         return (status, body);
                     }
-                    if let Some(chunk) = body["chunk"].as_array_mut() {
+                    if let Some(chunk) = body.get_mut("chunk").and_then(Value::as_array_mut) {
                         chunk.retain(|event| !membership_of(event, &friend));
                     }
                     (status, body)
@@ -23942,7 +23944,9 @@ async fn the_rooms_shared_with_someone_follow_the_devices_knowledge() {
                     if !hide.load(Ordering::SeqCst) {
                         return (status, body);
                     }
-                    if let Some(rooms) = body["rooms"].as_object_mut() {
+                    // Looked up, not indexed: indexing would add `"rooms": null` to
+                    // an answer without rooms, which the client cannot read.
+                    if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
                         for room in rooms.values_mut() {
                             for part in [
                                 "required_state",
