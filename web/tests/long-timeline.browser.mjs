@@ -61,7 +61,7 @@ for (let index = 0; index < TOTAL; index += 1) {
       'm.relates_to': { 'm.in_reply_to': { event_id: ids[index - 2] } },
     });
   const author = index % 3 === 0 ? reader : sender;
-  ids.push((await author.sendEvent(room, 'm.room.message', content)).event_id);
+  ids.push(await author.sendEvent(room, 'm.room.message', content));
 }
 // Both clients mark their event rows the same way. Locate the scroller from
 // a fixture row because only the candidate marks it with a test ID.
