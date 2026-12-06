@@ -93,18 +93,20 @@ const run = async (browserName, name, origin) => {
     await page.getByRole('button', { name: 'Login', exact: true }).click();
     await page.getByText(ROOM_NAME, { exact: true }).first().click(PATIENCE);
 
-    await page.locator(`[data-message-id="${ids.at(-1)}"]`).evaluate(
-      (row) => {
-        let scroll = row.parentElement;
-        while (scroll && !/^(auto|scroll)$/.test(getComputedStyle(scroll).overflowY)) {
-          scroll = scroll.parentElement;
-        }
-        if (!scroll) throw new Error('Timeline scroller is missing');
-        scroll.setAttribute('data-timeline-measurement', '');
-      },
-      undefined,
-      PATIENCE
-    );
+    const markScroller = (eventId) =>
+      page.locator(`[data-message-id="${eventId}"]`).evaluate(
+        (row) => {
+          let scroll = row.parentElement;
+          while (scroll && !/^(auto|scroll)$/.test(getComputedStyle(scroll).overflowY)) {
+            scroll = scroll.parentElement;
+          }
+          if (!scroll) throw new Error('Timeline scroller is missing');
+          scroll.setAttribute('data-timeline-measurement', '');
+        },
+        undefined,
+        PATIENCE
+      );
+    await markScroller(ids.at(-1));
     const timeline = page.locator('[data-timeline-measurement]');
     await page.evaluate((events) => {
       Reflect.set(window, 'historyDepths', new Map(events.map((id, i) => [id, events.length - i])));
@@ -276,6 +278,35 @@ const run = async (browserName, name, origin) => {
       PATIENCE
     );
     console.log(JSON.stringify({ browserName, name, depth: 'latest', ...(await metrics()) }));
+
+    // A reader one screen back while 150 messages arrive: the window stays
+    // bounded.
+    await wheel(viewport.height);
+    await page.waitForTimeout(1_000);
+    for (let index = 0; index < 150; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      newest = await sender.send(room, `Arriving ${browserName} ${name} ${index}`);
+    }
+    await page.waitForTimeout(3_000);
+    console.log(JSON.stringify({ browserName, name, depth: 'paused+150', ...(await metrics()) }));
+
+    // Around an old event, walking a thousand rows toward newer messages:
+    // the window stays bounded.
+    const linked = ids[200];
+    await page.goto(`${origin}/#/home/${encodeURIComponent(room)}/${encodeURIComponent(linked)}/`);
+    await markScroller(linked);
+    await page.evaluate((events) => {
+      Reflect.set(window, 'historyDepths', new Map(events.map((id, i) => [id, events.length - i])));
+    }, ids);
+    await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
+    const started = (await snapshot()).visibleDepth;
+    const walkStart = performance.now();
+    while (performance.now() - walkStart < 90_000) {
+      // eslint-disable-next-line no-await-in-loop
+      const position = await wheel(-viewport.height * 0.8);
+      if (started - position.visibleDepth >= 1000) break;
+    }
+    console.log(JSON.stringify({ browserName, name, depth: 'context+1000', ...(await metrics()) }));
   } finally {
     await context?.close();
     await rm(profile, { recursive: true, force: true });
