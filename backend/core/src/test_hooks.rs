@@ -80,18 +80,3 @@ pub fn hold_unread_record(room_id: &RoomId) -> Held {
 pub(crate) async fn unread_record(room_id: &RoomId) {
     reached(UNREAD_RECORD, room_id).await
 }
-
-/// The start of a transaction ID that lets a raw send through `raw.request`
-/// in the crate's live tests, which send events as they are, beside the
-/// device's own timeline, to set up what they check. Everything else of
-/// `raw.request` refuses a message send (see `account::raw`): only a build
-/// with this feature, which only the crate's tests enable, knows the prefix.
-pub const RAW_SEND_PREFIX: &str = "test-raw-";
-
-/// Whether a raw send to `path` (`.../send/{type}/{txn}`) is a live test's.
-pub(crate) fn raw_send_allowed(path: &str) -> bool {
-    path.trim_end_matches('/')
-        .rsplit('/')
-        .next()
-        .is_some_and(|txn| txn.starts_with(RAW_SEND_PREFIX))
-}

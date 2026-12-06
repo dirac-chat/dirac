@@ -164,8 +164,7 @@ impl Active {
         if method == Method::PUT && sends_message(&params.path) {
             // The crate's live tests send events as they are to set up what
             // they check; a build without the test feature has no way past.
-            #[cfg(feature = "test-hooks")]
-            if crate::test_hooks::raw_send_allowed(&params.path) {
+            if test_setup_send(&params.path, cfg!(feature = "test-hooks")) {
                 return self.raw_request(params).await;
             }
             return Err(BackendError::bad_request(
@@ -557,6 +556,23 @@ mod tests {
     }
 }
 
+/// The prefix of a transaction ID that lets a live test's setup send go
+/// through `raw.request`, in a build with the crate's test-only `test-hooks`
+/// feature only (`scripts/check-test-hooks.mjs` fails if a shipped host has
+/// it).
+const TEST_SETUP_PREFIX: &str = "test-raw-";
+
+/// Whether a raw send to `path` (`.../send/{type}/{txn}`) is a live test's
+/// setup send that may go through: only with `test_hooks` (the feature) on.
+fn test_setup_send(path: &str, test_hooks: bool) -> bool {
+    test_hooks
+        && path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .is_some_and(|txn| txn.starts_with(TEST_SETUP_PREFIX))
+}
+
 /// Whether `path` sends a message-like event to a room
 /// (`/rooms/{roomId}/send/{eventType}/{txnId}`, in any version).
 fn sends_message(path: &str) -> bool {
@@ -664,6 +680,18 @@ mod path_tests {
         canonical_path, encryption_event_in, room_read, sends_message, upgraded_room,
         writes_room_encryption,
     };
+
+    #[test]
+    fn a_test_setup_send_goes_through_only_with_the_test_feature() {
+        let prefixed = "/_matrix/client/v3/rooms/!a:b.c/send/m.room.message/test-raw-1";
+        // A shipped build (the feature off) refuses it like any raw send.
+        assert!(!super::test_setup_send(prefixed, false));
+        assert!(super::test_setup_send(prefixed, true));
+        assert!(!super::test_setup_send(
+            "/_matrix/client/v3/rooms/!a:b.c/send/m.room.message/t1",
+            true
+        ));
+    }
 
     #[test]
     fn message_sends_and_upgrades_are_told_from_their_paths() {
