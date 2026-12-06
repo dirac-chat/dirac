@@ -122,6 +122,31 @@ pub fn probe_mock_capture<R: Runtime>(webview: tauri::Webview<R>, on: bool) -> R
     .map_err(|err| err.to_string())
 }
 
+/// Gives the documents a window makes from now on `getDisplayMedia`, or not,
+/// whatever the gate says: to show that a window's delegate refuses display
+/// capture even where a document has it. Test build only.
+#[tauri::command]
+pub fn probe_screen_pref<R: Runtime>(
+    webview: tauri::Webview<R>,
+    label: String,
+    on: bool,
+) -> Result<(), String> {
+    let window = webview
+        .app_handle()
+        .get_webview_window(&label)
+        .ok_or("no such window")?;
+    window
+        .with_webview(move |platform| {
+            // SAFETY: that window's WKWebView, on the main thread.
+            let result =
+                unsafe { crate::wkwebview_capture::set_screen_capture(platform.inner(), on) };
+            note(&format!(
+                "probe: {label} window getDisplayMedia forced {on}: {result:?}"
+            ));
+        })
+        .map_err(|err| err.to_string())
+}
+
 /// A value of WebKit's bundle.
 fn webkit_version() -> String {
     use objc2::{class, msg_send, runtime::AnyObject};
@@ -210,6 +235,31 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
                             let _ = main.eval(text);
                         }
                         None => note("probe-run.js: no main window"),
+                    }
+                });
+            }
+            // In the private window (single sign-on, a homeserver's step), whose
+            // page cannot call the app: a script left as `probe-sso.js` is run there
+            // and what it evaluates to is written down.
+            if let Some(dir) = dirs::home_dir()
+                .map(|home| home.join("Library/Logs").join(&app.config().identifier))
+            {
+                let app = app.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(Duration::from_millis(500));
+                    let script = dir.join("probe-sso.js");
+                    let Ok(text) = fs::read_to_string(&script) else {
+                        continue;
+                    };
+                    let _ = fs::remove_file(&script);
+                    match app.get_webview_window("sso") {
+                        Some(window) => {
+                            note("ran probe-sso.js in the private window");
+                            let _ = window.eval_with_callback(text, |value| {
+                                note(&format!("private window: {value}"));
+                            });
+                        }
+                        None => note("probe-sso.js: no private window"),
                     }
                 });
             }

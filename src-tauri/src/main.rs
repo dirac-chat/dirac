@@ -99,6 +99,8 @@ fn main() {
             capture_probe::probe_note,
             #[cfg(all(feature = "capture-probe", target_os = "macos"))]
             capture_probe::probe_mock_capture,
+            #[cfg(all(feature = "capture-probe", target_os = "macos"))]
+            capture_probe::probe_screen_pref,
         ])
         .on_page_load(desktop::page_load)
         .on_menu_event(desktop::handle_menu_event)
