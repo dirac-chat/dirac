@@ -38,11 +38,19 @@ test('the sync proxy preserves the homeserver’s advertised call transport', as
 });
 
 test('canceling a forwarded sync closes the homeserver request', { timeout: 5000 }, async (t) => {
-  const started = Promise.withResolvers();
-  const closed = Promise.withResolvers();
+  /** @type {() => void} */
+  let markStarted = () => {};
+  /** @type {() => void} */
+  let markClosed = () => {};
+  const started = new Promise((resolve) => {
+    markStarted = () => resolve(undefined);
+  });
+  const closed = new Promise((resolve) => {
+    markClosed = () => resolve(undefined);
+  });
   const upstream = createServer((request, response) => {
-    request.once('end', started.resolve);
-    response.once('close', closed.resolve);
+    request.once('end', markStarted);
+    response.once('close', markClosed);
     request.resume();
   });
   t.after(() => {
@@ -55,6 +63,7 @@ test('canceling a forwarded sync closes the homeserver request', { timeout: 5000
   assert.ok(upstreamAddress && typeof upstreamAddress !== 'string');
   const proxy = await startRtcProxy({
     homeserver: `http://127.0.0.1:${upstreamAddress.port}`,
+    focus: undefined,
     port: 0,
   });
   t.after(proxy.close);
@@ -67,8 +76,8 @@ test('canceling a forwarded sync closes the homeserver request', { timeout: 5000
     signal: controller.signal,
   });
   const aborted = assert.rejects(request, { name: 'AbortError' });
-  await started.promise;
+  await started;
   controller.abort();
   await aborted;
-  await closed.promise;
+  await closed;
 });
