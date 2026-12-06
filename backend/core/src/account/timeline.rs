@@ -1262,11 +1262,15 @@ impl Active {
             return Ok(timeline);
         }
         // A room shown from a sync response's room infos may still lack its
-        // events from that response: a new timeline is built once no
+        // events from that response: a new live timeline is built once no
         // response is half taken in, so that it starts from them and nothing
         // is read (or marked read) from a history missing them. Waited for
-        // with the cache unlocked, which others read meanwhile.
-        drop(self.client.hold_applied_sync().await);
+        // with the cache unlocked, which others read meanwhile. A thread's or
+        // an event's timeline reads its history from the homeserver, and
+        // waiting there lost a new thread's root on Tuwunel.
+        if matches!(focus, Focus::Live) {
+            drop(self.client.hold_applied_sync().await);
+        }
         let mut built = self.timelines.built.lock().await;
         if let Some(timeline) = find(&mut built) {
             return Ok(timeline);
