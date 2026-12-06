@@ -596,8 +596,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
     // so that none is missed between the two.
     let mut redactions: HashMap<OwnedTransactionId, Option<OwnedEventId>> = HashMap::new();
     know_queued(&active, &queue, &mut redactions).await;
-    // Rooms with a restart on its way.
-    let mut scheduled: std::collections::HashSet<OwnedRoomId> = Default::default();
+    // Rooms with a restart on its way, with how many waits each has on its
+    // way: an earlier wait a later stop replaced ends too, and must not make
+    // the room look as if none were coming (the sweep would then start yet
+    // another, replacing the one that would restart it).
+    let mut scheduled: HashMap<OwnedRoomId, usize> = HashMap::new();
     let mut next_sweep = Box::pin(sleep(Duration::ZERO));
     loop {
         tokio::select! {
@@ -610,11 +613,11 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 }
                 for room in active.client.joined_rooms() {
                     let room_id = room.room_id().to_owned();
-                    if room.send_queue().is_enabled() || scheduled.contains(&room_id) {
+                    if room.send_queue().is_enabled() || scheduled.contains_key(&room_id) {
                         continue;
                     }
                     let delay = pause(failures.get(&room_id).copied().unwrap_or_default());
-                    scheduled.insert(room_id.clone());
+                    *scheduled.entry(room_id.clone()).or_default() += 1;
                     let active = active.clone();
                     waiting.push(Box::pin(async move {
                         let restart = may_restart(&active.queue_gate, &room_id, delay, SYNC_WAIT).await;
@@ -635,7 +638,7 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                     tracing::info!(room_id = %error.room_id, ?delay, "the room's queue stopped; trying again later");
                     let active = active.clone();
                     let room_id = error.room_id;
-                    scheduled.insert(room_id.clone());
+                    *scheduled.entry(room_id.clone()).or_default() += 1;
                     waiting.push(Box::pin(async move {
                         let restart = may_restart(&active.queue_gate, &room_id, delay, limit).await;
                         (room_id, restart)
@@ -711,7 +714,12 @@ pub(super) async fn keep_going(active: Arc<Active>) {
                 Err(RecvError::Closed) => return,
             },
             Some((room_id, restart)) = waiting.next() => {
-                scheduled.remove(&room_id);
+                if let Some(count) = scheduled.get_mut(&room_id) {
+                    *count -= 1;
+                    if *count == 0 {
+                        scheduled.remove(&room_id);
+                    }
+                }
                 if restart
                     && let Some(room) = active.client.get_room(&room_id)
                 {
