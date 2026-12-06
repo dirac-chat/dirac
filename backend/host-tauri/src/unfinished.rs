@@ -338,7 +338,9 @@ fn remove_if_ours(dir: &Path, note: &Note) -> std::io::Result<bool> {
     }
     // SAFETY: filled by a successful `fstatat`.
     let found = unsafe { found.assume_init() };
-    let regular = found.st_mode & libc::S_IFMT == libc::S_IFREG;
+    // On 32-bit Android, stat's mode is wider than libc's file-type constants.
+    #[allow(clippy::unnecessary_cast)]
+    let regular = (found.st_mode as u32 & libc::S_IFMT as u32) == libc::S_IFREG as u32;
     #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     let found_identity = (found.st_dev as u64, found.st_ino as u64);
     let is_ours = regular

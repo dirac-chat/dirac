@@ -39,12 +39,18 @@ export function check(tag, base = root) {
   const wrong = Object.entries(versions(base))
     .filter(([, version]) => version !== match[1])
     .map(([file, version]) => `${file} says ${version ?? 'nothing'}`);
+  for (const lock of ['package-lock.json', 'web/package-lock.json']) {
+    const version = json(lock, base).packages?.['']?.version;
+    if (version !== match[1]) wrong.push(`${lock} root package says ${version ?? 'nothing'}`);
+  }
   if (wrong.length) throw new ChangelogError(`version fields do not match ${tag}: ${wrong.join('; ')}`);
   const changelog = read('CHANGELOG.md', base);
   const notes = extract(changelog, tag);
-  if (parse(changelog).releases[0].tag !== tag) {
+  const { unreleased, releases } = parse(changelog);
+  if (releases[0].tag !== tag) {
     throw new ChangelogError(`${tag} is not the newest section in CHANGELOG.md`);
   }
+  if (unreleased) throw new ChangelogError('[Unreleased] must be empty after release:prepare');
   return notes;
 }
 

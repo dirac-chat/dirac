@@ -19,20 +19,55 @@ on:
       target:
         type: string
         required: true
+      web_artifact_id:
+        type: string
+        required: false
+    secrets:
+      CLOUDFLARE_API_TOKEN:
+        required: true
+      CLOUDFLARE_ACCOUNT_ID:
+        required: true
 
 permissions:
   contents: read
 
-concurrency:
-  group: web-${{ inputs.target || 'staging' }}
-  cancel-in-progress: ${{ !inputs.target }}
-
 jobs:
-  deploy:
-    name: Deploy (${{ inputs.target || 'staging' }})
+  route:
+    name: Verify the deployment target
     runs-on: ubuntu-24.04
-    env:
-      TARGET: ${{ inputs.target || 'staging' }}
+    outputs:
+      target: ${{ steps.target.outputs.target }}
+    steps:
+      - name: Require an exact event and target
+        id: target
+        shell: bash
+        env:
+          REQUESTED_TARGET: ${{ inputs.target }}
+          WEB_ARTIFACT_ID: ${{ inputs.web_artifact_id }}
+        run: |
+          direct_staging="$GITHUB_REPOSITORY/.github/workflows/web.yml@refs/heads/master"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch &&
+                "$GITHUB_REF" == refs/heads/master && -z "$WEB_ARTIFACT_ID" &&
+                ( "$REQUESTED_TARGET" == staging ||
+                  ( -z "$REQUESTED_TARGET" && "$GITHUB_WORKFLOW_REF" == "$direct_staging" ) ) ]]; then
+            printf 'target=staging\n' >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag &&
+                   "$GITHUB_REF" =~ ^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ &&
+                   "$REQUESTED_TARGET" == production && "$WEB_ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]; then
+            printf 'target=production\n' >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Unexpected deployment event, ref, target or artifact ID"
+            exit 1
+          fi
+
+  staging:
+    name: Deploy staging
+    needs: route
+    if: needs.route.outputs.target == 'staging'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: web-staging
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
         with:
@@ -49,19 +84,16 @@ jobs:
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
-          if [ "$TARGET" = staging ]; then
-            # Staging shows which commit it was built from.
-            export DIRAC_APP_VERSION="$(node -p "require('./web/package.json').version")+${GITHUB_SHA::8}"
-          fi
+          # Staging shows which commit it was built from.
+          version="$(node -p "require('./web/package.json').version")"
+          export DIRAC_APP_VERSION="$version+${GITHUB_SHA::8}"
           npm run build --prefix web
           # Files under assets/ carry a hash of their content in their name,
           # so browsers may keep them for good instead of asking every time.
           # Added to web/public/_headers, which the build copied.
           printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
-          if [ "$TARGET" = staging ]; then
-            # Keep the staging copy out of search engines.
-            printf '/*\n  X-Robots-Tag: noindex\n' >> web/dist/_headers
-          fi
+          # Keep the staging copy out of search engines.
+          printf '/*\n  X-Robots-Tag: noindex\n' >> web/dist/_headers
       - name: Every file fits the deployment
         # Cloudflare refuses any file over 25 MiB. Fail here, naming the file, and list the
         # largest ones when all fit, so growth shows in the log before it fails.
@@ -73,4 +105,46 @@ jobs:
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: 4.146.0
           workingDirectory: web
-          command: deploy --env ${{ env.TARGET }}
+          command: deploy --env staging
+
+  production:
+    name: Deploy production
+    needs: route
+    if: needs.route.outputs.target == 'production'
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    concurrency:
+      group: web-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Verify the published release and original web artifact
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WEB_ARTIFACT_ID: ${{ inputs.web_artifact_id }}
+        run: node scripts/release-publication.mjs deploy
+      - uses: actions/download-artifact@v8
+        if: steps.publication.outputs.deploy == 'true'
+        with:
+          artifact-ids: ${{ inputs.web_artifact_id }}
+          path: ${{ runner.temp }}/dirac-web/dist
+      - name: Copy the production deployment configuration
+        if: steps.publication.outputs.deploy == 'true'
+        # Wrangler Action installs Wrangler in its working directory. Keep that
+        # install outside the web package and its dependency tree.
+        run: cp web/wrangler.jsonc "$RUNNER_TEMP/dirac-web/wrangler.jsonc"
+      - name: Deploy to Cloudflare
+        if: steps.publication.outputs.deploy == 'true'
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: 4.146.0
+          workingDirectory: ${{ runner.temp }}/dirac-web
+          command: deploy --env production

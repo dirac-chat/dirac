@@ -3,22 +3,62 @@ name: Release
 # Pushing a vX.Y.Z tag is the release: it builds every platform, publishes the GitHub
 # release with the installers, the signed updater payloads and latest.json (the feed the
 # in-app updater reads), and deploys the web client to production.
+# A manual rehearsal builds and validates those same files and leaves them in Actions artifacts.
 
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Prepared release version (X.Y.Z)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
+  group: ${{ github.event_name == 'push' && 'dirac-production-release' || format('dirac-rehearsal-{0}', github.run_id) }}
+  queue: max
 
 jobs:
-  check:
-    name: Check the tag
+  preflight:
+    name: Verify the release commit and publication state
     runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.publication.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/master
+          fetch-depth: 0
+      - name: Require the triggering commit to be on master
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::The release commit must be on master"
+            exit 1
+          fi
+          git checkout --detach "$GITHUB_SHA"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Check whether this tag is already published
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_INPUT: ${{ inputs.version }}
+        run: node scripts/release-publication.mjs preflight
+
+  check:
+    name: Check the release version
+    needs: preflight
+    if: needs.preflight.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,8 +66,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - name: Version fields and changelog match the tag
-        run: node scripts/release.mjs check "$GITHUB_REF_NAME" --notes notes.md
+      - name: Version fields and changelog match the release version
+        id: version
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="v$VERSION_INPUT"
+          fi
+          node scripts/release.mjs check "$tag" --notes notes.md
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - name: Every secret the release needs is present
         # Fail here, before anything is built or published, not halfway through.
         env:
@@ -50,12 +100,16 @@ jobs:
           name: notes
           path: notes.md
           if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   # The web client inside every app needs the backend compiled to WebAssembly.
   # It is the same on every platform, so it is built once and handed on.
   backend:
     name: Backend for the web client
     needs: check
+    outputs:
+      web-artifact: ${{ steps.production-web.outputs.artifact-id }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -66,9 +120,9 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - uses: ./.github/actions/backend-web
       - name: Install the web client's dependencies
         run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
       - name: Every file of the web client fits its deployment
         # Production is deployed after the release is published (the web job below). A file
         # too big for Cloudflare must stop the release here, before anything is public.
@@ -76,12 +130,23 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run build --prefix web
+          printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
           node scripts/check-web-dist.mjs
+      - uses: actions/upload-artifact@v7
+        id: production-web
+        with:
+          name: production-web-${{ github.run_attempt }}
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: ${{ github.event_name == 'push' && 30 || 7 }}
       - uses: actions/upload-artifact@v7
         with:
           name: backend-web
           path: web/backend-pkg
           if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   desktop:
     name: Desktop (${{ matrix.name }})
@@ -163,6 +228,8 @@ jobs:
           name: desktop-${{ matrix.name }}
           path: out/
           if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
   android:
     name: Android
@@ -218,8 +285,9 @@ jobs:
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: npx tauri android build --apk --target aarch64 --target armv7
-      - name: Check the package id and sign
+      - name: Check and sign the universal APK
         env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -227,61 +295,141 @@ jobs:
         run: |
           set -euo pipefail
           TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
-          APK="$(find src-tauri/gen/android -type f -name '*.apk' -path '*/release/*' | head -n1)"
-          test -n "$APK" || { echo "::error::no release APK was built"; exit 1; }
+          mapfile -d '' -t apks < <(find src-tauri/gen/android/app/build/outputs/apk \
+            -type f -name '*.apk' -path '*/release/*' -print0)
+          test "${#apks[@]}" -eq 1 || {
+            echo "::error::Expected one universal release APK, found ${#apks[@]}"
+            exit 1
+          }
+          APK="${apks[0]}"
+          entries="$(unzip -Z1 "$APK")"
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -Fxq "lib/$abi/libdirac_lib.so" <<< "$entries" || {
+              echo "::error::The release APK lacks its $abi native library"
+              exit 1
+            }
+          done
+          badging="$("$TOOLS/aapt2" dump badging "$APK")"
+          package_badging="$(grep '^package: ' <<< "$badging")"
+          grep -Fq " versionName='${RELEASE_TAG#v}'" <<< "$package_badging" || {
+            echo "::error::The APK versionName does not match the release version"
+            exit 1
+          }
+          IFS=. read -r major minor patch <<< "${RELEASE_TAG#v}"
+          version_code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          grep -Fq " versionCode='$version_code'" <<< "$package_badging" || {
+            echo "::error::The APK versionCode does not match the release version"
+            exit 1
+          }
           # Without the certificate verifier's classes every https request would fail.
           node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK lacks the certificate verifier"; exit 1; }
           # This job publishes production. A dev identity (chat.dirac.dev) must never get this far.
           PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
           test "$PACKAGE" = chat.dirac || { echo "::error::the APK is $PACKAGE, expected chat.dirac"; exit 1; }
-          KEYSTORE="$RUNNER_TEMP/release.jks"
-          echo "$ANDROID_KEYSTORE" | base64 -d > "$KEYSTORE"
+          KEYSTORE="$(mktemp "$RUNNER_TEMP/release.XXXXXX")"
+          trap 'rm -f -- "$KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$KEYSTORE"
           mkdir -p out
           "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out out/Dirac.apk "$APK"
-          rm -f "$KEYSTORE"
-          "$TOOLS/apksigner" verify --print-certs out/Dirac.apk | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          certs="$("$TOOLS/apksigner" verify --print-certs out/Dirac.apk)"
+          fingerprint="$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")"
+          test "$fingerprint" = "$(cat scripts/android-release-cert.sha256)" || {
+            echo "::error::The APK must have the same signing certificate as the published Android app"
+            exit 1
+          }
+          node scripts/check-android-page-size.mjs out/Dirac.apk "$TOOLS/zipalign" \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
       - uses: actions/upload-artifact@v7
         with:
           name: android
           path: out/Dirac.apk
           if-no-files-found: error
+          overwrite: true
+          retention-days: 7
 
-  publish:
-    name: Publish the release
-    needs: [desktop, android]
+  assemble:
+    name: Assemble and verify release assets
+    needs: [check, desktop, android]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - uses: actions/download-artifact@v8
         with:
+          pattern: '{desktop-*,android}'
           path: built
       - name: Assemble the release files and the updater manifest
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+        run: node scripts/release-assets.mjs built release "$RELEASE_TAG" "$GITHUB_REPOSITORY"
+      - name: Install minisign
         run: |
-          node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" built/notes/notes.md
-          ls -l release
-          cat release/latest.json
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+      - name: Verify the updater signatures with the app's public key
+        shell: bash
+        run: |
+          key="$RUNNER_TEMP/dirac-updater.pub"
+          signature="$RUNNER_TEMP/dirac-updater.minisig"
+          jq -er .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > "$key"
+          signatures="$(jq -er '.platforms[] | [.url, .signature] | @tsv' release/latest.json)"
+          while IFS=$'\t' read -r url encoded; do
+            printf '%s' "$encoded" | base64 -d > "$signature"
+            minisign -Vm "release/${url##*/}" -p "$key" -x "$signature"
+          done <<< "$signatures"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    name: Publish the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [assemble, backend]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      web-artifact: ${{ needs.backend.outputs.web-artifact }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: release
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+          path: built/notes
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --latest \
-            --title "Dirac $GITHUB_REF_NAME" --notes-file built/notes/notes.md release/*
+          WEB_ARTIFACT_ID: ${{ needs.backend.outputs.web-artifact }}
+        run: node scripts/release-publication.mjs publish release built/notes/notes.md
 
   # A release created with the workflow token does not trigger other workflows,
   # so the production deployment of the web client is called from here.
   web:
     name: Web client
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: publish
+    permissions:
+      actions: read
+      contents: read
     uses: ./.github/workflows/web.yml
     with:
       target: production
-    secrets: inherit
+      web_artifact_id: ${{ needs.publish.outputs.web-artifact }}
+    secrets:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

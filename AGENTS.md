@@ -52,6 +52,8 @@ Pushing a `vX.Y.Z` tag **is** the release. CI builds Windows, Linux, macOS and A
 9. Watch the Release run to the end.
 10. Verify: the release has eight files, `releases/latest/download/latest.json` reports the new version, and the About page on the production web client shows it.
 
-If the run fails before the "Publish the release" job, nothing is public yet: re-run the failed job if it was a flake, or fix `master`, move the tag to the fixed commit and push it again. If it fails after publishing, re-run only the failed job.
+To rehearse between steps 6 and 7, manually run the Release workflow on the prepared `master` with `X.Y.Z` as the version input. Dispatch requires repository write access. Release verifies that the selected commit is on `master` before signing. The `release-files`, `notes` and `production-web-*` artifacts are available for seven days after rehearsal. Only a pushed release tag can publish to GitHub or deploy to production.
 
-The Release run needs these repository secrets, and its first job fails if one is missing: `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password), `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+If the run fails before the release becomes public, re-run the failed job if it was a flake, or fix `master`, move the unpublished tag to the fixed commit and push it again. Once the release is public, re-run only the failed job of the original run. A new run verifies a published release and stops. A production deployment retry uses the original web artifact by ID, which is retained for 30 days.
+
+The Release run needs these repository secrets, and its version check job fails if a required one is missing: `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password), `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.

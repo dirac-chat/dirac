@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ChangelogError, extract, parse, release, today } from './changelog.mjs';
+import { ChangelogError, compareReleaseTags, extract, parse, release, today } from './changelog.mjs';
 
 const sample = [
   '# Changelog',
@@ -26,6 +26,14 @@ const sample = [
 ].join('\n');
 
 const without = (text, start, end) => text.slice(0, text.indexOf(start)) + text.slice(text.indexOf(end));
+
+test('orders release tags numerically and rejects invalid tags', () => {
+  assert.ok(compareReleaseTags('v1.9.9', 'v1.10.0') < 0);
+  assert.ok(compareReleaseTags('v2.0.0', 'v1.10.0') > 0);
+  assert.ok(compareReleaseTags('v2.0.10', 'v2.0.9') > 0);
+  assert.equal(compareReleaseTags('v2.0.0', 'v2.0.0'), 0);
+  assert.throws(() => compareReleaseTags('v2.0.0', 'v2.0.0-rc.1'), /not a release tag/);
+});
 
 test('parses the intro, the unreleased notes and every release', () => {
   const { intro, unreleased, releases } = parse(sample);

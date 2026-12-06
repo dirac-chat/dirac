@@ -36,12 +36,40 @@ test('every version field in the repository agrees', () => {
 
 test('the newest changelog section is releasable under its tag when the versions match it', (t) => {
   const base = copyOfRepo(t);
-  const newest = /^## \[(v\d+\.\d+\.\d+)\]/m.exec(readFileSync(join(base, 'CHANGELOG.md'), 'utf8'))[1];
+  const file = join(base, 'CHANGELOG.md');
+  const changelog = readFileSync(file, 'utf8');
+  const newest = /^## \[(v\d+\.\d+\.\d+)\]/m.exec(changelog)[1];
+  writeFileSync(file, changelog.replace(/^## \[Unreleased\][\s\S]*?(?=^## \[v)/m, '## [Unreleased]\n\n'));
   if (versions(base)['package.json'] === newest.slice(1)) {
     assert.ok(check(newest, base).trim().length > 0);
   } else {
     assert.throws(() => check(newest, base), /version fields do not match/);
   }
+});
+
+test('a stale version in either npm root package stops the release', (t) => {
+  const base = copyOfRepo(t);
+  const tag = `v${versions(base)['package.json']}`;
+  for (const lock of ['package-lock.json', 'web/package-lock.json']) {
+    const path = join(base, lock);
+    const original = readFileSync(path, 'utf8');
+    const data = JSON.parse(original);
+    data.packages[''].version = '0.0.0';
+    writeFileSync(path, JSON.stringify(data));
+    assert.throws(() => check(tag, base), { message: new RegExp(`${lock} root package says 0\\.0\\.0`) });
+    writeFileSync(path, original);
+  }
+});
+
+test('a version with notes left in Unreleased is not prepared', (t) => {
+  const base = copyOfRepo(t);
+  const file = join(base, 'CHANGELOG.md');
+  const changelog = readFileSync(file, 'utf8');
+  const tag = `v${versions(base)['package.json']}`;
+  const heading = /^## \[(v\d+\.\d+\.\d+)\]/m;
+  writeFileSync(file, changelog.replace(heading, `## [${tag}]`).replace(/^## \[Unreleased\]/m,
+    '## [Unreleased]\n\n- Pending release notes.'));
+  assert.throws(() => check(tag, base), /Unreleased.*must be empty/);
 });
 
 test('a tag is refused when a version field, the changelog or the tag itself is off', (t) => {

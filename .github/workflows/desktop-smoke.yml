@@ -29,9 +29,12 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       # The backend's build script checks the web client's Element Call page with
       # the web client's own dependencies.
-      - run: npm ci --prefix web
+      - name: Install the web client's dependencies
+        run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
       - uses: actions/upload-artifact@v7
         with:
