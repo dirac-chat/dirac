@@ -218,7 +218,7 @@ jobs:
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: npx tauri android build --apk --target aarch64 --target armv7
-      - name: Check the package id and sign
+      - name: Check and sign the universal APK
         env:
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
@@ -227,8 +227,26 @@ jobs:
         run: |
           set -euo pipefail
           TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
-          APK="$(find src-tauri/gen/android -type f -name '*.apk' -path '*/release/*' | head -n1)"
-          test -n "$APK" || { echo "::error::no release APK was built"; exit 1; }
+          mapfile -d '' -t apks < <(find src-tauri/gen/android/app/build/outputs/apk \
+            -type f -name '*.apk' -path '*/release/*' -print0)
+          test "${#apks[@]}" -eq 1 || {
+            echo "::error::Expected one universal release APK, found ${#apks[@]}"
+            exit 1
+          }
+          APK="${apks[0]}"
+          entries="$(unzip -Z1 "$APK")"
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -q "^lib/$abi/[^/]*\.so$" <<< "$entries" || {
+              echo "::error::The release APK lacks its $abi native library"
+              exit 1
+            }
+          done
+          badging="$("$TOOLS/aapt2" dump badging "$APK")"
+          package_badging="$(grep '^package: ' <<< "$badging")"
+          grep -Fq " versionName='${GITHUB_REF_NAME#v}'" <<< "$package_badging" || {
+            echo "::error::The APK versionName does not match the release version"
+            exit 1
+          }
           # Without the certificate verifier's classes every https request would fail.
           node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK lacks the certificate verifier"; exit 1; }
           # This job publishes production. A dev identity (chat.dirac.dev) must never get this far.
