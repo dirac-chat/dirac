@@ -154,6 +154,12 @@ const LATEST_ROWS = 80;
 const PAGE_ROWS = 80;
 /** How many rows around a row the window is moved to, to show that row. */
 const AROUND_ROWS = 40;
+/**
+ * How many rows a window the user moved may grow to by taking the rows that
+ * arrive after its end, while that end is the newest loaded row; past that
+ * its ends hold, and newer rows join only as the view nears them.
+ */
+const PAUSED_ROWS = LATEST_ROWS + PAGE_ROWS;
 /** How close to the top, in pixels, loading older events starts. */
 const LOAD_MORE_DISTANCE = 600;
 // How long the timeline has to be done loading before it is decided whether
@@ -963,13 +969,14 @@ export function RoomTimeline({
   // follows the room, and as the user scrolls, rows join at the edge the view
   // nears and leave at the other (`useVirtualPaginator`). A window the user
   // moved is kept by the rows at its ends, so that rows loaded or removed
-  // elsewhere, and messages arriving, do not move or grow it: newer rows
-  // join only as the view nears that edge, as in v1.9.3. Around an event, the
-  // window is what was loaded around it once it is placed.
+  // elsewhere do not move it. Rows arriving after its end join it while that
+  // end is the newest loaded row, up to `PAUSED_ROWS`; past that its ends
+  // hold and newer rows join only as the view nears that edge, as in v1.9.3.
+  // Around an event, the window is what was loaded around it once placed.
   // Following: the view stays at the newest message as the room grows.
   const [following, setFollowing] = useState(live);
   const followingRef = useRef(live);
-  type RowWindow = { params: typeof params; first: string; last: string };
+  type RowWindow = { params: typeof params; first: string; last: string; toEnd: boolean };
   const [rowWindow, setRowWindow] = useState<RowWindow>();
   // While following, the rows the window took above the newest ones because
   // the view reached its older edge (a view taller than they are).
@@ -999,7 +1006,8 @@ export function RoomTimeline({
       const last = indexOf(own.last);
       const previous = rangeRef.current;
       const start = first >= 0 ? first : Math.min(previous.start, count);
-      const end = last >= 0 ? last + 1 : Math.min(previous.end, count);
+      let end = last >= 0 ? last + 1 : Math.min(previous.end, count);
+      if (own.toEnd) end = Math.min(count, Math.max(end, start + PAUSED_ROWS));
       next = { start: Math.min(start, end), end };
     }
     return next;
@@ -1031,13 +1039,15 @@ export function RoomTimeline({
         params,
         first: all[start].item.id,
         last: all[end - 1].item.id,
+        toEnd: end === all.length,
       };
       // The same window again changes nothing.
       setRowWindow((current) =>
         current &&
         current.params === wanted.params &&
         current.first === wanted.first &&
-        current.last === wanted.last
+        current.last === wanted.last &&
+        current.toEnd === wanted.toEnd
           ? current
           : wanted
       );
