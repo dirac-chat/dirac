@@ -214,29 +214,6 @@ try {
     (await run('uploads'))[2].size,
     (await readFile(new URL('./fixtures/pack-media/photo.jpg', import.meta.url))).length
   );
-  await run('profiles');
-  await page.waitForFunction(() => window.avatarTests.profileRequests() === 1);
-  await run('profileUpdate', '@one:test', { displayName: 'New name' });
-  await run('profileResolve', { displayname: 'Old name', avatar_url: 'mxc://server/stale' });
-  await page.waitForTimeout(100);
-  assert.match(await page.locator('[data-profile]').first().textContent(), /New name/);
-  await run('profiles', '@two:test');
-  await page.waitForFunction(() => window.avatarTests.profileRequests() === 2);
-  assert.doesNotMatch(await page.locator('[data-profile]').first().textContent(), /New name/);
-  await run('profiles', '@closed:test');
-  await page.waitForFunction(() => window.avatarTests.profileRequests() === 3);
-  await run('profileResolve', { displayname: 'Old', avatar_url: 'mxc://server/old' });
-  await page.waitForFunction(() =>
-    document.querySelector('[data-profile]')?.textContent.startsWith('Old|')
-  );
-  await run('unmount');
-  await page.waitForTimeout(50);
-  await run('sdkUpdate', '@closed:test', 'New', 'mxc://server/new');
-  await run('profiles', '@closed:test');
-  await page.waitForFunction(
-    () => document.querySelector('[data-profile]')?.textContent === 'New|mxc://server/new'
-  );
-  assert.equal(await run('profileRequests'), 3, 'SDK updates remain subscribed between mounts');
   const clearingPeer = await context.newPage();
   await clearingPeer.goto(`${base}/tests/avatar-media.html`);
   await clearingPeer.waitForFunction(() => window.avatarTests);

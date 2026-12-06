@@ -9,15 +9,6 @@ import { configClass, varsClass } from 'folds';
 enableMapSet();
 
 import './index.css';
-import './app/utils/patchMatrixRTCSession';
-import { configureSdkLogging, readSdkLogLevel } from './client/sdkLogging';
-
-// Cap matrix-js-sdk (and relayed Rust crypto) console output. Imports are hoisted,
-// so this runs after the whole module graph loaded, which is still before any
-// client exists (initMatrix and the auth pages create them on demand).
-// `localStorage.dirac_log_level` overrides the default; see sdkLogging.
-configureSdkLogging(readSdkLogLevel(import.meta.env.DEV ? 'info' : 'warn'));
-
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
 import { revalidateRestoredSso } from './app/pages/auth/authHistory';

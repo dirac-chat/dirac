@@ -1,11 +1,4 @@
-import { MatrixEvent, Room } from 'matrix-js-sdk';
-import { createContext, useCallback, useContext, useMemo, useState } from 'react';
-import { produce } from 'immer';
-import { useStateEvent } from './useStateEvent';
-import { StateEvent } from '../../types/matrix/room';
-import { useStateEventCallback } from './useStateEventCallback';
-import { useMatrixClient } from './useMatrixClient';
-import { getStateEvent } from '../utils/room';
+import { useCallback } from 'react';
 
 export type PowerLevelActions = 'invite' | 'redact' | 'kick' | 'ban' | 'historical';
 export type PowerLevelNotificationsAction = 'room';
@@ -39,86 +32,6 @@ const DEFAULT_POWER_LEVELS: Required<IPowerLevels> = {
   notifications: {
     room: 50,
   },
-};
-
-const fillMissingPowers = (powerLevels: IPowerLevels): IPowerLevels =>
-  produce(powerLevels, (draftPl: IPowerLevels) => {
-    const keys = Object.keys(DEFAULT_POWER_LEVELS) as unknown as (keyof IPowerLevels)[];
-    keys.forEach((key) => {
-      if (draftPl[key] === undefined) {
-        // eslint-disable-next-line no-param-reassign
-        draftPl[key] = DEFAULT_POWER_LEVELS[key] as any;
-      }
-    });
-    if (draftPl.notifications && typeof draftPl.notifications.room !== 'number') {
-      // eslint-disable-next-line no-param-reassign
-      draftPl.notifications.room = DEFAULT_POWER_LEVELS.notifications.room;
-    }
-    return draftPl;
-  });
-
-const getPowersLevelFromMatrixEvent = (mEvent?: MatrixEvent): IPowerLevels => {
-  const plContent = mEvent?.getContent<IPowerLevels>();
-
-  const powerLevels = !plContent ? DEFAULT_POWER_LEVELS : fillMissingPowers(plContent);
-
-  return powerLevels;
-};
-
-export function usePowerLevels(room: Room): IPowerLevels {
-  const powerLevelsEvent = useStateEvent(room, StateEvent.RoomPowerLevels);
-  const powerLevels: IPowerLevels = useMemo(
-    () => getPowersLevelFromMatrixEvent(powerLevelsEvent),
-    [powerLevelsEvent]
-  );
-
-  return powerLevels;
-}
-
-export const PowerLevelsContext = createContext<IPowerLevels | null>(null);
-
-export const PowerLevelsContextProvider = PowerLevelsContext.Provider;
-
-export const usePowerLevelsContext = (): IPowerLevels => {
-  const pl = useContext(PowerLevelsContext);
-  if (!pl) throw new Error('PowerLevelContext is not initialized!');
-  return pl;
-};
-
-export const useRoomsPowerLevels = (rooms: Room[]): Map<string, IPowerLevels> => {
-  const mx = useMatrixClient();
-  const getRoomsPowerLevels = useCallback(() => {
-    const rToPl = new Map<string, IPowerLevels>();
-
-    rooms.forEach((room) => {
-      const mEvent = getStateEvent(room, StateEvent.RoomPowerLevels, '');
-      rToPl.set(room.roomId, getPowersLevelFromMatrixEvent(mEvent));
-    });
-
-    return rToPl;
-  }, [rooms]);
-
-  const [roomToPowerLevels, setRoomToPowerLevels] = useState(() => getRoomsPowerLevels());
-
-  useStateEventCallback(
-    mx,
-    useCallback(
-      (event) => {
-        const roomId = event.getRoomId();
-        if (
-          roomId &&
-          event.getType() === StateEvent.RoomPowerLevels &&
-          event.getStateKey() === '' &&
-          rooms.find((r) => r.roomId === roomId)
-        ) {
-          setRoomToPowerLevels(getRoomsPowerLevels());
-        }
-      },
-      [rooms, getRoomsPowerLevels]
-    )
-  );
-
-  return roomToPowerLevels;
 };
 
 export type ReadPowerLevelAPI = {

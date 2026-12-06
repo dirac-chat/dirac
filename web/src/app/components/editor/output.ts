@@ -1,5 +1,4 @@
 import { Descendant, Editor, Text } from 'slate';
-import { MatrixClient } from 'matrix-js-sdk';
 import { sanitizeText } from '../../utils/sanitize';
 import { BlockType } from './types';
 import { CustomElement } from './slate';
@@ -238,6 +237,3 @@ export const collectMentions = (
 
   return mentionData;
 };
-
-export const getMentions = (mx: MatrixClient, roomId: string, editor: Editor): MentionsData =>
-  collectMentions(mx.getUserId(), editor);

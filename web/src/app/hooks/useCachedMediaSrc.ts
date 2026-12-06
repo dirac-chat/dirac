@@ -4,7 +4,6 @@ import { useMediaAuthentication } from './useMediaAuthentication';
 import { PackImage } from '../plugins/custom-emoji/types';
 import { getRegisteredPackMedia, subscribePackMedia } from '../utils/media/packMediaRegistry';
 import { packSourceSize } from '../utils/media/packMediaSource';
-import { useOptionalRoom } from './useRoom';
 import { useRoomMediaAutoLoad } from '../state/hooks/hiddenMedia';
 import { observeIntersection, packScrollRoot } from '../utils/media/packMediaVisibility';
 import { MAX_UNREFERENCED_ENTRY_BYTES } from '../utils/pack-media-store';
@@ -52,8 +51,7 @@ export const useCachedMediaSrc = (
 ): UseCachedMediaSrcResult => {
   const mx = useMediaClient();
   const authentication = useMediaAuthentication();
-  const room = useOptionalRoom();
-  const autoLoad = useRoomMediaAutoLoad(opts?.roomId ?? room?.roomId ?? '');
+  const autoLoad = useRoomMediaAutoLoad(opts?.roomId ?? '');
   const registered = useSyncExternalStore(
     subscribePackMedia,
     useCallback(() => getRegisteredPackMedia(mxcUrl), [mxcUrl])

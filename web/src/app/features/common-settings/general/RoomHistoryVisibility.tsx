@@ -11,7 +11,6 @@ import {
   Spinner,
   Text,
 } from 'folds';
-import { HistoryVisibility } from 'matrix-js-sdk';
 import { FocusTrap } from 'focus-trap-react';
 import {
   drawerAwareAllowOutsideClick,
@@ -22,7 +21,7 @@ import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useAccount } from '../../../../backend/hooks';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
-import { StateEvent } from '../../../../types/matrix/room';
+import { HistoryVisibility, StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';

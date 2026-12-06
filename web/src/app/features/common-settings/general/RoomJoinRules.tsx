@@ -1,6 +1,5 @@
 import React, { useCallback, useMemo } from 'react';
 import { color, Text } from 'folds';
-import { JoinRule } from 'matrix-js-sdk';
 import { useAtomValue } from 'jotai';
 import {
   ExtendedJoinRules,
@@ -27,7 +26,7 @@ import {
   isForbidden,
 } from '../../../utils/homeserverState';
 import { useRoomStateContent, useSendRoomState, useSettingsRoom } from '../settingsRoom';
-import { StateEvent } from '../../../../types/matrix/room';
+import { JoinRule, StateEvent } from '../../../../types/matrix/room';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { allRoomsAtom } from '../../../state/room-list/roomList';

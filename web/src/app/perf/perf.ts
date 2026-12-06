@@ -79,7 +79,7 @@ const KINDS: ReadonlySet<string> = new Set([
   'session',
 ]);
 const INDEXER_STATES: ReadonlySet<string> = new Set(['idle', 'live', 'backfill']);
-/** matrix-js-sdk `SyncState` values; anything else is dropped. */
+/** Sync labels accepted in performance records from older builds. */
 const SYNC_STATES: ReadonlySet<string> = new Set([
   'PREPARED',
   'SYNCING',

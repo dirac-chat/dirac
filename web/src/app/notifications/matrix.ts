@@ -1,6 +1,4 @@
-import { EventType, MatrixEvent, RelationType } from 'matrix-js-sdk';
 import { KeywordMatchMode, NotificationTraits } from './types';
-import { isNotificationEvent } from '../utils/room';
 import { getMatchedKeywords, getNotificationText, matchesNotificationText } from './matching';
 import { hasExplicitUserMention } from './mentions';
 
@@ -62,29 +60,4 @@ export const getNotificationTraits = ({
     atRoomMention: matchesNotificationText(body, '@room'),
     keywordMatch: matchedKeywords.some((keyword) => !previousKeywords.has(keyword)),
   };
-};
-
-export const isNotificationEdit = (event: MatrixEvent): boolean =>
-  (event.getRelation()?.rel_type ?? event.getWireContent()['m.relates_to']?.rel_type) ===
-  RelationType.Replace;
-
-export const shouldTrackNotificationEvent = (
-  event: MatrixEvent,
-  myUserId: string | null,
-  includeThreads = false
-): boolean => {
-  const sender = event.getSender();
-  if (!sender || sender === myUserId || event.isRedacted()) return false;
-  if (isNotificationEvent(event, includeThreads)) return true;
-  if (!isNotificationEdit(event)) return false;
-  // Encrypted edits must reach the decryption listener before their mentions
-  // can be inspected. Keep edits out of the shared room-unread event filter.
-  if (event.getType() === EventType.RoomMessageEncrypted) return true;
-  const newContent = event.getContent()['m.new_content'];
-  return (
-    event.getType() === EventType.RoomMessage &&
-    typeof newContent === 'object' &&
-    newContent !== null &&
-    !Array.isArray(newContent)
-  );
 };

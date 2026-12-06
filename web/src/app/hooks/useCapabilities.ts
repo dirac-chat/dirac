@@ -1,5 +1,5 @@
-import { Capabilities } from 'matrix-js-sdk';
 import { createContext, useContext } from 'react';
+import type { Capabilities } from '../../types/matrix/capabilities';
 
 const CapabilitiesContext = createContext<Capabilities | null>(null);
 

@@ -1,6 +1,5 @@
 import { useAtomValue } from 'jotai';
 import { useMemo } from 'react';
-import { Room } from 'matrix-js-sdk';
 import { selectAtom } from 'jotai/utils';
 import { useSetSetting } from '../state/hooks/settings';
 import { Settings, settingsAtom } from '../state/settings';
@@ -48,19 +47,6 @@ export const useNotificationSettings = (): NotificationSettings => {
  * (`state/hooks/roomNotificationOverrides.ts`).
  */
 export const useSetNotificationSettings = () => useSetSetting(settingsAtom, 'notificationSettings');
-
-export const resolveNotificationTarget = (
-  room: Room,
-  directRooms: Set<string>
-): NotificationTarget => {
-  const encrypted = room.hasEncryptionStateEvent();
-  const direct = directRooms.has(room.roomId);
-
-  if (direct && encrypted) return 'encrypted_dm';
-  if (direct) return 'dm';
-  if (encrypted) return 'encrypted_room';
-  return 'room';
-};
 
 export const updateNotificationDefault = (
   settings: GlobalNotificationSettings,

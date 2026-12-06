@@ -17,7 +17,6 @@ import parse, {
   domToReact,
 } from 'html-react-parser';
 import sanitizeHtml from 'sanitize-html';
-import { MatrixClient } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import { Box, Chip, config, Header, Icon, IconButton, Icons, Scroll, Text, toRem } from 'folds';
 import { IntermediateRepresentation, Opts as LinkifyOpts, OptFn } from 'linkifyjs';
@@ -27,13 +26,8 @@ import { codeBlockAttribs, extractTextFromChildren, spoilerReason } from './html
 import { CustomEmoji } from '../components/message/CustomEmoji';
 import { NotificationText } from '../components/NotificationText';
 import * as css from '../styles/CustomHtml.css';
-import {
-  getMxIdLocalPart,
-  getCanonicalAliasRoomId,
-  isRoomAlias,
-  mxcUrlToHttp,
-} from '../utils/matrix';
-import { getMemberDisplayName, trimReplyFromFormattedBody } from '../utils/room';
+import { getMxIdLocalPart } from '../utils/matrix';
+import { trimReplyFromFormattedBody } from '../utils/room';
 import { EMOJI_PATTERN, sanitizeForRegex, URL_NEG_LB } from '../utils/regex';
 import { getHexcodeForEmoji, getShortcodeFor } from './emoji';
 import { findAndReplace } from '../utils/findAndReplace';
@@ -92,24 +86,6 @@ export type MessageRenderContext = {
   /** The address an `mxc://` URI loads from. */
   mediaUrl(mxcUrl: string): string | null;
 };
-
-const contextFromClient = (
-  mx: MatrixClient,
-  currentRoomId: string | undefined
-): MessageRenderContext => ({
-  userId: mx.getUserId(),
-  room: (roomIdOrAlias) => {
-    const room = mx.getRoom(
-      isRoomAlias(roomIdOrAlias) ? getCanonicalAliasRoomId(mx, roomIdOrAlias) : roomIdOrAlias
-    );
-    return room ? { roomId: room.roomId, name: room.name } : undefined;
-  },
-  memberName: (userId) => {
-    const currentRoom = mx.getRoom(currentRoomId);
-    return (currentRoom && getMemberDisplayName(currentRoom, userId)) ?? undefined;
-  },
-  mediaUrl: (mxcUrl) => mxcUrlToHttp(mx, mxcUrl, true),
-});
 
 export const renderMention = (
   context: MessageRenderContext,
@@ -181,13 +157,6 @@ export const renderMention = (
 
   return undefined;
 };
-
-export const renderMatrixMention = (
-  mx: MatrixClient,
-  currentRoomId: string | undefined,
-  href: string,
-  customProps: ComponentPropsWithoutRef<'a'>
-) => renderMention(contextFromClient(mx, currentRoomId), currentRoomId, href, customProps);
 
 export const factoryRenderLinkifyWithMention = (
   mentionRender: (href: string) => React.JSX.Element | undefined
@@ -576,9 +545,3 @@ export const getHtmlParser = (
   };
   return opts;
 };
-
-export const getReactCustomHtmlParser = (
-  mx: MatrixClient,
-  roomId: string | undefined,
-  params: HtmlParserParams
-): HTMLReactParserOptions => getHtmlParser(contextFromClient(mx, roomId), roomId, params);

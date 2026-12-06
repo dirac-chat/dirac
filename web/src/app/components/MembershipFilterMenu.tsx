@@ -2,15 +2,10 @@ import { FocusTrap } from 'focus-trap-react';
 import React from 'react';
 import { config, Menu, MenuItem, Text } from 'folds';
 import { stopPropagation } from '../utils/keyboard';
-import { useMembershipFilterMenu } from '../hooks/useMemberFilter';
 
 type MembershipFilterMenuProps = {
   requestClose: () => void;
-  /**
-   * The entries to offer; when absent, those of `useMembershipFilterMenu`, which the members
-   * list in room settings uses.
-   */
-  names?: string[];
+  names: string[];
   selected: number;
   onSelect: (index: number) => void;
 };
@@ -20,9 +15,6 @@ export function MembershipFilterMenu({
   onSelect,
   requestClose,
 }: MembershipFilterMenuProps) {
-  const defaults = useMembershipFilterMenu();
-  const membershipFilterMenu = names ? names.map((name) => ({ name })) : defaults;
-
   return (
     <FocusTrap
       focusTrapOptions={{
@@ -35,9 +27,9 @@ export function MembershipFilterMenu({
       }}
     >
       <Menu style={{ padding: config.space.S100 }}>
-        {membershipFilterMenu.map((menuItem, index) => (
+        {names.map((name, index) => (
           <MenuItem
-            key={menuItem.name}
+            key={name}
             variant="Surface"
             aria-pressed={selected === index}
             size="300"
@@ -47,7 +39,7 @@ export function MembershipFilterMenu({
               requestClose();
             }}
           >
-            <Text size="T300">{menuItem.name}</Text>
+            <Text size="T300">{name}</Text>
           </MenuItem>
         ))}
       </Menu>

@@ -63,7 +63,7 @@ Named measures:
 | `send:echo-paint` | a message is submitted in the composer | its local echo is painted |
 | `send:sent` | the local echo appears | the server confirms the message |
 
-None of these measures is recorded at present, and `window` is not set. The marks of the room switch went with the timeline when the room view moved onto the backend, and the send measures wait for local echoes of the matrix-js-sdk client, which no longer sends messages. The definitions stay for when they are wired up again.
+None of these measures is recorded at present, and `window` is not set. The old room switch and local echo instrumentation went with the timeline when it moved onto the backend. The definitions stay for when they are wired up again.
 
 A measure that ends in a hidden tab, where no frame is painted within 500 ms, gets the suffix `:nopaint`. A start mark is used once. A mark older than 60 s is dropped without recording anything, so a suspended tab cannot produce a false duration. `send:sent` allows 15 minutes, because a message can wait in the outbox while offline.
 
@@ -156,7 +156,7 @@ The runner reads room IDs from `perf-rooms.json` beside `sessions.json` and keep
 
 ## Seeder
 
-`seed.mjs` creates synthetic rooms on a test homeserver and fills them with generated text and images. It never logs message text.
+`seed.mjs` creates synthetic rooms on a test homeserver and fills them with generated text and images. It uses a separately installed Matrix client with support for encrypted rooms and classic sync. Set `PERF_CLIENT_MODULE` to the path to its JavaScript entry point. It never logs message text.
 
 `sessions.json` maps a key to the session of one device. Create the accounts and devices on the test homeserver first.
 
@@ -171,6 +171,7 @@ The runner reads room IDs from `perf-rooms.json` beside `sessions.json` and keep
 The seeder expects these keys: `seed`, the account that owns the rooms; `perf-peer-1/dev-a` to `perf-peer-6/dev-a`; and `perf-peer-1/dev-b`, a second device of the first peer. The browser uses a further device of the owner account, under any key (`client` above). Start that device once before seeding, for example with `node perf/run.mjs boot --session client`. The seeded rooms are encrypted, and a device that has not uploaded its keys cannot decrypt messages sent before it did.
 
 ```sh
+export PERF_CLIENT_MODULE=/path/to/seeder-client/lib/index.js
 export PERF_SESSIONS=~/.dirac-perf/sessions.json PERF_HS=https://matrix.example.org
 node perf/seed.mjs seed
 node perf/seed.mjs activity --room dm-peer1 --interval 8
@@ -215,7 +216,3 @@ To measure against a large federated room as well, add its alias to `PUBLIC_ROOM
 ## Search index benchmarks
 
 The message search index is in the backend (`backend/index`), and so are its measurements: see `backend/README.md`.
-
-## SDK console logging
-
-Console output from matrix-js-sdk, which the parts of the client not yet moved to the backend still load, costs main-thread time, so the app limits it: `warn` and above in production builds, `info` and above on the dev server. `localStorage.dirac_log_level` overrides the level with `trace`, `debug`, `info`, `warn`, `error` or `silent`. Reload to apply it. Logging out of the last signed-in account removes the override.

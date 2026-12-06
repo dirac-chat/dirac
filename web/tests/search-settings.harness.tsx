@@ -2,7 +2,6 @@
 // keeps a synthetic search index in memory; synthetic rooms, no account.
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { createClient, Room, MatrixEvent } from 'matrix-js-sdk';
 import { MemoryRouter } from 'react-router-dom';
 import { Provider, createStore } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -15,13 +14,11 @@ import {
   MockBackendProvider,
   backendError,
   exposeMockBackend,
+  fixtureMediaClient,
 } from './support/mockBackend';
 import { roomSummary } from './support/fixtures';
 import { settingsAtom } from '../src/app/state/settings';
 import { allRoomsAtom } from '../src/app/state/room-list/roomList';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
-import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { ThemeContextProvider, LightTheme } from '../src/app/hooks/useTheme';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { SettingsModal } from '../src/app/components/SettingsModal';
@@ -34,11 +31,6 @@ const empty = params.has('empty');
 let unopenable = params.has('newer');
 let resetFails = unopenable;
 const me = '@me:test';
-const mx = createClient({ baseUrl: 'https://example.invalid', userId: me });
-// The page must not reach a homeserver; profile/backfill requests fail locally.
-mx.http.authedRequest = (() => Promise.reject(new Error('offline harness'))) as never;
-mx.http.request = (() => Promise.reject(new Error('offline harness'))) as never;
-
 const LONG_NAME = `A very long room name ${'that keeps going and going '.repeat(6)}end`;
 
 type Fixture = {
@@ -63,38 +55,6 @@ const fixtures: Fixture[] = [
   { id: '!p-plain:test', name: 'Papaya unencrypted', encrypted: false },
   { id: '!s-space:test', name: 'Sierra space', space: true },
 ];
-
-const state = (roomId: string, type: string, content: object) =>
-  new MatrixEvent({ type, state_key: '', room_id: roomId, sender: me, content });
-
-fixtures.forEach((fixture) => {
-  const room = new Room(fixture.id, mx, me);
-  const events = [
-    state(fixture.id, 'm.room.create', fixture.space ? { type: 'm.space' } : {}),
-    state(fixture.id, 'm.room.name', { name: fixture.name }),
-  ];
-  if (fixture.encrypted !== false && !fixture.space) {
-    events.push(state(fixture.id, 'm.room.encryption', { algorithm: 'm.megolm.v1.aes-sha2' }));
-  }
-  room.currentState.setStateEvents(events);
-  room.recalculate();
-  if (fixture.liveEvent !== false) {
-    room.addLiveEvents(
-      [
-        new MatrixEvent({
-          event_id: `$live-${fixture.id}`,
-          room_id: fixture.id,
-          sender: '@other:test',
-          origin_server_ts: 1000,
-          type: 'm.room.message',
-          content: { msgtype: 'm.text', body: 'latest' },
-        }),
-      ],
-      { addToState: false }
-    );
-  }
-  mx.store.storeRoom(room);
-});
 
 const store = createStore();
 store.set(settingsAtom, { ...store.get(settingsAtom), encryptedSearchIndex: true });
@@ -239,23 +199,17 @@ function Harness() {
 
 createRoot(document.getElementById('root')!).render(
   // The mock backend keeps the room list open, as the client root does.
-  <MockBackendProvider backend={backend}>
+  <MockBackendProvider backend={backend} media={fixtureMediaClient(me)}>
     <Provider store={store}>
       <QueryClientProvider client={new QueryClient()}>
         <MemoryRouter>
-          <MatrixClientProvider value={mx}>
-            <MediaClientProvider value={mx}>
-              <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-                <ThemeContextProvider value={LightTheme}>
-                  <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                    <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
-                      <Harness />
-                    </OverlayContainerProvider>
-                  </ScreenSizeProvider>
-                </ThemeContextProvider>
-              </SpecVersionsProvider>
-            </MediaClientProvider>
-          </MatrixClientProvider>
+          <ThemeContextProvider value={LightTheme}>
+            <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+              <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
+                <Harness />
+              </OverlayContainerProvider>
+            </ScreenSizeProvider>
+          </ThemeContextProvider>
         </MemoryRouter>
       </QueryClientProvider>
     </Provider>

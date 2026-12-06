@@ -1,5 +1,20 @@
 import { IImageInfo } from './common';
 
+export enum JoinRule {
+  Invite = 'invite',
+  Knock = 'knock',
+  Restricted = 'restricted',
+  Public = 'public',
+  Private = 'private',
+}
+
+export enum HistoryVisibility {
+  Invited = 'invited',
+  Joined = 'joined',
+  Shared = 'shared',
+  WorldReadable = 'world_readable',
+}
+
 export enum Membership {
   Invite = 'invite',
   Knock = 'knock',

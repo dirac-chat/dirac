@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { MatrixClient } from 'matrix-js-sdk';
+import type { ValueSource } from './backendAccountDataSource';
 
 // The mirror's decision table, driven against a fake client. Stubs as in
 // `settings.test.ts` — they have to be installed before the module tree is
@@ -24,7 +24,7 @@ globals.window = {
 
 const loadMirror = async () => ({
   ...(await import('./accountDataMirror')),
-  ...(await import('./mxAccountDataSource')),
+  ...(await import('./backendAccountDataSource')),
 });
 const loadHiddenMedia = async () => ({
   ...(await import('./hiddenMedia')),
@@ -36,75 +36,46 @@ const FEATURE = 'testFeature';
 const MARKER_KEY = `${FEATURE}SyncJoined${USER_ID}`;
 const REMOTE_TYPE = 'app.test.picture';
 
-const SYNCING = 'SYNCING';
-const PREPARED = 'PREPARED';
+class FakeAccountData {
+  private listeners = new Map<string, Set<() => void>>();
 
-type Listener = (...args: any[]) => void;
+  accountData = new Map<string, unknown>();
 
-class FakeClient {
-  private listeners = new Map<string, Listener[]>();
+  ready = true;
 
-  accountData = new Map<string, any>();
-
-  syncState: string | null = null;
-
-  setAccountDataCalls: Array<{ type: string; content: any }> = [];
+  setAccountDataCalls: Array<{ type: string; content: unknown }> = [];
 
   failSetAccountData = false;
 
-  /**
-   * Whether a successful `setAccountData` immediately shows up in the client's
-   * own account data. Real `setAccountData` awaits the echo, but a write that
-   * goes another way, such as a room mute's push rule, may not, so the
-   * deferred case is the one worth pinning: the picture the mirror pushed must
-   * not be clobbered by a remote that has not caught up yet.
-   */
+  /** Whether a successful write appears in the stream immediately. */
   echoOnSet = true;
 
-  on(event: string, listener: Listener) {
-    const list = this.listeners.get(event) ?? [];
-    list.push(listener);
-    this.listeners.set(event, list);
-    return this;
+  stream(type: string): ValueSource<unknown> {
+    const listeners = new Set<() => void>();
+    this.listeners.set(type, listeners);
+    return {
+      get: () => (this.ready ? this.accountData.get(type) ?? null : undefined),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    };
   }
 
-  removeListener(event: string, listener: Listener) {
-    const list = (this.listeners.get(event) ?? []).filter((item) => item !== listener);
-    this.listeners.set(event, list);
-    return this;
-  }
-
-  getSyncState() {
-    return this.syncState;
-  }
-
-  getAccountData(type: string) {
-    const content = this.accountData.get(type);
-    if (content === undefined) return undefined;
-    return { getType: () => type, getContent: () => content };
-  }
-
-  setAccountData(type: string, content: any) {
-    if (this.failSetAccountData) return Promise.reject(new Error('offline'));
+  setData = async (type: string, content: unknown) => {
+    if (this.failSetAccountData) throw new Error('offline');
     this.setAccountDataCalls.push({ type, content });
     if (this.echoOnSet) this.accountData.set(type, content);
-    return Promise.resolve({});
+  };
+
+  firstSync() {
+    this.ready = true;
+    this.listeners.forEach((listeners) => listeners.forEach((listener) => listener()));
   }
 
-  emitSync(state: string, data?: { fromCache?: boolean }) {
-    this.syncState = state;
-    (this.listeners.get('sync') ?? []).forEach((listener) => listener(state, null, data));
-  }
-
-  emitAccountData(type: string, content: any) {
+  emitAccountData(type: string, content: unknown) {
     this.accountData.set(type, content);
-    (this.listeners.get('accountData') ?? []).forEach((listener) =>
-      listener({ getType: () => type, getContent: () => content })
-    );
-  }
-
-  asClient(): MatrixClient {
-    return this as unknown as MatrixClient;
+    if (this.ready) this.listeners.get(type)?.forEach((listener) => listener());
   }
 }
 
@@ -150,12 +121,12 @@ const setup = async (options: {
   remote?: string[];
   joined?: boolean;
   syncEnabled?: boolean;
-  syncState?: string | null;
+  ready?: boolean;
 }) => {
   storage.clear();
-  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
-  const client = new FakeClient();
-  client.syncState = options.syncState === undefined ? SYNCING : options.syncState;
+  const { AccountDataMirror, backendAccountDataSource } = await loadMirror();
+  const client = new FakeAccountData();
+  client.ready = options.ready ?? true;
   if (options.remote !== undefined) client.accountData.set(REMOTE_TYPE, { ids: options.remote });
   if (options.joined) storage.set(MARKER_KEY, 'true');
 
@@ -163,7 +134,10 @@ const setup = async (options: {
   const switchCalls: boolean[] = [];
 
   const mirror = new AccountDataMirror<string[]>(
-    mxAccountDataSource(client.asClient()),
+    backendAccountDataSource({
+      data: { [REMOTE_TYPE]: client.stream(REMOTE_TYPE) },
+      setData: client.setData,
+    }),
     {
       feature: FEATURE,
       userId: USER_ID,
@@ -258,18 +232,17 @@ test('pending-join freezes the device: remote ignored, local not pushed', async 
   assert.equal(mirror.status, 'pending-join');
 });
 
-test('the server-truth gate holds a cached PREPARED back', async () => {
+test('the mirror waits for account data from the first sync', async () => {
   const { mirror, client, local } = await setup({
     local: ['b'],
     remote: ['a'],
     joined: true,
-    syncState: null,
+    ready: false,
   });
 
-  client.emitSync(PREPARED, { fromCache: true });
   assert.deepEqual(local.read(), ['b']);
 
-  client.emitSync(SYNCING);
+  client.firstSync();
   assert.deepEqual(local.read(), ['a']);
   assert.equal(mirror.status, 'synced');
 });
@@ -279,11 +252,11 @@ test('a local write before the gate opens pushes instead of adopting', async () 
     local: ['b'],
     remote: ['a'],
     joined: true,
-    syncState: null,
+    ready: false,
   });
 
   local.edit(['b', 'c']);
-  client.emitSync(SYNCING);
+  client.firstSync();
 
   assert.deepEqual(local.read(), ['b', 'c']);
   assert.deepEqual(client.setAccountDataCalls[0], {
@@ -424,13 +397,12 @@ test('an absent remote is never worth a join prompt', async () => {
 
 test('a device that has been syncing all along takes the marker retroactively', async () => {
   storage.clear();
-  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
+  const { AccountDataMirror, backendAccountDataSource } = await loadMirror();
   const { makeHiddenMediaAtom, makeHiddenMediaMirrorConfig } = await loadHiddenMedia();
   const { createStore } = await import('jotai');
 
   storage.set(`hiddenMedia${USER_ID}`, JSON.stringify(['user:@bob:test', 'media:mxc://a/b']));
-  const client = new FakeClient();
-  client.syncState = SYNCING;
+  const client = new FakeAccountData();
   client.accountData.set('chat.dirac.hidden_media', {
     user_ids: ['@bob:test'],
     room_ids: [],
@@ -440,7 +412,10 @@ test('a device that has been syncing all along takes the marker retroactively', 
   const hiddenMediaAtom = makeHiddenMediaAtom(USER_ID);
   const switchCalls: boolean[] = [];
   const mirror = new AccountDataMirror(
-    mxAccountDataSource(client.asClient()),
+    backendAccountDataSource({
+      data: { 'chat.dirac.hidden_media': client.stream('chat.dirac.hidden_media') },
+      setData: client.setData,
+    }),
     makeHiddenMediaMirrorConfig({
       userId: USER_ID,
       store,
@@ -461,13 +436,12 @@ test('a device that has been syncing all along takes the marker retroactively', 
 
 test('a hidden-media device that opted out and drifted lands on pending-join', async () => {
   storage.clear();
-  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
+  const { AccountDataMirror, backendAccountDataSource } = await loadMirror();
   const { makeHiddenMediaAtom, makeHiddenMediaMirrorConfig } = await loadHiddenMedia();
   const { createStore } = await import('jotai');
 
   storage.set(`hiddenMedia${USER_ID}`, JSON.stringify(['user:@carol:test']));
-  const client = new FakeClient();
-  client.syncState = SYNCING;
+  const client = new FakeAccountData();
   client.accountData.set('chat.dirac.hidden_media', {
     user_ids: ['@bob:test'],
     room_ids: ['!room:test'],
@@ -476,7 +450,10 @@ test('a hidden-media device that opted out and drifted lands on pending-join', a
   const store = createStore();
   const hiddenMediaAtom = makeHiddenMediaAtom(USER_ID);
   const mirror = new AccountDataMirror(
-    mxAccountDataSource(client.asClient()),
+    backendAccountDataSource({
+      data: { 'chat.dirac.hidden_media': client.stream('chat.dirac.hidden_media') },
+      setData: client.setData,
+    }),
     makeHiddenMediaMirrorConfig({
       userId: USER_ID,
       store,
@@ -540,20 +517,18 @@ test("join('remote') with no remote at all leaves local alone", async () => {
 });
 
 test('a pre-gate write on an already-synced device pushes, and never prompts', async () => {
-  // The UI is live before the gate opens (ClientRoot releases on any PREPARED,
-  // cached included), so this is a hide made in the first seconds of the first
-  // launch after the upgrade. The marker does not exist yet; the baseline is
-  // what says this device had been syncing all along.
+  // A local edit can happen before the first account data stream value.
+  // The baseline is what says this device had been syncing all along.
   const { mirror, client, local, joined } = await setup({
     local: ['a'],
     remote: ['a'],
-    syncState: null,
+    ready: false,
   });
 
   local.edit(['a', 'b']);
   assert.equal(client.setAccountDataCalls.length, 0);
 
-  client.emitSync(SYNCING);
+  client.firstSync();
 
   assert.equal(mirror.status, 'synced');
   assert.equal(joined(), true);
@@ -567,11 +542,11 @@ test('a pre-gate write on a device that had drifted still lands on pending-join'
   const { mirror, client, local, joined } = await setup({
     local: ['b'],
     remote: ['a'],
-    syncState: null,
+    ready: false,
   });
 
   local.edit(['b', 'c']);
-  client.emitSync(SYNCING);
+  client.firstSync();
 
   assert.equal(mirror.status, 'pending-join');
   assert.equal(joined(), false);
@@ -580,12 +555,12 @@ test('a pre-gate write on a device that had drifted still lands on pending-join'
 });
 
 test('a remote update arriving before the marker exists is ignored', async () => {
-  const { mirror, client, local } = await setup({ local: ['b'], syncState: null });
+  const { mirror, client, local } = await setup({ local: ['b'], ready: false });
 
   client.emitAccountData(REMOTE_TYPE, { ids: ['a'] });
   assert.deepEqual(local.read(), ['b']);
 
-  client.emitSync(SYNCING);
+  client.firstSync();
   assert.equal(mirror.status, 'pending-join');
   assert.deepEqual(local.read(), ['b']);
 });
@@ -609,7 +584,7 @@ test('a failed push leaves local applied and the next change retries', async () 
 
 test('hidden media: a differently ordered account list is still equal', async () => {
   storage.clear();
-  const { AccountDataMirror, mxAccountDataSource } = await loadMirror();
+  const { AccountDataMirror, backendAccountDataSource } = await loadMirror();
   const { makeHiddenMediaAtom, makeHiddenMediaMirrorConfig } = await loadHiddenMedia();
   const { createStore } = await import('jotai');
 
@@ -617,8 +592,7 @@ test('hidden media: a differently ordered account list is still equal', async ()
     `hiddenMedia${USER_ID}`,
     JSON.stringify(['user:@bob:test', 'user:@carol:test', 'room:!a:test', 'room:!b:test'])
   );
-  const client = new FakeClient();
-  client.syncState = SYNCING;
+  const client = new FakeAccountData();
   client.accountData.set('chat.dirac.hidden_media', {
     user_ids: ['@carol:test', '@bob:test'],
     room_ids: ['!b:test', '!a:test'],
@@ -628,7 +602,10 @@ test('hidden media: a differently ordered account list is still equal', async ()
   const hiddenMediaAtom = makeHiddenMediaAtom(USER_ID);
   const switchCalls: boolean[] = [];
   const mirror = new AccountDataMirror(
-    mxAccountDataSource(client.asClient()),
+    backendAccountDataSource({
+      data: { 'chat.dirac.hidden_media': client.stream('chat.dirac.hidden_media') },
+      setData: client.setData,
+    }),
     makeHiddenMediaMirrorConfig({
       userId: USER_ID,
       store,

@@ -21,7 +21,6 @@ import { useOpenCreateRoomModal } from '../src/app/state/hooks/createRoomModal';
 import { useOpenCreateSpaceModal } from '../src/app/state/hooks/createSpaceModal';
 import { CreateRoomModalRenderer } from '../src/app/features/create-room/CreateRoomModal';
 import { CreateSpaceModalRenderer } from '../src/app/features/create-space/CreateSpaceModal';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import { Drawer } from '../src/app/components/drawer/Drawer';
 import { DrawerOrModal } from '../src/app/components/drawer/DrawerOrModal';
@@ -36,8 +35,9 @@ import { MessageSourceCodeItem, MessageReportItem } from '../src/app/features/ro
 import { MessageViewerRenderer } from '../src/app/features/room/message/MessageViewerRenderer';
 import { MobileActionMenu } from '../src/app/components/mobile-action-menu/MobileActionMenu';
 import { FullScreenView } from '../src/app/components/FullScreenView';
-import { UIAFlowOverlay } from '../src/app/components/UIAFlowOverlay';
-import { PasswordStage } from '../src/app/components/uia-stages/PasswordStage';
+import { UiaQuestionOverlay } from '../src/app/components/uia/UiaQuestionOverlay';
+import { UiaStep } from '../src/app/components/uia/UiaStep';
+import type { UiaQuestion } from '../src/app/components/uia/useUia';
 import { AuthServerProvider } from '../src/app/hooks/useAuthServer';
 import { ResetPasswordComplete } from '../src/app/pages/auth/reset-password/PasswordResetForm';
 import { AttachmentViewerOverlay } from '../src/app/components/attachment-viewer/AttachmentViewerOverlay';
@@ -53,6 +53,21 @@ import {
 import type { EventItem } from '../src/backend/protocol.gen';
 import { RawEvent, eventItem, roomSummary, textBody } from './support/fixtures';
 import { AccountDataEvent } from '../src/types/matrix/accountData';
+
+function PasswordQuestion({ onClose }: { onClose: () => void }) {
+  const question: UiaQuestion = {
+    ask: { flows: [['m.login.password']], completed: [], params: {}, fallback: {} },
+    round: 1,
+    stage: { stage: 'm.login.password', step: 1, steps: 1 },
+    busy: false,
+    answer: () => onClose(),
+  };
+  return (
+    <UiaQuestionOverlay question={question}>
+      <UiaStep question={question} action="continues" />
+    </UiaQuestionOverlay>
+  );
+}
 
 document.body.classList.add(configClass, varsClass);
 const mobile = new URLSearchParams(window.location.search).get('mobile') !== 'false';
@@ -214,16 +229,7 @@ function Harness() {
         <Text data-testid="address">{openedAddress}</Text>
         <Text data-testid="location">{location.pathname}</Text>
       </Box>
-      {surface === 'uia' && (
-        <UIAFlowOverlay currentStep={1} stepCount={2} onCancel={close}>
-          <PasswordStage
-            userId="@me:example.org"
-            stageData={{ type: 'm.login.password' }}
-            submitAuthDict={() => undefined}
-            onCancel={close}
-          />
-        </UIAFlowOverlay>
-      )}
+      {surface === 'uia' && <PasswordQuestion onClose={close} />}
       {surface === 'reset-complete' && (
         <AuthServerProvider value="test">
           <ResetPasswordComplete email="me@test" />
@@ -303,19 +309,17 @@ createRoot(document.getElementById('root')!).render(
       <MockBackendProvider backend={backend} media={fixtureMediaClient(backend.account)}>
         <ClientConfigProvider value={{}}>
           <CapabilitiesProvider value={{}}>
-            <SpecVersionsProvider value={{ versions: ['v1.11'], unstable_features: {} }}>
-              <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
-                <OverlayContainerProvider
-                  value={document.getElementById('portalContainer') ?? undefined}
-                >
-                  {new URLSearchParams(window.location.search).has('stack') ? (
-                    <StackHarness />
-                  ) : (
-                    <Harness />
-                  )}
-                </OverlayContainerProvider>
-              </ScreenSizeProvider>
-            </SpecVersionsProvider>
+            <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
+              <OverlayContainerProvider
+                value={document.getElementById('portalContainer') ?? undefined}
+              >
+                {new URLSearchParams(window.location.search).has('stack') ? (
+                  <StackHarness />
+                ) : (
+                  <Harness />
+                )}
+              </OverlayContainerProvider>
+            </ScreenSizeProvider>
           </CapabilitiesProvider>
         </ClientConfigProvider>
       </MockBackendProvider>

@@ -35,8 +35,7 @@
     "test:avatar-media": "tsx --test src/app/utils/avatar-media.test.ts",
     "test:avatar-media:browser": "node tests/avatar-media.browser.mjs",
     "test:timeline-touch:browser": "node tests/timeline-touch.browser.mjs",
-    "test:call": "tsx --test src/app/plugins/call/*.test.ts",
-    "test:thread-local-echo": "tsx --test src/app/plugins/thread-local-echo.test.ts"
+    "test:call": "tsx --test src/app/plugins/call/*.test.ts"
   },
   "keywords": [],
   "author": "Dirac contributors",
@@ -90,8 +89,6 @@
     "libheif-js": "1.23.5",
     "linkify-react": "4.4.0",
     "linkifyjs": "4.4.0",
-    "loglevel": "1.9.2",
-    "matrix-js-sdk": "42.4.0",
     "matrix-widget-api": "1.20.0",
     "millify": "6.1.0",
     "parse5": "8.1.1",

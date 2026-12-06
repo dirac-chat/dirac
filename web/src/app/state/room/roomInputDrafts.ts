@@ -2,7 +2,7 @@ import { atom, createStore } from 'jotai';
 import { atomFamily } from 'jotai-family';
 import { Descendant } from 'slate';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
-import { IEventRelation, IMentions } from 'matrix-js-sdk';
+import type { EventRelation, Mentions } from '../../../types/matrix/events';
 import { createUploadAtomFamily, UploadStatus } from '../upload';
 import { TUploadContent } from '../../utils/matrix';
 import { createListAtom } from '../list';
@@ -61,7 +61,7 @@ export type TUploadCompression = {
 export type TUploadCaption = {
   body: string;
   formattedBody?: string;
-  mentions?: IMentions;
+  mentions?: Mentions;
 };
 
 export type TUploadItem = {
@@ -134,7 +134,7 @@ export type IReplyDraft = {
   eventId: string;
   body: string;
   formattedBody?: string | undefined;
-  relation?: IEventRelation | undefined;
+  relation?: EventRelation | undefined;
   /**
    * The reply's destination, including when it was picked in the room's
    * main timeline. The draft itself stays with its composer view.

@@ -154,14 +154,14 @@ try {
   assert.ok(await page.evaluate(() => localStorage.getItem('pwa_install_dismissed_at')));
 
   await page.getByRole('button', { name: 'uia', exact: true }).click();
-  await fullScreen('Account Password');
+  await fullScreen('Password');
   const password = page.locator('input[name="passwordInput"]');
   await password.fill('example password');
   assert.equal(await password.evaluate((el) => document.activeElement === el), true);
   const stageWidth = await password.evaluate(
-    (el) => el.closest('[role="dialog"]')?.getBoundingClientRect().width
+    (el) => el.closest('form')?.getBoundingClientRect().width
   );
-  assert.equal(stageWidth, 390, 'authentication stage loses its centered desktop frame');
+  assert.equal(stageWidth, 390, 'authentication form spans the mobile viewport');
   await page.getByRole('button', { name: 'Exit authentication' }).click();
   await password.waitFor({ state: 'detached' });
 

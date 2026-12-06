@@ -1,15 +1,12 @@
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { EventEmitter } from 'events';
-import { UserEvent } from 'matrix-js-sdk';
 import { MemoryRouter } from 'react-router-dom';
 import { Avatar } from 'folds';
 import { createStore, Provider } from 'jotai';
-import { MatrixClientProvider } from '../src/app/hooks/useMatrixClient';
+import type { MediaClient } from '../src/app/utils/media/mediaClient';
 import { MediaClientProvider } from '../src/app/hooks/useMediaClient';
 import { AccountProvider, BackendProvider } from '../src/backend/hooks';
 import type { Replica } from '../src/backend/replica';
-import { SpecVersionsProvider } from '../src/app/hooks/useSpecVersions';
 import { MediaConfigProvider } from '../src/app/hooks/useMediaConfig';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';
 import { UserAvatar } from '../src/app/components/user-avatar';
@@ -18,8 +15,6 @@ import { AvatarUpload, AvatarOptimizationSwitch } from '../src/app/components/av
 import { useSetting } from '../src/app/state/hooks/settings';
 import { settingsAtom } from '../src/app/state/settings';
 import { useFilePicker } from '../src/app/hooks/useFilePicker';
-import { useUserProfile } from '../src/app/hooks/useUserProfile';
-import { updateUserProfile } from '../src/app/utils/profileQueries';
 import {
   loadAvatarMedia,
   avatarKeys,
@@ -43,22 +38,10 @@ const root = createRoot(document.getElementById('root')!);
 const store = createStore();
 let uploads: { size: number; url: string }[] = [];
 let failUpload = false;
-let profileRequests = 0;
-let resolveProfile: ((value: unknown) => void) | undefined;
-const sdkProfiles = new Map<string, any>();
-const mx: any = Object.assign(new EventEmitter(), {
+const mx: MediaClient = {
   getHomeserverUrl: () => location.origin,
   getUserId: () => '@avatar:test',
-  getSafeUserId: () => '@avatar:test',
   getAccessToken: () => 'avatar-test-token',
-  getUser: (id: string) =>
-    sdkProfiles.get(id) ?? { avatarUrl: 'mxc://server/old', displayName: id },
-  getProfileInfo: () => {
-    profileRequests += 1;
-    return new Promise((resolve) => {
-      resolveProfile = resolve;
-    });
-  },
   mxcUrlToHttp: (
     mxc: string,
     width?: number,
@@ -71,7 +54,7 @@ const mx: any = Object.assign(new EventEmitter(), {
     `${location.origin}/_matrix/${authentication ? 'client/v1/media' : 'media/v3'}/${
       width ? 'thumbnail' : 'download'
     }/${mxc.slice(6)}${width ? `?width=${width}&height=${height}&method=${method}` : ''}`,
-});
+};
 // Uploads go through the backend: a stand-in that takes a staged file and
 // answers with its address after a moment, unless told to fail.
 const staged = new Map<string, Blob>();
@@ -108,15 +91,11 @@ const providers = (child: React.ReactNode) => (
       <AccountProvider account="@avatar:test">
         <MemoryRouter>
           <ScreenSizeProvider value={getScreenSize(window.innerWidth)}>
-            <MatrixClientProvider value={mx}>
-              <MediaClientProvider value={mx}>
-                <SpecVersionsProvider value={{ versions: ['v1.11'] }}>
-                  <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
-                    {child}
-                  </MediaConfigProvider>
-                </SpecVersionsProvider>
-              </MediaClientProvider>
-            </MatrixClientProvider>
+            <MediaClientProvider value={mx}>
+              <MediaConfigProvider value={{ 'm.upload.size': 50_000_000 }}>
+                {child}
+              </MediaConfigProvider>
+            </MediaClientProvider>
           </ScreenSizeProvider>
         </MemoryRouter>
       </AccountProvider>
@@ -149,14 +128,6 @@ function UploadHarness() {
       )}
       <div id="result">{result}</div>
     </>
-  );
-}
-function Profile({ id }: { id: string }) {
-  const profile = useUserProfile(id);
-  return (
-    <div data-profile={id}>
-      {profile.displayName}|{profile.avatarUrl}
-    </div>
   );
 }
 const file = async (name: string) => {
@@ -216,18 +187,6 @@ const file = async (name: string) => {
     invalidateAvatarSession(mx);
     await clearAvatarMediaStore();
   },
-  profiles: (id = '@one:test') =>
-    root.render(
-      providers(
-        <>
-          <Profile id={id} />
-          <Profile id={id} />
-        </>
-      )
-    ),
-  profileRequests: () => profileRequests,
-  profileResolve: (value: unknown) => resolveProfile?.(value),
-  profileUpdate: (id: string, value: any) => updateUserProfile(mx, id, value),
   prepare: async (name: string, optimize: boolean) => {
     const input = await file(name);
     const prepared = await prepareAvatarMedia(input, {
@@ -252,12 +211,6 @@ const file = async (name: string) => {
       avatarGeneration()
     );
     return (await loadAvatarMedia(mx, 'mxc://server/seed', options)).size;
-  },
-  sdkUpdate: (userId: string, displayName: string, avatarUrl: string) => {
-    const user = { userId, displayName, avatarUrl };
-    sdkProfiles.set(userId, user);
-    mx.emit(UserEvent.DisplayName, undefined, user);
-    mx.emit(UserEvent.AvatarUrl, undefined, user);
   },
   cacheClear: async () => {
     invalidateAvatarSession(mx, false);

@@ -118,65 +118,6 @@ const buildCommit = getBuildCommit();
 // fills in for workers; a `define` reaches only pages there.
 process.env.VITE_BUILD_TIME = String(Date.now());
 
-function resolveMatrixSdkCryptoWasmPath() {
-  const projectRoot = path.resolve();
-  const directPath = path.resolve(
-    projectRoot,
-    'node_modules/@matrix-org/matrix-sdk-crypto-wasm/pkg/matrix_sdk_crypto_wasm_bg.wasm'
-  );
-
-  if (fs.existsSync(directPath)) {
-    return directPath;
-  }
-
-  const pnpmStorePath = path.resolve(projectRoot, 'node_modules/.pnpm');
-  if (fs.existsSync(pnpmStorePath)) {
-    const matrixSdkCryptoDir = fs
-      .readdirSync(pnpmStorePath)
-      .find((dir) => dir.startsWith('@matrix-org+matrix-sdk-crypto-wasm@'));
-
-    if (matrixSdkCryptoDir) {
-      const pnpmPath = path.resolve(
-        pnpmStorePath,
-        matrixSdkCryptoDir,
-        'node_modules/@matrix-org/matrix-sdk-crypto-wasm/pkg/matrix_sdk_crypto_wasm_bg.wasm'
-      );
-
-      if (fs.existsSync(pnpmPath)) {
-        return pnpmPath;
-      }
-    }
-  }
-
-  return null;
-}
-
-function serverMatrixSdkCryptoWasm(wasmFilePath) {
-  return {
-    name: 'vite-plugin-serve-matrix-sdk-crypto-wasm',
-    configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        if (req.url?.startsWith(wasmFilePath)) {
-          const resolvedPath = resolveMatrixSdkCryptoWasmPath();
-
-          if (resolvedPath && fs.existsSync(resolvedPath)) {
-            res.setHeader('Content-Type', 'application/wasm');
-            res.setHeader('Cache-Control', 'no-cache');
-
-            const fileStream = fs.createReadStream(resolvedPath);
-            fileStream.pipe(res);
-          } else {
-            res.writeHead(404);
-            res.end('File not found');
-          }
-        } else {
-          next();
-        }
-      });
-    },
-  };
-}
-
 // Dev/preview only: accepts `__diracPerf.save(label)` uploads from the in-app perf
 // probe and writes them to perf/dumps/. The dump format carries no message content.
 function perfDumpEndpoint() {
@@ -289,7 +230,6 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     deploymentHeaders(),
-    serverMatrixSdkCryptoWasm('/node_modules/.vite/deps/pkg/matrix_sdk_crypto_wasm_bg.wasm'),
     perfDumpEndpoint(),
     viteStaticCopy(copyFiles),
     vanillaExtractPlugin(),

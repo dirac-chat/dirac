@@ -3,6 +3,7 @@
  * Synthetic-data seeder and activity generator for performance testing.
  *
  * Usage (run from the web/ directory so node_modules resolve):
+ *   export PERF_CLIENT_MODULE=/path/to/seeder-client/lib/index.js
  *   PERF_SESSIONS=path/to/sessions.json PERF_HS=https://matrix.example node perf/seed.mjs seed
  *   PERF_SESSIONS=... node perf/seed.mjs activity --room dm-peer1 --interval 8
  *   PERF_SESSIONS=... node perf/seed.mjs burst --room group-7 --count 50
@@ -13,12 +14,19 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 // browser-encrypt-attachment reaches for window.crypto
 // web_time (rust wasm) and browser-encrypt-attachment both look for window.*
 globalThis.window = globalThis;
 
-const sdk = await import('matrix-js-sdk');
+// The seeder authenticates as synthetic peers on the test homeserver.
+const clientModule = process.env.PERF_CLIENT_MODULE;
+if (!clientModule) {
+  console.error('PERF_CLIENT_MODULE must name the JS entry point of a separate Matrix client installation');
+  process.exit(1);
+}
+const sdk = await import(pathToFileURL(path.resolve(clientModule)).href);
 if (sdk.logger?.setLevel) sdk.logger.setLevel('silent');
 const { encryptAttachment } = await import('browser-encrypt-attachment');
 const UPNG = (await import('upng-js')).default;

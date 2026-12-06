@@ -12,8 +12,8 @@ import {
   Button,
   Spinner,
 } from 'folds';
-import { JoinRule } from 'matrix-js-sdk';
 import { FocusTrap } from 'focus-trap-react';
+import { JoinRule } from '../../types/matrix/room';
 import { drawerAwareAllowOutsideClick, drawerAwareClickOutsideDeactivates } from './drawer/focusTrap';
 import { stopPropagation } from '../utils/keyboard';
 import { PopOut } from './popout';

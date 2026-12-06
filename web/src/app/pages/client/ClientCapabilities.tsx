@@ -1,6 +1,6 @@
 import React, { ReactNode, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import type { Capabilities } from 'matrix-js-sdk';
+import type { Capabilities } from '../../../types/matrix/capabilities';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { CapabilitiesProvider } from '../../hooks/useCapabilities';
 import { MediaConfig, MediaConfigProvider } from '../../hooks/useMediaConfig';

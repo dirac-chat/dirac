@@ -1,5 +1,4 @@
 import React from 'react';
-import type { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts } from 'linkifyjs';
 import { config } from 'folds';
@@ -42,7 +41,7 @@ type RenderMessageContentProps = {
   msgType: string;
   ts: number;
   edited?: boolean;
-  decryptionFailureReason?: DecryptionFailureCode | null;
+  decryptionFailureReason?: string | null;
   getContent: <T>() => T;
   mediaAutoLoad?: boolean;
   urlPreview?: boolean;

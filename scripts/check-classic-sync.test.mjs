@@ -51,7 +51,7 @@ test("reads the app's sources, not its tests or the SDK fork", () => {
   for (const file of [
     'backend/core/src/account/emoji.rs',
     'backend/host-web/src/lib.rs',
-    'web/src/client/initMatrix.ts',
+    'web/src/index.tsx',
     'web/src/app/hooks/usePacks.ts',
     'src-tauri/src/lib.rs',
   ]) {
@@ -61,7 +61,7 @@ test("reads the app's sources, not its tests or the SDK fork", () => {
     'backend/sdk/crates/matrix-sdk/src/client/mod.rs',
     'backend/core/tests/live.rs',
     'backend/core/src/account/ledger/tests.rs',
-    'web/src/app/plugins/thread-local-echo.test.ts',
+    'web/src/app/plugins/call/CallBridge.test.ts',
     'web/tests/encrypted-first-message.browser.mjs',
     'web/perf/seed.mjs',
     'backend/core/src/account/raw.rs',

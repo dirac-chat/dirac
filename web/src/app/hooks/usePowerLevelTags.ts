@@ -1,8 +1,5 @@
-import { Room } from 'matrix-js-sdk';
-import { useMemo } from 'react';
 import { IPowerLevels } from './usePowerLevels';
-import { useStateEvent } from './useStateEvent';
-import { MemberPowerTag, StateEvent } from '../../types/matrix/room';
+import { MemberPowerTag } from '../../types/matrix/room';
 
 export type PowerLevelTags = Record<number, MemberPowerTag>;
 
@@ -102,17 +99,6 @@ export const makePowerLevelTags = (
   });
 
   return powerToTags;
-};
-
-export const usePowerLevelTags = (room: Room, powerLevels: IPowerLevels): PowerLevelTags => {
-  const tagsEvent = useStateEvent(room, StateEvent.PowerLevelTags);
-
-  const powerLevelTags: PowerLevelTags = useMemo(
-    () => makePowerLevelTags(tagsEvent?.getContent<PowerLevelTags>(), powerLevels),
-    [powerLevels, tagsEvent]
-  );
-
-  return powerLevelTags;
 };
 
 export const getPowerLevelTag = (

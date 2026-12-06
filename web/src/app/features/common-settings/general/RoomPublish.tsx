@@ -1,12 +1,11 @@
 import React from 'react';
 import { Box, color, Spinner, Switch, Text } from 'folds';
-import { JoinRule } from 'matrix-js-sdk';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle } from '../../room-settings/styles.css';
 import { SettingTile } from '../../../components/setting-tile';
 import { useRoomDirectoryVisibility } from '../../../hooks/useRoomDirectoryVisibility';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { StateEvent } from '../../../../types/matrix/room';
+import { JoinRule, StateEvent } from '../../../../types/matrix/room';
 import { useAccount } from '../../../../backend/hooks';
 import { useRoomStateContent, useSettingsRoom } from '../settingsRoom';
 import { ExtendedJoinRules } from '../../../components/JoinRulesSwitcher';

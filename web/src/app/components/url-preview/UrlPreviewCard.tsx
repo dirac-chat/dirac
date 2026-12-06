@@ -7,7 +7,6 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import type { IPreviewUrlResponse } from 'matrix-js-sdk';
 import classNames from 'classnames';
 import {
   Box,
@@ -53,11 +52,14 @@ import {
   isTwitterUrl,
 } from './twitterUrl';
 
+// Open Graph and other metadata returned by the homeserver for a URL.
+type UrlPreviewResponse = Record<string, unknown> & { 'og:site_name'?: string };
+
 const linkStyles = { color: color.Success.Main };
 // Stand-in for a Synapse preview response when none is available (e.g. an X/Twitter
 // embed rendered purely from fxTwitter data). TwitterEmbed reads every `prev` field
 // defensively, so an empty object simply means "no Synapse enrichment".
-const EMPTY_PREVIEW: IPreviewUrlResponse = {} as IPreviewUrlResponse;
+const EMPTY_PREVIEW: UrlPreviewResponse = {};
 const imageButtonResetStyles: React.CSSProperties = {
   border: 'none',
   padding: 0,
@@ -145,7 +147,7 @@ function isTemplatePlaceholder(value: string): boolean {
   return withoutTokens.length === 0;
 }
 
-function getPreviewText(prev: IPreviewUrlResponse, keys: string[]): string {
+function getPreviewText(prev: UrlPreviewResponse, keys: string[]): string {
   const found = keys
     .map((key) => prev[key])
     .find((value): value is string => {
@@ -260,7 +262,7 @@ type PreviewCommand = (
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PREVIEW_CACHE_LIMIT = 200;
-const previewCache = new Map<string, Promise<IPreviewUrlResponse>>();
+const previewCache = new Map<string, Promise<UrlPreviewResponse>>();
 
 /**
  * Asks the homeserver for its preview of a link. The answer is kept for the
@@ -270,7 +272,7 @@ const loadUrlPreview = (
   command: PreviewCommand,
   url: string,
   ts: number
-): Promise<IPreviewUrlResponse> => {
+): Promise<UrlPreviewResponse> => {
   const day = Math.floor(ts / DAY_MS) * DAY_MS;
   const key = `${day}_${url}`;
   const cached = previewCache.get(key);
@@ -282,7 +284,7 @@ const loadUrlPreview = (
       ['url', url],
       ['ts', String(day)],
     ],
-  }) as Promise<IPreviewUrlResponse>;
+  }) as Promise<UrlPreviewResponse>;
   previewCache.set(key, preview);
   // A failed lookup may work later.
   preview.catch(() => previewCache.delete(key));
@@ -738,7 +740,7 @@ function TwitterEmbed({
   onRevealMedia,
 }: {
   url: string;
-  prev: IPreviewUrlResponse;
+  prev: UrlPreviewResponse;
   mx: MediaClient;
   useAuthentication: boolean;
   onImageClick: (src: string, downloadUrls?: string[]) => void;
@@ -1486,7 +1488,7 @@ export const UrlPreviewCard = as<
   }, [collapsed, spoilerGated, twitterStatusApiUrl]);
 
   const getGalleryImageInfo = useCallback(
-    (prev: IPreviewUrlResponse): { src: string; alt: string } | null => {
+    (prev: UrlPreviewResponse): { src: string; alt: string } | null => {
       const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
       const defaultTitle = getPreviewText(prev, ['og:title', 'twitter:title', 'title']);
       const previewTitle = defaultTitle || tryDecodeURIComponent(url);
@@ -1577,7 +1579,7 @@ export const UrlPreviewCard = as<
     [gallery, galleryImageInfo?.alt, url]
   );
 
-  const renderContent = (prev: IPreviewUrlResponse): UrlPreviewRenderContent | null => {
+  const renderContent = (prev: UrlPreviewResponse): UrlPreviewRenderContent | null => {
     const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
     const hasImage = ogImage.length > 0;
     const imgUrl = hasImage

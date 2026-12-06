@@ -8,8 +8,6 @@ The scripts in this directory drive Dirac through Playwright (`playwright-core`,
 
 A harness page whose components talk to the backend mounts them on the mock backend in `support/mockBackend.tsx`: the real protocol client and replica, with the other end of the transport answering from fixtures. Commands are answered by handlers the page sets (`handle`), streams by value, keyed and list fixtures (`value`, `keyed`, `list`) that the page or the suite changes while it runs, which reach the components as the backend's snapshots and diffs would. Whatever no fixture answers fails with `bad_request` and is listed in `window.mockBackend.unhandled()`, which the suites check is empty; `window.mockBackend.calls()` lists the commands the page ran. `support/fixtures.ts` builds the values the protocol carries. Both, and the harness pages, are part of `npm run typecheck`, so a fixture that no longer matches `src/backend/protocol.gen.ts` fails the type check.
 
-Some suites without a homeserver still fail on `master`: at least `avatar-media`, `indexed-mentions`, `recent-mentions`, `room-display-name` and `search-settings`, whose harness pages mount components against a mocked matrix-js-sdk client that the components no longer use, and `pack-media-latency`.
-
 `node tests/harness-suites.mjs` runs the harness suites that need neither a homeserver nor the backend package, one after another, on a dev server it starts itself (`HARNESS_PORT`, by default 8099), in the browser that `HARNESS_BROWSER` names (by default `msedge`); suite names as arguments run only those. A suite that runs longer than `HARNESS_SUITE_SECONDS` (by default 300) is stopped with its browser and fails. A suite that waits for a change elsewhere is listed with it in the script, runs only when named, and is named in the summary with what it waits for. The Checks workflow runs it on every push and pull request, in Chrome. The other suites do not run in CI: run the ones that cover what you changed, and before a release the ones for the areas it touches.
 
 `npm run typecheck` checks the harness pages and the suites, so a page or suite that no longer fits the app fails in CI:
@@ -188,7 +186,6 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 
 ## Other files
 
-- `notification-badges.bench.ts` is a timing benchmark for unread badge classification, run with `npx tsx tests/notification-badges.bench.ts`. It needs updating before it runs again: its mock room has no `getMember`, which the notification code calls.
 - `fixtures/pack-media/` holds generated test images. None of them is user or third-party media.
 
 ## Unit tests
@@ -205,7 +202,6 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | `test:pack-management` | pack deletion and reset |
 | `test:pack-media` | pack media transfer, cache, codecs and thumbnail policy |
 | `test:settings` | settings state (`src/app/state/*.test.ts`) |
-| `test:thread-local-echo` | local echo in threads |
 
 A single file runs with `npx tsx --test <file>`.
 

@@ -1,4 +1,3 @@
-import { MatrixEvent } from 'matrix-js-sdk';
 import { registerPackMedia } from '../../utils/media/packMediaRegistry';
 import { PackAddress } from './PackAddress';
 import { PackImageReader } from './PackImageReader';
@@ -37,20 +36,6 @@ export class ImagePack {
       if (typeof image?.url === 'string') registerPackMedia(image.url, image.info);
     });
     if (typeof content.pack?.avatar_url === 'string') registerPackMedia(content.pack.avatar_url);
-  }
-
-  static fromMatrixEvent(id: string, matrixEvent: MatrixEvent) {
-    const roomId = matrixEvent.getRoomId();
-    const stateKey = matrixEvent.getStateKey();
-
-    const address =
-      roomId && typeof stateKey === 'string' ? new PackAddress(roomId, stateKey) : undefined;
-
-    const content = matrixEvent.getContent<PackContent>();
-
-    const imagePack: ImagePack = new ImagePack(id, content, address);
-
-    return imagePack;
   }
 
   public getImages(usage: ImageUsage): PackImageReader[] {

@@ -1,7 +1,5 @@
 import React, { CSSProperties, ReactNode, useMemo } from 'react';
 import { Box, Chip, Icon, Icons, Text, toRem } from 'folds';
-import { IContent } from 'matrix-js-sdk';
-import { DecryptionFailureCode } from 'matrix-js-sdk/lib/crypto-api';
 import { JUMBO_EMOJI_REG, URL_REG } from '../../utils/regex';
 import { getSpoileredUrls } from '../../utils/spoilerUrls';
 import { trimReplyFromBody, trimReplyFromFormattedBody } from '../../utils/room';
@@ -33,7 +31,7 @@ import { Attachment, AttachmentBox, AttachmentContent, AttachmentHeader } from '
 import { FileHeader, FileDownloadButton } from './FileHeader';
 
 type MBadEncryptedProps = {
-  reason?: DecryptionFailureCode | null;
+  reason?: string | null;
 };
 
 export function MBadEncrypted({ reason }: MBadEncryptedProps) {
@@ -436,7 +434,7 @@ export function MFile({ content, renderFileContent, outlined }: MFileProps) {
 }
 
 type MLocationProps = {
-  content: IContent;
+  content: Record<string, unknown>;
 };
 export function MLocation({ content }: MLocationProps) {
   const geoUri = content.geo_uri;
