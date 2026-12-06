@@ -360,12 +360,12 @@ jobs:
           node-version-file: .nvmrc
       - uses: actions/download-artifact@v8
         with:
-          pattern: '{desktop-*,android}'
+          pattern: '{desktop-*,android,notes}'
           path: built
       - name: Assemble the release files and the updater manifest
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
-        run: node scripts/release-assets.mjs built release "$RELEASE_TAG" "$GITHUB_REPOSITORY"
+        run: node scripts/release-assets.mjs built release "$RELEASE_TAG" "$GITHUB_REPOSITORY" built/notes/notes.md
       - name: Install minisign
         run: |
           sudo apt-get update

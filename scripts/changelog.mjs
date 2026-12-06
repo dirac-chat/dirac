@@ -83,6 +83,17 @@ export function extract(text, tag) {
   return `${release.notes}\n`;
 }
 
+// A release may start with a short, plain-text warning for the native updater.
+// The rest of the section stays on the GitHub release page.
+export function updateWarning(notes) {
+  const [heading, warning] = notes.trim().split(/\r?\n\s*\r?\n/, 2);
+  if (heading !== '### Before you update') return undefined;
+  if (!warning || warning.length > 360 || warning.includes('\n')) {
+    throw new ChangelogError('Before you update must start with a warning of up to 360 characters on one line');
+  }
+  return warning;
+}
+
 // Release dates are US Pacific calendar days, so a CI run in UTC and a local run agree.
 export function today(now = new Date()) {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Los_Angeles' }).format(now);

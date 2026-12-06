@@ -3,10 +3,11 @@
 // installers under stable names (so "releases/latest/download/<name>" links never change),
 // the signed updater payloads, and latest.json, the manifest the in-app updater reads.
 //
-//   node scripts/release-assets.mjs <built files dir> <output dir> <tag> <owner/repo>
+//   node scripts/release-assets.mjs <built files dir> <output dir> <tag> <owner/repo> <notes file>
 import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
+import { updateWarning } from './changelog.mjs';
 
 // What each platform must deliver. `updater` names the keys of latest.json served by that file.
 // Debian and RPM installations need their own signed payloads.
@@ -26,8 +27,12 @@ function walk(dir) {
   );
 }
 
-export function assemble({ input, output, tag, repository, now = new Date() }) {
+export function assemble({ input, output, tag, repository, fullNotes = '', now = new Date() }) {
   if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`not a release tag: ${tag}`);
+  // Both the v1.9.3 and current desktop clients show this in a plain-text native dialog.
+  const notesLink = `Release notes: https://github.com/${repository}/releases/tag/${tag}`;
+  const warning = updateWarning(fullNotes);
+  const notes = warning ? `${warning}\n\n${notesLink}` : notesLink;
   const files = walk(input);
   const only = (pattern, what) => {
     const found = files.filter((file) => pattern.test(file));
@@ -53,21 +58,19 @@ export function assemble({ input, output, tag, repository, now = new Date() }) {
     }
   }
 
-  // Both the v1.9.3 and current desktop clients show this in a plain-text native dialog.
-  const notes = `Release notes: https://github.com/${repository}/releases/tag/${tag}`;
   const manifest = { version: tag.slice(1), notes, pub_date: now.toISOString(), platforms };
   writeFileSync(join(output, 'latest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   return manifest;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [input, output, tag, repository] = process.argv.slice(2);
-  if (!repository) {
-    console.error('usage: release-assets.mjs <built files dir> <output dir> <tag> <owner/repo>');
+  const [input, output, tag, repository, notesFile] = process.argv.slice(2);
+  if (!notesFile) {
+    console.error('usage: release-assets.mjs <built files dir> <output dir> <tag> <owner/repo> <notes file>');
     process.exit(1);
   }
   try {
-    const manifest = assemble({ input, output, tag, repository });
+    const manifest = assemble({ input, output, tag, repository, fullNotes: readFileSync(notesFile, 'utf8') });
     console.log(`Assembled ${ASSETS.length} files and latest.json for ${Object.keys(manifest.platforms).join(', ')}.`);
   } catch (error) {
     console.error(`release-assets: ${error.message}`);

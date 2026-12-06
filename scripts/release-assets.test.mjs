@@ -58,19 +58,31 @@ test('renames every installer to its stable name and writes the updater manifest
   assert.equal(manifest.platforms['darwin-aarch64'].url, manifest.platforms['darwin-x86_64'].url);
 });
 
-test('keeps the real changelog in the release body and the desktop prompt on one line', (t) => {
+test('puts the upgrade warning first in the release description and the desktop prompt', (t) => {
   const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
-  const { unreleased, releases } = parse(changelog);
-  // Before preparation, exercise promotion of the real Unreleased section.
-  const tag = unreleased ? 'v999.0.0' : releases[0].tag;
-  const fullNotes = extract(unreleased ? release(changelog, tag) : changelog, tag);
-  if (unreleased) assert.equal(fullNotes, `${unreleased}\n`);
+  const { releases } = parse(changelog);
+  const tag = 'v2.0.0';
+  const fullNotes = extract(
+    releases.some((entry) => entry.tag === tag) ? changelog : release(changelog, tag),
+    tag
+  );
+  const [heading, warning, android] = fullNotes.split('\n\n');
+  assert.equal(heading, '### Before you update');
+  assert.match(warning, /^Updating the desktop or Android app signs you out/);
+  assert.match(warning, /Unsent messages and attachments/);
+  assert.match(warning, /key backup.*another verified session.*Export Messages Data/);
+  assert.match(android, /^On Android.*phone backup/);
 
+  const { notes } = run(workspace(t), { tag, fullNotes });
+  assert.equal(notes, `${warning}\n\nRelease notes: https://github.com/dirac-chat/dirac/releases/tag/${tag}`);
+  assert.ok(notes.length <= 440);
+});
+
+test('refuses to put a long warning in the updater dialog', (t) => {
+  const fullNotes = `### Before you update\n\n${'a'.repeat(361)}\n\n### Fixed\n\n- A fix.\n`;
   const dirs = workspace(t);
-  writeFileSync(join(dirs.input, 'notes.md'), fullNotes);
-  const { notes } = run(dirs, { tag });
-  assert.equal(notes, `Release notes: https://github.com/dirac-chat/dirac/releases/tag/${tag}`);
-  assert.ok(notes.length < 120);
+  assert.throws(() => run(dirs, { fullNotes }), /up to 360 characters/);
+  assert.equal(existsSync(dirs.output), false);
 });
 
 test('refuses to publish when a platform is missing, duplicated or unsigned', (t) => {
