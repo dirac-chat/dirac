@@ -1196,21 +1196,43 @@ const run = async (page) => {
     },
     { timeout: 90_000, every: 400 }
   );
-  // Every entry is there once, in order.
-  const entries = (
-    await timeline
-      .locator('[data-item-id]')
-      // A pin shows previews of the entries it was about; it is not one.
-      .filter({ hasNot: page.locator('[data-event-preview]') })
-      .allInnerTexts()
-  )
-    // The answer quotes an entry; it is not one.
-    .filter((row) => !row.includes('a look back'))
-    .map((row) => /entry (\d+)/.exec(row)?.[1])
-    .filter(Boolean)
-    .map(Number);
+  // Every entry is there once, in order. The timeline mounts a window of
+  // rows around the view, as v1.9.3 did, so the entries are read as the view
+  // goes back down through the history: what is mounted at each step runs
+  // in order without a gap or a repeat, and together they are every entry.
+  const mountedEntries = async () =>
+    (
+      await timeline
+        .locator('[data-item-id]')
+        // A pin shows previews of the entries it was about; it is not one.
+        .filter({ hasNot: page.locator('[data-event-preview]') })
+        .allInnerTexts()
+    )
+      // The answer quotes an entry; it is not one.
+      .filter((row) => !row.includes('a look back'))
+      .map((row) => /entry (\d+)/.exec(row)?.[1])
+      .filter(Boolean)
+      .map(Number);
+  const seenEntries = new Set();
+  for (let step = 0; step < 200 && seenEntries.size < HISTORY; step += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const entries = await mountedEntries();
+    entries.forEach((entry, index) => {
+      if (index > 0) {
+        assert.equal(entry, entries[index - 1] + 1, `entries in order: ${entries.join(' ')}`);
+      }
+      seenEntries.add(entry);
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await timeline.evaluate((scroll) => {
+      // eslint-disable-next-line no-param-reassign
+      scroll.scrollTop += scroll.clientHeight * 0.8;
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(150);
+  }
   assert.deepEqual(
-    entries,
+    [...seenEntries].sort((a, b) => a - b),
     Array.from({ length: HISTORY }, (_, index) => index + 1)
   );
 
