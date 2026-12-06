@@ -77,9 +77,10 @@ windows = "0.62"
 # takes the deployment target from that setting, so the macOS version the app
 # asks for (13.3) is declared in Info.plist instead, which leaves it alone.
 tauri = { version = "~2.12.7", features = ["macos-proxy"] }
-# WKWebView's preferences (wkwebview_capture.rs); already in the graph
-# through Wry.
+# WKWebView's preferences and UI delegate (wkwebview_capture.rs); already in
+# the graph through Wry.
 objc2 = "0.6"
+block2 = "0.6"
 
 [target.'cfg(target_os = "android")'.dependencies]
 # Android "share to a chat" support: receive ACTION_SEND(_MULTIPLE) intents and
@@ -105,3 +106,6 @@ default = ["custom-protocol"]
 # this feature is used for production builds where `frontendDist` points to the filesystem
 # DO NOT remove this
 custom-protocol = ["tauri/custom-protocol"]
+# The macOS test build's screen capture probe (src/capture_probe.rs). Never in
+# a release: only `tauri.macos-test.conf.json` builds turn it on.
+capture-probe = []

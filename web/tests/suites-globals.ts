@@ -5,6 +5,7 @@
 // the harness project's output (`tsconfig.harness.json`): a suite calling a
 // helper that is gone, or with the wrong arguments, fails the check.
 import type {} from './backend.harness';
+import type {} from './call-share.harness';
 import type {} from './crypto-dialogs.harness';
 import type {} from './emoji-usage.harness';
 import type {} from './login-switch.harness';

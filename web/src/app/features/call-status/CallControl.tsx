@@ -143,6 +143,7 @@ function ScreenShareButton({ enabled, onToggle, disabled }: ScreenShareButtonPro
           size="300"
           onClick={onToggle}
           outlined
+          aria-label={enabled ? 'Stop Screenshare' : 'Start Screenshare'}
           disabled={disabled}
         >
           <Icon size="100" src={Icons.ScreenShare} filled={enabled} />
@@ -161,7 +162,9 @@ export function CallControl({
   compact: boolean;
   callJoined: boolean;
 }) {
-  const { microphone, video, sound, screenshare } = useCallControlState(callEmbed.control);
+  const { microphone, video, sound, screenshare, screenshareAvailable } = useCallControlState(
+    callEmbed.control
+  );
   const setCallEmbed = useSetAtom(callEmbedAtom);
   const callLeaving = useCallLeaving(callEmbed);
   const callError = useCallError(callEmbed);
@@ -215,7 +218,7 @@ export function CallControl({
           onToggle={() => callEmbed.control.toggleVideo()}
           disabled={mediaDisabled}
         />
-        {!compact && (
+        {!compact && screenshareAvailable && (
           <ScreenShareButton
             enabled={screenshare}
             onToggle={() => callEmbed.control.toggleScreenshare()}

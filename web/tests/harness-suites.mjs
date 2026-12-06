@@ -38,6 +38,7 @@ const SUITES = {
   'recent-mentions': 'MENTIONS',
   'indexed-mentions': 'MENTIONS',
   'crypto-dialogs': 'CRYPTO_DIALOGS',
+  'call-share': 'CALL_SHARE',
 };
 
 /**

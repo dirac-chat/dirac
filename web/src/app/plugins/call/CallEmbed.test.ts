@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CallEmbed, offersScreenSharing } from './CallEmbed';
+import { CallEmbed } from './CallEmbed';
+import { screenshareAvailable } from './CallControl';
 import { FrameJoins, joinMeaning } from './FrameJoins';
 import { ElementCallIntent } from './types';
 
@@ -52,8 +53,13 @@ test('a join the frame ignored or passed on never counts as joined', () => {
   assert.equal(failed.joined, false);
 });
 
-test('the macOS app offers no screen sharing, whatever its engine has', () => {
-  assert.equal(offersScreenSharing(true, false), true);
-  assert.equal(offersScreenSharing(false, false), false);
-  assert.equal(offersScreenSharing(true, true), false);
+test('Share is shown only while the call offers it, is not leaving, and Element Call has its button', () => {
+  assert.equal(screenshareAvailable(true, false, true), true);
+  // Not offered (the macOS shell could not keep it to the call, Android, a browser without it).
+  assert.equal(screenshareAvailable(false, false, true), false);
+  assert.equal(screenshareAvailable(false, false, false), false);
+  // End pressed, the call leaving or failed: gone at once.
+  assert.equal(screenshareAvailable(true, true, true), false);
+  // Element Call's footer not there yet, or gone (the other person left a direct call).
+  assert.equal(screenshareAvailable(true, false, false), false);
 });

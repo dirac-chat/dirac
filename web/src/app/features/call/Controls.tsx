@@ -138,6 +138,7 @@ export function ScreenShareButton({ enabled, onToggle }: ScreenShareButtonProps)
           size="400"
           onClick={() => onToggle()}
           outlined
+          aria-label={enabled ? 'Stop Screenshare' : 'Start Screenshare'}
         >
           <Icon size="400" src={Icons.ScreenShare} filled={enabled} />
         </IconButton>

@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  The Info.plist of the macOS test build (tauri.macos-test.conf.json):
+	  Info.plist, and one key more at its end. Keep the two alike.
+	-->
+	<!--
+	  The oldest macOS the app runs on. The web client needs the WebKit of
+	  Safari 16.4 (regular expression lookbehind, and the build's browser
+	  target), which WKWebView gets with macOS 13.3. Tauri merges this file
+	  over the Info.plist it generates, so this key replaces the one it derives
+	  from bundle.macOS.minimumSystemVersion in tauri.conf.json. That setting
+	  stays at 10.13 on purpose: it is also the deployment target the app is
+	  linked for (see the macos-proxy note in Cargo.toml).
+	-->
+	<key>LSMinimumSystemVersion</key>
+	<string>13.3</string>
+	<!--
+	  What macOS shows when Dirac first asks for the camera or the
+	  microphone: for calls, and the camera also to scan another device's QR
+	  code during verification. Without these keys, macOS ends the app the
+	  moment it asks.
+	-->
+	<key>NSCameraUsageDescription</key>
+	<string>Dirac uses the camera for video calls, and to scan the QR code another device shows when you verify it.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Dirac uses the microphone for calls.</string>
+	<!--
+	  The macOS test build only (tauri.macos-test.conf.json): it may reach a
+	  test homeserver and call service over plain http on the local network.
+	-->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+</dict>
+</plist>
