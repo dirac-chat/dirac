@@ -282,13 +282,29 @@ jobs:
         timeout-minutes: 10
         env:
           MSEDGEDRIVER_TELEMETRY_OPTOUT: '1'
+          SMOKE_WEBVIEW2_PORT: '9222'
         run: |
-          $driver = Start-Process tauri-driver -ArgumentList "--port 4444 --native-driver `"$env:SMOKE_EDGE_DRIVER`"" -PassThru
+          # Elevated WebView2 hosts ignore the launch flag EdgeDriver sets in
+          # the environment. Apply Microsoft's app-specific machine policy on
+          # this ephemeral runner, then attach to the installed app on loopback.
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $exe = Split-Path -Leaf $env:SMOKE_APP
+          if (Test-Path $policy) {
+            if ((Get-Item $policy).GetValueNames() -contains $exe) { throw 'Existing Dirac WebView2 policy' }
+          } else {
+            New-Item -Path $policy -Force | Out-Null
+          }
+          $driver = $null
+          $policyAdded = $false
           try {
+            New-ItemProperty -Path $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:SMOKE_WEBVIEW2_PORT --remote-debugging-address=127.0.0.1" | Out-Null
+            $policyAdded = $true
+            $driver = Start-Process tauri-driver -ArgumentList "--port 4444 --native-driver `"$env:SMOKE_EDGE_DRIVER`"" -PassThru
             node scripts/desktop-smoke/smoke.mjs
             exit $LASTEXITCODE
           } finally {
-            Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue
+            if ($driver) { Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue }
+            if ($policyAdded) { Remove-ItemProperty -Path $policy -Name $exe }
           }
       - name: Run the macOS desktop smoke
         if: runner.os == 'macOS'

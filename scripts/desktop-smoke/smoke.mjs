@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
 const mac = platform === 'macos';
+const windowsDebug = platform === 'windows' ? process.env.SMOKE_WEBVIEW2_PORT : undefined;
 const port = process.env.SMOKE_DRIVER_URL ?? 'http://127.0.0.1:4444';
 const app = process.env.SMOKE_APP;
 const output = process.env.SMOKE_RESULTS ?? 'desktop-smoke.json';
@@ -27,6 +28,7 @@ const results = {
 };
 const blocked = (reason) => Object.assign(new Error(reason), { blockedByFixture: true });
 let session;
+let installedProcess;
 let fixture;
 let checkpoint;
 let livekit;
@@ -73,10 +75,27 @@ async function start() {
     const reply = await fetch(`${port}/status`, { signal: AbortSignal.timeout(3_000) });
     return reply.ok && (await reply.json()).value?.ready !== false;
   }, { timeout: 20_000, what: 'driver readiness' });
+  if (windowsDebug) {
+    checkpoint = 'launch the installed Windows app and detect its WebView2 endpoint';
+    const child = spawn(app, [], { cwd: dirname(app), stdio: 'ignore' });
+    installedProcess = child;
+    child.on('error', () => { results.startupEvidence = 'Windows could not start the installed process'; });
+    await eventually(async () => {
+      const version = await fetch(`http://127.0.0.1:${windowsDebug}/json/version`, { signal: AbortSignal.timeout(2_000) });
+      return version.ok && Boolean((await version.json()).webSocketDebuggerUrl);
+    }, { timeout: 20_000, what: 'WebView2 debugger endpoint' }).catch((error) => {
+      results.startupEvidence ??= child.exitCode === null
+        ? 'installed process stayed alive without a WebView2 debugger endpoint'
+        : 'installed process exited before WebView2 exposed its debugger endpoint';
+      throw error;
+    });
+  }
   checkpoint = 'start the installed app through the desktop driver';
   session = await webdriver(port).session(mac ? {
     platformName: 'Mac', 'appium:automationName': 'Mac2', 'appium:bundleId': 'chat.dirac',
     'appium:appPath': app, 'appium:skipAppKill': false,
+  } : windowsDebug ? {
+    browserName: 'webview2', 'ms:edgeOptions': { debuggerAddress: `127.0.0.1:${windowsDebug}` },
   } : { browserName: 'wry', 'tauri:options': { application: app } });
   checkpoint = 'observe the main window after startup';
   if (mac) {
@@ -92,10 +111,21 @@ async function start() {
 }
 
 async function quit() {
-  if (!session) return;
   const current = session;
   session = undefined;
-  await current.end();
+  const child = installedProcess;
+  installedProcess = undefined;
+  try {
+    await current?.end();
+  } finally {
+    // EdgeDriver doesn't own an attached process. Stop it and wait for exit
+    // before relaunching with the same on-disk account.
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await eventually(() => child.exitCode !== null || child.signalCode !== null,
+        { timeout: 10_000, what: 'installed Windows process exit' });
+    }
+  }
 }
 
 async function signedOut() {
@@ -224,6 +254,10 @@ function driverFinding(error) {
   const message = String(error.message);
   const findings = [
     [/not trusted|accessibility permission|assistive access|not authorized.*automation/i, 'automation permission required'],
+    [/DevToolsActivePort/i, 'WebView2 did not publish its DevTools port'],
+    [/cannot connect to (microsoft edge|msedge)|chrome not reachable|msedge not reachable/i, 'EdgeDriver could not connect to WebView2'],
+    [/unable to discover open pages/i, 'EdgeDriver found no WebView2 page'],
+    [/only supports .* version/i, 'driver rejected the installed web engine version'],
     [/session not created/i, 'driver could not create a session'],
     [/element not interactable|not hittable|element click intercepted/i, 'visible control could not be activated'],
     [/invalid selector/i, 'driver rejected a test locator'],
