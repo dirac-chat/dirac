@@ -23,6 +23,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Changed
 
+- The desktop update prompt points to the full release notes on GitHub in one short line.
+
 - When your identity is reset on another device, this device stays signed in, says so, and asks to be verified again. An old answer of your homeserver that shows the identity it had before no longer puts that identity back in use here: only verifying this device does.
 - Closing the verification dialog no longer cancels the verification: it goes on, and "Verification in Progress" brings the dialog back. Cancel or Decline end it.
 - Before a message leaves, Dirac checks that its room is encrypted, or that your homeserver has just said it is not. A message in a room whose encryption it cannot confirm at that moment, such as the first message in a room you just created encrypted, waits instead of being sent, and goes by itself, encrypted, once the homeserver has answered. If turning on encryption in a room, or creating an encrypted room, was cut off because Dirac closed or the answer was lost, Dirac finishes turning it on before the message goes; when it cannot, the message offers Finish enabling encryption, Move to an encrypted room and Delete, also after Dirac restarts, and never goes unencrypted. A message moved to an encrypted room waits in that room's message box until you send it, also after a reload.

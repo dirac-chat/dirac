@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ASSETS, assemble } from './release-assets.mjs';
+import { extract, parse, release } from './changelog.mjs';
 
 const signature = 'c2lnbmF0dXJlIHBsYWNlaG9sZGVyIGZvciB0ZXN0cyBvbmx5IDEyMzQ1Njc4OTA=';
 const built = {
@@ -30,7 +31,7 @@ function workspace(t, files = built) {
 }
 
 const run = (dirs, extra = {}) =>
-  assemble({ ...dirs, tag: 'v1.10.0', repository: 'dirac-chat/dirac', notes: '### Fixed\n\n- A thing.\n', now: new Date('2026-10-02T00:00:00Z'), ...extra });
+  assemble({ ...dirs, tag: 'v1.10.0', repository: 'dirac-chat/dirac', now: new Date('2026-10-02T00:00:00Z'), ...extra });
 
 test('renames every installer to its stable name and writes the updater manifest', (t) => {
   const dirs = workspace(t);
@@ -39,7 +40,7 @@ test('renames every installer to its stable name and writes the updater manifest
   assert.equal(readFileSync(join(dirs.output, 'Dirac.apk'), 'utf8'), 'apk');
   assert.deepEqual(manifest, JSON.parse(readFileSync(join(dirs.output, 'latest.json'), 'utf8')));
   assert.equal(manifest.version, '1.10.0');
-  assert.equal(manifest.notes, '### Fixed\n\n- A thing.');
+  assert.equal(manifest.notes, 'Release notes: https://github.com/dirac-chat/dirac/releases/tag/v1.10.0');
   assert.equal(manifest.pub_date, '2026-10-02T00:00:00.000Z');
   assert.deepEqual(Object.keys(manifest.platforms).sort(), ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64']);
 
@@ -59,6 +60,21 @@ test('renames every installer to its stable name and writes the updater manifest
   });
   assert.equal(manifest.platforms['linux-x86_64'].signature, signature);
   assert.equal(manifest.platforms['darwin-aarch64'].url, manifest.platforms['darwin-x86_64'].url);
+});
+
+test('keeps the real changelog in the release body and the desktop prompt on one line', (t) => {
+  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
+  const { unreleased, releases } = parse(changelog);
+  // Before preparation, exercise promotion of the real Unreleased section.
+  const tag = unreleased ? 'v999.0.0' : releases[0].tag;
+  const fullNotes = extract(unreleased ? release(changelog, tag) : changelog, tag);
+  if (unreleased) assert.equal(fullNotes, `${unreleased}\n`);
+
+  const dirs = workspace(t);
+  writeFileSync(join(dirs.input, 'notes.md'), fullNotes);
+  const { notes } = run(dirs, { tag });
+  assert.equal(notes, `Release notes: https://github.com/dirac-chat/dirac/releases/tag/${tag}`);
+  assert.ok(notes.length < 120);
 });
 
 test('refuses to publish when a platform is missing, duplicated or unsigned', (t) => {

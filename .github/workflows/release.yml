@@ -266,7 +266,7 @@ jobs:
           path: built
       - name: Assemble the release files and the updater manifest
         run: |
-          node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" built/notes/notes.md
+          node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
           ls -l release
           cat release/latest.json
       - name: Publish the release
