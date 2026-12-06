@@ -77,7 +77,15 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run build --prefix web
+          printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
           node scripts/check-web-dist.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: production-web
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@v7
         with:
           name: backend-web
@@ -292,6 +300,7 @@ jobs:
           node-version-file: .nvmrc
       - uses: actions/download-artifact@v8
         with:
+          pattern: '{notes,desktop-*,android}'
           path: built
       - name: Assemble the release files and the updater manifest
         run: node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"

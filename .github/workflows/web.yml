@@ -36,36 +36,47 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: true
+          submodules: ${{ inputs.target != 'production' }}
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-          cache: npm
+          cache: ${{ inputs.target != 'production' && 'npm' || '' }}
           cache-dependency-path: web/package-lock.json
       - name: Install dependencies
+        if: inputs.target != 'production'
         run: npm ci --prefix web
       - uses: ./.github/actions/backend-web
+        if: inputs.target != 'production'
       - name: Build
+        if: inputs.target != 'production'
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
-          if [ "$TARGET" = staging ]; then
-            # Staging shows which commit it was built from.
-            export DIRAC_APP_VERSION="$(node -p "require('./web/package.json').version")+${GITHUB_SHA::8}"
-          fi
+          # Staging shows which commit it was built from.
+          version="$(node -p "require('./web/package.json').version")"
+          export DIRAC_APP_VERSION="$version+${GITHUB_SHA::8}"
           npm run build --prefix web
           # Files under assets/ carry a hash of their content in their name,
           # so browsers may keep them for good instead of asking every time.
           # Added to web/public/_headers, which the build copied.
           printf '/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n' >> web/dist/_headers
-          if [ "$TARGET" = staging ]; then
-            # Keep the staging copy out of search engines.
-            printf '/*\n  X-Robots-Tag: noindex\n' >> web/dist/_headers
-          fi
+          # Keep the staging copy out of search engines.
+          printf '/*\n  X-Robots-Tag: noindex\n' >> web/dist/_headers
       - name: Every file fits the deployment
+        if: inputs.target != 'production'
         # Cloudflare refuses any file over 25 MiB. Fail here, naming the file, and list the
         # largest ones when all fit, so growth shows in the log before it fails.
         run: node scripts/check-web-dist.mjs
+      - uses: actions/download-artifact@v8
+        if: inputs.target == 'production'
+        with:
+          name: production-web
+          path: ${{ runner.temp }}/dirac-web/dist
+      - name: Copy the production deployment configuration
+        if: inputs.target == 'production'
+        # Wrangler Action installs Wrangler in its working directory. Keep that
+        # install outside the web package and its dependency tree.
+        run: cp web/wrangler.jsonc "$RUNNER_TEMP/dirac-web/wrangler.jsonc"
       - name: Require this tag to be the latest published release
         if: inputs.target == 'production'
         env:
@@ -82,5 +93,5 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           wranglerVersion: 4.146.0
-          workingDirectory: web
+          workingDirectory: ${{ inputs.target == 'production' && format('{0}/dirac-web', runner.temp) || 'web' }}
           command: deploy --env ${{ env.TARGET }}
