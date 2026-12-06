@@ -37,7 +37,9 @@ try {
 
   // Not offered: no Share anywhere, so no icon that does nothing.
   await page.evaluate(() => window.callShareHarness.mount(false));
+  await page.locator('#view').getByRole('button', { name: 'End', exact: true }).waitFor();
   assert.deepEqual(await shares(page), { view: [], status: [] }, 'not offered');
+  assert.deepEqual(errors, [], 'the controls render');
 
   // Offered: both controls show Start, press Element Call's Share, and follow its state.
   await page.evaluate(() => window.callShareHarness.mount(true));
@@ -73,9 +75,17 @@ try {
   await page.evaluate(() => window.callShareHarness.mount(true));
   await page.locator('#view button[aria-label="Start Screenshare"]').click();
   await settle(page);
-  await page.getByRole('button', { name: 'End', exact: true }).click();
+  await page.locator('#view').getByRole('button', { name: 'End', exact: true }).click();
   await settle(page);
-  assert.deepEqual(await shares(page), { view: [], status: [] }, 'after End');
+  assert.deepEqual(await shares(page), { view: [], status: [] }, 'after End in the call view');
+
+  // The same from the status bar's End.
+  await page.evaluate(() => window.callShareHarness.mount(true));
+  await page.locator('#status button[aria-label="Start Screenshare"]').click();
+  await settle(page);
+  await page.locator('#status').getByRole('button', { name: 'End', exact: true }).click();
+  await settle(page);
+  assert.deepEqual(await shares(page), { view: [], status: [] }, 'after End in the status bar');
 
   assert.deepEqual(errors, []);
   console.log('call-share: Share shown only while the call offers it, in both host controls');

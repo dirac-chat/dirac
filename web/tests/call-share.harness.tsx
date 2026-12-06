@@ -15,6 +15,7 @@ import { CallControlState } from '../src/app/plugins/call/CallControlState';
 import type { CallEmbed } from '../src/app/plugins/call/CallEmbed';
 import { CallRetryContextProvider } from '../src/app/hooks/useCallEmbed';
 import type { CallRetry } from '../src/app/plugins/call/CallRetry';
+import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 
 document.documentElement.classList.add(configClass, varsClass);
 
@@ -39,11 +40,17 @@ const api = {
     current?.iframe.remove();
     const iframe = document.createElement('iframe');
     iframe.title = 'Call Embed';
-    iframe.srcdoc = offered ? FRAME : FRAME.replace(/<button data-testid="incall_screenshare"[^>]*>Share<\/button>/, '');
+    iframe.srcdoc = offered
+      ? FRAME
+      : FRAME.replace(/<button data-testid="incall_screenshare"[^>]*>Share<\/button>/, '');
     document.body.append(iframe);
-    await new Promise((resolve) => {
-      iframe.addEventListener('load', resolve, { once: true });
-    });
+    // The frame's first, blank document loads before the fixture's.
+    while (!iframe.contentDocument?.querySelector('[data-testid="incall_leave"]')) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
+    }
     // Element Call's Share switches its own state, as LiveKit publishes or unpublishes.
     iframe.contentDocument
       ?.querySelector('[data-testid="incall_screenshare"]')
@@ -82,14 +89,16 @@ const api = {
     const container = document.getElementById('root') as HTMLElement;
     root = createRoot(container);
     root.render(
-      <CallRetryContextProvider value={retry as never}>
-        <div id="view" style={{ width: 900 }}>
-          <CallControls callEmbed={embed} />
-        </div>
-        <div id="status">
-          <StatusCallControl callEmbed={embed} compact={false} callJoined />
-        </div>
-      </CallRetryContextProvider>
+      <ScreenSizeProvider value={ScreenSize.Desktop}>
+        <CallRetryContextProvider value={retry as never}>
+          <div id="view" style={{ width: 900 }}>
+            <CallControls callEmbed={embed} />
+          </div>
+          <div id="status">
+            <StatusCallControl callEmbed={embed} compact={false} callJoined />
+          </div>
+        </CallRetryContextProvider>
+      </ScreenSizeProvider>
     );
     await new Promise((resolve) => {
       setTimeout(resolve, 100);
