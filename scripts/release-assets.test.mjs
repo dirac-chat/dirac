@@ -13,7 +13,9 @@ const built = {
   'desktop-linux/appimage/Dirac_1.10.0_amd64.AppImage': 'appimage',
   'desktop-linux/appimage/Dirac_1.10.0_amd64.AppImage.sig': `${signature}\n`,
   'desktop-linux/deb/Dirac_1.10.0_amd64.deb': 'deb',
+  'desktop-linux/deb/Dirac_1.10.0_amd64.deb.sig': signature,
   'desktop-linux/rpm/Dirac-1.10.0-1.x86_64.rpm': 'rpm',
+  'desktop-linux/rpm/Dirac-1.10.0-1.x86_64.rpm.sig': signature,
   'desktop-macos/dmg/Dirac_1.10.0_universal.dmg': 'dmg',
   'desktop-macos/macos/Dirac.app.tar.gz': 'app',
   'desktop-macos/macos/Dirac.app.tar.gz.sig': signature,
@@ -42,18 +44,12 @@ test('renames every installer to its stable name and writes the updater manifest
   assert.equal(manifest.version, '1.10.0');
   assert.equal(manifest.notes, 'Release notes: https://github.com/dirac-chat/dirac/releases/tag/v1.10.0');
   assert.equal(manifest.pub_date, '2026-10-02T00:00:00.000Z');
-  assert.deepEqual(Object.keys(manifest.platforms).sort(), ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64']);
-
-  // When the build also signs the .deb and .rpm, they get their own updater entries.
-  const signedPackages = workspace(t, {
-    ...built,
-    'desktop-linux/deb/Dirac_1.10.0_amd64.deb.sig': signature,
-    'desktop-linux/rpm/Dirac-1.10.0-1.x86_64.rpm.sig': signature,
-  });
-  const withPackages = run(signedPackages);
-  assert.equal(withPackages.platforms['linux-x86_64-deb'].url, 'https://github.com/dirac-chat/dirac/releases/download/v1.10.0/Dirac_amd64.deb');
-  assert.equal(withPackages.platforms['linux-x86_64-rpm'].url, 'https://github.com/dirac-chat/dirac/releases/download/v1.10.0/Dirac_x86_64.rpm');
-  assert.equal(withPackages.platforms['linux-x86_64'].url, manifest.platforms['linux-x86_64'].url);
+  assert.deepEqual(Object.keys(manifest.platforms).sort(), [
+    'darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'linux-x86_64-deb',
+    'linux-x86_64-rpm', 'windows-x86_64',
+  ]);
+  assert.equal(manifest.platforms['linux-x86_64-deb'].url, 'https://github.com/dirac-chat/dirac/releases/download/v1.10.0/Dirac_amd64.deb');
+  assert.equal(manifest.platforms['linux-x86_64-rpm'].url, 'https://github.com/dirac-chat/dirac/releases/download/v1.10.0/Dirac_x86_64.rpm');
   assert.deepEqual(manifest.platforms['windows-x86_64'], {
     signature,
     url: 'https://github.com/dirac-chat/dirac/releases/download/v1.10.0/Dirac_x64-setup.exe',
@@ -86,6 +82,11 @@ test('refuses to publish when a platform is missing, duplicated or unsigned', (t
 
   const { 'desktop-macos/macos/Dirac.app.tar.gz.sig': sig, ...unsigned } = built;
   assert.throws(() => run(workspace(t, unsigned)), /signature for Dirac_universal\.app\.tar\.gz, found 0/);
+
+  const { 'desktop-linux/deb/Dirac_1.10.0_amd64.deb.sig': debSig, ...withoutDebSig } = built;
+  assert.throws(() => run(workspace(t, withoutDebSig)), /signature for Dirac_amd64\.deb, found 0/);
+  const { 'desktop-linux/rpm/Dirac-1.10.0-1.x86_64.rpm.sig': rpmSig, ...withoutRpmSig } = built;
+  assert.throws(() => run(workspace(t, withoutRpmSig)), /signature for Dirac_x86_64\.rpm, found 0/);
 
   const empty = { ...built, 'desktop-windows/nsis/Dirac_1.10.0_x64-setup.exe.sig': '' };
   assert.throws(() => run(workspace(t, empty)), /looks empty/);

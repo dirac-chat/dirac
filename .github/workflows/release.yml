@@ -234,14 +234,19 @@ jobs:
           # This job publishes production. A dev identity (chat.dirac.dev) must never get this far.
           PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
           test "$PACKAGE" = chat.dirac || { echo "::error::the APK is $PACKAGE, expected chat.dirac"; exit 1; }
-          KEYSTORE="$RUNNER_TEMP/release.jks"
-          echo "$ANDROID_KEYSTORE" | base64 -d > "$KEYSTORE"
+          KEYSTORE="$(mktemp "$RUNNER_TEMP/release.XXXXXX")"
+          trap 'rm -f -- "$KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$KEYSTORE"
           mkdir -p out
           "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" \
             --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
             --out out/Dirac.apk "$APK"
-          rm -f "$KEYSTORE"
-          "$TOOLS/apksigner" verify --print-certs out/Dirac.apk | grep -E 'Signer #1 certificate (DN|SHA-256)'
+          certs="$("$TOOLS/apksigner" verify --print-certs out/Dirac.apk)"
+          fingerprint="$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")"
+          test "$fingerprint" = "$(cat scripts/android-release-cert.sha256)" || {
+            echo "::error::The APK must have the same signing certificate as the published Android app"
+            exit 1
+          }
           node scripts/check-android-page-size.mjs out/Dirac.apk "$TOOLS/zipalign" \
             "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
       - uses: actions/upload-artifact@v7
@@ -267,10 +272,22 @@ jobs:
         with:
           path: built
       - name: Assemble the release files and the updater manifest
+        run: node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+      - name: Install minisign
         run: |
-          node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
-          ls -l release
-          cat release/latest.json
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+      - name: Verify the updater signatures with the app's public key
+        shell: bash
+        run: |
+          key="$RUNNER_TEMP/dirac-updater.pub"
+          signature="$RUNNER_TEMP/dirac-updater.minisig"
+          jq -er .plugins.updater.pubkey src-tauri/tauri.conf.json | base64 -d > "$key"
+          signatures="$(jq -er '.platforms[] | [.url, .signature] | @tsv' release/latest.json)"
+          while IFS=$'\t' read -r url encoded; do
+            printf '%s' "$encoded" | base64 -d > "$signature"
+            minisign -Vm "release/${url##*/}" -p "$key" -x "$signature"
+          done <<< "$signatures"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

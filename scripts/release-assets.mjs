@@ -9,14 +9,12 @@ import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 
 // What each platform must deliver. `updater` names the keys of latest.json served by that file.
-// An installed .deb or .rpm looks up its own key first and cannot install an AppImage, so those two get
-// an entry whenever the build produced a signature for them (`optional`); without one they keep the
-// AppImage entry out of their way by not being listed at all.
+// Debian and RPM installations need their own signed payloads.
 export const ASSETS = [
   { pattern: /-setup\.exe$/, name: 'Dirac_x64-setup.exe', updater: ['windows-x86_64'] },
   { pattern: /\.AppImage$/, name: 'Dirac_x86_64.AppImage', updater: ['linux-x86_64'] },
-  { pattern: /\.deb$/, name: 'Dirac_amd64.deb', updater: ['linux-x86_64-deb'], optional: true },
-  { pattern: /\.rpm$/, name: 'Dirac_x86_64.rpm', updater: ['linux-x86_64-rpm'], optional: true },
+  { pattern: /\.deb$/, name: 'Dirac_amd64.deb', updater: ['linux-x86_64-deb'] },
+  { pattern: /\.rpm$/, name: 'Dirac_x86_64.rpm', updater: ['linux-x86_64-rpm'] },
   { pattern: /\.dmg$/, name: 'Dirac_universal.dmg' },
   { pattern: /\.app\.tar\.gz$/, name: 'Dirac_universal.app.tar.gz', updater: ['darwin-x86_64', 'darwin-aarch64'] },
   { pattern: /\.apk$/, name: 'Dirac.apk' },
@@ -45,7 +43,6 @@ export function assemble({ input, output, tag, repository, now = new Date() }) {
     copyFileSync(only(asset.pattern, asset.name), join(output, asset.name));
     if (!asset.updater) continue;
     const signaturePattern = new RegExp(`${asset.pattern.source.replace(/\$$/, '')}\\.sig$`);
-    if (asset.optional && !files.some((file) => signaturePattern.test(file))) continue;
     const signature = readFileSync(only(signaturePattern, `signature for ${asset.name}`), 'utf8').trim();
     if (signature.length < 40) throw new Error(`the signature for ${asset.name} looks empty`);
     for (const platform of asset.updater) {
