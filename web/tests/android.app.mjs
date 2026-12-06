@@ -1287,8 +1287,20 @@ const run = async () => {
   // Android froze: Synapse within about a minute, Tuwunel at the next sync
   // request. Continuwuity keeps an account online for half an hour; there,
   // no change in the background shows in the last-active time, which every
-  // change sets back to zero. Back in front, it is online again.
+  // change sets back to zero, and none reaches the other account's sync: the
+  // last-active time is left out while Continuwuity holds the account as
+  // currently active, as a read marker leaves it. Back in front, it is
+  // online again.
   const presenceOf = async () => friend.get(`/presence/${encodeURIComponent(me.userId)}/status`);
+  const presenceFilter = encodeURIComponent(
+    JSON.stringify({ room: { rooms: [] }, presence: { senders: [me.userId] } })
+  );
+  const presenceSync = async (since) =>
+    friend.get(
+      `/sync?timeout=0&filter=${presenceFilter}${
+        since ? `&since=${encodeURIComponent(since)}` : ''
+      }`
+    );
   const myPresence = async () => (await presenceOf()).presence;
   const isServer = async (name) => {
     try {
@@ -1321,18 +1333,35 @@ const run = async () => {
   );
   await phone.shell('input keyevent KEYCODE_HOME');
   const AWAY = 100_000;
+  // What reaches the other account from a few seconds into the background,
+  // once anything the app sent just before has landed.
+  const awaySince = continuwuity
+    ? new Promise((resolve) => {
+        setTimeout(resolve, 5_000);
+      }).then(async () => (await presenceSync()).next_batch)
+    : undefined;
   const away = await sample(AWAY);
   console.log(
     `  presence in the background, every 5 s: ${away
-      .map((p) => `${p.presence}/${Math.round((p.last_active_ago ?? 0) / 1000)}s`)
+      .map((p) =>
+        p.last_active_ago === undefined
+          ? `${p.presence}/active`
+          : `${p.presence}/${Math.round(p.last_active_ago / 1000)}s`
+      )
       .join(' ')}`
   );
   const last = away[away.length - 1];
   if (continuwuity) {
-    assert.ok(
-      last.last_active_ago >= AWAY - 15_000,
-      `told in the background: ${JSON.stringify(last)}`
+    const told = ((await presenceSync(await awaySince)).presence?.events ?? []).filter(
+      (event) => event.sender === me.userId
     );
+    assert.deepEqual(told, [], `told in the background: ${JSON.stringify(told)}`);
+    if (last.last_active_ago !== undefined || !last.currently_active) {
+      assert.ok(
+        last.last_active_ago >= AWAY - 15_000,
+        `told in the background: ${JSON.stringify(last)}`
+      );
+    }
   } else {
     assert.equal(last.presence, 'offline', `online after the timeout: ${JSON.stringify(last)}`);
   }
