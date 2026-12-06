@@ -1170,6 +1170,20 @@ export function RoomTimeline({
     [setRange]
   );
 
+  // The address that named an event names the room alone again (the room's
+  // own link, Jump to Latest): the live timeline is at its newest message,
+  // as v1.9.3 built it anew there.
+  const previousEventIdRef = useRef(eventId);
+  useLayoutEffect(() => {
+    const previous = previousEventIdRef.current;
+    previousEventIdRef.current = eventId;
+    if (!previous || eventId || !live || inThread) return;
+    eventAnchorRef.current = undefined;
+    setFollowingState(true);
+    const scroll = scrollRef.current;
+    if (scroll) scrollToBottom(scroll, 'instant');
+  }, [eventId, live, inThread, setFollowingState]);
+
   const recordAnchor = useCallback(() => {
     const scroll = scrollRef.current;
     const content = contentRef.current;
