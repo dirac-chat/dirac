@@ -76,6 +76,7 @@ import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
+import { newestRowInView } from './timelineRead';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
 import {
@@ -960,34 +961,49 @@ export function RoomTimeline({
   // Only a window of the loaded rows is mounted, around what is on screen,
   // as in v1.9.3: the newest rows when the room opens and while the view
   // follows the room, and as the user scrolls, rows join at the edge the view
-  // nears and leave at the other. The window is kept by the rows at its ends,
-  // so that rows loaded or removed elsewhere do not move it. Without one of
-  // its own, or while the view follows the room, it is the newest rows;
-  // around an event, all that is loaded (the backend loads a little on both
-  // sides of it).
+  // nears and leave at the other (`useVirtualPaginator`). A window the user
+  // moved is kept by the rows at its ends, so that rows loaded or removed
+  // elsewhere, and messages arriving, do not move or grow it: newer rows
+  // join only as the view nears that edge, as in v1.9.3. Around an event, the
+  // window is what was loaded around it once it is placed.
   // Following: the view stays at the newest message as the room grows.
   const [following, setFollowing] = useState(live);
   const followingRef = useRef(live);
-  // A window that reaches the newest loaded row takes the rows that arrive
-  // after it, as v1.9.3's did; one further back does not.
-  type RowWindow = { params: typeof params; first: string; last: string; toEnd: boolean };
+  type RowWindow = { params: typeof params; first: string; last: string };
   const [rowWindow, setRowWindow] = useState<RowWindow>();
+  // While following, the rows the window took above the newest ones because
+  // the view reached its older edge (a view taller than they are).
+  const [followBack, setFollowBack] = useState<{ params: typeof params; rows: number }>();
   const allRowsRef = useRef(allRows);
   allRowsRef.current = allRows;
   const rangeRef = useRef<ItemRange>({ start: 0, end: 0 });
   const range = useMemo<ItemRange>(() => {
     const count = allRows.length;
-    const own = rowWindow?.params === params && !(live && following) ? rowWindow : undefined;
-    if (!own) return { start: live ? Math.max(0, count - LATEST_ROWS) : 0, end: count };
     const indexOf = (id: string) => allRows.findIndex((row) => row.item.id === id);
-    const first = indexOf(own.first);
-    const last = indexOf(own.last);
-    const previous = rangeRef.current;
-    const start = first >= 0 ? first : Math.min(previous.start, count);
-    let end = last >= 0 ? last + 1 : Math.min(previous.end, count);
-    if (own.toEnd) end = count;
-    return { start: Math.min(start, end), end };
-  }, [allRows, rowWindow, params, live, following]);
+    const own = rowWindow?.params === params ? rowWindow : undefined;
+    let next: ItemRange;
+    if (live && following) {
+      const back = followBack?.params === params ? followBack.rows : 0;
+      next = { start: Math.max(0, count - LATEST_ROWS - back), end: count };
+      // The message being edited stays mounted while the view follows.
+      const edited = editId
+        ? allRows.findIndex(
+            (row) => row.item.id === editId || !!row.images?.some((image) => image.id === editId)
+          )
+        : -1;
+      if (edited >= 0 && edited < next.start) next = { start: edited, end: count };
+    } else if (!own) {
+      next = { start: live ? Math.max(0, count - LATEST_ROWS) : 0, end: count };
+    } else {
+      const first = indexOf(own.first);
+      const last = indexOf(own.last);
+      const previous = rangeRef.current;
+      const start = first >= 0 ? first : Math.min(previous.start, count);
+      const end = last >= 0 ? last + 1 : Math.min(previous.end, count);
+      next = { start: Math.min(start, end), end };
+    }
+    return next;
+  }, [allRows, rowWindow, followBack, params, live, following, editId]);
   rangeRef.current = range;
   const rows = useMemo(
     () =>
@@ -1002,24 +1018,31 @@ export function RoomTimeline({
       const start = Math.max(0, Math.min(next.start, all.length));
       const end = Math.max(start, Math.min(next.end, all.length));
       if (end === start) return;
+      if (live && followingRef.current) {
+        // Following, the window stays the newest rows; it grows back only.
+        const back = all.length - LATEST_ROWS - start;
+        if (back <= 0) return;
+        setFollowBack((current) =>
+          current?.params === params && current.rows >= back ? current : { params, rows: back }
+        );
+        return;
+      }
       const wanted: RowWindow = {
         params,
         first: all[start].item.id,
         last: all[end - 1].item.id,
-        toEnd: end === all.length,
       };
       // The same window again changes nothing.
       setRowWindow((current) =>
         current &&
         current.params === wanted.params &&
         current.first === wanted.first &&
-        current.last === wanted.last &&
-        current.toEnd === wanted.toEnd
+        current.last === wanted.last
           ? current
           : wanted
       );
     },
-    [params]
+    [params, live]
   );
   /**
    * Moves the window to the rows around one, so that it is mounted. The view
@@ -1110,15 +1133,29 @@ export function RoomTimeline({
     });
   }, [routeJump, revealJump, manualSeek]);
 
+  // A scroll or a resize may bring the newest row into view: the room is read
+  // then (`tryMarkAsRead`, set below), once the view has settled.
+  const markReadCheckRef = useRef<() => void>(() => undefined);
+  const markReadTimerRef = useRef<number>(undefined);
+  const scheduleMarkRead = useCallback(() => {
+    window.clearTimeout(markReadTimerRef.current);
+    markReadTimerRef.current = window.setTimeout(() => markReadCheckRef.current(), 600);
+  }, []);
+  useEffect(() => () => window.clearTimeout(markReadTimerRef.current), []);
+
   const setFollowingState = useCallback(
     (value: boolean) => {
-      // Back at the newest message, the window is the newest rows again;
-      // leaving it, the window stays on the rows it has, so that messages
-      // arriving do not move it under the user.
-      if (value && !followingRef.current) setRowWindow(undefined);
-      if (!value && followingRef.current) setRange(rangeRef.current);
+      const was = followingRef.current;
       followingRef.current = value;
       setFollowing(value);
+      // Back at the newest message, the window is the newest rows again;
+      // leaving it, the window stays on the rows it has, so that messages
+      // arriving do not move or grow it under the user.
+      if (value && !was) {
+        setRowWindow(undefined);
+        setFollowBack(undefined);
+      }
+      if (!value && was) setRange(rangeRef.current);
     },
     [setRange]
   );
@@ -1255,7 +1292,8 @@ export function RoomTimeline({
     }
     recordAnchor();
     checkLoadOlder();
-  }, [live, recordAnchor, checkLoadOlder, setFollowingState]);
+    scheduleMarkRead();
+  }, [live, recordAnchor, checkLoadOlder, setFollowingState, scheduleMarkRead]);
 
   // Keep the address pending until its row has a viewport to scroll in.
   const placeLinked = useCallback(() => {
@@ -1265,15 +1303,36 @@ export function RoomTimeline({
     if (!revealJump && placedLinkRef.current === linkedId) return false;
     if (!linkedRow) return false;
 
-    const { row, exact } = linkedRow;
+    const { row } = linkedRow;
+    let { exact } = linkedRow;
     // A picture in a group is found in it.
-    const { id } = row.images?.find((image) => image.eventId === linkedId) ?? row.item;
-    const element = contentRef.current?.querySelector<HTMLElement>(
-      `[data-item-id="${CSS.escape(id)}"]`
-    );
+    let { id } = row.images?.find((image) => image.eventId === linkedId) ?? row.item;
+    const elementOf = (itemId: string) =>
+      contentRef.current?.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(itemId)}"]`);
+    let element = elementOf(id);
     if (!element) {
-      showRowsAround(allRows.indexOf(row));
-      return true;
+      const index = allRows.indexOf(row);
+      const { start, end } = rangeRef.current;
+      if (index < start || index >= end) {
+        showRowsAround(index);
+        return true;
+      }
+      // Mounted, but its row shows nothing (a state event the parser hides):
+      // the view goes to the nearest row that shows.
+      for (let distance = 1; !element && distance < end - start; distance += 1) {
+        const near = [allRows[index - distance], allRows[index + distance]].find(
+          (candidate, side) =>
+            candidate &&
+            (side === 0 ? index - distance >= start : index + distance < end) &&
+            !!elementOf(candidate.item.id)
+        );
+        if (near) {
+          id = near.item.id;
+          element = elementOf(id);
+          exact = false;
+        }
+      }
+      if (!element) return true;
     }
     const viewport = scroll.getBoundingClientRect();
     if (viewport.height === 0) return true;
@@ -1329,6 +1388,14 @@ export function RoomTimeline({
     if (allRows.length - range.end <= PAGE_ROWS) loadNewer();
   }, [movedWindow, status, range, allRows.length, loadOlder, loadNewer]);
 
+  // Around an event, once it is placed, the window is what was loaded around
+  // it: pages loaded later join only as the view nears them, and leave again.
+  useEffect(() => {
+    if (live || status !== 'ready' || !positionedRef.current) return;
+    if (rowWindow?.params === params || allRows.length === 0) return;
+    setRange({ start: 0, end: allRows.length });
+  }, [live, status, rowWindow, params, allRows.length, setRange]);
+
   const { observeBackAnchor, observeFrontAnchor } = useVirtualPaginator({
     count: allRows.length,
     limit: PAGE_ROWS,
@@ -1379,13 +1446,14 @@ export function RoomTimeline({
       if (placeLinked() || !positionedRef.current) return;
       restorePosition();
       recordAnchor();
+      scheduleMarkRead();
     });
     observer.observe(content);
     observer.observe(scroll);
     const input = roomInputRef.current;
     if (input) observer.observe(input);
     return () => observer.disconnect();
-  }, [placeLinked, restorePosition, recordAnchor, roomInputRef]);
+  }, [placeLinked, restorePosition, recordAnchor, roomInputRef, scheduleMarkRead]);
 
   // A room that does not fill the view, or was opened near its top, loads
   // more without waiting for a scroll.
@@ -1495,8 +1563,27 @@ export function RoomTimeline({
     return () => scroll.removeEventListener('scroll', onScroll);
   }, [unreadTarget, rowNear, dismissUnreadTarget]);
 
+  /** Whether the room's newest row really reaches into the view. */
+  const newestShown = useCallback(() => {
+    const scroll = scrollRef.current;
+    const content = contentRef.current;
+    if (!scroll || !content) return false;
+    const view = scroll.getBoundingClientRect();
+    const boxes = Array.from(content.querySelectorAll<HTMLElement>('[data-item-id]'), (element) => {
+      const box = element.getBoundingClientRect();
+      return { id: element.getAttribute('data-item-id') ?? '', top: box.top, bottom: box.bottom };
+    });
+    return newestRowInView(
+      boxes,
+      view.top,
+      view.bottom,
+      rangeRef.current.end === allRowsRef.current.length
+    );
+  }, []);
+  // The room is read, without the user asking, only when its newest row is on
+  // screen: not merely because the view is within a few pixels of the bottom.
   const tryMarkAsRead = useCallback(() => {
-    if (!live || !latestEventId || !followingRef.current || !document.hasFocus()) return;
+    if (!live || !latestEventId || !newestShown() || !document.hasFocus()) return;
     if (inThread) {
       // A thread is read as soon as it shows, and again with every reply
       // that comes while it is followed: its own receipt, whatever the
@@ -1526,7 +1613,8 @@ export function RoomTimeline({
     command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
-  }, [live, inThread, command, roomId, focus, hideActivity, latestEventId]);
+  }, [live, inThread, command, roomId, focus, hideActivity, latestEventId, newestShown]);
+  markReadCheckRef.current = tryMarkAsRead;
 
   useEffect(() => {
     if (status !== 'ready') return undefined;
@@ -1539,6 +1627,8 @@ export function RoomTimeline({
     inThread,
     tryMarkAsRead,
     following,
+    // What is mounted changed: the newest row may have come into view.
+    rows,
     hasUnread,
     provisional,
     unreadTarget,
@@ -1831,10 +1921,12 @@ export function RoomTimeline({
   // If the live page cannot reach the address, ask for a focused timeline.
   useEffect(() => {
     if (!eventId || !live || inThread || status !== 'ready' || loadingBack) return;
+    // A jump the user cancelled by scrolling is not taken up again.
+    if (routeJump.target() !== eventId) return;
     if (placedLinkRef.current !== eventId && !findItem((item) => item.eventId === eventId)) {
       onJump(eventId);
     }
-  }, [eventId, live, inThread, status, loadingBack, items, findItem, onJump]);
+  }, [eventId, live, inThread, status, loadingBack, items, findItem, onJump, routeJump]);
 
   // A timeline around an event that cannot be had (the event is gone, or
   // out of reach) gives way to the live one.
