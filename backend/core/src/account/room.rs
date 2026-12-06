@@ -1817,8 +1817,10 @@ impl Active {
     }
 
     /// `user.rooms`, again whenever what it rests on changes: a sync that
-    /// brings a membership of the user's or of the account's, or a room the
-    /// account left. The homeserver's lookup is asked once and its answer
+    /// brings a membership of the user's or of the account's, a room the
+    /// account left, or a room's stored members changing by another way (a
+    /// member list loaded, which is how a homeserver that sends members
+    /// lazily may first tell of the user). The homeserver's lookup is asked once and its answer
     /// kept while the stream runs; one that failed is asked again after a
     /// while (10 s, doubling up to 5 min), and meanwhile the stream says
     /// what the device stores. Nothing is fetched on a change.
@@ -1852,6 +1854,13 @@ impl Active {
                     }
                 }
             }
+            // Taken before the store is read, so that no change falls between.
+            let mut member_updates: Vec<_> = self
+                .client
+                .joined_rooms()
+                .iter()
+                .map(|room| room.room_member_updates_sender.subscribe())
+                .collect();
             let mut rooms = self.stored_user_rooms(&user_id).await;
             if let Some(room_ids) = &server {
                 self.add_server_rooms(&mut rooms, room_ids);
@@ -1884,6 +1893,11 @@ impl Active {
                             Err(RecvError::Lagged(_)) => return true,
                             Err(RecvError::Closed) => return false,
                         },
+                        touched = members_touched(&mut member_updates, &user_id, own.as_deref()) => {
+                            if touched {
+                                return true;
+                            }
+                        }
                     }
                 }
             };
@@ -2371,9 +2385,60 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Echoes, RowRule, last_member_events, redact_state, route_unknown, row_shown,
-        shown_in_timeline, turns_encryption_on,
+        Echoes, RowRule, last_member_events, members_touched, redact_state, route_unknown,
+        row_shown, shown_in_timeline, turns_encryption_on,
     };
+
+    /// `user.rooms` follows a room's stored members also where no sync names
+    /// them (a member list loaded): a reload, or an update naming the user or
+    /// the account, wakes it; one naming only others does not.
+    #[tokio::test]
+    async fn stored_members_of_the_user_wake_the_shared_rooms() {
+        use std::{collections::BTreeSet, time::Duration};
+
+        use matrix_sdk::ruma::{owned_user_id, user_id};
+        use matrix_sdk_base::RoomMembersUpdate;
+        use tokio::sync::broadcast;
+
+        let (user, own) = (user_id!("@friend:x.y"), user_id!("@me:x.y"));
+        let (first, _) = broadcast::channel(10);
+        let (second, _) = broadcast::channel::<RoomMembersUpdate>(10);
+        let soon = Duration::from_millis(200);
+
+        let mut receivers = vec![first.subscribe(), second.subscribe()];
+        second
+            .send(RoomMembersUpdate::Partial(BTreeSet::from([
+                owned_user_id!("@other:x.y"),
+            ])))
+            .unwrap();
+        assert!(
+            tokio::time::timeout(soon, members_touched(&mut receivers, user, Some(own)))
+                .await
+                .is_err(),
+            "someone else's member woke it"
+        );
+        second
+            .send(RoomMembersUpdate::Partial(BTreeSet::from(
+                [user.to_owned()],
+            )))
+            .unwrap();
+        assert!(members_touched(&mut receivers, user, Some(own)).await);
+        first.send(RoomMembersUpdate::FullReload).unwrap();
+        assert!(members_touched(&mut receivers, user, Some(own)).await);
+        second
+            .send(RoomMembersUpdate::Partial(BTreeSet::from([own.to_owned()])))
+            .unwrap();
+        assert!(members_touched(&mut receivers, user, Some(own)).await);
+
+        // A room gone is left out; with none left it waits.
+        drop((first, second));
+        assert!(
+            tokio::time::timeout(soon, members_touched(&mut receivers, user, Some(own)))
+                .await
+                .is_err()
+        );
+        assert!(receivers.is_empty());
+    }
 
     /// Developer Tools lists account data from what the running sync stored:
     /// the global and each room's, apart, and no request of its own, least of
@@ -2728,6 +2793,39 @@ mod tests {
         let mut redacted = stored;
         redact_state(&mut redacted, &json!({ "content": { "redacts": "$mine" } }));
         assert_eq!(echoes.over(redacted)[0]["content"], json!({}));
+    }
+}
+
+/// Waits until a room's stored members change for `user` or the account: a
+/// whole member list taken in, or members updated that name either. Waits
+/// for ever when no room is left to hear from.
+async fn members_touched(
+    receivers: &mut Vec<tokio::sync::broadcast::Receiver<matrix_sdk_base::RoomMembersUpdate>>,
+    user: &UserId,
+    own: Option<&UserId>,
+) -> bool {
+    loop {
+        if receivers.is_empty() {
+            return std::future::pending().await;
+        }
+        let (received, index, rest) =
+            futures_util::future::select_all(receivers.iter_mut().map(|r| Box::pin(r.recv())))
+                .await;
+        drop(rest);
+        match received {
+            Ok(matrix_sdk_base::RoomMembersUpdate::FullReload) | Err(RecvError::Lagged(_)) => {
+                return true;
+            }
+            Ok(matrix_sdk_base::RoomMembersUpdate::Partial(users)) => {
+                if users.contains(user) || own.is_some_and(|own| users.contains(own)) {
+                    return true;
+                }
+            }
+            // The room is gone: the account's leave is told by the sync.
+            Err(RecvError::Closed) => {
+                receivers.swap_remove(index);
+            }
+        }
     }
 }
 
