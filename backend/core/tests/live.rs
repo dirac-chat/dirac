@@ -23458,9 +23458,13 @@ async fn only_recent_joins_are_looked_behind() {
         let (looked_behind, aged) = (looked_behind.clone(), aged.clone());
         let (old_chat, bob) = (old_chat.clone(), bob.clone());
         Proxy::start(&homeserver, move |seen| {
+            // The look behind a join: the first page of the room's latest
+            // events, as the read after a join asks for it (`joined.rs`,
+            // twice its 20 events, to find the join among them), or as the
+            // verifications read it without that.
             if seen.method == "GET"
                 && seen.path.ends_with("/messages")
-                && seen.query.contains("limit=20")
+                && (seen.query.contains("limit=20") || seen.query.contains("limit=40"))
                 && !seen.query.contains("from=")
             {
                 looked_behind.lock().unwrap().push(seen.path.to_owned());
