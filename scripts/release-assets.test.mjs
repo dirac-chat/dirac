@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { ASSETS, assemble } from './release-assets.mjs';
-import { extract, parse, release } from './changelog.mjs';
 
 const signature = 'c2lnbmF0dXJlIHBsYWNlaG9sZGVyIGZvciB0ZXN0cyBvbmx5IDEyMzQ1Njc4OTA=';
 const built = {
@@ -58,20 +57,10 @@ test('renames every installer to its stable name and writes the updater manifest
   assert.equal(manifest.platforms['darwin-aarch64'].url, manifest.platforms['darwin-x86_64'].url);
 });
 
-test('puts the upgrade warning first in the release description and the desktop prompt', (t) => {
-  const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
-  const { releases } = parse(changelog);
-  const tag = 'v2.0.0';
-  const fullNotes = extract(
-    releases.some((entry) => entry.tag === tag) ? changelog : release(changelog, tag),
-    tag
-  );
-  const [heading, warning, android] = fullNotes.split('\n\n');
-  assert.equal(heading, '### Before you update');
-  assert.match(warning, /^Updating the desktop or Android app signs you out/);
-  assert.match(warning, /Unsent messages and attachments/);
-  assert.match(warning, /key backup.*another verified session.*Export Messages Data/);
-  assert.match(android, /^On Android.*phone backup/);
+test('puts a release warning first in the desktop prompt when the release has one', (t) => {
+  const tag = 'v1.10.0';
+  const warning = 'This release needs a new sign-in on this device.';
+  const fullNotes = `### Before you update\n\n${warning}\n\n### Fixed\n\n- A fix.\n`;
 
   const { notes } = run(workspace(t), { tag, fullNotes });
   assert.equal(notes, `${warning}\n\nRelease notes: https://github.com/dirac-chat/dirac/releases/tag/${tag}`);

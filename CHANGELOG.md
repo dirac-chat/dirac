@@ -4,14 +4,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-### Before you update
-
-Updating the desktop or Android app signs you out and resets local chat settings. Unsent messages and attachments are left behind. To read encrypted history after updating, keep your key backup and Recovery Key, another verified session with your keys, or a key export from Settings > Devices > Export Messages Data > Expand. Check that the file saved.
-
-On Android, restoring a phone backup or switching phones means signing in again and recovering your message keys the same way. Android backups and phone transfers now leave Dirac’s data out.
-
-For a key export, choose a password and press Export in the old app. The v1.9.3 macOS app can finish an export without saving the file. If that happens, use your key backup or a verified session with your keys. After signing in again, use Settings > Devices > Import Messages Data and enter that password. A backup, session or export can recover only the keys it holds.
-
 ### Added
 
 - After resetting device verification, "Not Now" leaves the new Recovery Key waiting: Settings > Devices offers to finish setting up recovery, and shows the same key in another window while Dirac stays open. "Discard the New Key" keeps your old Recovery Key working for your old key backup only. Before you reset, and again before you save the new key, Dirac says that the old key stops working and that messages whose keys could not be carried over may be unreadable on new devices.
@@ -217,6 +209,7 @@ For a key export, choose a password and press Export in the old app. The v1.9.3 
 - The Android app asks for the microphone when a call needs it, as it does for the camera.
 - Voice rooms made in Dirac keep the room's usual admin-only settings: power levels, history visibility, encryption, server ACLs and upgrades stay with admins, where before moderators could change them. Rooms made in Dirac now let every member join calls by changing only that one permission; if that change fails, the room is still made, and Dirac says so and offers to try again.
 - On Android, another app can no longer share Dirac's own files, such as your sign-in and encryption keys, into a message: Dirac takes only files that the sharing app itself offers, and names a file it refused.
+- On Android, Dirac's data is no longer copied into the phone's backups or onto a new phone, where your sign-in and encryption keys would have made a second device with this one's keys. On a new phone, or after restoring a backup, you sign in again, and settings kept only on the phone and messages still waiting to be sent are not there.
 - In the desktop app on Linux and macOS, other users of the computer can no longer read Dirac's desktop settings, which hold your proxy and its password if you set one, also when an earlier version wrote them. The folder in which Dirac now keeps your sign-in and encryption keys can be read only by you as well, unless it is a link to another folder or on a file system that cannot keep it private: then Dirac leaves it as it is and says so in its log.
 - Another website can no longer show the Dirac web client inside its own page, where it could trick you into clicking in Dirac without knowing it.
 - On Android, sharing a long video from the gallery to Dirac works: a shared file stays on the phone's storage until you send it instead of being loaded into memory, where a video of several hundred megabytes could close the app. One share can bring up to 1 GB.
