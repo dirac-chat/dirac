@@ -1198,43 +1198,73 @@ const run = async (page) => {
   );
   // Every entry is there once, in order. The timeline mounts a window of
   // rows around the view, as v1.9.3 did, so the entries are read as the view
-  // goes back down through the history: what is mounted at each step runs
-  // in order without a gap or a repeat, and together they are every entry.
-  const mountedEntries = async () =>
-    (
-      await timeline
-        .locator('[data-item-id]')
-        // A pin shows previews of the entries it was about; it is not one.
-        .filter({ hasNot: page.locator('[data-event-preview]') })
-        .allInnerTexts()
-    )
-      // The answer quotes an entry; it is not one.
-      .filter((row) => !row.includes('a look back'))
-      .map((row) => /entry (\d+)/.exec(row)?.[1])
-      .filter(Boolean)
-      .map(Number);
-  const seenEntries = new Set();
-  for (let step = 0; step < 200 && seenEntries.size < HISTORY; step += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    const entries = await mountedEntries();
-    entries.forEach((entry, index) => {
-      if (index > 0) {
-        assert.equal(entry, entries[index - 1] + 1, `entries in order: ${entries.join(' ')}`);
-      }
-      seenEntries.add(entry);
+  // goes down through the history: the rows on screen at each step run in
+  // order, each step starts no later than right after where the one before
+  // ended and goes no further back, from the first entry until the newest
+  // one comes into view. Rows mounted but not on screen do not count.
+  const entriesOnScreen = () =>
+    timeline.evaluate((scroll) => {
+      const view = scroll.getBoundingClientRect();
+      return Array.from(scroll.querySelectorAll('[data-item-id]'))
+        .filter((row) => !row.closest('[data-event-preview]'))
+        .filter((row) => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > view.top && box.top < view.bottom;
+        })
+        .map((row) => row.textContent ?? '')
+        .filter((text) => !text.includes('a look back'))
+        .map((text) => /entry (\d+)/.exec(text)?.[1])
+        .filter(Boolean)
+        .map(Number);
     });
+  await timeline.evaluate((scroll) => {
+    // eslint-disable-next-line no-param-reassign
+    scroll.scrollTop = 0;
+  });
+  let readUpTo = 0;
+  for (let step = 0; step < 400 && readUpTo < HISTORY; step += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    const visibleNow = [...new Set(await entriesOnScreen())];
+    if (visibleNow.length > 0) {
+      visibleNow.forEach((entry, index) => {
+        if (index > 0) {
+          assert.equal(
+            entry,
+            visibleNow[index - 1] + 1,
+            `entries in order: ${visibleNow.join(' ')}`
+          );
+        }
+      });
+      assert.ok(
+        visibleNow[0] <= readUpTo + 1,
+        `entries skipped: read up to ${readUpTo}, then ${visibleNow.join(' ')}`
+      );
+      assert.ok(
+        visibleNow[visibleNow.length - 1] >= readUpTo,
+        `the view went back: read up to ${readUpTo}, then ${visibleNow.join(' ')}`
+      );
+      readUpTo = visibleNow[visibleNow.length - 1];
+    }
     // eslint-disable-next-line no-await-in-loop
     await timeline.evaluate((scroll) => {
       // eslint-disable-next-line no-param-reassign
-      scroll.scrollTop += scroll.clientHeight * 0.8;
+      scroll.scrollTop += scroll.clientHeight * 0.5;
     });
     // eslint-disable-next-line no-await-in-loop
     await page.waitForTimeout(150);
   }
-  assert.deepEqual(
-    [...seenEntries].sort((a, b) => a - b),
-    Array.from({ length: HISTORY }, (_, index) => index + 1)
-  );
+  assert.equal(readUpTo, HISTORY, 'the newest entry came into view');
+
+  // A view taller than the newest rows (a tall screen, zoomed out) still
+  // reaches the older ones: the window grows back while it follows.
+  const normalSize = page.viewportSize();
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${archive}"]`).getByText('Archive', { exact: true }).click();
+  await message(`entry ${HISTORY}`).first().waitFor(PATIENCE);
+  await page.setViewportSize({ width: normalSize.width, height: 12000 });
+  await timeline.getByText('This is the beginning of conversation.').waitFor(PATIENCE);
+  await timeline.getByText('entry 1', { exact: true }).waitFor(PATIENCE);
+  await page.setViewportSize(normalSize);
 
   // In an encrypted room nothing readable reaches the homeserver: neither the
   // text nor the file. This device reads both back.
