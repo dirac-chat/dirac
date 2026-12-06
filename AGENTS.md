@@ -52,6 +52,8 @@ Pushing a `vX.Y.Z` tag **is** the release. CI builds Windows, Linux, macOS and A
 9. Watch the Release run to the end.
 10. Verify: the release has eight files, `releases/latest/download/latest.json` reports the new version, and the About page on the production web client shows it.
 
+To rehearse between steps 6 and 7, manually run the Release workflow on the prepared branch with `X.Y.Z` as the version input. It uses the release signing secrets and checks the same builds. The `release-files`, `notes` and `production-web` artifacts are available for seven days. Only a pushed release tag can publish to GitHub or deploy to production.
+
 If the run fails before the "Publish the release" job, nothing is public yet: re-run the failed job if it was a flake, or fix `master`, move the tag to the fixed commit and push it again. If it fails after publishing, re-run only the failed job.
 
 The Release run needs these repository secrets, and its first job fails if one is missing: `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password), `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.

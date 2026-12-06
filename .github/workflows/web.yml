@@ -30,6 +30,7 @@ concurrency:
 jobs:
   deploy:
     name: Deploy (${{ inputs.target || 'staging' }})
+    if: inputs.target != 'production' || (github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: ubuntu-24.04
     env:
       TARGET: ${{ inputs.target || 'staging' }}

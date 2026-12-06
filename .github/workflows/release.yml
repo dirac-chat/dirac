@@ -3,22 +3,31 @@ name: Release
 # Pushing a vX.Y.Z tag is the release: it builds every platform, publishes the GitHub
 # release with the installers, the signed updater payloads and latest.json (the feed the
 # in-app updater reads), and deploys the web client to production.
+# A manual rehearsal builds and validates those same files and leaves them in Actions artifacts.
 
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Prepared release version (X.Y.Z)
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 concurrency:
-  group: dirac-production-release
+  group: ${{ github.event_name == 'push' && 'dirac-production-release' || format('dirac-rehearsal-{0}', github.run_id) }}
   queue: max
 
 jobs:
   check:
-    name: Check the tag
+    name: Check the release version
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -26,8 +35,18 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
-      - name: Version fields and changelog match the tag
-        run: node scripts/release.mjs check "$GITHUB_REF_NAME" --notes notes.md
+      - name: Version fields and changelog match the release version
+        id: version
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            tag="v$VERSION_INPUT"
+          fi
+          node scripts/release.mjs check "$tag" --notes notes.md
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
       - name: Every secret the release needs is present
         # Fail here, before anything is built or published, not halfway through.
         env:
@@ -51,6 +70,7 @@ jobs:
           path: notes.md
           if-no-files-found: error
           overwrite: true
+          retention-days: 7
 
   # The web client inside every app needs the backend compiled to WebAssembly.
   # It is the same on every platform, so it is built once and handed on.
@@ -86,12 +106,14 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           overwrite: true
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           name: backend-web
           path: web/backend-pkg
           if-no-files-found: error
           overwrite: true
+          retention-days: 7
 
   desktop:
     name: Desktop (${{ matrix.name }})
@@ -174,6 +196,7 @@ jobs:
           path: out/
           if-no-files-found: error
           overwrite: true
+          retention-days: 7
 
   android:
     name: Android
@@ -231,6 +254,7 @@ jobs:
         run: npx tauri android build --apk --target aarch64 --target armv7
       - name: Check and sign the universal APK
         env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
           ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -254,7 +278,7 @@ jobs:
           done
           badging="$("$TOOLS/aapt2" dump badging "$APK")"
           package_badging="$(grep '^package: ' <<< "$badging")"
-          grep -Fq " versionName='${GITHUB_REF_NAME#v}'" <<< "$package_badging" || {
+          grep -Fq " versionName='${RELEASE_TAG#v}'" <<< "$package_badging" || {
             echo "::error::The APK versionName does not match the release version"
             exit 1
           }
@@ -284,26 +308,25 @@ jobs:
           path: out/Dirac.apk
           if-no-files-found: error
           overwrite: true
+          retention-days: 7
 
-  publish:
-    name: Publish the release
-    needs: [desktop, android]
+  assemble:
+    name: Assemble and verify release assets
+    needs: [check, desktop, android]
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v7
-        with:
-          submodules: true
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
       - uses: actions/download-artifact@v8
         with:
-          pattern: '{notes,desktop-*,android}'
+          pattern: '{desktop-*,android}'
           path: built
       - name: Assemble the release files and the updater manifest
-        run: node scripts/release-assets.mjs built release "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"
+        env:
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+        run: node scripts/release-assets.mjs built release "$RELEASE_TAG" "$GITHUB_REPOSITORY"
       - name: Install minisign
         run: |
           sudo apt-get update
@@ -319,6 +342,34 @@ jobs:
             printf '%s' "$encoded" | base64 -d > "$signature"
             minisign -Vm "release/${url##*/}" -p "$key" -x "$signature"
           done <<< "$signatures"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    name: Publish the release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: assemble
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-files
+          path: release
+      - uses: actions/download-artifact@v8
+        with:
+          name: notes
+          path: built/notes
       - name: Publish the release
         shell: bash
         env:
@@ -379,6 +430,7 @@ jobs:
   # so the production deployment of the web client is called from here.
   web:
     name: Web client
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: publish
     uses: ./.github/workflows/web.yml
     with:
