@@ -13,6 +13,16 @@ type MediaDevice = 'audio' | 'video';
 // EC reports the change only once the device is actually on, which can take a moment.
 const USER_INPUT_WINDOW_MS = 10_000;
 
+/**
+ * Whether Share is shown: the frame was loaded with Element Call's screen sharing, the call is
+ * not leaving, and Element Call's own Share button, which the host presses, is there.
+ */
+export const screenshareAvailable = (
+  offered: boolean,
+  leaving: boolean,
+  buttonPresent: boolean
+): boolean => offered && !leaving && buttonPresent;
+
 export class CallControl extends EventEmitter implements CallControlState {
   private state: CallControlState;
 
@@ -28,16 +38,15 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   private iframe: HTMLIFrameElement;
 
+  // Element Call's page: its Share button coming, going or changing state, and its whole
+  // footer going (a direct call the other person left, an error page).
   private controlMutationObserver: MutationObserver;
-
-  // Element Call's controls, for its Share button coming and going.
-  private footerObserver: MutationObserver;
 
   // Whether the frame was loaded with Element Call's screen sharing.
   private screenshareOffered = false;
 
-  // Whether Element Call's controls are there to be read.
-  private observing = false;
+  // The user pressed End, or the call is leaving or failed: nothing is shared any more.
+  private leaving = false;
 
   // New participants bring new audio elements, which must follow the sound switch.
   private audioObserver: MutationObserver;
@@ -114,7 +123,6 @@ export class CallControl extends EventEmitter implements CallControlState {
     this.iframe = iframe;
 
     this.controlMutationObserver = new MutationObserver(this.onControlMutation.bind(this));
-    this.footerObserver = new MutationObserver(() => this.onFooterMutation());
     this.audioObserver = new MutationObserver(() => {
       if (!this.sound) this.setSound(false);
     });
@@ -148,36 +156,18 @@ export class CallControl extends EventEmitter implements CallControlState {
     return this.state.screenshareAvailable;
   }
 
-  /**
-   * Share is shown where the frame was loaded with Element Call's screen sharing and, once
-   * its controls are there, while its own Share button is: the host's only presses that one.
-   */
-  private computeScreenshareAvailable(): boolean {
-    return this.screenshareOffered && (!this.observing || this.screenshareButton !== undefined);
-  }
-
   /** Whether the frame is loaded with Element Call's screen sharing. */
   public setScreenshareOffered(offered: boolean) {
     this.screenshareOffered = offered;
     this.onControlMutation();
   }
 
-  private onFooterMutation() {
-    const button = this.screenshareButton;
-    if (button !== this.observedScreenshareButton) {
-      this.controlMutationObserver.disconnect();
-      this.observedScreenshareButton = button;
-      if (button) {
-        this.controlMutationObserver.observe(button, {
-          attributes: true,
-          attributeFilter: ['data-kind'],
-        });
-      }
-    }
-    if (this.screenshareAvailable !== this.computeScreenshareAvailable()) this.onControlMutation();
+  /** The user pressed End, or the call is leaving or failed: Share goes at once. */
+  public setLeaving() {
+    if (this.leaving) return;
+    this.leaving = true;
+    this.onControlMutation();
   }
-
-  private observedScreenshareButton: HTMLElement | undefined;
 
   public async applyState() {
     await this.setMediaState({
@@ -191,18 +181,15 @@ export class CallControl extends EventEmitter implements CallControlState {
   public startObserving() {
     this.stopObserving();
 
-    const screenshareBtn = this.screenshareButton;
-    this.observedScreenshareButton = screenshareBtn;
-    if (screenshareBtn) {
-      this.controlMutationObserver.observe(screenshareBtn, {
+    const body = this.document?.body;
+    if (body) {
+      this.controlMutationObserver.observe(body, {
+        childList: true,
+        subtree: true,
         attributes: true,
         attributeFilter: ['data-kind'],
       });
     }
-    const footer = this.document?.querySelector('[data-testid="incall_leave"]')?.parentElement
-      ?.parentElement;
-    if (footer) this.footerObserver.observe(footer, { childList: true, subtree: true });
-    this.observing = true;
     // React sets the layout radios' `checked` as a property, which is not an attribute
     // mutation, so follow their `change` events instead.
     this.observedDocument = this.document;
@@ -218,8 +205,6 @@ export class CallControl extends EventEmitter implements CallControlState {
 
   private stopObserving() {
     this.controlMutationObserver.disconnect();
-    this.footerObserver.disconnect();
-    this.observedScreenshareButton = undefined;
     this.audioObserver.disconnect();
     this.observedDocument?.removeEventListener('change', this.onDocumentChange, true);
     this.observedDocument?.removeEventListener('keydown', this.onDocumentKey, true);
@@ -305,8 +290,18 @@ export class CallControl extends EventEmitter implements CallControlState {
   }
 
   public onControlMutation() {
-    const screenshare: boolean = this.screenshareButton?.getAttribute('data-kind') === 'primary';
+    const button = this.screenshareButton;
+    const available = screenshareAvailable(this.screenshareOffered, this.leaving, !!button);
+    const screenshare = available && button?.getAttribute('data-kind') === 'primary';
     const spotlight: boolean = this.spotlightButton?.checked ?? false;
+    const { state } = this;
+    if (
+      state.screenshare === screenshare &&
+      state.spotlight === spotlight &&
+      state.screenshareAvailable === available
+    ) {
+      return;
+    }
 
     this.state = new CallControlState(
       this.microphone,
@@ -314,10 +309,11 @@ export class CallControl extends EventEmitter implements CallControlState {
       this.sound,
       screenshare,
       spotlight,
-      this.computeScreenshareAvailable()
+      available
     );
     this.emitStateUpdate();
   }
+
 
   // Each toggle only names its own device, so it never re-asserts a stale value for the other.
   public toggleMicrophone() {

@@ -170,3 +170,31 @@ test('a screen picked after the call ended is stopped and refused', async () => 
   keepLateScreensOut(undefined, () => true);
   keepLateScreensOut({} as MediaDevices, () => true);
 });
+
+test('a picker that answers after its call ended gives that call nothing, and the next call its own', async () => {
+  const stopped: string[] = [];
+  const pending: Array<(stream: MediaStream) => void> = [];
+  const stream = (name: string) =>
+    ({ getTracks: () => [{ kind: name, stop: () => stopped.push(name) }] }) as unknown as MediaStream;
+  // Each call's frame has its own MediaDevices; both pickers are still open.
+  const frame = () => ({
+    getDisplayMedia: () =>
+      new Promise<MediaStream>((resolve) => {
+        pending.push(resolve);
+      }),
+  });
+  const first = frame();
+  let firstEnded = false;
+  keepLateScreensOut(first, () => firstEnded);
+  const asked = first.getDisplayMedia();
+  // Hang Up while the picker is open, then the next call starts and asks.
+  firstEnded = true;
+  const second = frame();
+  keepLateScreensOut(second, () => false);
+  const next = second.getDisplayMedia();
+  pending[0](stream('old'));
+  pending[1](stream('new'));
+  await assert.rejects(asked, { name: 'NotAllowedError' });
+  assert.equal((await next).getTracks()[0].kind, 'new');
+  assert.deepEqual(stopped, ['old']);
+});
