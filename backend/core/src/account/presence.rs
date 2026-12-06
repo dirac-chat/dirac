@@ -940,6 +940,22 @@ fn error_answer(status: u16, retry_after: Option<&[u8]>, body: &[u8]) -> Backend
     }
 }
 
+/// Whether `user` is a joined or invited member of a room the account is in.
+async fn shares_a_room(client: &Client, user: &UserId) -> bool {
+    for room in client.joined_rooms() {
+        if let Ok(Some(member)) = room.get_member_no_sync(user).await
+            && matches!(
+                member.membership(),
+                matrix_sdk::ruma::events::room::member::MembershipState::Join
+                    | matrix_sdk::ruma::events::room::member::MembershipState::Invite
+            )
+        {
+            return true;
+        }
+    }
+    false
+}
+
 async fn fetch(client: &Client, user: &UserId) -> Result<get_presence::v3::Response, BackendError> {
     let bytes = presence_request(client, user, None).await?;
     response_of(&bytes)
@@ -1240,14 +1256,16 @@ pub(crate) async fn check_task(active: Arc<Active>) {
                         Err(error) => outcome_of_error(error),
                     };
                     let presence = &checking.presence;
-                    // Continuwuity answers "not found" for an account no
-                    // client of which ever said anything about its presence
-                    // there: offline, as Synapse and Tuwunel answer for such
-                    // an account (an older client's sync, which carries
-                    // presence, gave every account one).
+                    // Continuwuity answers "not found" for a member no client
+                    // of which ever said anything about its presence there:
+                    // offline, as Synapse and Tuwunel answer for such a
+                    // member (an older client's sync, which carries presence,
+                    // gave every account one). Someone who shares no room
+                    // with the account stays unknown, as everywhere.
+                    let continuwuity = presence.own.lock().unwrap().teller == Some(Teller::Marker);
                     let outcome = match outcome {
                         Outcome::NotFound
-                            if presence.own.lock().unwrap().teller == Some(Teller::Marker) =>
+                            if continuwuity && shares_a_room(&client, &user).await =>
                         {
                             Outcome::Known(Known {
                                 presence: PresenceState::Offline,
