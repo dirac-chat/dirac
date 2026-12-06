@@ -74,6 +74,7 @@ import { RenderMessageContent } from '../../components/RenderMessageContent';
 import { Image } from '../../components/media';
 import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
+import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
@@ -138,10 +139,20 @@ const TimelineDivider = as<'div', { variant?: ContainerColor | 'Inherit' }>(
   )
 );
 
-/** How many rows are shown when a room opens. */
-const INITIAL_ROWS = 60;
-/** How many more rows a scroll to the top reveals, and how many events it loads. */
+/**
+ * How many rows are mounted at the newest message, as when a room opens, and
+ * after Jump to Latest: v1.9.3's window there.
+ */
+const LATEST_ROWS = 80;
+/**
+ * How many rows the window grows by at an edge as the view nears it, and how
+ * many events a load asks for. Rows more than two screens past the other
+ * edge leave the window (`useVirtualPaginator`), so that it stays near a
+ * hundred rows at any depth, as in v1.9.3.
+ */
 const PAGE_ROWS = 80;
+/** How many rows around a row the window is moved to, to show that row. */
+const AROUND_ROWS = 40;
 /** How close to the top, in pixels, loading older events starts. */
 const LOAD_MORE_DISTANCE = 600;
 // How long the timeline has to be done loading before it is decided whether
@@ -946,14 +957,52 @@ export function RoomTimeline({
   const isHiddenContentVisible = (toggledId: string | undefined) =>
     !!toggledId && showRedactedContent !== hiddenContentToggled.has(toggledId);
 
-  // Only the newest rows are rendered; scrolling up reveals more of what is
-  // loaded, and then loads more.
-  // Around an event everything loaded is rendered: the event may be anywhere.
-  const [limit, setLimit] = useState(live ? INITIAL_ROWS : Number.MAX_SAFE_INTEGER);
-  const hiddenRows = Math.max(0, allRows.length - limit);
+  // Only a window of the loaded rows is mounted, around what is on screen,
+  // as in v1.9.3: the newest rows when the room opens and while the view
+  // follows the room, and as the user scrolls, rows join at the edge the view
+  // nears and leave at the other. The window is kept by the rows at its ends,
+  // so that rows loaded or removed elsewhere do not move it. Without one of
+  // its own it is the newest rows; around an event, all that is loaded (the
+  // backend loads a little on both sides of it).
+  type RowWindow = { params: typeof params; first: string; last: string };
+  const [rowWindow, setRowWindow] = useState<RowWindow>();
+  const allRowsRef = useRef(allRows);
+  allRowsRef.current = allRows;
+  const rangeRef = useRef<ItemRange>({ start: 0, end: 0 });
+  const range = useMemo<ItemRange>(() => {
+    const count = allRows.length;
+    const own = rowWindow?.params === params ? rowWindow : undefined;
+    if (!own) return { start: live ? Math.max(0, count - LATEST_ROWS) : 0, end: count };
+    const indexOf = (id: string) => allRows.findIndex((row) => row.item.id === id);
+    const first = indexOf(own.first);
+    const last = indexOf(own.last);
+    const previous = rangeRef.current;
+    const start = first >= 0 ? first : Math.min(previous.start, count);
+    const end = last >= 0 ? last + 1 : Math.min(previous.end, count);
+    return { start: Math.min(start, end), end };
+  }, [allRows, rowWindow, params, live]);
+  rangeRef.current = range;
   const rows = useMemo(
-    () => (hiddenRows > 0 ? allRows.slice(hiddenRows) : allRows),
-    [allRows, hiddenRows]
+    () =>
+      range.start > 0 || range.end < allRows.length
+        ? allRows.slice(range.start, range.end)
+        : allRows,
+    [allRows, range]
+  );
+  const setRange = useCallback(
+    (next: ItemRange) => {
+      const all = allRowsRef.current;
+      const start = Math.max(0, Math.min(next.start, all.length));
+      const end = Math.max(start, Math.min(next.end, all.length));
+      if (end === start) return;
+      setRowWindow({ params, first: all[start].item.id, last: all[end - 1].item.id });
+    },
+    [params]
+  );
+  /** Moves the window to the rows around one, so that it is mounted. */
+  const showRowsAround = useCallback(
+    (index: number) => setRange({ start: index - AROUND_ROWS, end: index + AROUND_ROWS + 1 }),
+    [setRange]
   );
   const itemsRef = useRef<ReadonlyArray<TimelineItem>>(items);
   itemsRef.current = items;
@@ -1035,10 +1084,18 @@ export function RoomTimeline({
     });
   }, [routeJump, revealJump, manualSeek]);
 
-  const setFollowingState = useCallback((value: boolean) => {
-    followingRef.current = value;
-    setFollowing(value);
-  }, []);
+  const setFollowingState = useCallback(
+    (value: boolean) => {
+      // Back at the newest message, the window is the newest rows again;
+      // leaving it, the window stays on the rows it has, so that messages
+      // arriving do not move it under the user.
+      if (value && !followingRef.current) setRowWindow(undefined);
+      if (!value && followingRef.current) setRange(rangeRef.current);
+      followingRef.current = value;
+      setFollowing(value);
+    },
+    [setRange]
+  );
 
   const recordAnchor = useCallback(() => {
     const scroll = scrollRef.current;
@@ -1092,27 +1149,21 @@ export function RoomTimeline({
     if (eventAnchor) eventAnchor.scrollTop = scroll.scrollTop;
   }, []);
 
-  // Older events: first the ones that are loaded but not rendered, then a
-  // request for more.
+  // Older events, once the window is within a page of the oldest loaded row:
+  // a request for more, so that they are there before the view needs them.
+  // What arrives joins the window as the view nears it.
   const [loadingBack, setLoadingBack] = useState(false);
   const loadingBackRef = useRef(false);
-  const hiddenRowsRef = useRef(hiddenRows);
-  hiddenRowsRef.current = hiddenRows;
   const atStartRef = useRef(atStart);
   atStartRef.current = atStart;
 
   const loadOlder = useCallback(() => {
-    if (hiddenRowsRef.current > 0) {
-      setLimit((current) => current + PAGE_ROWS);
-      return;
-    }
+    if (rangeRef.current.start > PAGE_ROWS) return;
     if (atStartRef.current || loadingBackRef.current) return;
     loadingBackRef.current = true;
     setLoadingBack(true);
     command('timeline.paginate', { roomId, focus, dir: 'back', count: PAGE_ROWS })
       .then(({ reachedEnd }) => {
-        // What arrived is rendered too.
-        setLimit((current) => current + PAGE_ROWS);
         if (reachedEnd) setStartReachedFor(params);
       })
       .catch((error) => {
@@ -1130,6 +1181,7 @@ export function RoomTimeline({
   const loadingForwardRef = useRef(false);
 
   const loadNewer = useCallback(() => {
+    if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
     if (atEndRef.current || loadingForwardRef.current) return;
     loadingForwardRef.current = true;
     command('timeline.paginate', { roomId, focus, dir: 'forward', count: PAGE_ROWS })
@@ -1186,8 +1238,7 @@ export function RoomTimeline({
       `[data-item-id="${CSS.escape(id)}"]`
     );
     if (!element) {
-      const index = allRows.indexOf(row);
-      setLimit((current) => Math.max(current, allRows.length - index + 20));
+      showRowsAround(allRows.indexOf(row));
       return true;
     }
     const viewport = scroll.getBoundingClientRect();
@@ -1217,7 +1268,49 @@ export function RoomTimeline({
     revealJump,
     recordAnchor,
     setFollowingState,
+    showRowsAround,
   ]);
+
+  // The window's edges: a placeholder above and below the mounted rows while
+  // there is more there, loaded or not. One coming into view grows the window
+  // that way and drops what is far past the other edge; at the end of what
+  // is loaded, it asks for more. The view keeps its place by the anchor row
+  // (`restorePosition`).
+  const getScrollElement = useCallback(() => scrollRef.current, []);
+  const getItemElement = useCallback((index: number) => {
+    const row = allRowsRef.current[index];
+    if (!row) return undefined;
+    return (
+      contentRef.current?.querySelector<HTMLElement>(
+        `[data-item-id="${CSS.escape(row.item.id)}"]`
+      ) ?? undefined
+    );
+  }, []);
+  // A window the user moved loads ahead as it nears the end of what is loaded
+  // (the one a room opens with waits for the user to scroll, as before).
+  const movedWindow = rowWindow?.params === params;
+  useEffect(() => {
+    if (!movedWindow || status !== 'ready' || !positionedRef.current) return;
+    if (range.start <= PAGE_ROWS) loadOlder();
+    if (allRows.length - range.end <= PAGE_ROWS) loadNewer();
+  }, [movedWindow, status, range, allRows.length, loadOlder, loadNewer]);
+
+  const { observeBackAnchor, observeFrontAnchor } = useVirtualPaginator({
+    count: allRows.length,
+    limit: PAGE_ROWS,
+    range,
+    onRangeChange: setRange,
+    getScrollElement,
+    getItemElement,
+    onEnd: useCallback(
+      (back: boolean) => {
+        if (!positionedRef.current) return;
+        if (back) loadOlder();
+        else loadNewer();
+      },
+      [loadOlder, loadNewer]
+    ),
+  });
 
   // After every change to what is rendered, put the view back where it was.
   useLayoutEffect(() => {
@@ -1482,7 +1575,7 @@ export function RoomTimeline({
       if (manualSeekJump) setReveal(manualSeek);
       return undefined;
     }
-    if (atStart && hiddenRows === 0) {
+    if (atStart && range.start === 0) {
       // A thread knows its start from what loading older events answered,
       // which can come before those events do. Its root comes with its
       // oldest replies, so once the root is there the thread does not hold
@@ -1509,7 +1602,7 @@ export function RoomTimeline({
     status,
     items,
     atStart,
-    hiddenRows,
+    range.start,
     loadingBack,
     focus,
     findItem,
@@ -1651,13 +1744,32 @@ export function RoomTimeline({
     [command, roomId, pinnedIds]
   );
 
+  // The message being edited comes into view, its rows mounted first if the
+  // window was elsewhere.
+  const editShownRef = useRef<string>(undefined);
   useEffect(() => {
-    if (!editId) return;
+    if (!editId) {
+      editShownRef.current = undefined;
+      return;
+    }
+    if (editShownRef.current === editId) return;
     const element = contentRef.current?.querySelector<HTMLElement>(
       `[data-item-id="${CSS.escape(editId)}"]`
     );
-    element?.scrollIntoView({ block: 'nearest' });
-  }, [editId]);
+    if (element) {
+      editShownRef.current = editId;
+      element.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const index = allRows.findIndex(
+      (row) => row.item.id === editId || !!row.images?.some((image) => image.id === editId)
+    );
+    if (index < 0) {
+      editShownRef.current = editId;
+      return;
+    }
+    showRowsAround(index);
+  }, [editId, rows, allRows, showRowsAround]);
 
   // A message deleted while it is being edited can no longer be changed: the
   // edit ends, and the user is told why.
@@ -1832,7 +1944,8 @@ export function RoomTimeline({
     );
   };
 
-  const showPlaceholders = status !== 'ready' || hiddenRows > 0 || !atStart;
+  const showPlaceholders = status !== 'ready' || range.start > 0 || !atStart;
+  const showNewerPlaceholder = status === 'ready' && (range.end < allRows.length || !atEnd);
 
   return (
     <ShownEventsContext.Provider value={shownEvents}>
@@ -1863,7 +1976,7 @@ export function RoomTimeline({
               </div>
             )}
             {showPlaceholders && (
-              <div data-older-placeholders>
+              <div data-older-placeholders ref={status === 'ready' ? observeBackAnchor : undefined}>
                 {messageLayout === MessageLayout.Compact ? (
                   <>
                     <MessageBase>
@@ -1899,14 +2012,16 @@ export function RoomTimeline({
             )}
 
             {rows.map(renderRow)}
-            {!atEnd && status === 'ready' && (
-              <MessageBase>
-                {messageLayout === MessageLayout.Compact ? (
-                  <CompactPlaceholder />
-                ) : (
-                  <DefaultPlaceholder />
-                )}
-              </MessageBase>
+            {showNewerPlaceholder && (
+              <div data-newer-placeholder ref={observeFrontAnchor}>
+                <MessageBase>
+                  {messageLayout === MessageLayout.Compact ? (
+                    <CompactPlaceholder />
+                  ) : (
+                    <DefaultPlaceholder />
+                  )}
+                </MessageBase>
+              </div>
             )}
           </Box>
         </Scroll>
