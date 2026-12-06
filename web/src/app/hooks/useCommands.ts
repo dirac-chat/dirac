@@ -16,6 +16,7 @@ import {
   directChatIo,
 } from '../utils/directChat';
 import { historyShareDone, historyShareText, sendInvite } from '../state/historyShare';
+import { deleteMessages, MessagesPage } from './deleteMessages';
 
 export const SHRUG = '¯\\_(ツ)_/¯';
 export const TABLEFLIP = '(╯°□°)╯︵ ┻━┻';
@@ -154,16 +155,6 @@ export type CommandRecord = Record<Command, CommandContent>;
 type MemberEvent = MemberStateEvent;
 
 type DirectContent = Record<string, string[]>;
-
-type MessagesPage = {
-  end?: string;
-  chunk?: {
-    event_id: string;
-    type: string;
-    sender: string;
-    unsigned?: { redacted_because?: unknown };
-  }[];
-};
 
 type ServerAclContent = {
   allow?: string[];
@@ -528,28 +519,21 @@ export const useCommands = (roomId: string): CommandRecord => {
             );
           };
 
-          let token = context.start;
-          while (token) {
-            // eslint-disable-next-line no-await-in-loop
-            const page = (await raw('GET', `${roomPath}/messages`, [
-              ['from', token],
-              ['dir', 'f'],
-              ['limit', '20'],
-            ])) as MessagesPage;
-            // Nothing more to read once a page comes back empty.
-            token = page.chunk && page.chunk.length > 0 ? page.end : undefined;
-
-            const eventIds = (page.chunk ?? [])
-              .filter(
-                (roomEvent) =>
-                  (messageTypes.length > 0 ? messageTypes.includes(roomEvent.type) : true) &&
-                  users.includes(roomEvent.sender) &&
-                  roomEvent.unsigned?.redacted_because === undefined
-              )
-              .map((roomEvent) => roomEvent.event_id);
-
-            // eslint-disable-next-line no-await-in-loop
-            await rateLimited(eventIds, redact);
+          try {
+            await deleteMessages(
+              context.start,
+              users,
+              messageTypes,
+              async (token) =>
+                (await raw('GET', `${roomPath}/messages`, [
+                  ['from', token],
+                  ['dir', 'f'],
+                  ['limit', '20'],
+                ])) as MessagesPage,
+              redact
+            );
+          } catch (error) {
+            fail("Couldn't finish deleting messages", error);
           }
         },
       },

@@ -93,6 +93,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- The `/delete` command now continues through gaps in a room's history and tells you if it cannot finish reading the history.
+
 - On Continuwuity, looking up your most-used emoji no longer interrupts delivery of encryption keys or verification messages while your device comes back online.
 - Received SVGs display as raster previews. Download the attachment to save the original SVG.
 - Registration CAPTCHAs open on the homeserver's verification page.
