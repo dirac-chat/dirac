@@ -93,7 +93,17 @@ object DiracBackend {
     nativeSetPushToken(platform, token)
   }
 
+  // How many of the app's activities are alive, after one was created or
+  // destroyed (DiracApplication). The process outlives its window, and an
+  // activity created after that gets the window back.
+  @JvmStatic
+  internal fun activities(alive: Int, created: Boolean) {
+    if (load()) nativeActivities(alive, created)
+  }
+
   @JvmStatic private external fun nativeStart(context: Context, dataDir: String): Boolean
+
+  @JvmStatic private external fun nativeActivities(alive: Int, created: Boolean)
 
   @JvmStatic private external fun nativePush(
     tag: String,
@@ -105,6 +115,83 @@ object DiracBackend {
   )
 
   @JvmStatic private external fun nativeSetPushToken(platform: String, token: String?)
+}
+`;
+
+/** The app's Application class, `chat.dirac.backend.DiracApplication`. */
+export const DIRAC_APPLICATION = `package chat.dirac.backend
+
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+
+// The app's process may outlive its activity: Android starts it for a push
+// without one, and keeps it when the activity is destroyed while something
+// still runs in it. The backend follows how many of the app's activities are
+// alive, so that one created after the window was lost gets it back.
+class DiracApplication : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    registerActivityLifecycleCallbacks(Activities)
+  }
+}
+
+private object Activities : Application.ActivityLifecycleCallbacks {
+  private var alive = 0
+
+  // The app's own activity, whatever its package (chat.dirac, chat.dirac.dev).
+  private fun ours(activity: Activity) = activity.javaClass.name.endsWith(".MainActivity")
+
+  // After onCreate, when the activity is known to Rust.
+  override fun onActivityPostCreated(activity: Activity, state: Bundle?) {
+    if (!ours(activity)) return
+    alive += 1
+    DiracBackend.activities(alive, true)
+  }
+
+  // Once the activity's webview has been taken down: wry does that from a
+  // message this thread handles before the next one posted here, and a
+  // window opened before it would lose its page with it.
+  override fun onActivityPostDestroyed(activity: Activity) {
+    if (!ours(activity)) return
+    // Its page goes with it: the webview would otherwise live on with the
+    // page running in it, under the same name as the next window's.
+    if (!activity.isChangingConfigurations) {
+      webViews(activity.window?.decorView).forEach { view ->
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+      }
+    }
+    alive = (alive - 1).coerceAtLeast(0)
+    main.post { DiracBackend.activities(alive, false) }
+  }
+
+  private val main = Handler(Looper.getMainLooper())
+
+  private fun webViews(view: View?): List<WebView> = when (view) {
+    is WebView -> listOf(view)
+    is ViewGroup -> (0 until view.childCount).flatMap { webViews(view.getChildAt(it)) }
+    else -> emptyList()
+  }
+
+  override fun onActivityDestroyed(activity: Activity) {}
+
+  override fun onActivityCreated(activity: Activity, state: Bundle?) {}
+
+  override fun onActivityStarted(activity: Activity) {}
+
+  override fun onActivityResumed(activity: Activity) {}
+
+  override fun onActivityPaused(activity: Activity) {}
+
+  override fun onActivityStopped(activity: Activity) {}
+
+  override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
 }
 `;
 
@@ -142,6 +229,7 @@ export function prepareAndroidBackend(genDir) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'DiracBackend.kt'), DIRAC_BACKEND);
   writeFileSync(join(dir, 'StartReceiver.kt'), START_RECEIVER);
+  writeFileSync(join(dir, 'DiracApplication.kt'), DIRAC_APPLICATION);
   writeFileSync(join(genDir, 'app/proguard-dirac-backend.pro'), DIRAC_BACKEND_RULES);
   const manifestPath = join(genDir, 'app/src/main/AndroidManifest.xml');
   let manifest = readFileSync(manifestPath, 'utf8');
@@ -149,5 +237,14 @@ export function prepareAndroidBackend(genDir) {
     if (!manifest.includes('</application>')) throw new Error('Android application element missing');
     manifest = manifest.replace('</application>', `${startReceiver}\n    </application>`);
   }
+  // The application class: the template names none, and another would be
+  // replaced without anyone noticing.
+  manifest = manifest.replace(/<application\b[^>]*>/, (tag) => {
+    const named = tag.match(/\sandroid:name="([^"]*)"/);
+    if (named && named[1] !== 'chat.dirac.backend.DiracApplication') {
+      throw new Error(`The Android application is already ${named[1]}`);
+    }
+    return named ? tag : tag.replace('<application', '<application android:name="chat.dirac.backend.DiracApplication"');
+  });
   writeFileSync(manifestPath, manifest);
 }

@@ -10,7 +10,13 @@
 //! and leaves `ndk-context` alone, which tao registers once and only once
 //! when an activity is created later.
 
-use std::{path::PathBuf, sync::OnceLock};
+use std::{
+    path::PathBuf,
+    sync::{
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+};
 
 use jni::{
     Env, EnvUnowned, JavaVM,
@@ -149,6 +155,47 @@ fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
     true
 }
 
+/// How many of the app's activities are alive now, as the app's
+/// `Application` counts them (`DiracApplication`).
+static ACTIVITIES: AtomicUsize = AtomicUsize::new(0);
+
+/// Whether Tauri has opened the windows it opens at start: before that, an
+/// activity is the first one, which Tauri gives its window itself.
+static READY: AtomicBool = AtomicBool::new(false);
+
+/// Opens the app's window again, in an activity created after the one
+/// before was destroyed (set by the plugin's setup).
+static OPEN_WINDOW: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
+
+/// Serializes the openings, so that two reasons at once open one window.
+static OPENING: Mutex<()> = Mutex::new(());
+
+/// Says how the app's window is opened again.
+pub(crate) fn set_window_opener(open: Box<dyn Fn(bool) + Send + Sync>) {
+    let _ = OPEN_WINDOW.set(open);
+}
+
+/// Tauri has opened its first window.
+pub(crate) fn app_ready() {
+    READY.store(true, Ordering::SeqCst);
+}
+
+/// Opens the app's window again when an activity is alive and no window
+/// shows it, on a thread of its own: Tauri's event loop creates it. After
+/// an activity was destroyed, `after_destroyed`: its window may take a
+/// moment to be forgotten.
+fn open_window_if_needed(after_destroyed: bool) {
+    if !READY.load(Ordering::SeqCst) || ACTIVITIES.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _opening = OPENING.lock().unwrap();
+        if let Some(open) = OPEN_WINDOW.get() {
+            open(after_destroyed);
+        }
+    });
+}
+
 /// A Java string, or `None` for null.
 fn string(env: &Env, text: &JString) -> jni::errors::Result<Option<String>> {
     if text.is_null() {
@@ -219,6 +266,26 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'
         let _platform = platform.try_to_string(env)?;
         let _token = string(env, &token)?;
         tracing::warn!("push tokens are not handled yet");
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// `DiracBackend.nativeActivities(alive, created)`: the app's activities
+/// alive now, after one was created, or after one was destroyed and its
+/// webview taken down. An activity alive without a window gets it back: one
+/// created after the process lost its window at once, one created while the
+/// window before it still showed once that one is gone.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeActivities<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    alive: jint,
+    created: jboolean,
+) {
+    env.with_env(|_env| -> Result<(), jni::errors::Error> {
+        ACTIVITIES.store(alive.max(0) as usize, Ordering::SeqCst);
+        open_window_if_needed(!created);
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()

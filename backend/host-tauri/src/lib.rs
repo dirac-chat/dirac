@@ -893,6 +893,15 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     process.came_back();
                 }
             }
+            // An activity Android creates after the one before was
+            // destroyed, in this same process, gets the window back.
+            #[cfg(target_os = "android")]
+            {
+                let app = app.clone();
+                android::set_window_opener(Box::new(move |after_destroyed| {
+                    open_window_again(&app, after_destroyed)
+                }));
+            }
             // Single sign-on opens the system's browser, which comes back
             // to the backend on a loopback address.
             let opener = app.clone();
@@ -972,6 +981,18 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             } => {
                 app.state::<HostState>().disconnect(label);
             }
+            #[cfg(target_os = "android")]
+            RunEvent::Ready => android::app_ready(),
+            // On Android the process outlives its last window: a push may be
+            // handled in it, and the next activity opens the window again.
+            // Only an exit the app asks for (a restart) ends it.
+            #[cfg(target_os = "android")]
+            RunEvent::ExitRequested {
+                code: None, api, ..
+            } => {
+                tracing::info!("the last window closed; the app keeps running");
+                api.prevent_exit();
+            }
             // Android pauses the activity on its way to the background, and
             // freezes the page before it can say it is hidden.
             #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1017,6 +1038,47 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             _ => {}
         })
         .build()
+}
+
+/// Opens the app's window from its configuration, as at start, when no
+/// window is open: its activity was destroyed and the process kept, and
+/// Android has created another. Right after an activity was destroyed
+/// (`after_destroyed`), its window is forgotten a moment later; otherwise a
+/// window still open means the activity has one, or gets one once the one
+/// before it is destroyed.
+#[cfg(target_os = "android")]
+fn open_window_again<R: Runtime>(app: &tauri::AppHandle<R>, after_destroyed: bool) {
+    let patience = if after_destroyed { 2000 } else { 0 };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(patience);
+    while !app.webview_windows().is_empty() {
+        if std::time::Instant::now() >= deadline {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let Some(config) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == media::MAIN_WEBVIEW)
+        .cloned()
+    else {
+        return;
+    };
+    match tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build()) {
+        Ok(_) => {
+            tracing::info!("the window is open again");
+            // Android does not report the new activity's first resume.
+            let process = &app.state::<HostState>().process;
+            match process.started() {
+                Some(backend) => backend.set_in_background(false),
+                None => dirac_core::set_in_background(false),
+            }
+            process.came_back();
+        }
+        Err(error) => tracing::error!(%error, "the window could not be opened again"),
+    }
 }
 
 /// What the page says when the backend cannot check certificates in this

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
-import { DIRAC_BACKEND, DIRAC_BACKEND_RULES, START_RECEIVER } from './prepare-android-backend.mjs';
+import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -428,7 +428,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativePush', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeActivities', 'nativePush', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -449,6 +449,17 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/StartReceiver.kt'), 'utf8'), START_RECEIVER);
   prepareAndroid(f.root);
   assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
+  // The app's own Application class follows its activities.
+  assert.match(manifest.match(/<application[^>]*>/)[0], /android:name="chat\.dirac\.backend\.DiracApplication"/);
+  assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/DiracApplication.kt'), 'utf8'), DIRAC_APPLICATION);
+  assert.match(DIRAC_APPLICATION, /registerActivityLifecycleCallbacks\(Activities\)/);
   // R8 keeps what Rust calls by name.
   assert.match(DIRAC_BACKEND_RULES, /^-keep interface chat\.dirac\.backend\.PushDone \{ \*; \}$/m);
+});
+
+test('DiracBackend: an application class named elsewhere stops the preparation', (t) => {
+  const f = fixture(t);
+  const manifest = readFileSync(f.manifest, 'utf8').replace('<application ', '<application android:name=".Other" ');
+  writeFileSync(f.manifest, manifest);
+  assert.throws(() => prepareAndroid(f.root), /already \.Other/);
 });
