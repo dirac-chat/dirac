@@ -894,11 +894,16 @@ const run = async () => {
   done.receivedDocuments = true;
 
   // A session ended elsewhere, as when a lost device is signed out from
-  // another one, keeps none of the texts it showed, without anyone pressing
-  // anything.
+  // another one: the page says so and waits, and nothing of the account goes
+  // before the user's press; with it, none of the texts it showed are kept.
   const keptTexts = () => page.evaluate(() => localStorage.getItem('dirac_message_cache') ?? '');
   await eventually(async () => (await keptTexts()).includes('meet at the north gate'));
   await me.post('/logout/all', {});
+  const waiting = page.getByTestId('session-ended');
+  await waiting.getByText(/ has ended\. Log in again to continue\.$/).waitFor(PATIENCE);
+  await page.waitForTimeout(2000);
+  assert.ok((await keptTexts()).includes('meet at the north gate'), 'deleted without a press');
+  await waiting.getByRole('button', { name: 'Log in again' }).click();
   const ended = page.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended
