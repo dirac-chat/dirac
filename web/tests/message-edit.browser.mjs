@@ -76,6 +76,7 @@ try {
   for (const edit of sends) {
     assert.equal(edit.roomId, '!edits:example.org');
     assert.deepEqual(edit.focus, { t: 'live' });
+    assert.equal(edit.showHidden, true);
     assert.equal(edit.itemId, 'item-1');
     assert.equal(edit.content.body, 'Revised message');
     assert.equal(edit.content.msgtype, 'm.text');
@@ -184,6 +185,7 @@ try {
   await touchPage.waitForFunction(() => window.messageEditTests.snapshot().cancels.length === 1);
   const touchCanceled = await touchPage.evaluate(() => window.messageEditTests.snapshot());
   assert.equal(typeof touchCanceled.sends[0].editId, 'string');
+  assert.equal(touchCanceled.sends[0].showHidden, true);
   assert.deepEqual(touchCanceled.cancels, [{ editId: touchCanceled.sends[0].editId }]);
   const touchAnswered = await touchPage.evaluate(() => window.mockBackend.answered());
   await touchPage.evaluate(() => window.messageEditTests.stop());

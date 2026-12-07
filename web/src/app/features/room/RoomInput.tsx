@@ -159,6 +159,9 @@ interface RoomInputProps {
   roomName: string;
   roomId: string;
   direct: boolean;
+  showHidden: boolean;
+  /** The variant from which the edit item was picked. */
+  editShowHidden?: boolean;
   /** The message being edited, as it was when editing began. */
   editItem?: EventItem;
   /** The timeline the message being edited was picked from; the live one when absent. */
@@ -185,6 +188,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       roomId,
       roomName,
       direct,
+      showHidden,
+      editShowHidden = showHidden,
       editItem,
       editFocus = LIVE,
       editScope,
@@ -231,6 +236,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // and ignores this.
     const composerEdit = mobileOrTablet();
     const editing = composerEdit && !!editItem;
+    const editKey = editItem && `${editShowHidden}:${editItem.id}`;
     // Lock the text from Save until the answer. Cancel can stop a reply
     // lookup or an edit waiting for its local echo to be sent. A save of a
     // server event locks Cancel once it is handed to the backend.
@@ -277,7 +283,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         setEditSaving(false);
         setEditHandedOver(false);
       },
-      [editItem?.id, draftId, editFocus, cancelEditSave]
+      [editKey, draftId, editFocus, cancelEditSave]
     );
 
     // The same color the timeline gives the name.
@@ -324,7 +330,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       () => () => {
         sendView.current += 1;
       },
-      [draftId, editScope, editItem?.id]
+      [draftId, editScope, editKey]
     );
 
     const sendMessage = useCallback(
@@ -347,6 +353,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           entry: createTextOutboxEntry({
             roomId,
             threadId,
+            showHidden,
             draftThreadId: threadRootId ?? null,
             replyDraft: reply,
             draftFragment,
@@ -358,7 +365,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         });
         if (waiting) queueMicrotask(navigate);
       },
-      [jotaiStore, roomId, threadRootId, threadFor, setOutbox, onSent, editing]
+      [jotaiStore, roomId, threadRootId, threadFor, showHidden, setOutbox, onSent, editing]
     );
     // Same limit (and same `>=` comparison) the upload card uses for its
     // `fileSizeExceeded` error and "Compress to send" rescue.
@@ -690,15 +697,15 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     // A phone edit temporarily replaces the editor contents. The underlying
     // draft still belongs to the view it was written in.
-    const editStateRef = useRef<{ editId?: string; stashed: Descendant[] | null }>({
+    const editStateRef = useRef<{ editKey?: string; stashed: Descendant[] | null }>({
       stashed: null,
     });
     useLayoutEffect(
       () => () => {
         const state = editStateRef.current;
-        const value = state.editId === undefined ? editor.children : state.stashed;
+        const value = state.editKey === undefined ? editor.children : state.stashed;
         const draft =
-          value && (state.editId !== undefined || !isEmptyEditor(editor))
+          value && (state.editKey !== undefined || !isEmptyEditor(editor))
             ? (JSON.parse(JSON.stringify(value)) as Descendant[])
             : [];
         // Unmounted because its sign-in ended: nothing of it is kept.
@@ -719,7 +726,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     useLayoutEffect(() => {
       if (!composerEdit) return;
       const state = editStateRef.current;
-      const activeEditId = editItem?.id;
 
       const replaceEditorContent = (value: Descendant[]) => {
         Transforms.select(editor, {
@@ -730,16 +736,16 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         moveCursor(editor);
       };
 
-      if (activeEditId && activeEditId !== state.editId && editItem) {
-        if (state.editId === undefined) {
+      if (editKey && editKey !== state.editKey && editItem) {
+        if (state.editKey === undefined) {
           state.stashed = isEmptyEditor(editor)
             ? null
             : JSON.parse(JSON.stringify(editor.children));
         }
-        state.editId = activeEditId;
+        state.editKey = editKey;
         replaceEditorContent(getMessageEditInitialValue(editItem, isMarkdown));
-      } else if (!activeEditId && state.editId !== undefined) {
-        state.editId = undefined;
+      } else if (!editKey && state.editKey !== undefined) {
+        state.editKey = undefined;
         if (state.stashed) {
           replaceEditorContent(state.stashed);
         } else {
@@ -747,7 +753,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         state.stashed = null;
       }
-    }, [composerEdit, editItem, editor, isMarkdown]);
+    }, [composerEdit, editItem, editKey, editor, isMarkdown]);
 
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
@@ -781,6 +787,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
               {
                 roomId,
                 focus: editFocus,
+                showHidden: editShowHidden,
                 itemId: editItem.id,
                 content: edit.content as JsonValue,
                 mentions: edit.mentions as JsonValue,
@@ -860,6 +867,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         const entry = createOutboxEntry({
           roomId,
           threadId,
+          showHidden,
           draftThreadId: threadRootId ?? null,
           items,
           caption,
@@ -1002,6 +1010,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       roomId,
       movedTextsRoom,
       editFocus,
+      editShowHidden,
+      showHidden,
       onSent,
       editor,
       replyDraft,
@@ -1413,7 +1423,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           />
         )}
         {pollDialog && (
-          <PollCreateDialog roomId={roomId} focus={focus} onClose={() => setPollDialog(false)} />
+          <PollCreateDialog
+            roomId={roomId}
+            focus={focus}
+            showHidden={showHidden}
+            onClose={() => setPollDialog(false)}
+          />
         )}
         {autocompleteQuery?.prefix === AutocompletePrefix.Command && (
           <CommandAutocomplete

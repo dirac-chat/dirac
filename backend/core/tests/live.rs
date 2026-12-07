@@ -118,6 +118,555 @@ fn messages(list: &[Value]) -> Vec<(&Value, &str)> {
         .collect()
 }
 
+/// A command must use the same timeline as the stream, even while the other
+/// Show Hidden Events variant is cached. Each command starts with the normal
+/// timeline older than the one the caller is looking at.
+#[tokio::test(flavor = "multi_thread")]
+async fn timeline_commands_use_the_subscribed_variant() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let fail = Arc::new(AtomicBool::new(false));
+    let fail_sends = fail.clone();
+    let receipt = Arc::new(std::sync::Mutex::new(Value::Null));
+    let seen_receipt = receipt.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        if fail_sends.load(Ordering::SeqCst) && request.path.contains("/send/m.room.message/") {
+            return Verdict::Answer(
+                403,
+                json!({"errcode": "M_FORBIDDEN", "error": "test failure"}),
+            );
+        }
+        if request.path.ends_with("/read_markers") {
+            *seen_receipt.lock().unwrap() = request.body.clone();
+        }
+        Verdict::Forward
+    })
+    .await;
+    let (backend, host) = start_with_host(&data_dir("timeline-variants")).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&account),
+            CreateRoomParams {
+                request: json!({"name": "Timeline variants"}),
+            },
+        )
+        .await
+        .room_id;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let normal = live_timeline(&room_id);
+    let shown = TimelineParams {
+        show_hidden: true,
+        ..normal.clone()
+    };
+    let open = async |ui: &mut Ui| {
+        let normal = ui
+            .subscribe::<p::Timeline>(Some(&account), normal.clone())
+            .await;
+        let shown = ui
+            .subscribe::<p::Timeline>(Some(&account), shown.clone())
+            .await;
+        (normal, shown)
+    };
+    let close = |ui: &mut Ui, (normal, shown)| {
+        ui.unsubscribe(normal);
+        ui.unsubscribe(shown);
+    };
+    let text = |body: &str| json!({"msgtype": "m.text", "body": body});
+    let send = |body: &str| SendParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: true,
+        content: text(body),
+        event_type: None,
+        reply_to: None,
+        txn_id: None,
+    };
+    let item = |item_id| ItemParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: true,
+        item_id,
+    };
+
+    // Developer Tools sends directly to the room, with no row or reply.
+    let streams = open(&mut ui).await;
+    // The SDK numbers items independently. Events only the shown variant
+    // includes put its subsequent item IDs beyond those in the other one.
+    for index in 0..3 {
+        let event_id = send_now(
+            &mut ui,
+            &account,
+            &room_id,
+            "chat.dirac.test.hidden",
+            json!({ "index": index }),
+        )
+        .await;
+        ui.wait(
+            streams.1,
+            "an event only the shown timeline includes",
+            |r| {
+                r.list
+                    .iter()
+                    .any(|row| row["eventId"] == event_id)
+                    .then_some(())
+            },
+        )
+        .await;
+    }
+    let confirmed = ui
+        .request::<p::TimelineSendConfirmed>(
+            Some(&account),
+            p::timeline::SendConfirmedParams {
+                room_id: room_id.clone(),
+                event_type: "m.room.message".to_owned(),
+                content: text("the original"),
+            },
+        )
+        .await;
+    close(&mut ui, streams);
+    let streams = open(&mut ui).await;
+    let item_id_for = async |ui: &mut Ui, stream, event_id: &str| {
+        ui.wait(stream, "the sent message", |r| {
+            r.list.iter().find(|row| row["eventId"] == event_id)?["id"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .await
+    };
+    let target = item_id_for(&mut ui, streams.1, &confirmed.event_id).await;
+    assert_ne!(
+        target,
+        item_id_for(&mut ui, streams.0, &confirmed.event_id).await
+    );
+    let reacted = ui
+        .try_request::<p::TimelineReact>(
+            Some(&account),
+            ReactParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: true,
+                item_id: target.clone(),
+                key: "🎉".to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await;
+    if reacted.is_ok() {
+        ui.wait(streams.1, "the reaction in the shown timeline", |r| {
+            let item = r.list.iter().find(|row| row["id"] == target)?;
+            (item["reactions"][0]["key"] == "🎉").then_some(())
+        })
+        .await;
+    }
+    close(&mut ui, streams);
+
+    let streams = open(&mut ui).await;
+    let edited = ui
+        .try_request::<p::TimelineEdit>(
+            Some(&account),
+            EditParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: true,
+                item_id: target.clone(),
+                content: text("the edit"),
+                mentions: None,
+                edit_id: None,
+            },
+        )
+        .await;
+    if edited.is_ok() {
+        ui.wait(streams.1, "the edit in the shown timeline", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(_, body)| *body == "the edit")
+                .then_some(())
+        })
+        .await;
+    }
+    close(&mut ui, streams);
+
+    let streams = open(&mut ui).await;
+    let redacted = ui
+        .try_request::<p::TimelineRedact>(
+            Some(&account),
+            RedactParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: true,
+                item_id: target,
+                reason: None,
+            },
+        )
+        .await;
+    if redacted.is_ok() {
+        ui.wait(streams.1, "the redaction in the shown timeline", |r| {
+            r.list
+                .iter()
+                .any(|row| row["eventId"] == confirmed.event_id && row["body"]["t"] == "redacted")
+                .then_some(())
+        })
+        .await;
+    }
+    close(&mut ui, streams);
+
+    let streams = open(&mut ui).await;
+    fail.store(true, Ordering::SeqCst);
+    let failed_echo = async |ui: &mut Ui, streams: (u32, u32), body: &str| {
+        let txn = ui
+            .request::<p::TimelineSend>(Some(&account), send(body))
+            .await
+            .txn_id;
+        let failed_id = async |ui: &mut Ui, stream| {
+            ui.wait(stream, "a failed local echo", |r| {
+                let row = r.list.iter().find(|row| row["txnId"] == txn)?;
+                if row["sendState"]["t"] != "failed" {
+                    return None;
+                }
+                assert!(row["eventId"].is_null());
+                row["id"].as_str().map(str::to_owned)
+            })
+            .await
+        };
+        let shown = failed_id(ui, streams.1).await;
+        assert_ne!(shown, failed_id(ui, streams.0).await);
+        (txn, shown)
+    };
+    let (retry_txn, retry_id) = failed_echo(&mut ui, streams, "retry this").await;
+    // Text sends use the shared queue. Opening both streams again restores
+    // their order independently of whatever timeline the send consulted.
+    close(&mut ui, streams);
+    let streams = open(&mut ui).await;
+    fail.store(false, Ordering::SeqCst);
+    let retried = ui
+        .try_request::<p::TimelineRetry>(Some(&account), item(retry_id))
+        .await;
+    if retried.is_ok() {
+        ui.wait(streams.1, "the retry to be sent", |r| {
+            messages(&r.list)
+                .iter()
+                .any(|(row, body)| *body == "retry this" && row["eventId"].is_string())
+                .then_some(())
+        })
+        .await;
+    } else {
+        // Clear this failed attempt by transaction ID so the cancel case
+        // starts with an empty send queue even on a backend with the bug.
+        ui.request::<p::TimelineCancel>(Some(&account), item(retry_txn))
+            .await;
+    }
+    fail.store(true, Ordering::SeqCst);
+    let (cancel_txn, cancel_id) = failed_echo(&mut ui, streams, "cancel this").await;
+    close(&mut ui, streams);
+    let streams = open(&mut ui).await;
+    let cancelled = ui
+        .try_request::<p::TimelineCancel>(Some(&account), item(cancel_id))
+        .await;
+    if cancelled.as_ref().is_ok_and(|answer| answer.cancelled) {
+        ui.wait(streams.1, "the canceled echo to disappear", |r| {
+            r.list
+                .iter()
+                .all(|row| row["txnId"] != cancel_txn)
+                .then_some(())
+        })
+        .await;
+    } else {
+        ui.request::<p::TimelineCancel>(Some(&account), item(cancel_txn))
+            .await;
+    }
+    fail.store(false, Ordering::SeqCst);
+
+    // All send paths publish to the room, so both visible variants receive
+    // the same event, even though their local item IDs differ.
+    let marker = ui
+        .request::<p::TimelineSend>(Some(&account), send("receipt target"))
+        .await;
+    let marker_event = ui
+        .wait(streams.1, "the receipt target", |r| {
+            let (item, _) = messages(&r.list)
+                .into_iter()
+                .find(|(row, body)| *body == "receipt target" && row["sendState"].is_null())?;
+            item["eventId"].as_str().map(str::to_owned)
+        })
+        .await;
+    assert!(!marker.txn_id.is_empty());
+    close(&mut ui, streams);
+    let streams = open(&mut ui).await;
+    ui.request::<p::TimelineMarkRead>(
+        Some(&account),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: true,
+            private: false,
+        },
+    )
+    .await;
+    assert_eq!(receipt.lock().unwrap()["m.fully_read"], marker_event);
+
+    for direct in [None, Some("variant-upload".to_owned())] {
+        let label = if direct.is_some() {
+            "direct.png"
+        } else {
+            "queued.png"
+        };
+        host.put_file(label, some_bytes(32, 1));
+        let mut params = attachment(&room_id, Focus::Live, label, label, json!({}));
+        params.direct = direct;
+        params.show_hidden = true;
+        ui.request::<p::TimelineSendAttachment>(Some(&account), params)
+            .await;
+        for stream in [streams.0, streams.1] {
+            ui.wait(stream, "the attachment to be sent", |r| {
+                attachments(&r.list, label)
+                    .iter()
+                    .any(|row| row["eventId"].is_string())
+                    .then_some(())
+            })
+            .await;
+        }
+    }
+
+    close(&mut ui, streams);
+    let streams = open(&mut ui).await;
+    let reached_start = |ui: &Ui, stream| {
+        ui.replica(stream)
+            .list
+            .iter()
+            .any(|row| row["v"]["t"] == "timelineStart")
+    };
+    assert!(!reached_start(&ui, streams.1));
+    for _ in 0..3 {
+        let page = ui
+            .request::<p::TimelinePaginate>(
+                Some(&account),
+                PaginateParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    show_hidden: true,
+                    dir: Direction::Back,
+                    count: 100,
+                },
+            )
+            .await;
+        if page.reached_end {
+            break;
+        }
+        // Every command again starts with the normal timeline as the older one.
+        let reopened = open(&mut ui).await;
+        close(&mut ui, reopened);
+    }
+    // A snapshot read after the page sees the timeline start only where the
+    // SDK inserted it. Reopen both streams to drain any deltas first.
+    let paged = open(&mut ui).await;
+    let shown_paged = reached_start(&ui, paged.1);
+    let normal_paged = reached_start(&ui, paged.0);
+    eprintln!(
+        "react={reacted:?}; edit={edited:?}; redact={redacted:?}; retry={retried:?}; cancel={cancelled:?}; paged shown={shown_paged}, normal={normal_paged}; room sends and receipt succeeded"
+    );
+    assert!(
+        reacted.is_ok()
+            && edited.is_ok()
+            && redacted.is_ok()
+            && retried.is_ok()
+            && cancelled.is_ok_and(|answer| answer.cancelled)
+            // Both variants use the room event cache. Only the displayed
+            // variant needs to reach the start for this command to succeed.
+            && shown_paged,
+        "commands must act on the shown timeline"
+    );
+}
+
+/// A thread's receipts use the visible replies in that variant. A focused
+/// timeline has its own IDs, including when it is the only one cached.
+#[tokio::test(flavor = "multi_thread")]
+async fn timeline_commands_keep_thread_and_event_focus() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let receipt = Arc::new(std::sync::Mutex::new(None));
+    let seen_receipt = receipt.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        if let Some((_, id)) = request.path.rsplit_once("/receipt/m.read/") {
+            *seen_receipt.lock().unwrap() = Some((id.to_owned(), request.body.clone()));
+        }
+        Verdict::Forward
+    })
+    .await;
+    let backend = start(&data_dir("timeline-focus-variants")).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let friend = login(&mut ui, &homeserver, &accounts[1]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&account),
+            CreateRoomParams {
+                request: json!({"name": "Focused variants", "preset": "public_chat"}),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&friend),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    ui.wait(rooms, "the new room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let root_id = send_now(
+        &mut ui,
+        &friend,
+        &room_id,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "The thread root"}),
+    )
+    .await;
+    let open = async |ui: &mut Ui, focus, show_hidden| {
+        ui.subscribe::<p::Timeline>(
+            Some(&account),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus,
+                show_hidden,
+            },
+        )
+        .await
+    };
+    let thread = Focus::Thread {
+        root_id: root_id.clone(),
+    };
+    let ordinary_thread = open(&mut ui, thread.clone(), false).await;
+    let shown_thread = open(&mut ui, thread.clone(), true).await;
+    let relation = json!({
+        "rel_type": "m.thread", "event_id": root_id,
+        "is_falling_back": true, "m.in_reply_to": { "event_id": root_id },
+    });
+    let reply_id = send_now(
+        &mut ui,
+        &friend,
+        &room_id,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "The first reply", "m.relates_to": relation}),
+    )
+    .await;
+    let hidden_id = send_now(
+        &mut ui, &friend, &room_id, "m.room.message",
+        json!({"msgtype": "chat.dirac.test.hidden", "body": "A hidden reply", "m.relates_to": relation}),
+    ).await;
+    let row_id = async |ui: &mut Ui, stream, id: &str| {
+        ui.wait(stream, "the event in the selected variant", |r| {
+            r.list.iter().find(|row| row["eventId"] == id)?["id"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .await
+    };
+    row_id(&mut ui, ordinary_thread, &reply_id).await;
+    row_id(&mut ui, shown_thread, &hidden_id).await;
+    assert!(
+        !ui.replica(ordinary_thread)
+            .list
+            .iter()
+            .any(|row| row["eventId"] == hidden_id)
+    );
+
+    ui.request::<p::TimelineMarkRead>(
+        Some(&account),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: thread.clone(),
+            show_hidden: true,
+            private: false,
+        },
+    )
+    .await;
+    let (read, body) = receipt.lock().unwrap().take().expect("a thread receipt");
+    // The path can percent-encode the '$' at the front of the event ID.
+    assert!(read.ends_with(hidden_id.trim_start_matches('$')), "{read}");
+    assert_eq!(body["thread_id"], root_id);
+
+    ui.request::<p::TimelineSend>(
+        Some(&account),
+        SendParams {
+            room_id: room_id.clone(),
+            focus: thread,
+            show_hidden: true,
+            content: json!({"msgtype": "m.text", "body": "A thread reply"}),
+            event_type: None,
+            txn_id: None,
+            reply_to: None,
+        },
+    )
+    .await;
+    let sent_id = ui
+        .wait(shown_thread, "the sent reply in the thread", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(_, body)| *body == "A thread reply")?
+                .0["eventId"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .await;
+    let raw = raw_get(
+        &mut ui,
+        &account,
+        format!("/_matrix/client/v3/rooms/{room_id}/event/{sent_id}"),
+    )
+    .await;
+    let relation = &raw["content"]["m.relates_to"];
+    assert_eq!(relation["event_id"], root_id);
+    assert_eq!(relation["m.in_reply_to"]["event_id"], hidden_id);
+
+    let focus = Focus::Event {
+        event_id: sent_id.clone(),
+    };
+    for show_hidden in [true, false] {
+        let focused = open(&mut ui, focus.clone(), show_hidden).await;
+        let item_id = row_id(&mut ui, focused, &sent_id).await;
+        // React once with only the hidden variant open, then again with
+        // both variants cached and the ordinary one on screen.
+        let key = if show_hidden { "👍" } else { "🎉" };
+        ui.request::<p::TimelineReact>(
+            Some(&account),
+            ReactParams {
+                room_id: room_id.clone(),
+                focus: focus.clone(),
+                show_hidden,
+                item_id,
+                key: key.to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await;
+        ui.wait(focused, "the focused timeline to show the reaction", |r| {
+            let item = r.list.iter().find(|row| row["eventId"] == sent_id)?;
+            item["reactions"]
+                .as_array()?
+                .iter()
+                .any(|group| group["key"] == key)
+                .then_some(())
+        })
+        .await;
+        ui.unsubscribe(focused);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_accounts_talk_and_survive_a_restart() {
     let Some((homeserver, accounts)) = live() else {
@@ -217,6 +766,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             SendParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": "first", "chat.dirac.test": { "kept": true } }),
                 event_type: None,
                 reply_to: None,
@@ -318,6 +868,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             PaginateParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -336,6 +887,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         SendParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": "a reply" }),
             event_type: None,
             reply_to: Some(first_event_id.clone()),
@@ -366,6 +918,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         MarkReadParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             private: false,
         },
     )
@@ -393,6 +946,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         ReactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: reply_item_id.clone(),
             key: "mxc://example.org/party".to_owned(),
             shortcode: Some("party".to_owned()),
@@ -405,6 +959,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         EditParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: first_item_id.clone(),
             content: json!({ "msgtype": "m.text", "body": "first, edited", "chat.dirac.test": { "kept": true } }),
             mentions: None,
@@ -462,6 +1017,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         ReactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: first_item_id,
             key: "👀".to_owned(),
             shortcode: None,
@@ -476,6 +1032,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
     let join_params = ReactParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         item_id: bob_reply_item_id.clone(),
         key: "mxc://example.org/party".to_owned(),
         shortcode: Some("party".to_owned()),
@@ -551,6 +1108,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         ReactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: reply_item_id.clone(),
             key: "mxc://example.org/party".to_owned(),
             shortcode: Some("party".to_owned()),
@@ -583,6 +1141,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
         RedactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: bob_reply_item,
             reason: Some("typo".to_owned()),
         },
@@ -2049,6 +2608,7 @@ async fn diary(ui: &mut Ui, account: &str) -> String {
         SendParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": "dear diary" }),
             event_type: None,
             reply_to: None,
@@ -2079,6 +2639,7 @@ async fn read_diary(ui: &mut Ui, account: &str, room_id: &str) {
             PaginateParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -2128,6 +2689,7 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             SendParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({
                     "msgtype": "m.text",
                     "body": "🎉 party 🚫",
@@ -2154,6 +2716,7 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             ReactParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 item_id,
                 key: "👍".to_owned(),
                 shortcode: None,
@@ -2197,6 +2760,7 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             ReactParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 item_id,
                 key: "👍".to_owned(),
                 shortcode: None,
@@ -2227,6 +2791,7 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             SendParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": "🦄 a unicorn" }),
                 event_type: None,
                 reply_to: None,
@@ -2264,6 +2829,7 @@ async fn emoji_follow_the_account(first: &mut Ui, second: &mut Ui, account: &str
             RedactParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 item_id: unicorn,
                 reason: None,
             },
@@ -2455,6 +3021,7 @@ async fn a_new_device_recovers_the_encrypted_history() {
             SendParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": "second entry" }),
                 event_type: None,
                 reply_to: None,
@@ -4425,6 +4992,7 @@ async fn an_invite_shares_the_keys_of_the_history() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -4504,6 +5072,7 @@ async fn an_invite_shares_the_keys_of_the_history() {
                 PaginateParams {
                     room_id: room_id.clone(),
                     focus: Focus::Live,
+                    show_hidden: false,
                     dir: Direction::Back,
                     count: 20,
                 },
@@ -4646,6 +5215,7 @@ async fn an_invite_shares_the_keys_of_the_history() {
                 PaginateParams {
                     room_id: closed.clone(),
                     focus: Focus::Live,
+                    show_hidden: false,
                     dir: Direction::Back,
                     count: 20,
                 },
@@ -4790,6 +5360,7 @@ async fn an_invite_shares_the_keys_of_the_history() {
                 PaginateParams {
                     room_id: late.clone(),
                     focus: Focus::Live,
+                    show_hidden: false,
                     dir: Direction::Back,
                     count: 20,
                 },
@@ -4868,6 +5439,7 @@ async fn a_recent_room_is_ready_before_it_is_opened() {
             SendParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": format!("entry {entry}") }),
                 event_type: None,
                 reply_to: None,
@@ -5860,6 +6432,7 @@ async fn a_stopped_queue_goes_on_without_sync() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -5912,6 +6485,7 @@ async fn a_stopped_queue_goes_on_without_sync() {
         ItemParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id,
         },
     )
@@ -6130,6 +6704,7 @@ async fn a_room_key_sent_while_away_is_read_on_return() {
             SendParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": BODY }),
                 event_type: None,
                 reply_to: None,
@@ -6315,6 +6890,7 @@ async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -6415,6 +6991,7 @@ async fn a_cleared_cache_keeps_the_keys_and_what_waits_to_go_out() {
             PaginateParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -6543,6 +7120,7 @@ async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -6616,6 +7194,7 @@ async fn a_clear_waits_for_a_send_and_is_finished_after_a_stop() {
             PaginateParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -6801,6 +7380,7 @@ async fn a_removed_account_loses_the_room_it_has_open() {
                 SendParams {
                     room_id: room_id.clone(),
                     focus: Focus::Live,
+                    show_hidden: false,
                     content: json!({ "msgtype": "m.text", "body": "still here?" }),
                     event_type: None,
                     reply_to: None,
@@ -7195,6 +7775,7 @@ async fn the_member_list_follows_moderation() {
         SendParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": "anyone at the gate?" }),
             event_type: None,
             reply_to: None,
@@ -7259,6 +7840,7 @@ async fn the_member_list_follows_moderation() {
         SendParams {
             room_id: vault_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": "the code is 4-2" }),
             event_type: None,
             reply_to: None,
@@ -7470,6 +8052,7 @@ async fn a_room_joined_from_its_invitation_takes_a_message_at_once() {
     let send = |room_id: &str, body: &str| SendParams {
         room_id: room_id.to_owned(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -8012,6 +8595,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
     let send = |room_id: &str, body: &str| SendParams {
         room_id: room_id.to_owned(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -8639,6 +9223,7 @@ async fn the_homeserver_settles_a_membership_the_sync_contradicts() {
             PaginateParams {
                 room_id: attic.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -8885,6 +9470,7 @@ async fn a_thread_keeps_its_replies_together() {
     let send = |focus: Focus, body: &str| SendParams {
         room_id: room_id.clone(),
         focus,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -8968,6 +9554,7 @@ async fn a_thread_keeps_its_replies_together() {
         EditParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: notice_id,
             content: json!({ "msgtype": "m.notice", "body": "the yard opens at ten" }),
             mentions: None,
@@ -9299,6 +9886,7 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -9326,6 +9914,7 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
     let edit = |body: &str| EditParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         item_id: item_id.clone(),
         content: json!({ "msgtype": "m.text", "body": body }),
         mentions: None,
@@ -9488,6 +10077,7 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
         RedactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: sent_id.clone(),
             reason: None,
         },
@@ -9531,6 +10121,7 @@ async fn an_edit_answers_with_what_the_homeserver_said() {
         RedactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: deleted.clone(),
             reason: None,
         },
@@ -9603,6 +10194,7 @@ async fn an_edited_message_keeps_what_it_said_before() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -9664,6 +10256,7 @@ async fn an_edited_message_keeps_what_it_said_before() {
             EditParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 item_id: item_id.clone(),
                 content: json!({ "msgtype": "m.text", "body": body }),
                 mentions: None,
@@ -9684,6 +10277,7 @@ async fn an_edited_message_keeps_what_it_said_before() {
     let edit = |body: &str| EditParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         item_id: item_id.clone(),
         content: json!({ "msgtype": "m.text", "body": body }),
         mentions: None,
@@ -10011,6 +10605,7 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
     let send = |event_type: &str, content: Value| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content,
         event_type: Some(event_type.to_owned()),
         reply_to: None,
@@ -10179,6 +10774,7 @@ async fn an_undisclosed_poll_shows_no_vote_until_it_ends() {
             ItemParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 item_id: end_item,
             },
         )
@@ -10260,6 +10856,7 @@ async fn a_poll_ends_only_by_who_may_end_it() {
     let send = |event_type: &str, content: Value| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content,
         event_type: Some(event_type.to_owned()),
         reply_to: None,
@@ -10417,6 +11014,7 @@ async fn a_poll_ends_only_by_who_may_end_it() {
         RedactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: franks_end["id"].as_str().unwrap().to_owned(),
             reason: None,
         },
@@ -10504,6 +11102,7 @@ async fn a_poll_ends_only_by_who_may_end_it() {
             SendParams {
                 room_id: room_id.to_owned(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": text }),
                 event_type: Some("m.room.message".to_owned()),
                 reply_to: None,
@@ -10616,6 +11215,7 @@ async fn send_text(
         SendParams {
             room_id: room_id.to_owned(),
             focus: Focus::Live,
+            show_hidden: false,
             content,
             event_type: None,
             reply_to: reply_to.map(str::to_owned),
@@ -10652,6 +11252,7 @@ async fn send_edit(
         SendParams {
             room_id: room_id.to_owned(),
             focus: Focus::Live,
+            show_hidden: false,
             content,
             event_type: None,
             reply_to: None,
@@ -11503,6 +12104,7 @@ async fn say_in(
         SendParams {
             room_id: room_id.to_owned(),
             focus,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": body }),
             event_type: None,
             reply_to: None,
@@ -11618,6 +12220,7 @@ async fn the_thread_list_does_not_wait_long_for_the_homeserver() {
         RedactParams {
             room_id: room_id.clone(),
             focus: thread(&root),
+            show_hidden: false,
             item_id: answer,
             reason: None,
         },
@@ -11736,6 +12339,7 @@ async fn a_thread_root_removed_later_reads_as_removed() {
             SendParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": format!("filler {index}") }),
                 event_type: None,
                 reply_to: None,
@@ -12072,6 +12676,7 @@ async fn thread_counts_add_up_to_the_room() {
             SendParams {
                 room_id: room_id.clone(),
                 focus,
+                show_hidden: false,
                 content: json!({ "msgtype": "m.text", "body": body }),
                 event_type: None,
                 reply_to: None,
@@ -12167,6 +12772,7 @@ async fn thread_counts_add_up_to_the_room() {
         MarkReadParams {
             room_id: room_id.clone(),
             focus: thread(&a),
+            show_hidden: false,
             private: false,
         },
     )
@@ -12219,6 +12825,7 @@ async fn thread_counts_add_up_to_the_room() {
         MarkReadParams {
             room_id: room_id.clone(),
             focus: thread(&b),
+            show_hidden: false,
             private: false,
         },
     )
@@ -12302,6 +12909,7 @@ async fn a_room_lists_its_threads() {
     let send = |room_id: &str, focus: Focus, body: &str| SendParams {
         room_id: room_id.to_owned(),
         focus,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -12376,6 +12984,7 @@ async fn a_room_lists_its_threads() {
         EditParams {
             room_id: workshop.clone(),
             focus: thread(&second),
+            show_hidden: false,
             item_id: answer_item,
             content: json!({ "msgtype": "m.text", "body": "second answer, edited" }),
             mentions: None,
@@ -12406,6 +13015,7 @@ async fn a_room_lists_its_threads() {
         RedactParams {
             room_id: workshop.clone(),
             focus: thread(&second),
+            show_hidden: false,
             item_id: again_item,
             reason: None,
         },
@@ -12446,6 +13056,7 @@ async fn a_room_lists_its_threads() {
         MarkReadParams {
             room_id: workshop.clone(),
             focus: thread(&first),
+            show_hidden: false,
             private: false,
         },
     )
@@ -12577,6 +13188,7 @@ async fn a_room_lists_its_threads() {
             PaginateParams {
                 room_id: workshop.clone(),
                 focus: thread(root),
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -12600,6 +13212,7 @@ async fn a_room_lists_its_threads() {
         RedactParams {
             room_id: workshop.clone(),
             focus: thread(&first),
+            show_hidden: false,
             item_id: later_item,
             reason: None,
         },
@@ -13241,6 +13854,7 @@ async fn send_text_with_txn(ui: &mut Ui, account: &str, room_id: &str, body: &st
         SendParams {
             room_id: room_id.to_owned(),
             focus: Focus::Live,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": body }),
             event_type: None,
             reply_to: None,
@@ -15427,6 +16041,7 @@ async fn unread_counts_follow_the_rules() {
                 SendParams {
                     room_id: secret.clone(),
                     focus: Focus::Live,
+                    show_hidden: false,
                     content: json!({ "msgtype": "m.text", "body": body }),
                     event_type: None,
                     reply_to: None,
@@ -15870,6 +16485,7 @@ async fn unread_counts_follow_the_rules() {
         MarkReadParams {
             room_id: pier.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             private: false,
         },
     )
@@ -17209,6 +17825,7 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             PaginateParams {
                 room_id: room_id.clone(),
                 focus: Focus::Live,
+                show_hidden: false,
                 dir: Direction::Back,
                 count: 20,
             },
@@ -18975,6 +19592,7 @@ fn attachment(
     SendAttachmentParams {
         room_id: room_id.to_owned(),
         focus,
+        show_hidden: false,
         file: FileRef {
             id: file.to_owned(),
         },
@@ -19037,6 +19655,7 @@ async fn attachments_go_through_the_send_queue() {
     let text = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -19217,6 +19836,7 @@ async fn attachments_go_through_the_send_queue() {
         ItemParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id,
         },
     )
@@ -19260,6 +19880,7 @@ async fn attachments_go_through_the_send_queue() {
         ItemParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id,
         },
     )
@@ -19491,6 +20112,7 @@ async fn attachments_go_through_the_send_queue() {
         ItemParams {
             room_id: plain_room.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: txn_id.clone(),
         },
     );
@@ -19735,6 +20357,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -19775,6 +20398,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         EditParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: fox.clone(),
             content: json!({ "msgtype": "m.text", "body": "the quick brown fox" }),
             mentions: None,
@@ -19787,6 +20411,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         ReactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: fox.clone(),
             key: "🦊".to_owned(),
             shortcode: None,
@@ -19832,6 +20457,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         RedactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: secret,
             reason: None,
         },
@@ -19878,6 +20504,7 @@ async fn the_search_index_keeps_what_the_rooms_say() {
         RedactParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             item_id: note,
             reason: None,
         },
@@ -22470,6 +23097,7 @@ async fn developer_tools_send_raw_redactions_and_envelopes_as_given() {
     let raw = |event_type: &str, content: Value, txn_id: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content,
         event_type: Some(event_type.to_owned()),
         reply_to: None,
@@ -23148,6 +23776,7 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
     let send = |body: &str| SendParams {
         room_id: room_id.clone(),
         focus: Focus::Live,
+        show_hidden: false,
         content: json!({ "msgtype": "m.text", "body": body }),
         event_type: None,
         reply_to: None,
@@ -23176,6 +23805,7 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
         SendParams {
             room_id: room_id.clone(),
             focus: Focus::Live,
+            show_hidden: false,
             content: json!({ "msgtype": "m.text", "body": "Bob is in" }),
             event_type: None,
             reply_to: None,

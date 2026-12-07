@@ -55,11 +55,12 @@ import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
 type MessageEditorProps = {
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   item: EventItem;
   onCancel: () => void;
 };
 export const MessageEditor = as<'div', MessageEditorProps>(
-  ({ roomId, focus, item, onCancel, ...props }, ref) => {
+  ({ roomId, focus, showHidden, item, onCancel, ...props }, ref) => {
     const ownUserId = useAccount();
     const editor = useEditor();
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
@@ -116,6 +117,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
                 {
                   roomId,
                   focus,
+                  showHidden,
                   itemId: item.id,
                   content: edit.content as JsonValue,
                   mentions: edit.mentions as JsonValue,
@@ -131,7 +133,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
           handedOverRef.current = false;
           setHandedOver(false);
         }
-      }, [command, saveEdit, ownUserId, editor, roomId, focus, item, isMarkdown])
+      }, [command, saveEdit, ownUserId, editor, roomId, focus, showHidden, item, isMarkdown])
     );
 
     useEscapeWhile(saveState.status === AsyncStatus.Loading && !handedOver, handleCancel);

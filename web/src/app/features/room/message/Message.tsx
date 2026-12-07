@@ -544,8 +544,8 @@ export const MessagePinItem = as<
   </MenuItem>
 ));
 
-export const MessageDeleteItem = as<'button', ItemProps & { focus: Focus }>(
-  ({ roomId, focus, item, onClose, ...props }, ref) => {
+export const MessageDeleteItem = as<'button', ItemProps & { focus: Focus; showHidden: boolean }>(
+  ({ roomId, focus, showHidden, item, onClose, ...props }, ref) => {
     const setViewer = useSetAtom(messageViewerAtom);
 
     // See MessageReadReceiptItem: close the menu, then open the confirmation after
@@ -561,7 +561,7 @@ export const MessageDeleteItem = as<'button', ItemProps & { focus: Focus }>(
         onClick={() => {
           onClose?.();
           setTimeout(() => {
-            setViewer({ kind: 'delete', roomId, focus, itemId: item.id });
+            setViewer({ kind: 'delete', roomId, focus, showHidden, itemId: item.id });
           }, 100);
         }}
         {...props}
@@ -604,19 +604,18 @@ export const MessageReportItem = as<'button', ItemProps>(
 );
 
 /** Sends a failed event again, or gives up on it. */
-const useEchoActions = (roomId: string, focus: Focus, item: EventItem) => {
+const useEchoActions = (roomId: string, focus: Focus, showHidden: boolean, item: EventItem) => {
   const command = useCommand();
   const itemId = item.id;
-  const resend = useCallback(() => {
-    // On repeat failure the echo comes back as failed, which is the whole
-    // failure UI.
-    command('timeline.retry', { roomId, focus, itemId }).catch((error) => {
-      console.error('[Message] Failed to resend event:', error);
-    });
-  }, [command, roomId, focus, itemId]);
   const pushNotice = usePushNotice();
+  const resend = useCallback(() => {
+    command('timeline.retry', { roomId, focus, showHidden, itemId }).catch((error) => {
+      console.error('[Message] Failed to resend event:', error);
+      pushNotice('Failed to resend the message', 'error');
+    });
+  }, [command, roomId, focus, showHidden, itemId, pushNotice]);
   const discard = useCallback(() => {
-    command('timeline.cancel', { roomId, focus, itemId })
+    command('timeline.cancel', { roomId, focus, showHidden, itemId })
       .then(({ cancelled }) => {
         // The event was already on its way: it arrives, and the item turns
         // into the sent message, with its usual Delete.
@@ -624,8 +623,9 @@ const useEchoActions = (roomId: string, focus: Focus, item: EventItem) => {
       })
       .catch((error) => {
         console.error('[Message] Failed to discard pending event:', error);
+        pushNotice('Failed to cancel the message', 'error');
       });
-  }, [command, roomId, focus, itemId, pushNotice]);
+  }, [command, roomId, focus, showHidden, itemId, pushNotice]);
   return { resend, discard };
 };
 
@@ -659,6 +659,7 @@ function MessageKeyForwarder({ forwarder }: MessageKeyForwarderProps) {
 type EchoProps = {
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   item: EventItem;
 };
 /** What a message its room's queue tries again by itself waits for. */
@@ -680,8 +681,8 @@ function QueueWait({ roomId }: { roomId: string }) {
   return <>{queueWaitText(wait)}</>;
 }
 
-export function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
-  const { resend, discard } = useEchoActions(roomId, focus, item);
+export function MessageFailedToSend({ roomId, focus, showHidden, item }: EchoProps) {
+  const { resend, discard } = useEchoActions(roomId, focus, showHidden, item);
   const failed = item.sendState?.t === 'failed' ? item.sendState : undefined;
   if (failed?.encryptionHold) {
     return <EncryptionHeld hold={failed.encryptionHold} resend={resend} discard={discard} />;
@@ -716,8 +717,8 @@ export function MessageFailedToSend({ roomId, focus, item }: EchoProps) {
 }
 
 /** How far an attachment's upload is, with a way to give up on it. */
-export function MessageUploading({ roomId, focus, item }: EchoProps) {
-  const { discard } = useEchoActions(roomId, focus, item);
+export function MessageUploading({ roomId, focus, showHidden, item }: EchoProps) {
+  const { discard } = useEchoActions(roomId, focus, showHidden, item);
   const progress = item.sendState?.t === 'pending' ? item.sendState.progress : undefined;
   const total = progress?.total ?? 0;
   const done = progress && total > 0 && progress.current >= total;
@@ -774,8 +775,8 @@ export function MessageUploading({ roomId, focus, item }: EchoProps) {
 }
 
 export const MessageResendItem = as<'button', EchoProps & { onClose?: () => void }>(
-  ({ roomId, focus, item, onClose, ...props }, ref) => {
-    const { resend } = useEchoActions(roomId, focus, item);
+  ({ roomId, focus, showHidden, item, onClose, ...props }, ref) => {
+    const { resend } = useEchoActions(roomId, focus, showHidden, item);
 
     return (
       <MenuItem
@@ -798,8 +799,8 @@ export const MessageResendItem = as<'button', EchoProps & { onClose?: () => void
 );
 
 export const MessageDiscardItem = as<'button', EchoProps & { onClose?: () => void }>(
-  ({ roomId, focus, item, onClose, ...props }, ref) => {
-    const { discard } = useEchoActions(roomId, focus, item);
+  ({ roomId, focus, showHidden, item, onClose, ...props }, ref) => {
+    const { discard } = useEchoActions(roomId, focus, showHidden, item);
 
     return (
       <Button
@@ -832,6 +833,7 @@ export const MessageDiscardItem = as<'button', EchoProps & { onClose?: () => voi
 export type MessageProps = {
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   item: EventItem;
   collapse: boolean;
   highlight: boolean;
@@ -846,7 +848,7 @@ export type MessageProps = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   /** Picks the message to answer; `startThread` answers it in its thread. */
   onReply: (item: EventItem, startThread?: boolean) => void;
-  onEditId?: (itemId?: string) => void;
+  onEdit?: (item?: EventItem) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
   onPinToggle?: (eventId: string) => void;
   /** The message has something it no longer says to show: deleted text. */
@@ -872,6 +874,7 @@ export const Message = as<'div', MessageProps>(
       className,
       roomId,
       focus,
+      showHidden,
       item,
       collapse,
       highlight,
@@ -886,7 +889,7 @@ export const Message = as<'div', MessageProps>(
       onUsernameClick,
       onReply,
       onReactionToggle,
-      onEditId,
+      onEdit,
       onPinToggle,
       canToggleHiddenContent,
       hiddenContentVisible,
@@ -918,7 +921,7 @@ export const Message = as<'div', MessageProps>(
     const failedToSend = isFailedToSend(item);
     // A deleted message shown in the timeline takes reactions like any other.
     const echoCanSendReaction = canSendReaction && !localEcho;
-    const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
+    const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEdit;
     const canReply = !localEcho && item.canReply && !!replyDraftOf(item);
     // A thread starts at a message that is not itself in one. As in v1.9.3,
     // "Reply in thread" picks the message as the one answered, in its thread;
@@ -932,7 +935,7 @@ export const Message = as<'div', MessageProps>(
     // editor in place of the body.
     const screenSize = useScreenSizeContext();
     const editInline =
-      !!edit && !!onEditId && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
+      !!edit && !!onEdit && !(screenSize === ScreenSize.Mobile || mobileOrTablet());
 
     const autoRevealToolbar = useMediaQuery(css.MESSAGE_TOOLBAR_AUTO_REVEAL_QUERY);
     // Latch the toolbar on the first CSS hover or keyboard focus.
@@ -1093,19 +1096,20 @@ export const Message = as<'div', MessageProps>(
               }}
               roomId={roomId}
               focus={focus}
+              showHidden={showHidden}
               item={item}
-              onCancel={() => onEditId?.()}
+              onCancel={() => onEdit?.()}
             />
           ) : (
             children
           )}
         </div>
         {failedToSend && !hideSendState && (
-          <MessageFailedToSend roomId={roomId} focus={focus} item={item} />
+          <MessageFailedToSend roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
         )}
         {item.keyForwarder && <MessageKeyForwarder forwarder={item.keyForwarder} />}
         {isUploading(item) && !hideSendState && (
-          <MessageUploading roomId={roomId} focus={focus} item={item} />
+          <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
         )}
         {reactions}
         {threadSummary}
@@ -1278,7 +1282,7 @@ export const Message = as<'div', MessageProps>(
                 )}
                 {canEdit && (
                   <IconButton
-                    onClick={() => onEditId?.(item.id)}
+                    onClick={() => onEdit?.(item)}
                     variant="SurfaceVariant"
                     size="300"
                     radii="300"
@@ -1314,12 +1318,14 @@ export const Message = as<'div', MessageProps>(
                               <MessageResendItem
                                 roomId={roomId}
                                 focus={focus}
+                                showHidden={showHidden}
                                 item={item}
                                 onClose={closeMenu}
                               />
                               <MessageDiscardItem
                                 roomId={roomId}
                                 focus={focus}
+                                showHidden={showHidden}
                                 item={item}
                                 onClose={closeMenu}
                               />
@@ -1412,7 +1418,7 @@ export const Message = as<'div', MessageProps>(
                                 // menu's back-nav can't immediately cancel the
                                 // edit. Mirrors the reactions / read-receipts items.
                                 closeMenu();
-                                setTimeout(() => onEditId?.(item.id), 100);
+                                setTimeout(() => onEdit?.(item), 100);
                               }}
                             >
                               <Text
@@ -1494,6 +1500,7 @@ export const Message = as<'div', MessageProps>(
                                 <MessageDeleteItem
                                   roomId={roomId}
                                   focus={focus}
+                                  showHidden={showHidden}
                                   item={item}
                                   onClose={closeMenu}
                                 />
@@ -1560,6 +1567,7 @@ export const Message = as<'div', MessageProps>(
 export type EventProps = {
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   item: EventItem;
   highlight: boolean;
   canDelete?: boolean;
@@ -1573,6 +1581,7 @@ export const Event = as<'div', EventProps>(
       className,
       roomId,
       focus,
+      showHidden,
       item,
       highlight,
       canDelete,
@@ -1694,6 +1703,7 @@ export const Event = as<'div', EventProps>(
                                 <MessageDeleteItem
                                   roomId={roomId}
                                   focus={focus}
+                                  showHidden={showHidden}
                                   item={item}
                                   onClose={closeMenu}
                                 />

@@ -72,6 +72,7 @@ export type JournalRecord = {
   kind: 'media' | 'text';
   roomId: string;
   threadId?: string;
+  showHidden?: boolean;
   draftThreadId?: string | null;
   createdAt: number;
   /** The transaction ID of each event, in send order. */

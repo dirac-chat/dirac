@@ -28,6 +28,7 @@ export function RestoreMovedTexts() {
           const { cancelled } = await command('timeline.cancel', {
             roomId: move.from,
             focus: { t: 'live' },
+            showHidden: false,
             itemId: move.txnId ?? '',
           });
           return cancelled ? 'cancelled' : 'sending';

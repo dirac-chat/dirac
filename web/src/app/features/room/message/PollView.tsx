@@ -34,6 +34,7 @@ type PollViewProps = {
   roomId: string;
   /** The timeline the poll is shown in: votes are sent through it. */
   focus: Focus;
+  showHidden: boolean;
   /** The event the poll started with; absent until it has been sent. */
   eventId?: string;
   poll: PollState;
@@ -58,6 +59,7 @@ type PollViewProps = {
 export function PollView({
   roomId,
   focus,
+  showHidden,
   eventId,
   poll,
   content,
@@ -93,6 +95,7 @@ export function PollView({
       await command('timeline.send', {
         roomId,
         focus,
+        showHidden,
         eventType: event.eventType,
         content: event.content as JsonValue,
       });
@@ -294,6 +297,7 @@ export function PollView({
         <PollCreateDialog
           roomId={roomId}
           focus={focus}
+          showHidden={showHidden}
           edit={{ eventId, content }}
           onClose={() => setEditOpen(false)}
         />

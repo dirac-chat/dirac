@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 32;
+export const PROTOCOL_VERSION = 33;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -376,6 +376,10 @@ server: string, };
 export type DismissSessionsLeft = { told: Array<SessionLeft>, };
 
 export type EditParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean,
 /**
  * The `id` of the timeline item to edit.
  */
@@ -880,7 +884,11 @@ export type InviteResult = {
  */
 history?: HistoryShare, };
 
-export type ItemParams = { roomId: string, focus: Focus, itemId: string, };
+export type ItemParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean, itemId: string, };
 
 export type JoinParams = { idOrAlias: string, via: Array<string>, };
 
@@ -1053,6 +1061,10 @@ export type LoginTokenParams = {
 server: string, token: string, deviceName?: string, };
 
 export type MarkReadParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean,
 /**
  * Send a private read receipt instead of a public one.
  */
@@ -1316,7 +1328,11 @@ export type OwnPresence = { presence: PresenceState,
  */
 disabled: boolean, };
 
-export type PaginateParams = { roomId: string, focus: Focus, dir: Direction, count: number, };
+export type PaginateParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean, dir: Direction, count: number, };
 
 export type Paginated = {
 /**
@@ -1447,7 +1463,11 @@ method: string,
  */
 path: string, query?: Array<[string, string]>, body?: JsonValue, };
 
-export type ReactParams = { roomId: string, focus: Focus, itemId: string, key: string,
+export type ReactParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean, itemId: string, key: string,
 /**
  * The shortcode of a custom emoji, sent alongside the key.
  */
@@ -1541,7 +1561,11 @@ change?: string, };
 
 export type RecoveryState = "unknown" | "enabled" | "disabled" | "incomplete";
 
-export type RedactParams = { roomId: string, focus: Focus, itemId: string, reason?: string, };
+export type RedactParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean, itemId: string, reason?: string, };
 
 /**
  * Whether, and how, a homeserver takes new accounts.
@@ -2164,6 +2188,10 @@ export type SearchTotal = { count: number, stamp: SearchStamp, };
  */
 export type SendAttachmentParams = { roomId: string, focus: Focus,
 /**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean,
+/**
  * The file, as the host took it in. It is sent as it is; in an
  * encrypted room the backend encrypts it.
  */
@@ -2211,6 +2239,10 @@ direct?: string, };
 export type SendConfirmedParams = { roomId: string, eventType: string, content: JsonValue, };
 
 export type SendParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean,
 /**
  * The event content, sent as it is.
  */

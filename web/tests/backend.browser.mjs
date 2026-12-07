@@ -336,7 +336,7 @@ const send = (page, roomId, body, account) =>
   request(
     page,
     'timeline.send',
-    { roomId, focus: { t: 'live' }, content: { msgtype: 'm.text', body } },
+    { showHidden: false, roomId, focus: { t: 'live' }, content: { msgtype: 'm.text', body } },
     account
   );
 
@@ -515,6 +515,7 @@ try {
       first,
       'timeline.sendAttachment',
       {
+        showHidden: false,
         roomId,
         focus: { t: 'live' },
         file: await stage(bytes),
@@ -583,6 +584,7 @@ try {
     first,
     'timeline.cancel',
     {
+      showHidden: false,
       roomId,
       focus: { t: 'live' },
       itemId: cancelling.items.find((i) => i.body?.content?.body === 'cancelled.png').id,

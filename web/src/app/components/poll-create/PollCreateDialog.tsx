@@ -171,6 +171,7 @@ type PollCreateDialogProps = {
   roomId: string;
   /** The timeline the poll goes to: the room's, or a thread. */
   focus: Focus;
+  showHidden: boolean;
   onClose: () => void;
   /**
    * When set, the dialog changes this poll that was sent, showing what it
@@ -183,7 +184,13 @@ type PollCreateDialogProps = {
   };
 };
 
-export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDialogProps) {
+export function PollCreateDialog({
+  roomId,
+  focus,
+  showHidden,
+  onClose,
+  edit,
+}: PollCreateDialogProps) {
   const command = useCommand();
   const editing = !!edit;
   const idRef = useRef(0);
@@ -316,6 +323,7 @@ export function PollCreateDialog({ roomId, focus, onClose, edit }: PollCreateDia
         // A poll goes to the room's main timeline, also when it is made from
         // a thread, as in v1.9.3.
         focus: focus.t === 'thread' ? { t: 'live' } : focus,
+        showHidden,
         eventType: event.eventType,
         content: event.content as JsonValue,
       });

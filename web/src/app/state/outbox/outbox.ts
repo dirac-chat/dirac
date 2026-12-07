@@ -62,6 +62,8 @@ export type MediaOutboxEntry = {
   kind: 'media' | 'text';
   roomId: string;
   threadId?: string;
+  /** The timeline variant when the submission was made. */
+  showHidden?: boolean;
   /** Composer view at submit time. Null means the room's main timeline. */
   draftThreadId?: string | null;
   createdAt: number;
@@ -164,7 +166,14 @@ export const roomOutboxAtomFamily = atomFamily<string, Atom<OutboxEntry[]>>((roo
 
 export type OutboxEntryInput = Pick<
   MediaOutboxEntry,
-  'roomId' | 'threadId' | 'draftThreadId' | 'caption' | 'draftFragment' | 'replyTo' | 'items'
+  | 'roomId'
+  | 'threadId'
+  | 'showHidden'
+  | 'draftThreadId'
+  | 'caption'
+  | 'draftFragment'
+  | 'replyTo'
+  | 'items'
 >;
 
 const newTxnId = () => window.crypto.randomUUID().replace(/-/g, '');
@@ -185,6 +194,7 @@ export const createTextOutboxEntry = (
   input: {
     roomId: string;
     threadId?: string;
+    showHidden?: boolean;
     draftThreadId?: string | null;
     replyDraft?: IReplyDraft;
     draftFragment?: Descendant[];
@@ -195,6 +205,7 @@ export const createTextOutboxEntry = (
   id: window.crypto.randomUUID(),
   roomId: input.roomId,
   threadId: input.threadId,
+  showHidden: input.showHidden,
   draftThreadId: input.draftThreadId,
   replyTo: input.replyDraft,
   draftFragment: input.draftFragment,

@@ -502,6 +502,8 @@ pub struct PaginateParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     pub dir: Direction,
     pub count: u16,
 }
@@ -519,6 +521,8 @@ pub struct SendParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     /// The event content, sent as it is.
     pub content: Json,
     /// `m.room.message` when absent.
@@ -555,6 +559,8 @@ pub struct SendAttachmentParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     /// The file, as the host took it in. It is sent as it is; in an
     /// encrypted room the backend encrypts it.
     pub file: crate::media::FileRef,
@@ -640,6 +646,8 @@ pub struct EditParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     /// The `id` of the timeline item to edit.
     pub item_id: String,
     /// The new `m.room.message` content, without the relation.
@@ -671,6 +679,8 @@ pub struct RedactParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     pub item_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -683,6 +693,8 @@ pub struct ReactParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     pub item_id: String,
     pub key: String,
     /// The shortcode of a custom emoji, sent alongside the key.
@@ -743,6 +755,8 @@ pub struct ItemParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     pub item_id: String,
 }
 
@@ -752,6 +766,8 @@ pub struct MarkReadParams {
     pub room_id: String,
     #[serde(default)]
     pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
     /// Send a private read receipt instead of a public one.
     #[serde(default)]
     pub private: bool,

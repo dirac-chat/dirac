@@ -42,6 +42,7 @@ import { MessageMenuItemText } from './styles.css';
 type GroupActions = {
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   canSendReaction?: boolean;
   canPinEvent?: boolean;
   hideReadReceipts?: boolean;
@@ -51,7 +52,7 @@ type GroupActions = {
   /** Picks the message to answer; `startThread` answers it in its thread. */
   onReply: (item: EventItem, startThread?: boolean) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string) => void;
-  onEditId?: (itemId?: string) => void;
+  onEdit?: (item?: EventItem) => void;
   onPinToggle?: (eventId: string) => void;
   outlineAttachment?: boolean;
   onImageViewerRequest?: (eventId: string, alt: string) => void;
@@ -80,6 +81,7 @@ type CompactedImageTileProps = GroupActions & {
 function CompactedImageTile({
   roomId,
   focus,
+  showHidden,
   item,
   head,
   highlight,
@@ -92,7 +94,7 @@ function CompactedImageTile({
   canDelete,
   onReply,
   onReactionToggle,
-  onEditId,
+  onEdit,
   onPinToggle,
   outlineAttachment,
   onImageViewerRequest,
@@ -111,7 +113,7 @@ function CompactedImageTile({
   // "Reply in thread" picks the message as the one answered, in its thread;
   // the thread opens once the answer is sent.
   const canReplyInThread = canReply && !item.threadRoot;
-  const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEditId;
+  const canEdit = !localEcho && item.editable && item.body.t === 'message' && !!onEdit;
 
   const longPressHandlers = useLongPress(
     ({ x, y }) => setMenuAnchor({ x, y, width: 0, height: 0 }),
@@ -172,8 +174,12 @@ function CompactedImageTile({
           />
         )}
       />
-      {isFailedToSend(item) && <MessageFailedToSend roomId={roomId} focus={focus} item={item} />}
-      {isUploading(item) && <MessageUploading roomId={roomId} focus={focus} item={item} />}
+      {isFailedToSend(item) && (
+        <MessageFailedToSend roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+      )}
+      {isUploading(item) && (
+        <MessageUploading roomId={roomId} focus={focus} showHidden={showHidden} item={item} />
+      )}
       {item.reactions.length > 0 && (
         <Reactions
           className={css.TileReactions}
@@ -264,7 +270,7 @@ function CompactedImageTile({
                       radii="300"
                       onClick={() => {
                         closeMenu();
-                        setTimeout(() => onEditId?.(item.id), 100);
+                        setTimeout(() => onEdit?.(item), 100);
                       }}
                     >
                       <Text className={MessageMenuItemText} as="span" size="T300" truncate>
@@ -306,6 +312,7 @@ function CompactedImageTile({
                         <MessageDeleteItem
                           roomId={roomId}
                           focus={focus}
+                          showHidden={showHidden}
                           item={item}
                           onClose={closeMenu}
                         />

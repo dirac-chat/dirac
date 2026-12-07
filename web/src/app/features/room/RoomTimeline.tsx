@@ -217,6 +217,7 @@ type TimelineRowContext = {
   account: string;
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   messageSpacing: MessageSpacing;
   messageLayout: MessageLayout;
   canRedact: boolean;
@@ -241,7 +242,7 @@ type TimelineRowContext = {
   onUsernameClick: MouseEventHandler<HTMLButtonElement>;
   onReply: (item: EventItem, startThread?: boolean) => void;
   onReactionToggle: (itemId: string, key: string, shortcode?: string, source?: 'join') => void;
-  onEditId: (itemId?: string) => void;
+  onEdit: (item?: EventItem) => void;
   onPinToggle: (eventId: string) => void;
   onOpenThread?: (eventId: string) => void;
   onOpenReply: MouseEventHandler;
@@ -407,6 +408,7 @@ const renderMessageBody = (
       <PollView
         roomId={ctx.roomId}
         focus={ctx.focus}
+        showHidden={ctx.showHidden}
         eventId={item.eventId}
         poll={body.poll}
         content={asObject(body.content)}
@@ -423,6 +425,7 @@ const renderMessageBody = (
       <PollView
         roomId={ctx.roomId}
         focus={ctx.focus}
+        showHidden={ctx.showHidden}
         eventId={poll.eventId}
         poll={poll.body.poll}
         canEnd={false}
@@ -595,6 +598,7 @@ function TimelineRowInner({
         data-message-id={item.eventId}
         roomId={ctx.roomId}
         focus={ctx.focus}
+        showHidden={ctx.showHidden}
         item={item}
         messageSpacing={ctx.messageSpacing}
         messageLayout={ctx.messageLayout}
@@ -609,7 +613,7 @@ function TimelineRowInner({
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
         onReactionToggle={ctx.onReactionToggle}
-        onEditId={ctx.onEditId}
+        onEdit={ctx.onEdit}
         onPinToggle={ctx.onPinToggle}
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
@@ -624,6 +628,7 @@ function TimelineRowInner({
           highlightedId={highlightId}
           roomId={ctx.roomId}
           focus={ctx.focus}
+          showHidden={ctx.showHidden}
           canSendReaction={ctx.canSendReaction}
           canPinEvent={ctx.canPinEvent}
           hideReadReceipts={ctx.hideActivity}
@@ -632,7 +637,7 @@ function TimelineRowInner({
           canDelete={(image) => ctx.canRedact || (ctx.canDeleteOwn && image.isOwn)}
           onReply={ctx.onReply}
           onReactionToggle={ctx.onReactionToggle}
-          onEditId={ctx.onEditId}
+          onEdit={ctx.onEdit}
           onPinToggle={ctx.onPinToggle}
           outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
           onImageViewerRequest={ctx.onImageViewerRequest}
@@ -655,6 +660,7 @@ function TimelineRowInner({
         data-message-id={item.eventId}
         roomId={ctx.roomId}
         focus={ctx.focus}
+        showHidden={ctx.showHidden}
         item={item}
         messageSpacing={ctx.messageSpacing}
         messageLayout={ctx.messageLayout}
@@ -669,7 +675,7 @@ function TimelineRowInner({
         onUsernameClick={ctx.onUsernameClick}
         onReply={ctx.onReply}
         onReactionToggle={ctx.onReactionToggle}
-        onEditId={item.body.t === 'message' ? ctx.onEditId : undefined}
+        onEdit={item.body.t === 'message' ? ctx.onEdit : undefined}
         onPinToggle={ctx.onPinToggle}
         canToggleHiddenContent={canToggleHiddenContent}
         hiddenContentVisible={hiddenContentVisible}
@@ -728,6 +734,7 @@ function TimelineRowInner({
       data-message-id={item.eventId}
       roomId={ctx.roomId}
       focus={ctx.focus}
+      showHidden={ctx.showHidden}
       item={item}
       highlight={highlight}
       messageSpacing={ctx.messageSpacing}
@@ -818,6 +825,7 @@ type RoomTimelineProps = {
    * event that the live one has not loaded.
    */
   focus: Focus;
+  showHidden: boolean;
   /** The event the address of the page names. */
   eventId?: string;
   /**
@@ -840,6 +848,7 @@ export function RoomTimeline({
   permissions,
   direct,
   focus,
+  showHidden,
   eventId,
   onJump,
   onOpenThread,
@@ -855,6 +864,7 @@ export function RoomTimeline({
   const command = useCommand();
   const rooms = useRooms();
   const memberOf = useMemberLookup(roomId);
+  const pushNotice = usePushNotice();
 
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const [messageLayout] = useSetting(settingsAtom, 'messageLayout');
@@ -864,7 +874,6 @@ export function RoomTimeline({
   const [hideNickAvatarEvents] = useSetting(settingsAtom, 'hideNickAvatarEvents');
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
   const showUrlPreview = useLinkPreviews(room);
-  const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
   const [showRedactedContent] = useSetting(settingsAtom, 'showRedactedContent');
   const [showDeveloperTools] = useSetting(settingsAtom, 'developerTools');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
@@ -896,10 +905,7 @@ export function RoomTimeline({
   const live = focus.t !== 'event';
   const inThread = focus.t === 'thread';
   const focusedEventId = focus.t === 'event' ? focus.eventId : undefined;
-  const params = useMemo(
-    () => ({ roomId, focus, showHidden: showHiddenEvents }),
-    [roomId, focus, showHiddenEvents]
-  );
+  const params = useMemo(() => ({ roomId, focus, showHidden }), [roomId, focus, showHidden]);
   const items = useStreamList('timeline', params, account);
   const status = useStreamStatus('timeline', params, account);
   // A timeline around an event says it reached the start only by what
@@ -917,7 +923,7 @@ export function RoomTimeline({
   const imageRolesRef = useRef<ReadonlyMap<string, ImageRole>>(new Map());
   const grouped = useMemo(() => {
     const built = buildRows(items, {
-      showHidden: showHiddenEvents,
+      showHidden,
       hideMembershipEvents,
       hideNickAvatarEvents,
       keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
@@ -931,7 +937,7 @@ export function RoomTimeline({
     });
   }, [
     items,
-    showHiddenEvents,
+    showHidden,
     hideMembershipEvents,
     hideNickAvatarEvents,
     compactImages,
@@ -1252,7 +1258,7 @@ export function RoomTimeline({
       if (atStartRef.current || loadingBackRef.current) return;
       loadingBackRef.current = true;
       setLoadingBack(true);
-      command('timeline.paginate', { roomId, focus, dir: 'back', count: PAGE_ROWS })
+      command('timeline.paginate', { ...params, dir: 'back', count: PAGE_ROWS })
         .then(({ reachedEnd }) => {
           if (reachedEnd) setStartReachedFor(params);
         })
@@ -1264,31 +1270,29 @@ export function RoomTimeline({
           setLoadingBack(false);
         });
     },
-    [command, roomId, focus, params]
+    [command, params]
   );
 
   // Newer events, which only a timeline around an event lacks.
-  const [atEnd, setAtEnd] = useState(live);
-  const atEndRef = useRef(live);
-  const loadingForwardRef = useRef(false);
+  const [endReachedFor, setEndReachedFor] = useState<typeof params>();
+  const atEnd = live || endReachedFor === params;
+  const loadingForwardRef = useRef<typeof params>(undefined);
 
   const loadNewer = useCallback(() => {
     if (rangeRef.current.end < allRowsRef.current.length - PAGE_ROWS) return;
-    if (atEndRef.current || loadingForwardRef.current) return;
-    loadingForwardRef.current = true;
-    command('timeline.paginate', { roomId, focus, dir: 'forward', count: PAGE_ROWS })
+    if (atEnd || loadingForwardRef.current === params) return;
+    loadingForwardRef.current = params;
+    command('timeline.paginate', { ...params, dir: 'forward', count: PAGE_ROWS })
       .then(({ reachedEnd }) => {
-        if (!reachedEnd) return;
-        atEndRef.current = true;
-        setAtEnd(true);
+        if (reachedEnd && loadingForwardRef.current === params) setEndReachedFor(params);
       })
       .catch((error) => {
         console.error('[RoomTimeline] Failed to load newer events:', error);
       })
       .finally(() => {
-        loadingForwardRef.current = false;
+        if (loadingForwardRef.current === params) loadingForwardRef.current = undefined;
       });
-  }, [command, roomId, focus]);
+  }, [atEnd, command, params]);
 
   const checkLoadOlder = useCallback(() => {
     const scroll = scrollRef.current;
@@ -1618,7 +1622,7 @@ export function RoomTimeline({
       // the receipt is for: the newest that is not the root or removed.
       if (markedRef.current === latestEventId) return;
       markedRef.current = latestEventId;
-      command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+      command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
         if (markedRef.current === latestEventId) markedRef.current = undefined;
         console.error('[RoomTimeline] Failed to mark the thread as read:', error);
       });
@@ -1634,10 +1638,10 @@ export function RoomTimeline({
       return;
     }
     markedRef.current = latestEventId;
-    command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+    command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
-  }, [live, inThread, command, roomId, focus, hideActivity, latestEventId, newestShown]);
+  }, [live, inThread, command, params, focus, hideActivity, latestEventId, newestShown]);
   markReadCheckRef.current = tryMarkAsRead;
 
   useEffect(() => {
@@ -1661,7 +1665,7 @@ export function RoomTimeline({
 
   const handleMarkAsRead = () => {
     dismissUnreadTarget();
-    command('timeline.markRead', { roomId, focus, private: hideActivity }).catch((error) => {
+    command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
   };
@@ -1854,23 +1858,20 @@ export function RoomTimeline({
       // Joining a reaction someone else gave counts for less among the emoji
       // the user uses most than choosing one.
       const join = source === 'join' || undefined;
-      command('timeline.react', { roomId, focus, itemId, key, shortcode, join }).catch((error) => {
+      command('timeline.react', { ...params, itemId, key, shortcode, join }).catch((error) => {
         console.error('[RoomTimeline] Failed to react:', error);
+        pushNotice('Failed to react to the message', 'error');
       });
     },
-    [command, roomId, focus]
+    [command, params, pushNotice]
   );
 
   const handleEdit = useCallback(
-    (itemId?: string) => {
-      if (itemId) {
-        onEdit(findItem((item) => item.id === itemId));
-        return;
-      }
-      onEdit(undefined);
-      ReactEditor.focus(editor);
+    (item?: EventItem) => {
+      onEdit(item);
+      if (!item) ReactEditor.focus(editor);
     },
-    [editor, findItem, onEdit]
+    [editor, onEdit]
   );
 
   const pinnedIds = details.pinnedEventIds;
@@ -1922,7 +1923,6 @@ export function RoomTimeline({
   // edit ends, and the user is told why.
   // The message is followed by its event ID too: the timeline may give the
   // removed message a new item.
-  const pushNotice = usePushNotice();
   const editEventIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!editId) {
@@ -1965,6 +1965,7 @@ export function RoomTimeline({
       account,
       roomId,
       focus,
+      showHidden,
       messageSpacing,
       messageLayout,
       canRedact,
@@ -1988,7 +1989,7 @@ export function RoomTimeline({
       onUsernameClick: handleUsernameClick,
       onReply: handleReply,
       onReactionToggle: handleReactionToggle,
-      onEditId: handleEdit,
+      onEdit: handleEdit,
       onPinToggle: handlePinToggle,
       // A thread has no threads of its own.
       onOpenThread: inThread ? undefined : onOpenThread,
@@ -2001,6 +2002,7 @@ export function RoomTimeline({
     [
       roomId,
       focus,
+      showHidden,
       messageSpacing,
       messageLayout,
       canRedact,
@@ -2069,7 +2071,7 @@ export function RoomTimeline({
     ) : null;
 
     return (
-      <React.Fragment key={item.id}>
+      <React.Fragment key={`${showHidden}:${item.id}`}>
         {newDividerJSX}
         {dayDividerJSX}
         <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>

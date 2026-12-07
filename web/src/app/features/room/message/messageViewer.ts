@@ -20,7 +20,7 @@ export type MessageViewerState =
   // Delete (redact) confirmation. Routed through here — instead of an inline
   // Overlay in the menu — so on mobile it replaces the menu drawer rather than
   // opening a modal stuck behind it.
-  | { kind: 'delete'; roomId: string; focus: Focus; itemId: string }
+  | { kind: 'delete'; roomId: string; focus: Focus; showHidden: boolean; itemId: string }
   | null;
 
 export const messageViewerAtom = atom<MessageViewerState>(null);

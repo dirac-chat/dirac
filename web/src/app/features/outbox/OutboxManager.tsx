@@ -110,6 +110,7 @@ const recordOf = (
     kind: entry.kind,
     roomId: entry.roomId,
     threadId: entry.threadId,
+    showHidden: entry.showHidden,
     draftThreadId: entry.draftThreadId,
     createdAt: entry.createdAt,
     txnIds: entry.txnIds,
@@ -133,6 +134,7 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
   kind: record.kind,
   roomId: record.roomId,
   threadId: record.threadId,
+  showHidden: record.showHidden,
   draftThreadId: record.draftThreadId,
   createdAt: record.createdAt,
   restored: true,
@@ -281,7 +283,12 @@ export function OutboxManager() {
 
     /** Calls back an event handed over to the backend after its entry was withdrawn. */
     const callBack = (entry: MediaOutboxEntry, focus: Focus, txnId: string) => {
-      command('timeline.cancel', { roomId: entry.roomId, focus, itemId: txnId })
+      command('timeline.cancel', {
+        roomId: entry.roomId,
+        focus,
+        showHidden: entry.showHidden ?? false,
+        itemId: txnId,
+      })
         .then(({ cancelled }) => {
           if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
         })
@@ -344,6 +351,7 @@ export function OutboxManager() {
         await command('timeline.send', {
           roomId: entry.roomId,
           focus,
+          showHidden: entry.showHidden ?? false,
           content: body as JsonValue,
           eventType: entry.text?.eventType,
           replyTo,
@@ -367,6 +375,7 @@ export function OutboxManager() {
       const paramsOf = (staged: Staged): SendAttachmentParams => ({
         roomId: entry.roomId,
         focus,
+        showHidden: entry.showHidden ?? false,
         file: staged.file,
         filename: (body.filename as string | undefined) ?? ('name' in file ? file.name : 'file'),
         mimeType,

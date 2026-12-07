@@ -96,6 +96,7 @@ export function RoomView({
   );
 
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+  const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
 
   // Keep history ready for menus that freeze their shortcuts as soon as they open.
   useRetainStream('recentEmoji', {}, useAccount());
@@ -131,12 +132,14 @@ export function RoomView({
   // An edit belongs to the timeline it was picked from. Sidebar navigation
   // changes this scope too, without going through a room-view callback.
   const editScope = JSON.stringify([roomId, focus, eventId]);
-  const [edit, setEdit] = useState<{ scope: string; item?: EventItem }>({ scope: editScope });
+  const [edit, setEdit] = useState<{ scope: string; item?: EventItem; showHidden?: boolean }>({
+    scope: editScope,
+  });
   const editItem = edit.scope === editScope ? edit.item : undefined;
   if (edit.scope !== editScope) setEdit({ scope: editScope });
   const setEditItem = useCallback(
-    (item?: EventItem) => setEdit({ scope: editScope, item }),
-    [editScope]
+    (item?: EventItem) => setEdit({ scope: editScope, item, showHidden }),
+    [editScope, showHidden]
   );
   const handleJump = useCallback(
     (targetId?: string) => {
@@ -230,12 +233,13 @@ export function RoomView({
               permissions={permissions}
               direct={direct}
               focus={focus}
+              showHidden={showHidden}
               eventId={eventId}
               onJump={handleJump}
               onOpenThread={handleOpenThread}
               roomInputRef={roomInputRef}
               editor={editor}
-              editId={editItem?.id}
+              editId={edit.showHidden === showHidden ? editItem?.id : undefined}
               onEdit={setEditItem}
             />
           </PerfProfiler>
@@ -259,6 +263,8 @@ export function RoomView({
                     roomName={room.name}
                     direct={direct}
                     editItem={editItem}
+                    showHidden={showHidden}
+                    editShowHidden={edit.showHidden}
                     editFocus={focus}
                     editScope={editScope}
                     sendFocus={threadRootId ? focus : undefined}

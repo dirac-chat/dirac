@@ -288,6 +288,7 @@ const run = async (first) => {
   await call(
     'timeline.sendAttachment',
     {
+      showHidden: false,
       roomId: room,
       focus: { t: 'live' },
       file: carolFile,
@@ -642,6 +643,7 @@ const run = async (first) => {
             await backend.request(
               'timeline.sendAttachment',
               {
+                showHidden: false,
                 roomId,
                 focus: { t: 'live' },
                 file,

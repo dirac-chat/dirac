@@ -367,6 +367,61 @@ const run = async (page) => {
   await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
   await doomed.waitFor({ state: 'detached', ...PATIENCE });
 
+  // With hidden events shown, the deleted message stays in the timeline and
+  // takes reactions. The setting opens a timeline of its own, whose rows have
+  // new item IDs: the row is found by its event.
+  const showHidden = (on) =>
+    page.evaluate((value) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...settings, showHiddenEvents: value }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+    }, on);
+  await showHidden(true);
+  const deleted = timeline.locator(`[data-message-id="${doomedEventId}"]`);
+  await deleted.hover();
+  await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
+  await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
+  await showHidden(false);
+  // This device kept its text, so the row stays, as a deleted message whose
+  // text the menu shows again.
+  await deleted.filter({ hasText: 'This message has been deleted' }).waitFor(PATIENCE);
+  await eventually(async () =>
+    (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
+  );
+
+  // Both variants are cached. Edit and delete a message from the ordinary
+  // timeline, then confirm the changes from the other account.
+  const afterToggleId = await me.send(talk, 'written after toggling hidden events');
+  const afterToggle = timeline.locator(`[data-message-id="${afterToggleId}"]`);
+  await afterToggle.hover();
+  await afterToggle.getByRole('button', { name: 'Edit message' }).click();
+  await editor.waitFor(PATIENCE);
+  await editor.click();
+  await page.keyboard.press('ControlOrMeta+A');
+  await page.keyboard.type('edited after toggling hidden events');
+  await page.keyboard.press('Enter');
+  await afterToggle.getByText('edited after toggling hidden events').waitFor(PATIENCE);
+  await eventually(async () =>
+    (
+      await friend.latest(talk)
+    ).some(
+      (event) =>
+        event.content?.['m.relates_to']?.event_id === afterToggleId &&
+        event.content?.['m.new_content']?.body === 'edited after toggling hidden events'
+    )
+  );
+  await afterToggle.hover();
+  await afterToggle.getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('button', { name: 'Delete', exact: true }).click();
+  await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
+  await afterToggle.getByText('This message has been deleted').waitFor(PATIENCE);
+  await eventually(async () => {
+    const event = await friend.get(
+      `/rooms/${encodeURIComponent(talk)}/event/${encodeURIComponent(afterToggleId)}`
+    );
+    return !!event.unsigned?.redacted_because;
+  });
+
   // A picture loads without the page ever holding the account's token.
   const picture = await friend.upload(png(64, [200, 80, 40]));
   await friend.sendEvent(talk, 'm.room.message', {
@@ -503,28 +558,6 @@ const run = async (page) => {
   await requested('download', 'pier.png');
   await closeViewer.click();
   await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
-
-  // With hidden events shown, the deleted message stays in the timeline and
-  // takes reactions. The setting opens a timeline of its own, whose rows have
-  // new item IDs: the row is found by its event.
-  const showHidden = (on) =>
-    page.evaluate((value) => {
-      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
-      localStorage.setItem('settings', JSON.stringify({ ...settings, showHiddenEvents: value }));
-      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
-    }, on);
-  await showHidden(true);
-  const deleted = timeline.locator(`[data-message-id="${doomedEventId}"]`);
-  await deleted.hover();
-  await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
-  await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
-  await showHidden(false);
-  // This device kept its text, so the row stays, as a deleted message whose
-  // text the menu shows again.
-  await deleted.filter({ hasText: 'This message has been deleted' }).waitFor(PATIENCE);
-  await eventually(async () =>
-    (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
-  );
 
   // The settings for pictures: wrapped rows, no grouping, and originals in
   // the timeline instead of thumbnails.

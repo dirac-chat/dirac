@@ -1238,7 +1238,9 @@ impl Active {
     }
 
     /// The timeline for a room and focus, built on first use and kept for
-    /// the commands and reopenings that follow.
+    /// the commands and reopenings that follow. Commands and timeline
+    /// streams must name the exact variant. Background room subscriptions
+    /// can reuse either variant: both keep the same room in sync.
     pub(super) async fn timeline(
         &self,
         room_id: &str,
@@ -1250,7 +1252,7 @@ impl Active {
             let found = built.iter().position(|(key, ..)| {
                 key.room_id == room_id
                     && &key.focus == focus
-                    && show_hidden.is_none_or(|h| key.show_hidden == h)
+                    && show_hidden.is_none_or(|hidden| key.show_hidden == hidden)
             })?;
             // Most recently used last.
             let entry = built.remove(found).expect("index was just found");
@@ -1594,7 +1596,9 @@ impl Active {
     }
 
     pub(super) async fn paginate(&self, params: PaginateParams) -> Result<Paginated> {
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let reached_end = match params.dir {
             Direction::Back => timeline.paginate_backwards(params.count).await,
             Direction::Forward => timeline.paginate_forwards(params.count).await,
@@ -1710,7 +1714,9 @@ impl Active {
 
     async fn queue_event(&self, params: SendParams) -> Result<(Sent, Option<SendHandle>)> {
         self.note_foreground();
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let event_type = params
             .event_type
             .unwrap_or_else(|| "m.room.message".to_owned());
@@ -1776,6 +1782,8 @@ impl Active {
             .queue_event(SendParams {
                 room_id: params.room_id,
                 focus: Focus::Live,
+                // Raw sends use the room queue and have no source timeline.
+                show_hidden: false,
                 content: params.content,
                 event_type: Some(params.event_type),
                 reply_to: None,
@@ -1870,7 +1878,9 @@ impl Active {
         thumbnail: Option<Vec<u8>>,
     ) -> Result<Sent> {
         self.note_foreground();
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let mime_type: mime::Mime = params
             .mime_type
             .parse()
@@ -1954,7 +1964,9 @@ impl Active {
         // the homeserver (`Room::encryption_state_for_sending`): no wait for
         // sync is added. Fails at once when the session is ending.
         drop(self.queue_gate.queueing().await?);
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let mime_type: mime::Mime = params
             .mime_type
             .parse()
@@ -2056,7 +2068,9 @@ impl Active {
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<Edited> {
         let cancel = EditCancel(cancel);
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let item = self.find(&timeline, &params.item_id).await?;
         if item.content().is_redacted() {
             return Err(BackendError::bad_request("the message was deleted"));
@@ -2243,7 +2257,9 @@ impl Active {
 
     pub(super) async fn redact(&self, params: RedactParams) -> Result<()> {
         let _queueing = self.queue_gate.queueing().await?;
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let item = self.find(&timeline, &params.item_id).await?;
         // A message of the account's own with emoji no longer counts, also
         // where another device learned it.
@@ -2265,7 +2281,9 @@ impl Active {
 
     pub(super) async fn react(&self, params: ReactParams) -> Result<()> {
         let _queueing = self.queue_gate.queueing().await?;
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let item = self.find(&timeline, &params.item_id).await?;
         // MSC4027's name for a custom emoji, and its unstable one, which
         // clients that know only the proposal read.
@@ -2294,7 +2312,9 @@ impl Active {
     }
 
     pub(super) async fn retry(&self, params: ItemParams) -> Result<()> {
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let item = self.find(&timeline, &params.item_id).await?;
         timeline
             .retry_send(&item.identifier(), SendTarget::Event)
@@ -2310,7 +2330,9 @@ impl Active {
     /// way goes out, and the answer says so: the timeline then shows it as
     /// sent, with the usual means to delete it.
     pub(super) async fn cancel(&self, params: ItemParams) -> Result<Cancelled> {
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let item = match self.find(&timeline, &params.item_id).await {
             Ok(item) => item,
             // A message queued a moment ago, by the transaction ID it was
@@ -2359,7 +2381,9 @@ impl Active {
     }
 
     pub(super) async fn mark_read(&self, params: MarkReadParams) -> Result<()> {
-        let timeline = self.timeline(&params.room_id, &params.focus, None).await?;
+        let timeline = self
+            .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
+            .await?;
         let receipt_type = if params.private {
             ReceiptType::ReadPrivate
         } else {

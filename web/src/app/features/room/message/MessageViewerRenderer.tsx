@@ -105,6 +105,7 @@ export function MessageViewerRenderer() {
         <MessageDeleteViewer
           roomId={viewer.roomId}
           focus={viewer.focus}
+          showHidden={viewer.showHidden}
           itemId={viewer.itemId}
           requestClose={close}
         />

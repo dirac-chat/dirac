@@ -14,7 +14,13 @@ import { MessageEditor } from '../src/app/features/room/message/MessageEditor';
 import { CustomEditor, useEditor } from '../src/app/components/editor/Editor';
 import { RoomInput } from '../src/app/features/room/RoomInput';
 import { useAccount, useStreamList } from '../src/backend/hooks';
-import type { Edited, EventItem, Focus, JsonValue, TimelineItem } from '../src/backend/protocol.gen';
+import type {
+  Edited,
+  EventItem,
+  Focus,
+  JsonValue,
+  TimelineItem,
+} from '../src/backend/protocol.gen';
 import {
   Deferred,
   MockBackend,
@@ -54,7 +60,7 @@ const echo = eventItem({
   },
   inReplyTo: unloadedReply ? { eventId: '$quoted', event: { t: 'unavailable' } } : undefined,
 });
-const timelineParams = { roomId, focus, showHidden: false };
+const timelineParams = { roomId, focus, showHidden: true };
 const timeline = backend.list('timeline', timelineParams, [echo]);
 
 type EventTimelineItem = Extract<TimelineItem, { kind: 'event' }>;
@@ -112,6 +118,7 @@ function TouchComposer({ item }: { item: EventTimelineItem }) {
                 roomName="Edits"
                 roomId={roomId}
                 direct={false}
+                showHidden={timelineParams.showHidden}
                 editItem={editItem}
                 editScope={JSON.stringify([roomId, focus, undefined])}
                 onEdit={setEditItem}
@@ -182,7 +189,13 @@ function Harness() {
   return (
     <>
       {open && item && (
-        <MessageEditor roomId={roomId} focus={focus} item={item} onCancel={() => setOpen(false)} />
+        <MessageEditor
+          roomId={roomId}
+          focus={focus}
+          showHidden={timelineParams.showHidden}
+          item={item}
+          onCancel={() => setOpen(false)}
+        />
       )}
       {withComposer && <RoomComposer editing={open} />}
       {touch && item && <TouchComposer item={item} />}

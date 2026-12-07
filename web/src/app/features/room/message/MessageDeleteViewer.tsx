@@ -20,6 +20,7 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 export type MessageDeleteViewerProps = {
   roomId: string;
   focus: Focus;
+  showHidden: boolean;
   itemId: string;
   requestClose: () => void;
 };
@@ -31,14 +32,20 @@ export type MessageDeleteViewerProps = {
  * it.
  */
 export const MessageDeleteViewer = as<'div', MessageDeleteViewerProps>(
-  ({ roomId, focus, itemId, requestClose, ...props }, ref) => {
+  ({ roomId, focus, showHidden, itemId, requestClose, ...props }, ref) => {
     const command = useCommand();
 
     const [deleteState, deleteMessage] = useAsyncCallback(
       useCallback(
         (reason?: string) =>
-          command('timeline.redact', { roomId, focus, itemId, reason: reason || undefined }),
-        [command, roomId, focus, itemId]
+          command('timeline.redact', {
+            roomId,
+            focus,
+            showHidden,
+            itemId,
+            reason: reason || undefined,
+          }),
+        [command, roomId, focus, showHidden, itemId]
       )
     );
 
