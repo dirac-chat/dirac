@@ -42,6 +42,7 @@ import { KeySymbol } from '../../../utils/key-symbol';
 import { isMacOS } from '../../../utils/user-agent';
 import {
   DarkTheme,
+  getTheme,
   LightTheme,
   Theme,
   ThemeKind,
@@ -85,7 +86,7 @@ function SelectTheme({ disabled }: { disabled?: boolean }) {
   const themeNames = useThemeNames();
   const [themeId, setThemeId] = useSetting(settingsAtom, 'themeId');
   const [menuCords, setMenuCords] = useState<RectCords>();
-  const selectedTheme = themes.find((theme) => theme.id === themeId) ?? LightTheme;
+  const selectedTheme = getTheme(themeId, ThemeKind.Light);
 
   const handleThemeMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     setMenuCords(evt.currentTarget.getBoundingClientRect());

@@ -8,6 +8,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
 
+### Changed
+
+- New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Dirac opens in your theme from the first moment, also on the sign-in page, and the theme choice is Light or Dark.
+
 ### Fixed
 
 - Debian package managers recognize Dirac prereleases as older than the stable release.

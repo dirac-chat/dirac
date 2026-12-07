@@ -1,6 +1,7 @@
 import { createVar, keyframes, style, styleVariants } from '@vanilla-extract/css';
 import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
+import { diracColor } from '../../../../colors.css';
 
 export const StickySection = style({
   position: 'sticky',
@@ -73,8 +74,8 @@ const SelectedVariant = styleVariants({
 
 const MentionVariant = styleVariants({
   true: {
-    backgroundColor: 'rgba(250, 166, 26, 0.15)',
-    borderLeft: '3px solid rgba(250, 166, 26, 0.8)',
+    backgroundColor: diracColor.MentionSurface,
+    borderLeft: `3px solid ${diracColor.MentionBar}`,
   },
 });
 

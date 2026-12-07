@@ -71,6 +71,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | emoji-usage | `npm run test:emoji-usage:browser` | 8089 | `EMOJI_TEST_URL` | `EMOJI_TEST_BROWSER` |
 | encrypted-first-message | `node tests/encrypted-first-message.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROUNDS` |
 | error-boundaries | `node tests/error-boundaries.browser.mjs` | 8086 | `ERROR_BOUNDARY_TEST_URL` | `ERROR_BOUNDARY_TEST_BROWSER` |
+| first-paint | `npm run build`, then `node tests/first-paint.browser.mjs` | 8094 (its own server, no dev server) | `FIRST_PAINT_PORT` | `BACKEND_TEST_BROWSER` |
 | inbox | `node tests/inbox.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | frames | `npm run build`, then `node tests/frames.browser.mjs` | 8097 and 8098 (its own servers, no dev server) | `FRAMES_PORT` | `BACKEND_TEST_BROWSER` |
 | join | `node tests/join.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |

@@ -58,6 +58,8 @@ declare global {
     copies: any;
     deletionWaits: any;
     done: any;
+    /** What the first-paint suite saw on each frame. */
+    firstPaintFrames: { time: number; corner: string; center: string }[];
     editorTests: any;
     fingers: any;
     freeValues: any;

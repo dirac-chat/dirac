@@ -161,7 +161,8 @@ const grow = (roomId: string, count: number) => {
   changed();
 };
 
-document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
+document.body.classList.add(configClass, varsClass);
+document.documentElement.classList.add(LightTheme.id);
 /** Renames a room, as a sync would while the page is open. */
 const rename = (roomId: string, name: string) => {
   const fixture = fixtures.find((f) => f.id === roomId);

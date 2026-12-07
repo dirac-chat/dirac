@@ -57,7 +57,7 @@ const reacted = eventItem({
 const hidden = makeHiddenMediaAtom(backend.account);
 const store = createStore();
 store.set(hidden, { type: 'HIDE', key: `room:${roomId}` });
-document.documentElement.classList.add(configClass, varsClass, ...DarkTheme.classNames);
+document.documentElement.classList.add(configClass, varsClass, DarkTheme.id);
 document.body.style.backgroundColor = '#191919';
 document.body.style.color = '#eee';
 const message = eventItem({

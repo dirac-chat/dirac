@@ -14,7 +14,8 @@ import {
   TimelineEventErrorBoundary,
 } from '../src/app/components/error-boundary';
 
-document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
+document.body.classList.add(configClass, varsClass);
+document.documentElement.classList.add(LightTheme.id);
 
 type BombProps = { explode: boolean; thrown?: unknown; children: React.ReactNode };
 function Bomb({ explode, thrown = new Error('Harness explosion'), children }: BombProps) {

@@ -1,49 +1,34 @@
-import React, { ReactNode, useEffect } from 'react';
-import { configClass, varsClass } from 'folds';
+import React, { ReactNode, useLayoutEffect } from 'react';
 import {
   DarkTheme,
   LightTheme,
   ThemeContextProvider,
   ThemeKind,
   useActiveTheme,
-  useSystemThemeKind,
 } from '../hooks/useTheme';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 
+function useDocumentTheme(themeKind: ThemeKind, monochrome: boolean) {
+  useLayoutEffect(() => {
+    const { classList } = document.documentElement;
+    const dark = themeKind === ThemeKind.Dark;
+    classList.toggle(LightTheme.id, !dark);
+    classList.toggle(DarkTheme.id, dark);
+    document.body.style.filter = monochrome ? 'grayscale(1)' : '';
+  }, [themeKind, monochrome]);
+}
+
 export function UnAuthRouteThemeManager() {
-  const systemThemeKind = useSystemThemeKind();
-
-  useEffect(() => {
-    document.body.className = '';
-    document.body.classList.add(configClass, varsClass);
-    if (systemThemeKind === ThemeKind.Dark) {
-      document.body.classList.add(...DarkTheme.classNames);
-    }
-    if (systemThemeKind === ThemeKind.Light) {
-      document.body.classList.add(...LightTheme.classNames);
-    }
-  }, [systemThemeKind]);
-
+  const activeTheme = useActiveTheme();
+  useDocumentTheme(activeTheme.kind, false);
   return null;
 }
 
 export function AuthRouteThemeManager({ children }: { children: ReactNode }) {
   const activeTheme = useActiveTheme();
   const [monochromeMode] = useSetting(settingsAtom, 'monochromeMode');
-
-  useEffect(() => {
-    document.body.className = '';
-    document.body.classList.add(configClass, varsClass);
-
-    document.body.classList.add(...activeTheme.classNames);
-
-    if (monochromeMode) {
-      document.body.style.filter = 'grayscale(1)';
-    } else {
-      document.body.style.filter = '';
-    }
-  }, [activeTheme, monochromeMode]);
+  useDocumentTheme(activeTheme.kind, monochromeMode === true);
 
   return <ThemeContextProvider value={activeTheme}>{children}</ThemeContextProvider>;
 }

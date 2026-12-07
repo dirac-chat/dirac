@@ -86,4 +86,5 @@ export declare const color: {
         Overlay: `var(--${string})` | `var(--${string}, ${string})` | `var(--${string}, ${number})`;
     };
 };
-export declare const lightTheme: string;
+export declare const lightTheme = "light-theme";
+export declare const darkTheme = "dark-theme";

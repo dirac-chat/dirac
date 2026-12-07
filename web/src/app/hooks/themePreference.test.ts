@@ -1,0 +1,103 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { resolveTheme, ThemeKind } from './themePreference';
+
+const html = readFileSync(new URL('../../../index.html', import.meta.url), 'utf8');
+const bootstrap = html.match(/<script id="theme-bootstrap">([\s\S]*?)<\/script>/)?.[1];
+assert.ok(bootstrap);
+
+const firstPaintTheme = (settings: string | null, systemTheme: ThemeKind) => {
+  const classes = new Set<string>();
+  runInNewContext(bootstrap, {
+    document: { documentElement: { classList: classes } },
+    localStorage: {
+      getItem: (key: string) => {
+        assert.equal(key, 'settings');
+        return settings;
+      },
+    },
+    window: { matchMedia: () => ({ matches: systemTheme === ThemeKind.Dark }) },
+  });
+  assert.equal(classes.size, 1);
+  return [...classes][0];
+};
+
+const { Light, Dark } = ThemeKind;
+const cases: {
+  name: string;
+  settings: Parameters<typeof resolveTheme>[0];
+  system: ThemeKind;
+  expected: ThemeKind;
+}[] = [
+  { name: 'defaults to the OS in light mode', settings: {}, system: Light, expected: Light },
+  { name: 'defaults to the OS in dark mode', settings: {}, system: Dark, expected: Dark },
+  {
+    name: 'maps explicitly chosen Silver to Light',
+    settings: { useSystemTheme: false, themeId: 'silver-theme' },
+    system: Dark,
+    expected: Light,
+  },
+  {
+    name: 'maps explicitly chosen Butter to Dark',
+    settings: { useSystemTheme: false, themeId: 'butter-theme' },
+    system: Light,
+    expected: Dark,
+  },
+  {
+    name: 'maps the saved light preference and ignores the explicit choice when following the OS',
+    settings: { useSystemTheme: true, themeId: 'dark-theme', lightThemeId: 'silver-theme' },
+    system: Light,
+    expected: Light,
+  },
+  {
+    name: 'maps the saved dark preference and ignores the explicit choice when following the OS',
+    settings: { useSystemTheme: true, themeId: 'light-theme', darkThemeId: 'butter-theme' },
+    system: Dark,
+    expected: Dark,
+  },
+  {
+    name: 'accepts a known ID in either OS preference slot',
+    settings: { useSystemTheme: true, lightThemeId: 'butter-theme', darkThemeId: 'silver-theme' },
+    system: Light,
+    expected: Dark,
+  },
+  {
+    name: 'uses the matching OS theme when a saved preference is unknown',
+    settings: { useSystemTheme: true, darkThemeId: 'unknown' },
+    system: Dark,
+    expected: Dark,
+  },
+  {
+    name: 'defaults explicit mode to Light when its saved ID is unknown',
+    settings: { useSystemTheme: false, themeId: 'unknown' },
+    system: Dark,
+    expected: Light,
+  },
+];
+
+cases.forEach(({ name, settings, system, expected }) => {
+  test(name, () => {
+    assert.equal(resolveTheme(settings, system), expected);
+    assert.equal(firstPaintTheme(JSON.stringify(settings), system), `${expected}-theme`);
+  });
+});
+
+test('first paint follows the OS when persisted settings are absent or malformed', () => {
+  assert.equal(firstPaintTheme(null, Dark), 'dark-theme');
+  assert.equal(firstPaintTheme('{', Light), 'light-theme');
+});
+
+test('the deployed policies allow the first-paint script', () => {
+  const hash = `'sha256-${createHash('sha256').update(bootstrap).digest('base64')}'`;
+  const headers = readFileSync(new URL('../../../public/_headers', import.meta.url), 'utf8');
+  const check = readFileSync(
+    new URL('../../../../scripts/check-web-dist.mjs', import.meta.url),
+    'utf8'
+  );
+  const appPolicy = headers.split('\n').find((line) => line.includes("frame-ancestors 'none'"));
+  assert.ok(appPolicy?.includes(hash), `public/_headers lacks ${hash}`);
+  assert.ok(check.includes(hash), `scripts/check-web-dist.mjs lacks ${hash}`);
+});

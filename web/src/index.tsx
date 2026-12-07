@@ -9,6 +9,7 @@ import { configClass, varsClass } from 'folds';
 enableMapSet();
 
 import './index.css';
+import './colors.css';
 import { trimTrailingSlash } from './app/utils/common';
 import { nativeHostAvailable } from './backend/tauriTransport';
 import { revalidateRestoredSso } from './app/pages/auth/authHistory';

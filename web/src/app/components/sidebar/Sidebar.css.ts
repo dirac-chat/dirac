@@ -2,13 +2,14 @@ import { createVar, style } from '@vanilla-extract/css';
 import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
 import { color, config, DefaultReset, Disabled, FocusOutline, toRem } from 'folds';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { diracColor } from '../../../colors.css';
 
 export const Sidebar = style([
   DefaultReset,
   {
     width: toRem(66),
-    backgroundColor: color.Background.Container,
-    borderRight: `${config.borderWidth.B300} solid ${color.Background.ContainerLine}`,
+    backgroundColor: diracColor.Rail,
+    borderRight: `${config.borderWidth.B300} solid ${diracColor.Rail}`,
 
     display: 'flex',
     flexDirection: 'column',
@@ -175,7 +176,8 @@ export const SidebarAvatar = recipe({
     },
     outlined: {
       true: {
-        border: `${config.borderWidth.B300} solid ${color.Background.ContainerLine}`,
+        border: `${config.borderWidth.B300} solid transparent`,
+        backgroundColor: diracColor.RailTile,
       },
     },
   },

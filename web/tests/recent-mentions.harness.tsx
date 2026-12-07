@@ -225,7 +225,8 @@ backend.value('accountData', { type: 'm.ignored_user_list' }, null);
 exposeMockBackend(backend);
 
 const store = createStore();
-document.body.classList.add(configClass, varsClass, ...LightTheme.classNames);
+document.body.classList.add(configClass, varsClass);
+document.documentElement.classList.add(LightTheme.id);
 
 function Harness() {
   const [anchor, setAnchor] = useState<DOMRect>();

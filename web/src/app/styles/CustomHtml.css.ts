@@ -1,6 +1,7 @@
 import { style } from '@vanilla-extract/css';
 import { recipe } from '@vanilla-extract/recipes';
 import { color, config, DefaultReset, toRem } from 'folds';
+import { diracColor } from '../../colors.css';
 import { ContainerColor } from './ContainerColor.css';
 
 export const MarginSpaced = style({
@@ -158,9 +159,9 @@ export const Mention = recipe({
   variants: {
     highlight: {
       true: {
-        backgroundColor: 'rgba(250, 166, 26, 0.3)',
-        color: 'inherit',
-        boxShadow: `0 0 0 ${config.borderWidth.B300} rgba(250, 166, 26, 0.5)`,
+        backgroundColor: diracColor.MentionPill,
+        color: diracColor.OnMentionPill,
+        boxShadow: `0 0 0 ${config.borderWidth.B300} ${diracColor.MentionPillLine}`,
       },
     },
     focus: {

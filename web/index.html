@@ -5,6 +5,33 @@
   <meta charset="UTF-8" />
   <meta http-equiv="X-UA-Compatible" content="IE=edge" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+  <style>
+    :root { background: #f7f7f7; color-scheme: light; }
+    :root.dark-theme { background: #1c1c1c; color-scheme: dark; }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light-theme) { background: #1c1c1c; color-scheme: dark; }
+    }
+  </style>
+  <script id="theme-bootstrap">
+    (() => {
+      // The theme for the first paint, from the saved settings and the OS,
+      // as resolveTheme in src/app/hooks/themePreference.ts decides it.
+      const systemDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      let settings;
+      try {
+        settings = JSON.parse(localStorage.getItem('settings'));
+      } catch {
+        // Without storage the OS decides.
+      }
+      const followsSystem = settings?.useSystemTheme !== false;
+      const id = followsSystem
+        ? settings?.[systemDark ? 'darkThemeId' : 'lightThemeId']
+        : settings.themeId;
+      const dark = id === 'dark-theme' || id === 'butter-theme' ||
+        (id !== 'light-theme' && id !== 'silver-theme' && followsSystem && systemDark);
+      document.documentElement.classList.add(dark ? 'dark-theme' : 'light-theme');
+    })();
+  </script>
   <title>Dirac</title>
   <meta name="name" content="Dirac" />
   <meta name="author" content="Marduk Institute, LLC" />

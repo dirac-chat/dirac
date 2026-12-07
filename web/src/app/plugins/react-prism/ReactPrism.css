@@ -1,19 +1,19 @@
-.prism-light {
+.light-theme {
   --prism-comment: #0f4777;
   --prism-punctuation: #6d5050;
   --prism-property: #9b1144;
   --prism-boolean: #4816a3;
-  --prism-selector: #659604;
+  --prism-selector: #4d6900;
   --prism-operator: #2a2a2a;
-  --prism-atrule: #7e6d00;
-  --prism-keyword: #00829f;
-  --prism-regex: #9b6426;
+  --prism-atrule: #6b5b00;
+  --prism-keyword: #00677d;
+  --prism-regex: #80521f;
 }
 
-.prism-dark {
+.dark-theme {
   --prism-comment: #8292a2;
   --prism-punctuation: #f8f8f2;
-  --prism-property: #f92672;
+  --prism-property: #ff6199;
   --prism-boolean: #ae81ff;
   --prism-selector: #a6e22e;
   --prism-operator: #f8f8f2;

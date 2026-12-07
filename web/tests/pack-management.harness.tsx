@@ -47,7 +47,7 @@ import {
 
 const root = createRoot(document.getElementById('root')!);
 document.documentElement.classList.add(configClass, varsClass);
-document.body.classList.add(...LightTheme.classNames);
+document.documentElement.classList.add(LightTheme.id);
 const roomId = '!packs:example.org';
 const userId = '@me:example.org';
 const CLIENT_API = '/_matrix/client/v3';
