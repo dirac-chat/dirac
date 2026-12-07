@@ -6,6 +6,8 @@ import { withMediaOwner } from '../../../sw-local';
  * access token is absent where the service worker adds it to requests.
  */
 export type MediaClient = {
+  /** Stable across providers for the same signed-in account. */
+  owner?: { slot: string; signIn?: string };
   getHomeserverUrl(): string;
   getUserId(): string | null;
   getAccessToken(): string | null;
@@ -509,6 +511,7 @@ export const makeMediaClient = (
 ): MediaClient => {
   const native = nativeMediaBase();
   return {
+    owner: slot ? { slot, signIn } : undefined,
     getHomeserverUrl: () => baseUrl,
     getUserId: () => userId,
     getAccessToken: () => null,

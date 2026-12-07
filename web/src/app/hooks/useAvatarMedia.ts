@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
-import { isAppMediaUrl, receivedImage } from '../utils/media/receivedMedia';
+import { useCallback, useEffect, useLayoutEffect, useState, useSyncExternalStore } from 'react';
+import { isAppMediaUrl } from '../utils/media/receivedMedia';
 import { useMediaClient } from './useMediaClient';
 import { useReducedMotion } from './useCachedMediaSrc';
 import { observeIntersection } from '../utils/media/packMediaVisibility';
@@ -10,7 +10,13 @@ import {
   avatarSessionActive,
   subscribeAvatarSession,
 } from '../utils/media/avatarSession';
-import { AvatarCorsError, loadAvatarMedia } from '../utils/media/loadAvatarMedia';
+import { loadAvatarMedia } from '../utils/media/loadAvatarMedia';
+import {
+  getAvatarImage,
+  prepareAvatarImage,
+  retainAvatarImage,
+  subscribeAvatarImage,
+} from '../utils/media/avatarImages';
 
 // Existing resolved Matrix URLs are accepted at the component boundary. The
 // actual fetch is rebuilt from MXC and measured CSS size, not the caller's URL size.
@@ -25,11 +31,11 @@ export const useAvatarMedia = (
   const generation = useSyncExternalStore(subscribeAvatarSession, avatarGeneration);
   const [element, setElement] = useState<Element | null>(null);
   const ref = useCallback((node: Element | null) => setElement(node), []);
-  const [visible, setVisible] = useState(false);
+  const [visible, setVisible] = useState<boolean>();
   const [pixels, setPixels] = useState(0);
   const eager = options?.eager ?? false;
   const enabled = options?.enabled !== false;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!element) return undefined;
     const measure = () =>
       setPixels(
@@ -39,13 +45,15 @@ export const useAvatarMedia = (
     const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
     resize?.observe(element);
     window.addEventListener('resize', measure);
-    const unobserve = observeIntersection(null, element, setVisible);
     return () => {
       resize?.disconnect();
-      unobserve();
       window.removeEventListener('resize', measure);
     };
   }, [element, options?.size]);
+  useEffect(() => {
+    if (!element) return undefined;
+    return observeIntersection(null, element, setVisible);
+  }, [element]);
   const mxc = avatarMxc(mx, source);
   const direct =
     !mxc && source && /^(blob:|data:image\/|https?:\/|\/)/i.test(source) ? source : undefined;
@@ -54,53 +62,51 @@ export const useAvatarMedia = (
   const original = !!options?.original;
   const animated = original || !reduced;
   const key = JSON.stringify([
-    source,
+    mxc ?? source,
     size,
     authentication,
     animated,
     original,
     avatarClientScope(mx),
   ]);
-  const [resolved, setResolved] = useState<{ key: string; src: string }>();
   const [failedKey, setFailedKey] = useState<string>();
   const [attempt, setAttempt] = useState(0);
-  const active =
-    enabled && (visible || eager) && (size > 0 || original) && avatarSessionActive(mx, generation);
+  const usable = enabled && (size > 0 || original) && avatarSessionActive(mx, generation);
+  const cacheable = usable && !!(mxc || localSource);
+  const subscribe = useCallback(
+    (listener: () => void) => (cacheable ? subscribeAvatarImage(key, listener) : () => undefined),
+    [cacheable, key]
+  );
+  const snapshot = useCallback(
+    () => (cacheable ? getAvatarImage(key) : undefined),
+    [cacheable, key]
+  );
+  const image = useSyncExternalStore(subscribe, snapshot);
+  // A remount can use a decoded cache hit before the intersection observer's
+  // first callback. Still wait for that callback before starting new loads.
+  const shown = (visible !== false || eager) && failedKey !== key ? image : undefined;
+  useLayoutEffect(() => (shown ? retainAvatarImage(key, shown) : undefined), [key, shown]);
+
+  const active = usable && (visible || eager);
   useEffect(() => {
-    if (!active) {
-      setResolved(undefined);
-      return undefined;
-    }
+    if (!active) return undefined;
     const load = mxc
-      ? loadAvatarMedia(mx, mxc, { size, animated, authentication, original, retry: attempt > 0 })
+      ? () =>
+          loadAvatarMedia(mx, mxc, { size, animated, authentication, original, retry: attempt > 0 })
       : localSource &&
-        fetch(localSource).then((response) => {
-          if (!response.ok) throw new Error('Avatar request failed');
-          return response.blob();
-        });
-    if (!load) {
-      setResolved(undefined);
-      return undefined;
-    }
+        (() =>
+          fetch(localSource).then((response) => {
+            if (!response.ok) throw new Error('Avatar request failed');
+            return response.blob();
+          }));
+    if (!load) return undefined;
     let cancelled = false;
-    let url: string | undefined;
     setFailedKey(undefined);
-    load
-      .then((blob) => receivedImage(blob))
-      .then((blob) => {
-        if (cancelled || !avatarSessionActive(mx, generation)) return;
-        url = URL.createObjectURL(blob);
-        setResolved({ key, src: url });
-      })
-      .catch((error: unknown) => {
-        if (cancelled || !avatarSessionActive(mx, generation)) return;
-        if (error instanceof AvatarCorsError && !authentication)
-          setResolved({ key, src: error.url });
-        else setFailedKey(key);
-      });
+    prepareAvatarImage(key, mx, load).catch(() => {
+      if (!cancelled && avatarSessionActive(mx, generation)) setFailedKey(key);
+    });
     return () => {
       cancelled = true;
-      if (url) URL.revokeObjectURL(url);
     };
   }, [
     active,
@@ -134,14 +140,10 @@ export const useAvatarMedia = (
       navigator.serviceWorker?.removeEventListener('controllerchange', retry);
     };
   }, [failedKey, key]);
-  let displaySrc: string | undefined;
-  if (active && failedKey !== key) {
-    if (!mxc && !localSource) displaySrc = direct;
-    else if (resolved?.key === key) displaySrc = resolved.src;
-  }
+  const directSrc = active && failedKey !== key && !cacheable ? direct : undefined;
   return {
     ref,
-    src: displaySrc,
+    src: shown?.image.src ?? directSrc,
     error: failedKey === key,
     onError: () => setFailedKey(key),
     retry: () => setAttempt((value) => value + 1),

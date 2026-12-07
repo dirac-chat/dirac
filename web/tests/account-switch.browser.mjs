@@ -9,11 +9,13 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { device, goOnUnverified, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 
 // Options also come from `tmp/account-switch.<PORT>.json` or else
 // `tmp/account-switch.json` (in `web/`), for runners that pass no environment
-// of their own: { "accounts", "widths", "measure" }.
+// of their own: { "accounts", "widths", "measure", "pictureAccounts", "screenshots" }.
+// pictureAccounts can select one { homeserver, user, password } per server for
+// the picture checks. The rest of the suite uses one server for its shared room.
 const optionsFile = (name) =>
   readFile(new URL(`../tmp/${name}`, import.meta.url), 'utf8').then((text) => JSON.parse(text));
 const options = await optionsFile(`account-switch.${process.env.PORT}.json`)
@@ -40,8 +42,20 @@ const widths = String(process.env.ACCOUNT_SWITCH_WIDTHS ?? options.widths ?? '12
 const measure = process.argv.includes('--measure') || !!options.measure;
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
 const PATIENCE = { timeout: 60_000 };
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const people = ['Avery', 'Morgan', 'Robin'];
+
+const dismissVerification = async (page) => {
+  await goOnUnverified(page);
+  const done = page
+    .getByTestId('recovery-dialog')
+    .filter({ hasText: 'Device Verified' })
+    .getByRole('button', { name: 'Done', exact: true });
+  await page.addLocatorHandler(done, async () => {
+    await done.click({ timeout: 10_000 }).catch(async (error) => {
+      if (await done.isVisible()) throw error;
+    });
+  });
+};
 
 /** Runs `check` until it stops throwing, or throws its last failure. */
 const until = async (check, { timeout } = PATIENCE) => {
@@ -62,14 +76,44 @@ const until = async (check, { timeout } = PATIENCE) => {
  * Signs a further account in with Add Account, from the rail's tile, over
  * the open account's page; the new account opens at its Home.
  */
-const addAccount = async (page, { user, password }) => {
+const addAccount = async (page, { user, password, homeserver: server }) => {
   await page.getByTestId('add-account-tab').click(PATIENCE);
   const dialog = page.getByTestId('add-account');
-  await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-  await dialog.locator('input[name="usernameInput"]').fill(user);
-  await dialog.locator('input[name="passwordInput"]').fill(password);
-  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
-  await dialog.waitFor({ state: 'detached', ...PATIENCE });
+  const username = dialog.locator('input[name="usernameInput"]');
+  await username.waitFor(PATIENCE);
+  if (server && server !== homeserver) {
+    const oldInput = await username.elementHandle(PATIENCE);
+    await dialog.locator('button[aria-pressed]').first().click(PATIENCE);
+    await page.locator(`[data-server="${server}"]`).click(PATIENCE);
+    await page.waitForFunction(
+      (picked) =>
+        new URLSearchParams(location.hash.split('?')[1]).get('addAccountServer') === picked,
+      server,
+      PATIENCE
+    );
+    await page.waitForFunction((input) => !input.isConnected, oldInput, PATIENCE);
+    await oldInput.dispose();
+  }
+  // The dialog can rebuild the form while looking up the selected server.
+  // Enter both fixture values and submit on the same form.
+  await username.evaluate(
+    (input, values) => {
+      const userInput = /** @type {HTMLInputElement} */ (input);
+      const form = userInput.form;
+      const passwordInput = /** @type {HTMLInputElement} */ (
+        form.elements.namedItem('passwordInput')
+      );
+      userInput.value = values.user;
+      passwordInput.value = values.password;
+      form.requestSubmit();
+    },
+    { user, password },
+    PATIENCE
+  );
+  await dialog.waitFor({ state: 'detached', ...PATIENCE }).catch(async (error) => {
+    console.error(`Add Account stayed open: ${await dialog.innerText()}`);
+    throw error;
+  });
   // The dialog closes a moment before the new account shows: a click on the
   // rail meanwhile is undone when it does.
   await page.waitForFunction(
@@ -82,8 +126,9 @@ const addAccount = async (page, { user, password }) => {
 const errors = [];
 const consoleLines = [];
 
-const fillLogin = async (page, user, password) => {
-  await page.waitForURL((url) => `${url.href}/`.startsWith(loginUrl), PATIENCE);
+const fillLogin = async (page, user, password, server = homeserver) => {
+  const expected = `${base}/#/login/${encodeURIComponent(server)}/`;
+  await page.waitForURL((url) => `${url.href}/`.startsWith(expected), PATIENCE);
   await page.locator('input[name="usernameInput"]').fill(user);
   await page.locator('input[name="passwordInput"]').fill(password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -125,7 +170,8 @@ const seed = async () => {
     await me.send(lounge, `${who} says hello in the lounge`);
     await me.send(garden, `${who} waters the garden`);
     await me.send(notes, `${who} keeps notes`);
-    devices.push({ me, who, space, lounge, garden, notes, clubs });
+    const pictures = await seedRailPictures(me, space, index);
+    devices.push({ me, who, space, lounge, garden, notes, clubs, pictures });
   }
   // One room every account is in, at the same address in each.
   const [first, ...others] = devices;
@@ -304,6 +350,347 @@ const checkFrames = (label, frames, { from, to, fromUrl, toUrl, foreign, rail, o
 
 const shownAccount = (page) => page.evaluate(() => document.documentElement.dataset.account);
 
+const sampleRailPictures = (page, input) =>
+  page.evaluate(async ({ clicks, expected, capture, background }) => {
+    const rail = '[data-testid="rail-scroll"]';
+    const group = '[data-testid="account-group"]';
+    const home = ':is([data-testid="home-tab"], [data-testid="account-home"])';
+    const keyOf = (tile) =>
+      JSON.stringify([tile.closest(group).dataset.account, tile.dataset.id ?? 'home']);
+    const imageVisible = (image) => {
+      if (!image.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return false;
+      const { top, bottom, left, right, width, height } = image.getBoundingClientRect();
+      const clip = image.closest(rail).getBoundingClientRect();
+      return (
+        width > 0 &&
+        height > 0 &&
+        top < Math.min(clip.bottom, innerHeight) &&
+        bottom > Math.max(clip.top, 0) &&
+        left < Math.min(clip.right, innerWidth) &&
+        right > Math.max(clip.left, 0)
+      );
+    };
+    const painted = () => {
+      const pictures = new Map();
+      document
+        .querySelectorAll(`${rail} ${group} :is(${home}, button[data-id])`)
+        .forEach((tile) => {
+          const images = [...tile.querySelectorAll('img')].filter(imageVisible);
+          const ready = images.filter((image) => image.complete && image.naturalWidth > 0);
+          if (ready.length) pictures.set(keyOf(tile), ready.length);
+        });
+      return pictures;
+    };
+    const before = painted();
+    if (before.size < expected)
+      throw new Error(`Only ${before.size} of ${expected} pictures painted`);
+    const add = document.querySelector('[data-testid="add-account-tab"]');
+    const addIcon = add.querySelector('svg');
+    const frames = [];
+    let finished;
+    let captured = false;
+    const began = performance.now();
+    const sampling = new Promise((resolve) => {
+      const next = () => {
+        const now = painted();
+        const missing = [...before]
+          .filter(([key, size]) => (now.get(key) ?? 0) < size)
+          .map(([key]) => key);
+        const addTile = document.querySelector('[data-testid="add-account-tab"] svg');
+        const addMissing = !addTile?.checkVisibility() || addTile.innerHTML !== addIcon.innerHTML;
+        if (missing.length && capture && !captured) {
+          captured = true;
+          Reflect.get(window, 'captureRailPictureFlash')();
+        }
+        frames.push({ t: Math.round(performance.now() - began), missing, addMissing });
+        if (finished !== undefined && performance.now() - finished >= 1000) resolve();
+        else requestAnimationFrame(next);
+      };
+      next();
+    });
+    if (background) {
+      await Reflect.get(window, 'renameBackgroundSpace')();
+      const deadline = performance.now() + 10_000;
+      await new Promise((resolve, reject) => {
+        const next = () => {
+          if (
+            document.querySelector(
+              `button[data-id="${CSS.escape(background.space)}"][aria-label="${CSS.escape(
+                background.name
+              )}"]`
+            )
+          )
+            resolve();
+          else if (performance.now() > deadline) reject(new Error('Background space did not sync'));
+          else requestAnimationFrame(next);
+        };
+        requestAnimationFrame(next);
+      });
+    }
+    for (const { account, tile } of clicks) {
+      const selector = tile === 'home' ? home : `button[data-id="${CSS.escape(tile)}"]`;
+      const target = document.querySelector(
+        `${group}[data-account="${CSS.escape(account)}"] ${selector}`
+      );
+      if (!target) throw new Error('Switch tile missing');
+      target.click();
+      const deadline = performance.now() + 10_000;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve, reject) => {
+        const next = () => {
+          if (document.documentElement.dataset.account === account) resolve();
+          else if (performance.now() > deadline) reject(new Error('Account did not switch'));
+          else requestAnimationFrame(next);
+        };
+        requestAnimationFrame(next);
+      });
+    }
+    finished = performance.now();
+    await sampling;
+    return { frames, pictures: before.size, captured };
+  }, input);
+
+const seedRailPictures = async (me, space, index) => {
+  const profile = await me.upload(png(96, [60, 130 + index * 30, 190]));
+  const spacePicture = await me.upload(png(96, [180, 90 + index * 40, 100]));
+  await me.setAvatar(profile);
+  await me.setState(space, 'm.room.avatar', '', { url: spacePicture });
+  return {
+    me,
+    account: me.userId,
+    space,
+    mediaIds: [profile, spacePicture].map((mxc) => mxc.split('/').at(-1)),
+  };
+};
+
+const checkRailPictures = async (page, entries, checkBackground = false) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.addInitScript(() => {
+    const trace = { requests: [], revoked: [], attachedRevocations: [] };
+    Reflect.set(window, 'railPictureTrace', trace);
+    const originalFetch = window.fetch;
+    window.fetch = (...args) => {
+      const input = args[0];
+      const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+      if (path.includes('/media/thumbnail/')) trace.requests.push(path);
+      return originalFetch(...args);
+    };
+    const revoke = URL.revokeObjectURL;
+    URL.revokeObjectURL = (url) => {
+      trace.revoked.push(url);
+      if ([...document.images].some((image) => image.src === url)) {
+        trace.attachedRevocations.push(url);
+      }
+      revoke(url);
+    };
+  });
+  // Reload with empty decoded and persistent avatar caches, while retaining
+  // the Matrix sign-ins. Wait for the first pictures before looking for a flash.
+  await page.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const request = indexedDB.deleteDatabase('dirac-avatar-media');
+        request.onsuccess = () => resolve(undefined);
+        request.onerror = () => reject(request.error);
+      })
+  );
+  await page.reload();
+  const [a, b] = entries;
+  const expected = entries.length * 2;
+  for (const { account, space } of entries) {
+    const group = page.locator(`[data-testid="account-group"][data-account="${account}"]`);
+    for (const tile of [
+      group.locator(':is([data-testid="home-tab"], [data-testid="account-home"])'),
+      group.locator(`button[data-id="${space}"]`),
+    ]) {
+      await tile.locator('img[data-image-loaded="true"]').waitFor(PATIENCE);
+    }
+  }
+  const cold = (await shownAccount(page)) === a.account ? b : a;
+  const warm = cold === a ? b : a;
+  let screenshot;
+  let phase;
+  if (options.screenshots) {
+    await page.exposeBinding('captureRailPictureFlash', () => {
+      screenshot = page
+        .screenshot({
+          path: `${options.screenshots}/${browserName}-${entries.length}-${phase}.png`,
+          timeout: 5000,
+        })
+        .catch((error) => console.error(`Flash screenshot: ${error.message}`));
+    });
+  }
+  const trace = () => page.evaluate(() => Reflect.get(window, 'railPictureTrace'));
+  const initial = await trace();
+  const problems = [];
+  const scenarios = [
+    ['first-after-reload', [{ account: cold.account, tile: 'home' }]],
+    ['other-account-space', [{ account: warm.account, tile: warm.space }]],
+    [
+      'rapid-switches',
+      [
+        { account: cold.account, tile: 'home' },
+        { account: warm.account, tile: warm.space },
+        { account: cold.account, tile: 'home' },
+      ],
+    ],
+  ];
+  const background = { space: warm.space, name: 'After-school Workshop' };
+  if (checkBackground) {
+    await page.exposeBinding('renameBackgroundSpace', () =>
+      warm.me.setState(warm.space, 'm.room.name', '', { name: background.name })
+    );
+    scenarios.push(['background-sync', []]);
+  }
+  for (const [label, clicks] of scenarios) {
+    phase = label;
+    const { frames, pictures, captured } = await sampleRailPictures(page, {
+      clicks,
+      expected,
+      capture: !!options.screenshots,
+      background: label === 'background-sync' ? background : undefined,
+    });
+    if (captured) await screenshot;
+    const bad = frames.filter((frame) => frame.missing.length || frame.addMissing);
+    console.log(
+      `rail pictures ${label}: ${bad.length}/${frames.length} problem frames across ${pictures} pictures`
+    );
+    if (bad.length) problems.push({ label, frames: bad.length, first: bad[0] });
+  }
+  if (!measure) assert.deepEqual(problems, [], 'Rail pictures remain painted through every switch');
+  const requests = (await trace()).requests.slice(initial.requests.length);
+  const mediaIds = new Set(entries.flatMap(({ mediaIds }) => mediaIds));
+  assert.deepEqual(
+    requests.filter((path) => mediaIds.has(decodeURIComponent(path.split('/').at(-1)))),
+    [],
+    'No loaded rail picture is fetched again'
+  );
+  return { trace, active: cold.account };
+};
+
+const checkRailPictureRelease = async (page, { trace, active }) => {
+  const group = page.locator(`[data-testid="account-group"][data-account="${active}"]`);
+  const urls = await group.locator('img').evaluateAll((images) => images.map((image) => image.src));
+  assert.ok(urls.length >= 2 && urls.every((url) => url.startsWith('blob:')));
+  await page.getByTestId('account-tab').click(PATIENCE);
+  await page.getByRole('button', { name: 'Logout', exact: true }).click(PATIENCE);
+  await page
+    .getByTestId('logout-dialog')
+    .getByRole('button', { name: 'Logout', exact: true })
+    .click(PATIENCE);
+  await group.waitFor({ state: 'detached', ...PATIENCE });
+  await until(async () => {
+    const { revoked, attachedRevocations } = await trace();
+    assert.ok(
+      urls.every((url) => revoked.includes(url)),
+      'The signed-out account releases its URLs'
+    );
+    assert.deepEqual(attachedRevocations, [], 'Displayed pictures never point at revoked URLs');
+  });
+  console.log(`sign-out released ${urls.length} rail URLs without revoking a displayed image`);
+};
+
+const checkRoomPictureReuse = async (page, entries, returnTo) => {
+  const warm = new Map();
+  for (const { account, room, roomName } of entries) {
+    const outcome = await page.evaluate(switchIn, {
+      account,
+      destination: { kind: 'room', roomId: room },
+    });
+    assert.equal(outcome.status, 'opened');
+    const photo = 'img[data-image-loaded="true"]';
+    const pictures = [
+      page.locator(`[data-room-id="${room}"] ${photo}`).first(),
+      page
+        .locator(`[data-testid="room-title"]`, { hasText: roomName })
+        .locator('xpath=../..')
+        .locator(photo),
+      page.locator(`[data-testid="members-drawer"] [data-user-id="${account}"] ${photo}`),
+    ];
+    if (!(await page.getByTestId('members-drawer').isVisible())) {
+      await page.getByRole('button', { name: 'Members', exact: true }).click(PATIENCE);
+    }
+    const urls = await Promise.all(
+      pictures.map(async (picture) => {
+        await picture.waitFor(PATIENCE);
+        return picture.getAttribute('src');
+      })
+    );
+    warm.set(account, { pictures, urls, room });
+  }
+  // The account-scoped views remount on each visit. All three picture uses
+  // must still resolve to the already loaded object URLs when they return.
+  const visit = async (account) => {
+    const { pictures, urls, room } = warm.get(account);
+    const outcome = await page.evaluate(switchIn, {
+      account,
+      destination: { kind: 'room', roomId: room },
+    });
+    assert.equal(outcome.status, 'opened');
+    const actual = await Promise.all(
+      pictures.map(async (picture) => {
+        await picture.waitFor(PATIENCE);
+        return picture.getAttribute('src');
+      })
+    );
+    assert.deepEqual(
+      actual,
+      urls,
+      'Room list, room header, and member pictures reuse their loaded URLs'
+    );
+  };
+  for (const { account } of entries.filter((entry) => entry.account !== returnTo))
+    await visit(account);
+  await visit(returnTo);
+  console.log(`room list, header, and member pictures reused on ${entries.length} homeservers`);
+};
+
+const runCrossHomeserverPictures = async (browser, pictureAccounts) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: pictureAccounts.map((account) => account.homeserver),
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  try {
+    const page = await context.newPage();
+    await dismissVerification(page);
+    const entries = [];
+    for (const [index, account] of pictureAccounts.entries()) {
+      const me = await device(account.homeserver, account);
+      const space = await me.createRoom({
+        name: `${people[index]}'s Workshop`,
+        creation_content: { type: 'm.space' },
+      });
+      const pictures = await seedRailPictures(me, space, index);
+      const roomName = `${people[index]}'s Reading Room`;
+      // The room list shows photos for direct chats. Use a self chat so
+      // this fixture only needs one account on each homeserver.
+      const room = await me.createRoom({ name: roomName, is_direct: true });
+      await me.setAccountData('m.direct', { [me.userId]: [room] });
+      await me.setState(room, 'm.room.avatar', '', {
+        url: await me.upload(png(96, [105, 163, 98 + index * 40])),
+      });
+      entries.push({ ...pictures, room, roomName });
+    }
+    const [first, ...others] = pictureAccounts;
+    await page.goto(`${base}/#/login/${encodeURIComponent(first.homeserver)}/`);
+    await fillLogin(page, first.user, first.password, first.homeserver);
+    await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
+    for (const account of others) await addAccount(page, account);
+    const result = await checkRailPictures(page, entries, true);
+    await checkRoomPictureReuse(page, entries, result.active);
+    await checkRailPictureRelease(page, result);
+  } finally {
+    await context.close();
+  }
+};
+
 const run = async (context, page) => {
   const { devices, hall, outsider } = await seed();
   const byUser = new Map(devices.map((entry) => [entry.me.userId, entry]));
@@ -319,6 +706,10 @@ const run = async (context, page) => {
   await fillLogin(page, accounts[0].user, accounts[0].password);
   await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
   for (const account of accounts.slice(1)) await addAccount(page, account);
+  await checkRailPictures(
+    page,
+    devices.map(({ pictures }) => pictures)
+  );
   // Read receipts go out only from the window that has the focus.
   await page.bringToFront();
   await page.waitForFunction(() => document.hasFocus(), null, PATIENCE);
@@ -706,30 +1097,46 @@ const run = async (context, page) => {
 
 const browser = await launchBackendBrowser(browserName);
 try {
-  const context = await browser.newContext({ viewport: { width: widths[0], height: 900 } });
-  const config = {
-    defaultHomeserver: 0,
-    homeserverList: [homeserver],
-    allowCustomHomeservers: false,
-    hashRouter: { enabled: true, basename: '/' },
-  };
-  await context.route('**/config.json', (route) => route.fulfill({ json: config }));
-  const page = await context.newPage();
-  await keepLinkPreviewsOff(page);
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
-  try {
-    await run(context, page);
-  } catch (error) {
-    console.error(['URL', page.url()].join(': '));
-    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
-    console.error(['PAGE', text.slice(0, 1500)].join(': '));
-    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
-    console.error(['CONSOLE', ...consoleLines.slice(-15)].join(' | '));
-    throw error;
+  if (options.pictureAccounts) {
+    await runCrossHomeserverPictures(browser, options.pictureAccounts);
+  } else {
+    const context = await browser.newContext({ viewport: { width: widths[0], height: 900 } });
+    const config = {
+      defaultHomeserver: 0,
+      homeserverList: [homeserver],
+      allowCustomHomeservers: false,
+      hashRouter: { enabled: true, basename: '/' },
+    };
+    await context.route('**/config.json', (route) => route.fulfill({ json: config }));
+    const page = await context.newPage();
+    await dismissVerification(page);
+    await keepLinkPreviewsOff(page);
+    page.on('pageerror', (error) => {
+      // WebKit can also emit its resource diagnostics as page errors. The
+      // picture checks already require these thumbnails to load and paint.
+      if (
+        browserName === 'webkit' &&
+        /\/_matrix\/client\/v1\/media\/thumbnail\/.* due to access control checks\.$/.test(
+          error.message
+        )
+      )
+        return;
+      errors.push(error.message);
+    });
+    page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+    try {
+      await run(context, page);
+    } catch (error) {
+      console.error(['URL', page.url()].join(': '));
+      const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+      console.error(['PAGE', text.slice(0, 1500)].join(': '));
+      console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+      console.error(['CONSOLE', ...consoleLines.slice(-15)].join(' | '));
+      throw error;
+    }
+    console.log(JSON.stringify({ browser: browserName, accounts: accounts.length, widths }));
+    await context.close();
   }
-  console.log(JSON.stringify({ browser: browserName, accounts: accounts.length, widths }));
-  await context.close();
 } finally {
   await browser.close();
 }

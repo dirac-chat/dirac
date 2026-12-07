@@ -1,5 +1,6 @@
 import type { MediaClient } from './mediaClient';
 import { clearMediaCache } from '../media-cache';
+import { isSignInRetired } from '../../state/signIns';
 
 let generation = 0;
 let ended = false;
@@ -15,19 +16,29 @@ export const subscribeAvatarSession = (listener: () => void) => {
     listeners.delete(listener);
   };
 };
+export const avatarAccountScope = (mx: MediaClient) =>
+  JSON.stringify([mx.getHomeserverUrl(), mx.getUserId()]);
 export const avatarClientScope = (mx: MediaClient) => {
+  if (mx.owner) {
+    return JSON.stringify([
+      'avatar',
+      avatarAccountScope(mx),
+      mx.owner.slot,
+      mx.owner.signIn,
+      generation,
+    ]);
+  }
   if (!clients.has(mx)) {
     nextClient += 1;
     clients.set(mx, nextClient);
   }
   return `avatar:${clients.get(mx)}:${generation}`;
 };
-export const avatarAccountScope = (mx: MediaClient) =>
-  JSON.stringify([mx.getHomeserverUrl(), mx.getUserId()]);
 export const avatarSessionActive = (mx: MediaClient, epoch: number) =>
   !ended &&
   epoch === generation &&
   !blocked.has(mx) &&
+  !isSignInRetired(mx.owner?.signIn) &&
   !blockedAccounts.has(avatarAccountScope(mx));
 
 const invalidate = () => {
