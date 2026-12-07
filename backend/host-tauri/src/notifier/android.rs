@@ -1,15 +1,13 @@
 //! The Android output: `chat.dirac.notifications.DiracNotifications`, called
-//! over JNI with the application context, which `ndk-context` holds for the
-//! process (tao registers it with the activity; a start without one has to
-//! register it first).
+//! over JNI with the application context, which the activity or the
+//! headless start keeps for the process (`crate::android`).
 
 use std::{path::PathBuf, sync::Arc};
 
 use jni::{
-    Env, JValue, JavaVM, jni_sig, jni_str,
-    objects::{Global, JClass, JClassLoader, JObject},
+    Env, JValue, jni_sig, jni_str,
+    objects::{JClass, JClassLoader, JObject},
     refs::LoaderContext,
-    sys::jobject,
 };
 
 use super::{BoxFuture, Close, Connect, Notifier, Output, Settings, Shown, Trigger, wire};
@@ -101,24 +99,16 @@ async fn blocking<T: Send + 'static>(
         .map_err(|error| error.to_string())?
 }
 
-/// Calls into the Kotlin helper with the class and the application context.
+/// Calls into the Kotlin helper with the class and the application context,
+/// which the activity or the headless start kept (`crate::android`).
 fn call<T>(
     work: impl FnOnce(&mut Env, &JClass, &JObject) -> Result<T, jni::errors::Error>,
 ) -> Result<T, String> {
-    let android = ndk_context::android_context();
-    if android.vm().is_null() || android.context().is_null() {
-        return Err("the app's context is not registered".to_owned());
-    }
-    // SAFETY: the pointer registered for this process's Java VM, which lives
-    // as long as the process.
-    let vm = unsafe { JavaVM::from_raw(android.vm().cast()) };
+    let (Some(vm), Some(global)) = (crate::android::vm(), crate::android::context()) else {
+        return Err("the app's context is not known yet".to_owned());
+    };
     vm.attach_current_thread(|env| -> Result<T, jni::errors::Error> {
-        let raw: jobject = android.context().cast();
-        // SAFETY: a global reference to the application context that its
-        // registrant owns and never deletes while the process runs; borrowed,
-        // not taken over (see tls.rs).
-        let global = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
-        let context = env.new_local_ref(&*global)?;
+        let context = env.new_local_ref(&**global)?;
         // A thread the runtime made finds the app's classes only through
         // the app's own class loader.
         let loader = env

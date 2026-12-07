@@ -36,7 +36,7 @@ import assert from 'node:assert/strict';
 import { execFile, execFileSync } from 'node:child_process';
 import { _android as android } from 'playwright-core';
 import { checkRecreatedActivity } from './support/androidStart.mjs';
-import { png } from './support/homeserver.mjs';
+import { device, png } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -346,6 +346,57 @@ const run = async () => {
     shell(`rm -f ${sharedPath}`);
     shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`);
   }
+
+  // A tap on one of the app's notifications opens its account at the room
+  // and the message: into the running app from the background, and as a new
+  // activity in a process that already had one, which starts over in a new
+  // process with the tap's intent. The intent is the one the notification
+  // carries (`DiracNotifications`); the main suite taps a real one.
+  const other = await device(homeserver, accounts[0]);
+  const tapRoom = await other.createRoom({ name: 'Tapped', preset: 'private_chat' });
+  const tapEvent = await other.send(tapRoom, 'opened from a notification');
+  await page.evaluate(() => {
+    window.location.hash = '#/home/';
+  });
+  await page.locator(`[data-room-id="${tapRoom}"]`).first().waitFor({ timeout: PATIENCE });
+  const tapIntent = (flags) =>
+    `am start -n ${pkg}/.MainActivity -f ${flags} -a chat.dirac.action.OPEN_NOTIFICATION` +
+    ` --es chat.dirac.extra.ACCOUNT '${other.userId}' --es chat.dirac.extra.ROOM_ID '${tapRoom}'` +
+    ` --es chat.dirac.extra.EVENT_ID '${tapEvent}' --es chat.dirac.extra.OPENS room`;
+  const opened = (at) =>
+    until('the tapped room at its message', () =>
+      at
+        .evaluate(
+          ([room, event]) => {
+            const where = decodeURIComponent(window.location.hash);
+            return where.includes(room) && where.includes(event);
+          },
+          [tapRoom, tapEvent]
+        )
+        .catch(() => false)
+    );
+  shell('input keyevent KEYCODE_HOME');
+  await sleep(1500);
+  const beforeTap = pid();
+  // New task and single top, as the notification's intent.
+  shell(tapIntent('0x30000000'));
+  await opened(page);
+  assert.equal(pid(), beforeTap, 'a tap into the running app started a new process');
+  console.log('notification tap: the running app opened the room at the message');
+  await page.evaluate(() => {
+    window.location.hash = '#/home/';
+  });
+  // New task and clear task: a new activity, as after Android destroyed the
+  // one before while the process lived on.
+  shell(tapIntent('0x10008000'));
+  await until('a new process', () => {
+    const now = pid();
+    return now && now !== beforeTap && now;
+  });
+  page = await attach();
+  await opened(page);
+  await sessionsIntact(page, users);
+  console.log('notification tap: a new activity opened the room at the message, in a new process');
 
   // A change of configuration the manifest does not take itself (the
   // font's size) recreates the activity: the app starts over the same way.

@@ -118,6 +118,11 @@ fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
         tracing::error!(%why, "the backend cannot run in this process");
         return false;
     }
+    // Notifications follow the process's backend whichever way it started.
+    crate::notifier::android::start(
+        process.root().to_path_buf(),
+        crate::notifier::process_connect(),
+    );
     if made {
         tracing::info!("the backend starts without a window");
         tauri::async_runtime::spawn(async move {

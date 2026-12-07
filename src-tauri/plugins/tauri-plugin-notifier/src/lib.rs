@@ -46,10 +46,11 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
             #[cfg(target_os = "android")]
             {
                 api.register_android_plugin("chat.dirac.notifications", "NotifierPlugin")?;
-                notifier::start_android(app);
+                notifier::start_android();
             }
+            let _ = app;
             #[cfg(not(target_os = "android"))]
-            let _ = (app, api);
+            let _ = api;
             Ok(())
         })
         .build()

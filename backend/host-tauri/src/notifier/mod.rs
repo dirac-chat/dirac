@@ -1424,23 +1424,21 @@ pub fn get() -> Option<Arc<Notifier>> {
     INSTANCE.get().cloned()
 }
 
-/// Starts the notifier of the Android app, once per process.
+/// Starts the notifier of the Android app, once per process, on the
+/// process's backend (`process.rs`), which the plugin's setup made or found.
 #[cfg(target_os = "android")]
-pub fn start_android<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
-    use tauri::Manager;
-    // The backend's root, where the headless start keeps them too.
-    let Ok(dir) = app.path().app_data_dir().map(|dir| dir.join("backend")) else {
-        tracing::warn!("notifications have no place for their ledger");
+pub fn start_android() {
+    let Some(process) = crate::process::current() else {
+        tracing::warn!("notifications have no backend to follow");
         return;
     };
-    let app = app.clone();
-    android::start(
-        dir,
-        Box::new(move |sink| {
-            let app = app.clone();
-            Box::pin(async move { crate::connect_native(&app, move |down| sink(down)).await })
-        }),
-    );
+    android::start(process.root().to_path_buf(), process_connect());
+}
+
+/// A connection to the process's backend, with or without a window.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn process_connect() -> Connect {
+    Box::new(|sink| Box::pin(async move { crate::connect_process(move |down| sink(down)).await }))
 }
 
 /// Waits a little for the backend's announcement of what the page asks to
