@@ -59,7 +59,9 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
                 .clone()
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| localpart(&notification.sender));
-            let text = if settings.content {
+            // A message whose sender the timeline would warn about says
+            // nothing of itself (the backend withheld it).
+            let text = if settings.content && notification.shield.is_none() {
                 text::message_text(notification)
             } else {
                 "New message".to_owned()
@@ -104,6 +106,11 @@ pub fn cancel(close: &Close) -> Value {
         Close::Rooms { account, room_ids } => json!({ "account": account, "roomIds": room_ids }),
         Close::Invites { account } => json!({ "account": account, "invites": true }),
         Close::Account { account } => json!({ "account": account }),
+        Close::Event {
+            account,
+            room_id,
+            event_id,
+        } => json!({ "account": account, "roomId": room_id, "eventId": event_id }),
         Close::All => json!({}),
         Close::LeftOver {
             account,
@@ -220,6 +227,26 @@ mod tests {
         );
         assert_eq!(without["text"], "New message");
         assert!(!without.to_string().contains("Trailhead"));
+        // A sender the timeline would warn about: nothing of the message.
+        let Shown::Message {
+            mut notification, ..
+        } = shown.clone()
+        else {
+            unreachable!()
+        };
+        notification.shield = Some(dirac_protocol::timeline::Shield::Unverified);
+        notification.content = json!({});
+        let warned = Shown::Message {
+            account: "@ana:example.org".into(),
+            account_name: "Ana Lima".into(),
+            account_label: None,
+            room_name: None,
+            direct: false,
+            unread: 1,
+            notification,
+            replaces: false,
+        };
+        assert_eq!(post(&warned, Settings::default())["text"], "New message");
     }
 
     #[test]
@@ -233,6 +260,14 @@ mod tests {
         // Only what was posted before this run began.
         assert_eq!(request["before"], 1_700);
         assert_eq!(cancel(&Close::All), json!({}));
+        assert_eq!(
+            cancel(&Close::Event {
+                account: "@ana:example.org".into(),
+                room_id: "!a".into(),
+                event_id: "$e".into(),
+            }),
+            json!({"account": "@ana:example.org", "roomId": "!a", "eventId": "$e"})
+        );
         assert_eq!(
             cancel(&Close::Invites {
                 account: "@ana:example.org".into()

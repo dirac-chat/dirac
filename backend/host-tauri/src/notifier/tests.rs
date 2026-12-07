@@ -1106,3 +1106,142 @@ fn each_notification_names_its_account_when_several_are_signed_in() {
     state.accounts.get_mut(BO).unwrap().name = "Ana Lima".into();
     assert_eq!(label(&state).as_deref(), Some(ANA));
 }
+
+/// The acknowledgments a notifier sent: event IDs and `readElsewhere` seqs.
+fn acked(notifier: &Notifier) -> (Vec<String>, Vec<u64>) {
+    let mut events = Vec::new();
+    let mut reads = Vec::new();
+    for up in notifier.sent.lock().unwrap().iter() {
+        if let Up::Req { method, params, .. } = up
+            && method == "notifications.ack"
+        {
+            events.extend(
+                params["eventIds"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|id| id.as_str().unwrap().to_owned()),
+            );
+            reads.extend(
+                params["readElsewhere"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|s| s.as_u64().unwrap()),
+            );
+        }
+    }
+    (events, reads)
+}
+
+#[test]
+fn on_android_what_the_notifier_settled_is_acknowledged() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1)]),
+        )
+        .await;
+        // The notifier asks to acknowledge what it takes.
+        let subscribed = notifier.sent.lock().unwrap().iter().any(|up| {
+            matches!(up, Up::Sub { stream, params, .. }
+                if stream == "notifications" && params["acknowledges"] == json!(true))
+        });
+        assert!(subscribed);
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        let told = |id: &str| serde_json::to_value(notification("!a", id)).unwrap();
+        // Shown, then told again: both acknowledged, shown once.
+        notifier.take_in(snap(notifications, told("$1"))).await;
+        notifier.take_in(snap(notifications, told("$1"))).await;
+        // Nothing to show while switched off: acknowledged all the same.
+        notifier.set_enabled(false).await;
+        notifier.take_in(snap(notifications, told("$2"))).await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+        let read = sub_of(&notifier, "readElsewhere", ANA);
+        notifier
+            .take_in(snap(
+                read,
+                json!({"roomId": "!a", "eventId": "$1", "seq": 7}),
+            ))
+            .await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::Event {
+                account: ANA.into(),
+                room_id: "!a".into(),
+                event_id: "$1".into()
+            })
+        );
+        assert_eq!(
+            acked(&notifier),
+            (
+                vec!["$1".to_owned(), "$1".to_owned(), "$2".to_owned()],
+                vec![7]
+            )
+        );
+    });
+}
+
+#[test]
+fn a_post_android_refused_is_neither_recorded_nor_acknowledged() {
+    struct Refusing;
+    impl Output for Refusing {
+        fn show<'a>(&'a self, _: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Err("no permission".to_owned()) })
+        }
+        fn close<'a>(&'a self, _: &'a Close) -> BoxFuture<'a, ()> {
+            Box::pin(async {})
+        }
+    }
+    let notifier = Notifier::new(Arc::new(Refusing), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(notification("!a", "$1")).unwrap(),
+            ))
+            .await;
+    });
+    assert!(acked(&notifier).0.is_empty());
+    assert!(
+        notifier
+            .state
+            .lock()
+            .unwrap()
+            .ledger
+            .get(&slot(ANA), "$1", now_ms())
+            .is_none()
+    );
+}
+
+#[test]
+fn the_linux_app_neither_asks_to_acknowledge_nor_acknowledges() {
+    let notifier = Notifier::new(Arc::new(Recorder::default()), Trigger::Page, None);
+    tauri::async_runtime::block_on(async {
+        notifier.set_enabled(true).await;
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1)]),
+        )
+        .await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(notification("!a", "$1")).unwrap(),
+            ))
+            .await;
+        notifier.show_event(ANA, "!a", "$1").await.unwrap();
+    });
+    assert!(notifier.sent.lock().unwrap().iter().all(|up| match up {
+        Up::Sub { params, .. } => params.is_null(),
+        Up::Req { .. } => false,
+        _ => true,
+    }));
+}

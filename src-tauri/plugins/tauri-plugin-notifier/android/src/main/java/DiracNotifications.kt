@@ -143,7 +143,14 @@ object DiracNotifications {
     val manager = NotificationManagerCompat.from(context)
     synchronized(lock) {
       val account = request.optString("account").takeIf { request.has("account") }
+      // One event's message, which is not to be told after all.
+      val eventId = request.optString("eventId").takeIf { request.has("eventId") }
+      val roomId = request.optString("roomId").takeIf { request.has("roomId") }
+      if (account != null && eventId != null && roomId != null) {
+        if (withoutEvent(context, account, roomId, eventId)) return
+      }
       val rooms = request.optJSONArray("roomIds")?.let { strings(it) }
+        ?: if (eventId != null && roomId != null) setOf(roomId) else null
       val keep = request.optJSONArray("keep")?.let { strings(it) }
       val before = request.optLong("before", 0)
       // Android applies a cancel a moment later: what goes now is counted
@@ -176,6 +183,31 @@ object DiracNotifications {
         if (members(context, of, gone).isEmpty()) manager.cancel(shown.tag, shown.id)
       }
     }
+  }
+
+  /**
+   * Takes one event's message out of its room's notification, silently.
+   * Whether messages are left; with none, the caller removes the
+   * notification.
+   */
+  private fun withoutEvent(context: Context, account: String, room: String, event: String): Boolean {
+    val tag = roomTag(account, room)
+    val shown = active(context).firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return true
+    val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification)
+      ?: return false
+    val left = style.messages.filter { it.extras.getString(EXTRA_EVENT_ID) != event }
+    if (left.size == style.messages.size) return true
+    if (left.isEmpty()) return false
+    style.messages.clear()
+    style.messages.addAll(left)
+    val last = left.last()
+    val updated = NotificationCompat.Builder(context, shown.notification)
+      .setStyle(style)
+      .setContentText(last.text)
+      .setSilent(true)
+      .build()
+    NotificationManagerCompat.from(context).notify(tag, ID_ROOM, updated)
+    return true
   }
 
   /** The account's notifications besides its summary, less those in `gone`. */
@@ -356,6 +388,9 @@ object DiracNotifications {
     // only while that is still shown: one read or dismissed stays away.
     val replaced = if (replaces) style.messages.indexOfFirst { it.extras.getString(EXTRA_EVENT_ID) == event } else -1
     if (replaces && (previous == null || replaced < 0)) return true
+    // Told again (a push handed over again before it was recorded): it shows
+    // already, and is neither added nor sounded a second time.
+    if (!replaces && style.messages.any { it.extras.getString(EXTRA_EVENT_ID) == event }) return true
     if (replaced >= 0) {
       val before = style.messages[replaced]
       val again = NotificationCompat.MessagingStyle.Message(text, before.timestamp, before.person)

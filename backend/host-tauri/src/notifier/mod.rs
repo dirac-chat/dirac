@@ -114,6 +114,13 @@ pub enum Close {
     Invites { account: String },
     /// The account's: it signed out or stopped.
     Account { account: String },
+    /// One event's message in its room's notification: it turned out not
+    /// to notify, or was redacted (Android, from a push).
+    Event {
+        account: String,
+        room_id: String,
+        event_id: String,
+    },
     /// Every one: notifications went off.
     All,
     /// The account's room notifications an earlier run left (posted before
@@ -621,6 +628,7 @@ struct State {
     slots: HashMap<String, String>,
     subs: HashMap<u32, Sub>,
     next_sub: u32,
+    next_req: u32,
     ledger: Ledger,
     settings: Settings,
     focus: Focus,
@@ -651,6 +659,9 @@ pub struct Notifier {
     settings_file: Option<PathBuf>,
     /// When this run began, in milliseconds since the epoch.
     began: u64,
+    /// What the notifier sent, for the tests.
+    #[cfg(test)]
+    sent: Mutex<Vec<Up>>,
 }
 
 impl Notifier {
@@ -695,6 +706,8 @@ impl Notifier {
             ledger_file,
             settings_file,
             began,
+            #[cfg(test)]
+            sent: Mutex::default(),
         })
     }
 
@@ -725,7 +738,7 @@ impl Notifier {
                             state.accounts.clear();
                             state.subscribe(Sub::Accounts)
                         };
-                        connection.send(subscription(id, None, None, "accounts"));
+                        connection.send(subscription(id, None, None, "accounts", Trigger::Page));
                         *this.connection.lock().unwrap() = Some(connection);
                         while let Some(down) = rx.recv().await {
                             this.take_in(down).await;
@@ -744,6 +757,8 @@ impl Notifier {
     }
 
     fn send(&self, up: Up) {
+        #[cfg(test)]
+        self.sent.lock().unwrap().push(up.clone());
         if let Some(connection) = self.connection.lock().unwrap().as_ref() {
             connection.send(up);
         }
@@ -892,11 +907,11 @@ impl Notifier {
                         if let Some(known) = state.accounts.get_mut(account) {
                             known.subs.insert(stream, id);
                         }
-                        subscription(id, Some(account.clone()), sign_in, stream)
+                        subscription(id, Some(account.clone()), sign_in, stream, this.trigger)
                     }
                     None => {
                         let id = state.subscribe(Sub::Accounts);
-                        subscription(id, None, None, "accounts")
+                        subscription(id, None, None, "accounts", Trigger::Page)
                     }
                 }
             };
@@ -997,7 +1012,13 @@ impl Notifier {
                 .map(|stream| {
                     let id = state.subscribe(Sub::Account(account.to_owned(), stream));
                     subs.insert(*stream, id);
-                    subscription(id, Some(account.to_owned()), now.sign_in.clone(), stream)
+                    subscription(
+                        id,
+                        Some(account.to_owned()),
+                        now.sign_in.clone(),
+                        stream,
+                        self.trigger,
+                    )
                 })
                 .collect();
             state.accounts.insert(
@@ -1144,8 +1165,14 @@ impl Notifier {
             let Some(known) = state.accounts.get_mut(account) else {
                 return;
             };
-            match read.room_id {
-                Some(room_id) => {
+            match (read.room_id, read.event_id) {
+                // One event, which is not to be told after all.
+                (Some(room_id), Some(event_id)) => Close::Event {
+                    account: account.to_owned(),
+                    room_id,
+                    event_id,
+                },
+                (Some(room_id), None) => {
                     let latest = known.rooms.get(&room_id).and_then(|room| room.latest);
                     known.settle(&room_id, latest);
                     Close::Rooms {
@@ -1153,7 +1180,7 @@ impl Notifier {
                         room_ids: vec![room_id],
                     }
                 }
-                None => {
+                (None, _) => {
                     let rooms: Vec<(String, Option<u64>)> = known
                         .rooms
                         .iter()
@@ -1170,11 +1197,42 @@ impl Notifier {
         };
         let _turn = self.turn.lock().await;
         self.output.close(&close).await;
+        self.ack(account, Vec::new(), vec![read.seq]);
+    }
+
+    /// Tells the backend what the notifier took for good: a push that
+    /// brought it counts as handled.
+    fn ack(&self, account: &str, event_ids: Vec<String>, read_elsewhere: Vec<u64>) {
+        if self.trigger != Trigger::Native {
+            return;
+        }
+        let up = {
+            let mut state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get(account) else {
+                return;
+            };
+            let sign_in = known.sign_in.clone();
+            state.next_req += 1;
+            Up::Req {
+                id: state.next_req,
+                account: Some(account.to_owned()),
+                sign_in,
+                method: "notifications.ack".to_owned(),
+                params: serde_json::json!({
+                    "eventIds": event_ids,
+                    "readElsewhere": read_elsewhere,
+                }),
+            }
+        };
+        self.send(up);
     }
 
     /// Shows an event the backend announced, unless it is not news to the
-    /// user (Android). It is recorded before it is shown: a run that ends in
-    /// between loses that one notification rather than showing it twice.
+    /// user (Android). It is posted, then recorded, then acknowledged: a run
+    /// that ends before the record is told the event again, and posting it
+    /// again changes nothing that shows. What is not to be shown is
+    /// acknowledged too; a post Android refused is not, so that a push of it
+    /// is handed over again.
     async fn consider(&self, account: &str, notification: &Notification) {
         let _turn = self.turn.lock().await;
         let in_front = self.output.in_front();
@@ -1190,19 +1248,18 @@ impl Notifier {
         };
         match decision {
             Decision::Show(shown) => {
-                let sealed = notification.event_type == SEALED;
-                self.record(&slot, &notification.event_id, now, sealed);
                 let settings = self.settings();
                 if let Err(error) = self.output.show(&shown, settings).await {
                     tracing::warn!("a notification was not shown: {error}");
-                    let mut state = self.state.lock().unwrap();
-                    state.ledger.unrecord(&slot, &notification.event_id);
-                    self.save_ledger(&state);
+                    return;
                 }
+                let sealed = notification.event_type == SEALED;
+                self.record(&slot, &notification.event_id, now, sealed);
             }
             Decision::Seen => self.record(&slot, &notification.event_id, now, false),
             Decision::Skip => {}
         }
+        self.ack(account, vec![notification.event_id.clone()], Vec::new());
     }
 
     fn record(&self, slot: &str, event_id: &str, now: u64, sealed: bool) {
@@ -1331,13 +1388,26 @@ impl Notifier {
     }
 }
 
-fn subscription(id: u32, account: Option<String>, sign_in: Option<String>, stream: &str) -> Up {
+fn subscription(
+    id: u32,
+    account: Option<String>,
+    sign_in: Option<String>,
+    stream: &str,
+    trigger: Trigger,
+) -> Up {
+    // On Android the notifier keeps a record of what it took, and says so:
+    // a push counts as handled only once it acknowledged its result.
+    let params = if trigger == Trigger::Native && stream == "notifications" {
+        serde_json::json!({ "acknowledges": true })
+    } else {
+        Value::Null
+    };
     Up::Sub {
         id,
         account,
         sign_in,
         stream: stream.to_owned(),
-        params: Value::Null,
+        params,
     }
 }
 
