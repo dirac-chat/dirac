@@ -7,7 +7,12 @@ import {
   SidebarItemTooltip,
 } from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
-import { useAccount, useStreamItems, useStreamValue } from '../../../../backend/hooks';
+import {
+  useAccount,
+  useSessionVerification,
+  useStreamStatus,
+  useStreamValue,
+} from '../../../../backend/hooks';
 import { SettingsModal } from '../../../components/SettingsModal';
 import { Settings, SettingsPages } from '../../../features/settings';
 import {
@@ -19,8 +24,10 @@ import {
 } from '../../../features/recovery/RecoveryDialogs';
 import {
   RecoveryNeed,
+  deviceVerification,
   recoveryNeed,
   unverifiedOtherDevices,
+  verificationCheckDescription,
 } from '../../../features/recovery/recoveryNeed';
 import { useMessageKeys } from '../../../features/recovery/MessageKeysProvider';
 
@@ -35,40 +42,74 @@ const TOOLTIP: Record<RecoveryNeed, string> = {
   setup: 'Set Up Recovery',
 };
 
+function useSettled(account: string | undefined, waiting: boolean) {
+  const [settled, setSettled] = useState(false);
+  useEffect(() => {
+    setSettled(false);
+    if (!waiting) return undefined;
+    const timer = window.setTimeout(() => setSettled(true), SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [account, waiting]);
+  return settled;
+}
+
 /**
  * Once this device needs nothing, points to the other devices of the account
  * that are not verified, with their count, and opens Settings > Devices.
  */
 function UnverifiedOthersTab({ account }: { account: string | undefined }) {
-  const devices = useStreamItems('devices', {}, account);
-  const count = unverifiedOtherDevices(devices);
+  const list = useStreamValue('devices', {}, account);
+  const streamReady = useStreamStatus('devices', {}, account) === 'ready';
+  const ready = streamReady && list?.status === 'ready';
+  const count = ready ? unverifiedOtherDevices(list.devices) : 0;
+  const failed =
+    streamReady &&
+    (list?.status === 'error' ||
+      list?.devices.some((device) => !device.current && device.verificationError));
+  const checking =
+    !ready ||
+    list.devices.some(
+      (device) =>
+        !device.current && device.hasKeys !== false && deviceVerification(device) === undefined
+    );
+  const settled = useSettled(account, checking || Boolean(failed));
+  const status =
+    (settled && failed && 'error') || (settled && checking && 'checking') || undefined;
+  const label =
+    (status === 'error' && 'Could not load device keys.') ||
+    (status === 'checking' && 'Device Verification · Loading') ||
+    'Unverified Devices';
   const [settings, setSettings] = useState(false);
   const closeSettings = () => setSettings(false);
   return (
     <>
-      {count > 0 && (
+      {(count > 0 || status) && (
         <SidebarItem
           active={settings}
           as="button"
           type="button"
           data-testid="unverified-devices-tab"
           data-count={count}
+          data-status={status}
+          aria-label={label}
           onClick={() => setSettings(true)}
         >
-          <SidebarItemTooltip tooltip="Unverified Devices">
+          <SidebarItemTooltip tooltip={label}>
             {(triggerRef) => (
               <SidebarAvatar className={css.UnverifiedOtherAvatar} ref={triggerRef} outlined>
                 <Icon style={{ color: color.Warning.Main }} src={Icons.ShieldUser} />
               </SidebarAvatar>
             )}
           </SidebarItemTooltip>
-          <SidebarItemBadge hasCount>
-            <Badge variant="Warning" size="400" fill="Solid" radii="Pill" outlined={false}>
-              <Text as="span" size="L400">
-                {count}
-              </Text>
-            </Badge>
-          </SidebarItemBadge>
+          {count > 0 && (
+            <SidebarItemBadge hasCount>
+              <Badge variant="Warning" size="400" fill="Solid" radii="Pill" outlined={false}>
+                <Text as="span" size="L400">
+                  {count}
+                </Text>
+              </Badge>
+            </SidebarItemBadge>
+          )}
         </SidebarItem>
       )}
       {settings && (
@@ -87,20 +128,15 @@ function UnverifiedOthersTab({ account }: { account: string | undefined }) {
  */
 export function UnverifiedTab() {
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const current = recoveryNeed(session);
+  const verified = deviceVerification(session);
   const { status: keys } = useMessageKeys();
 
-  const [settled, setSettled] = useState(false);
-  useEffect(() => {
-    if (current !== 'unverified') {
-      setSettled(false);
-      return undefined;
-    }
-    const timer = window.setTimeout(() => setSettled(true), SETTLE_MS);
-    return () => window.clearTimeout(timer);
-  }, [account, current]);
-  const need = keys ? 'keys' : current === 'unverified' && !settled ? undefined : current;
+  const checking = verified === undefined;
+  const settled = useSettled(account, checking || current === 'unverified');
+  const visibleNeed = current === 'unverified' && !settled ? undefined : current;
+  const need = (keys && 'keys') || visibleNeed || (checking && settled ? 'checking' : undefined);
 
   // The dialog outlives the need: setting recovery up ends the need while
   // the dialog is still showing the key.
@@ -113,19 +149,22 @@ export function UnverifiedTab() {
     setSettingUp(false);
   };
 
-  const critical = need !== 'setup' && need !== 'keys';
-  let label = need && need !== 'keys' ? TOOLTIP[need] : undefined;
+  const critical =
+    need !== 'setup' && need !== 'keys' && (need !== 'checking' || session?.verificationError);
+  let label = need && need !== 'keys' && need !== 'checking' ? TOOLTIP[need] : undefined;
   if (need === 'keys') {
     label =
       keys === 'stalled' || keys === 'failed'
         ? 'Device Verified · Message Keys Need Attention'
         : 'Device Verified · Loading Message Keys';
+  } else if (need === 'checking') {
+    label = verificationCheckDescription(session?.verificationError);
   } else if (session?.identityReplaced && (need === 'verify' || need === 'unverified')) {
     label = 'Verify This Device Again';
   }
   // This device's own need comes first; the other devices can be verified
   // only from a verified one.
-  if (!need && !dialog && session?.verified) return <UnverifiedOthersTab account={account} />;
+  if (!need && !dialog && verified) return <UnverifiedOthersTab account={account} />;
   return (
     <>
       {need && label && (
@@ -138,7 +177,7 @@ export function UnverifiedTab() {
           data-testid="recovery-tab"
           data-need={need}
           data-keys={keys}
-          onClick={() => setDialog(need)}
+          onClick={() => setDialog(need === 'checking' ? 'devices' : need)}
         >
           <SidebarItemTooltip tooltip={label}>
             {(triggerRef) => (
@@ -158,11 +197,11 @@ export function UnverifiedTab() {
       )}
       {dialog === 'verify' && <VerifyWithRecovery onClose={close} />}
       {dialog === 'setup' && <SetUpRecovery onClose={close} />}
-      {dialog === 'unverified' && (!session?.verified || settingUp) && (
+      {dialog === 'unverified' && (!verified || settingUp) && (
         <UnverifiedNotice onClose={close} onSetUp={() => setSettingUp(true)} />
       )}
       {dialog === 'damaged' && <DamagedIdentityNotice onClose={close} />}
-      {(dialog === 'keys' || (dialog === 'unverified' && session?.verified && !settingUp)) && (
+      {(dialog === 'keys' || (dialog === 'unverified' && verified && !settingUp)) && (
         <MessageKeysDialog onClose={close} openDevices={() => setDialog('devices')} />
       )}
       {dialog === 'devices' && (

@@ -14,6 +14,7 @@ import {
   Spinner,
   Text,
 } from 'folds';
+import { deviceVerification } from '../../recovery/recoveryNeed';
 import { InfoCard } from '../../../components/info-card';
 import { PopOut } from '../../../components/popout';
 import {
@@ -23,7 +24,7 @@ import {
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
 import { stopPropagation } from '../../../utils/keyboard';
-import { useAccount, useCommand, useStreamValue } from '../../../../backend/hooks';
+import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../../backend/hooks';
 import { BackupInfo, RestoredBackup } from '../../../../backend/protocol.gen';
 import { restoreReport } from './restoreReport';
 import { BackupProgress } from '../../recovery/BackupProgress';
@@ -106,7 +107,7 @@ export function KeyBackupTile() {
   const command = useCommand();
   const alive = useAlive();
   const backup = useStreamValue('keyBackup', {}, account);
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const [info, setInfo] = useState<BackupInfo>();
   const [menuCords, setMenuCords] = useState<RectCords>();
   const [dialog, setDialog] = useState<'delete' | 'setUp'>();
@@ -313,7 +314,7 @@ export function KeyBackupTile() {
           <b>Backup decryption key is not cached on this device yet.</b>
         </Text>
       )}
-      {current?.version && session?.verified === false && (
+      {current?.version && deviceVerification(session) === false && (
         <Text size="T200" style={{ color: color.Warning.Main }}>
           <b>
             Current device is not verified. Backup restore may still work, but verification is

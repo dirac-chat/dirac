@@ -302,9 +302,44 @@ try {
   // Signing out happens here: the device is picked.
   const phone = devices.locator('[data-device-id="PHONE"]');
   await phone.getByText('Sign Out', { exact: true }).click(PATIENCE);
-  await devices.getByTestId('sign-out-bar').waitFor(PATIENCE);
+  const signOutBar = devices.getByTestId('sign-out-bar');
+  await signOutBar.waitFor(PATIENCE);
+  const initialLookups = (await callsOf(devices, 'devices.accountManagement')).length;
+  await devices.evaluate(() => {
+    window.cryptoDialogs.holdManagement(true);
+    window.cryptoDialogs.device('TABLET', { lastSeenTs: 1_800_000_000_000 });
+  });
+  await others.locator('[data-device-id]').first().getByText('Device TABLET').waitFor(PATIENCE);
+  assert.equal((await callsOf(devices, 'devices.accountManagement')).length, initialLookups);
+  assert.ok(await phone.getByText('Keep', { exact: true }).isVisible());
+  await devices.evaluate(() => window.cryptoDialogs.device('DESKTOP', {}));
+  await waitingFor(devices, 'devices.accountManagement');
+  await signOutBar.waitFor(PATIENCE);
+  assert.ok(await phone.getByText('Keep', { exact: true }).isVisible());
+  assert.ok(await signOutBar.getByRole('button', { name: 'Sign Out' }).isDisabled());
+  // Returning to the original set still requires its new provider lookup.
+  await devices.evaluate(() => window.cryptoDialogs.removeDevice('DESKTOP'));
+  await waitingFor(devices, 'devices.accountManagement', 2);
+  assert.ok(await signOutBar.getByRole('button', { name: 'Sign Out' }).isDisabled());
+  await answer(devices, 'devices.accountManagement', { remove: {}, unreachable: false });
+  assert.ok(await signOutBar.getByRole('button', { name: 'Sign Out' }).isDisabled());
+  await answer(devices, 'devices.accountManagement', { remove: {}, unreachable: false });
+  await devices.evaluate(() => window.cryptoDialogs.holdManagement(false));
+
+  // An open password confirmation belongs to the exact confirmed selection.
+  const tablet = devices.locator('[data-device-id="TABLET"]');
+  await tablet.getByText('Sign Out', { exact: true }).click(PATIENCE);
+  await signOutBar.getByRole('button', { name: 'Sign Out' }).click(PATIENCE);
+  const confirmSignOut = devices.getByTestId('devices-password');
+  await confirmSignOut.waitFor(PATIENCE);
+  await devices.evaluate(() => window.cryptoDialogs.removeDevice('TABLET'));
+  await confirmSignOut.waitFor({ state: 'detached', ...PATIENCE });
+  await devices.getByText('device not found', { exact: true }).waitFor(PATIENCE);
+  assert.ok(await signOutBar.isVisible(), 'the other selected device stays selected');
+  await answer(devices, 'devices.delete', null);
+  await devices.evaluate(() => window.cryptoDialogs.device('TABLET', {}));
   await phone.getByText('Keep', { exact: true }).click(PATIENCE);
-  await devices.getByTestId('sign-out-bar').waitFor({ state: 'detached', ...PATIENCE });
+  await signOutBar.waitFor({ state: 'detached', ...PATIENCE });
 
   const provider = 'https://auth.example.org/account/';
   await devices
@@ -351,6 +386,43 @@ try {
   assert.equal(await devices.getByTestId('sign-out-bar').count(), 0);
   assert.equal(await devices.getByText('Keep', { exact: true }).count(), 0);
 
+  // A list failure keeps descriptions and the dashboard but suspends actions.
+  await tablet.getByRole('button', { name: 'Rename' }).click(PATIENCE);
+  const rename = tablet.getByRole('button', { name: 'Save' });
+  assert.ok(await rename.isEnabled());
+  await devices.evaluate(() => window.cryptoDialogs.devicesStatus('error'));
+  await devices
+    .getByTestId('device-security')
+    .getByText('Unexpected Error!', { exact: true })
+    .waitFor(PATIENCE);
+  assert.ok(await dashboard.isVisible());
+  assert.ok(await phone.getByTestId('remove-at-provider').isDisabled());
+  assert.ok(await phone.getByRole('button', { name: 'Rename' }).isDisabled());
+  assert.ok(await rename.isDisabled(), 'the already open rename cannot submit');
+  assert.equal(await phone.getByText('Verified', { exact: true }).count(), 0);
+  await devices.getByTestId('device-security').getByRole('button', { name: 'Try Again' }).click();
+  await phone.locator('[data-testid="remove-at-provider"]:enabled').waitFor(PATIENCE);
+  assert.ok(await rename.isEnabled());
+  await tablet.getByRole('button', { name: 'Cancel' }).click(PATIENCE);
+
+  // The dashboard and existing links stay visible during a refresh and error.
+  await devices.evaluate(() => {
+    window.cryptoDialogs.holdManagement(true);
+    window.cryptoDialogs.device('DESKTOP', {});
+  });
+  await waitingFor(devices, 'devices.accountManagement');
+  assert.ok(await dashboard.isVisible());
+  assert.ok(await phone.getByTestId('remove-at-provider').isDisabled());
+  await answer(devices, 'devices.accountManagement', { remove: {}, unreachable: true });
+  await devices.getByTestId('provider-unreachable').waitFor(PATIENCE);
+  assert.ok(await dashboard.isVisible());
+  assert.ok(await phone.getByTestId('remove-at-provider').isDisabled());
+  await devices.evaluate(() => {
+    window.cryptoDialogs.holdManagement(false);
+    window.cryptoDialogs.removeDevice('DESKTOP');
+  });
+  await devices.getByTestId('provider-unreachable').waitFor({ state: 'detached', ...PATIENCE });
+
   // Opened again while the homeserver has not answered yet: nothing can be
   // signed out, here or there.
   await devices.evaluate(() => window.cryptoDialogs.holdManagement(true));
@@ -376,6 +448,131 @@ try {
     .click();
   await phone.getByTestId('remove-at-provider').waitFor(PATIENCE);
   assert.equal(await devices.getByTestId('provider-unreachable').count(), 0);
+
+  // An unsuccessful lookup cannot assert a previous proof as current.
+  const deviceSecurity = devices.getByTestId('device-security');
+  await devices.evaluate(() => {
+    window.cryptoDialogs.session({ verificationError: true });
+    window.cryptoDialogs.device('PHONE', { verificationError: true });
+    window.cryptoDialogs.device('TABLET', {
+      hasKeys: undefined,
+      verified: undefined,
+      verificationError: true,
+    });
+  });
+  await devices.getByText('Could not load device keys.').waitFor(PATIENCE);
+  await deviceSecurity.getByText('Could not check this device’s verification.').waitFor(PATIENCE);
+  assert.equal(await deviceSecurity.getByText('Verified', { exact: true }).count(), 0);
+  assert.equal(await phone.getByText('Verified', { exact: true }).count(), 0);
+  assert.equal(await tablet.getByText(/Unverified|No Encryption/).count(), 0);
+  await devices.evaluate(() => {
+    window.cryptoDialogs.session({ verified: undefined, verificationError: false });
+    window.cryptoDialogs.device('PHONE', { verified: undefined, verificationError: false });
+    window.cryptoDialogs.device('TABLET', { verificationError: false });
+  });
+  await deviceSecurity.getByText('Checking this device’s verification.').waitFor(PATIENCE);
+  await deviceSecurity.getByText('Unknown', { exact: true }).waitFor(PATIENCE);
+  await devices.evaluate(() =>
+    window.cryptoDialogs.session({ verified: false, verificationError: false })
+  );
+  await deviceSecurity.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
+
+  const interrupted = await open('devices');
+  const interruptedSecurity = interrupted.getByTestId('device-security');
+  const currentRow = interrupted.locator('[data-device-id="MOCKDEVICE"]');
+  const otherRow = interrupted.locator('[data-device-id="PHONE"]');
+  const currentBadge = currentRow.getByText('Verified', { exact: true });
+  await currentBadge.waitFor(PATIENCE);
+  await interrupted.evaluate(() => window.cryptoDialogs.device('PHONE', { verified: false }));
+  const verifyOther = otherRow.getByTestId('verify-device');
+  await verifyOther.waitFor(PATIENCE);
+  await interrupted.evaluate(() => window.cryptoDialogs.gap('devices'));
+  await currentBadge.waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(await currentRow.getByText('This laptop').isVisible());
+  assert.ok(await otherRow.getByText('Device PHONE').isVisible());
+  assert.ok(await otherRow.getByRole('button', { name: 'Rename' }).isDisabled());
+  assert.equal(await verifyOther.count(), 0);
+  await interrupted.evaluate(() => window.cryptoDialogs.resume('devices'));
+  await currentBadge.waitFor(PATIENCE);
+  await verifyOther.waitFor(PATIENCE);
+  await interrupted.evaluate(() => window.cryptoDialogs.gap('session'));
+  await interruptedSecurity.getByText('Checking this device’s verification.').waitFor(PATIENCE);
+  assert.equal(await currentBadge.count(), 0);
+  assert.equal(await verifyOther.count(), 0);
+  await interrupted.evaluate(() => window.cryptoDialogs.resume('session'));
+  await currentBadge.waitFor(PATIENCE);
+  await interrupted.evaluate(() => {
+    window.cryptoDialogs.device('MOCKDEVICE', { hasKeys: undefined, verified: undefined });
+    window.cryptoDialogs.session({ verified: false });
+    window.cryptoDialogs.devicesStatus('checking');
+  });
+  await currentRow.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
+
+  const rail = await open('rail');
+  await rail.clock.install();
+  await rail.evaluate(() => window.cryptoDialogs.session({ verified: undefined }));
+  await rail.clock.runFor(6000);
+  assert.equal(await rail.getByTestId('recovery-tab').count(), 0);
+  await rail.evaluate(() => window.cryptoDialogs.session({ verificationError: true }));
+  await rail.clock.runFor(4500);
+  await rail.getByRole('button', { name: 'Could not check this device’s verification.' }).waitFor(PATIENCE);
+  await rail.evaluate(() => {
+    window.cryptoDialogs.session({ verified: true, verificationError: false });
+    window.cryptoDialogs.device('PHONE', { verified: undefined });
+    window.cryptoDialogs.device('TABLET', { verified: false });
+  });
+  await rail.clock.runFor(6000);
+  const otherReminder = rail.getByTestId('unverified-devices-tab');
+  assert.equal(await otherReminder.getAttribute('data-count'), '1');
+  await rail.evaluate(() => window.cryptoDialogs.device('PHONE', { verificationError: true }));
+  await rail.clock.runFor(4500);
+  await rail.getByRole('button', { name: 'Could not load device keys.' }).waitFor(PATIENCE);
+  assert.equal(await otherReminder.getAttribute('data-count'), '1');
+
+  const signIn = await open('sign-in');
+  await signIn.evaluate(() => {
+    window.cryptoDialogs.markSignIn();
+    window.cryptoDialogs.session({ verified: false, identityDamaged: true });
+  });
+  const damage = signIn.getByTestId('identity-damaged');
+  await damage.waitFor(PATIENCE);
+  await signIn.evaluate(() =>
+    window.cryptoDialogs.session({ verified: undefined, identityDamaged: false })
+  );
+  await damage.waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(await signIn.evaluate(() => window.cryptoDialogs.signInPending()));
+  await signIn.evaluate(() => window.cryptoDialogs.session({ verified: false }));
+  await signIn.getByTestId('verify-later').click(PATIENCE);
+  assert.equal(await signIn.evaluate(() => window.cryptoDialogs.signInPending()), false);
+
+  const pendingRole = await open('verification');
+  await pendingRole.evaluate(() =>
+    window.cryptoDialogs.session({ verified: undefined, verificationError: true })
+  );
+  await show(pendingRole, shown({ flowId: 'checking-role', incoming: true }));
+  await pendingRole.getByText('Could not check this device’s verification.').waitFor(PATIENCE);
+  assert.ok(await pendingRole.getByRole('button', { name: 'Accept', exact: true }).isDisabled());
+  await pendingRole.evaluate(() =>
+    window.cryptoDialogs.session({ verified: true, verificationError: false })
+  );
+  await pendingRole.getByText('asks to be verified.', { exact: false }).waitFor(PATIENCE);
+  assert.ok(await pendingRole.getByRole('button', { name: 'Accept', exact: true }).isEnabled());
+
+  const completedBeforeRole = await open('verification');
+  await completedBeforeRole.evaluate(() => window.cryptoDialogs.session({ verified: undefined }));
+  const beforeRole = shown({ flowId: 'done-before-role', incoming: true });
+  await show(completedBeforeRole, beforeRole);
+  const checking = completedBeforeRole.getByText('Checking this device’s verification.');
+  await checking.waitFor(PATIENCE);
+  await show(completedBeforeRole, { ...beforeRole, phase: 'done' });
+  await completedBeforeRole.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
+  await checking.waitFor(PATIENCE);
+  await completedBeforeRole.evaluate(() => window.cryptoDialogs.session({ verified: true }));
+  await completedBeforeRole.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
+  assert.equal(
+    await completedBeforeRole.getByText(/It can read your encrypted messages now/).count(),
+    0
+  );
 
   const identityReplaced = 'Your identity was reset on another device. Verify this device again.';
   const completed = await open('verification');

@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 36;
+export const PROTOCOL_VERSION = 37;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -329,7 +329,7 @@ request: JsonValue, };
 export type DeleteDevicesParams = { deviceIds: Array<string>, };
 
 /**
- * One device of the account. The `devices` stream is keyed by `deviceId`.
+ * One device of the account.
  */
 export type Device = { deviceId: string, displayName?: string,
 /**
@@ -349,11 +349,22 @@ current: boolean,
  * without keys takes no part in encryption: it cannot be verified, and
  * nothing it asks for is answered.
  */
-hasKeys: boolean,
+hasKeys?: boolean,
 /**
  * Signed by the account's own identity: the account vouches for it.
  */
-verified: boolean, };
+verified?: boolean,
+/**
+ * The latest key lookup failed. Unknown trust fields are omitted.
+ */
+verificationError: boolean, };
+
+/**
+ * The account's devices and whether the homeserver's list is current.
+ */
+export type DeviceList = { devices: Array<Device>, status: DeviceListStatus, };
+
+export type DeviceListStatus = "checking" | "ready" | "error";
 
 /**
  * Why a verification with another user verified only their device.
@@ -2414,9 +2425,13 @@ roomListLoaded: boolean,
  */
 roomCount?: number, recovery: RecoveryState,
 /**
- * Whether this device is verified by the account's own identity.
+ * Whether this device is verified by the account's own identity, once known.
  */
-verified: boolean,
+verified?: boolean,
+/**
+ * The latest lookup of this device's verification failed.
+ */
+verificationError: boolean,
 /**
  * Where an identity reset this device started stands, from before its
  * keys go out until the user kept its new recovery key; none otherwise.
@@ -2441,9 +2456,8 @@ identityReplaced: boolean,
  */
 identityDamaged: boolean,
 /**
- * True when the account has no identity as far as this device knows:
- * it was never set up, or its first setup did not go through. The user
- * can set it up (`crypto.resetIdentity` with `firstSetup`).
+ * True when the homeserver confirmed the account has no identity.
+ * The user can set it up (`crypto.resetIdentity` with `firstSetup`).
  */
 identityMissing: boolean, };
 
@@ -3080,6 +3094,7 @@ export interface Commands {
   'crypto.importKeys': { params: ImportKeysParams; result: ImportedKeys };
   'devices.rename': { params: RenameDeviceParams; result: null };
   'devices.delete': { params: DeleteDevicesParams; result: null };
+  'devices.refresh': { params: Empty; result: null };
   'devices.accountManagement': { params: AccountManagementParams; result: AccountManagement };
   'verification.request': { params: RequestVerificationParams; result: null };
   'verification.requestUser': { params: RequestUserVerificationParams; result: null };
@@ -3127,7 +3142,7 @@ export interface Streams {
   'sendQueueWait': { params: RoomParams; shape: 'value'; item: SendQueueWait | null; snapshot: SendQueueWait | null; op: never };
   'eventChanges': { params: RoomParams; shape: 'value'; item: EventChanges; snapshot: EventChanges; op: never };
   'typingRooms': { params: Empty; shape: 'keyed'; item: RoomTyping; snapshot: Array<RoomTyping>; op: KeyedOp<RoomTyping> };
-  'devices': { params: Empty; shape: 'keyed'; item: Device; snapshot: Array<Device>; op: KeyedOp<Device> };
+  'devices': { params: Empty; shape: 'value'; item: DeviceList; snapshot: DeviceList; op: never };
   'verification': { params: Empty; shape: 'value'; item: Verification | null; snapshot: Verification | null; op: never };
   'userVerification': { params: UserParams; shape: 'value'; item: UserVerification; snapshot: UserVerification; op: never };
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
@@ -3239,6 +3254,7 @@ export const COMMANDS = {
   'crypto.importKeys': { scope: 'account' },
   'devices.rename': { scope: 'account' },
   'devices.delete': { scope: 'account' },
+  'devices.refresh': { scope: 'account' },
   'devices.accountManagement': { scope: 'account' },
   'verification.request': { scope: 'account' },
   'verification.requestUser': { scope: 'account' },
@@ -3280,7 +3296,7 @@ export const STREAMS = {
   'sendQueueWait': { scope: 'account', shape: 'value' },
   'eventChanges': { scope: 'account', shape: 'value' },
   'typingRooms': { scope: 'account', shape: 'keyed', key: 'roomId' },
-  'devices': { scope: 'account', shape: 'keyed', key: 'deviceId' },
+  'devices': { scope: 'account', shape: 'value' },
   'verification': { scope: 'account', shape: 'value' },
   'userVerification': { scope: 'account', shape: 'value' },
   'userRooms': { scope: 'account', shape: 'value' },

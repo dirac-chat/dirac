@@ -230,6 +230,9 @@ pub(crate) struct Active {
     pub notifications: notifications::Feed,
     /// Told when a command changed the account's devices.
     pub devices_changed: tokio::sync::broadcast::Sender<()>,
+    /// The last device descriptions in this sign-in, across subscriptions.
+    /// Trust is always read again from the crypto store.
+    pub device_descriptions: std::sync::Mutex<Vec<dirac_protocol::devices::Device>>,
     /// The state events this device set, as the homeserver will send them.
     pub state_sent: tokio::sync::broadcast::Sender<(OwnedRoomId, serde_json::Value)>,
     /// The account data this device wrote and the homeserver took: room
@@ -1787,6 +1790,11 @@ impl Inner {
                     self.bound(bound).await?.account_management(p).await
                 ))
             }
+            Request::DevicesRefresh(_) => op!({
+                let active = self.bound(bound).await?;
+                let _ = active.devices_changed.send(());
+                reply::<dirac_protocol::DevicesRefresh>(())
+            }),
             // Goes through `Account::request`, which knows who asked.
             Request::MediaUpload(_) | Request::MediaCancelUpload(_) => {
                 op!(Err(BackendError::internal("an upload went astray")))

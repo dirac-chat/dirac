@@ -469,8 +469,6 @@ fn served_identity(
 /// while the SDK has taken none in (one it holds is in use, so nothing is
 /// damaged for this device). `None` when the homeserver did not answer.
 async fn served_now(active: &Active) -> Option<Served> {
-    use matrix_sdk::ruma::api::client::keys::get_keys;
-
     let encryption = active.client.encryption();
     let taken_in = || async {
         match encryption.get_user_identity(&active.user_id).await {
@@ -484,11 +482,7 @@ async fn served_now(active: &Active) -> Option<Served> {
     if taken_in().await? {
         return Some(Served::Valid);
     }
-    let mut request = get_keys::v3::Request::new();
-    request
-        .device_keys
-        .insert(active.user_id.clone(), Vec::new());
-    let response = match active.client.send(request).await {
+    let response = match active.client.send(active.own_keys_request()).await {
         Ok(response) => response,
         Err(error) => {
             tracing::debug!(%error, "could not ask for the account's own keys");
@@ -553,6 +547,9 @@ pub(super) async fn identity_damage_task(active: Arc<Active>) {
             let _resetting = active.resetting.lock().await;
             served_now(&active).await
         };
+        active
+            .identity_missing
+            .set_if_not_eq(served == Some(Served::Nothing));
         let wait = match served {
             Some(Served::Invalid) => {
                 let since = *invalid_since.get_or_insert_with(matrix_sdk::ruma::time::Instant::now);
@@ -617,6 +614,14 @@ pub(super) async fn still_damaged(active: &Active) -> bool {
 }
 
 impl Active {
+    pub(super) fn own_keys_request(
+        &self,
+    ) -> matrix_sdk::ruma::api::client::keys::get_keys::v3::Request {
+        let mut request = matrix_sdk::ruma::api::client::keys::get_keys::v3::Request::new();
+        request.device_keys.insert(self.user_id.clone(), Vec::new());
+        request
+    }
+
     /// The ID of the account's default recovery key, as the homeserver has
     /// it.
     pub(super) async fn default_recovery_key(&self) -> Result<Option<String>> {
@@ -902,10 +907,6 @@ impl Active {
                 let progress = reset.map(|(progress, _)| progress);
                 self.reset.set_if_not_eq(reset);
                 self.identity_replaced.set_if_not_eq(replaced);
-                // As far as this device knows: no identity of the account was
-                // taken in from the homeserver's answers.
-                let missing = matches!(self.own_master_key().await, Ok(None));
-                self.identity_missing.set_if_not_eq(missing);
                 self.reset_unfinished
                     .set_if_not_eq(progress == Some(ResetProgress::FinishRecovery));
             }

@@ -1,18 +1,25 @@
 //! The devices the account is logged in on.
 
+use std::time::Duration;
+
+use dirac_protocol::BackendError;
 use dirac_protocol::devices::{
-    AccountManagement, AccountManagementParams, DeleteDevicesParams, Device, RenameDeviceParams,
+    AccountManagement, AccountManagementParams, DeleteDevicesParams, Device, DeviceList,
+    DeviceListStatus, RenameDeviceParams,
 };
 use futures_util::{
     StreamExt,
     stream::{self, select_all},
 };
-use matrix_sdk::ruma::{
-    OwnedDeviceId,
-    api::client::{
-        device::delete_devices,
-        discovery::get_authorization_server_metadata::{self, v1::AuthorizationServerMetadata},
+use matrix_sdk::{
+    ruma::{
+        DeviceId, OwnedDeviceId,
+        api::client::{
+            device::{self, delete_devices, get_devices},
+            discovery::get_authorization_server_metadata::{self, v1::AuthorizationServerMetadata},
+        },
     },
+    sleep::sleep,
 };
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -21,81 +28,193 @@ use super::{Active, uia::Refusal};
 use crate::{
     conn::{Asker, Emitter},
     error::{Context, Result},
-    util::{KeyedDiffer, boxed},
+    util::boxed,
 };
 
 impl Active {
-    /// The homeserver's list of devices, with what this device knows of
-    /// each one's keys.
-    async fn devices(&self) -> Result<Vec<Device>> {
-        let listed = self
+    async fn listed_devices(&self) -> Result<Vec<device::Device>> {
+        Ok(self
             .client
-            .devices()
+            .send(get_devices::v3::Request::new())
+            .with_request_config(super::auth::at_once())
             .await
             .context("listing the devices")?
-            .devices;
-        let keys = self
-            .client
-            .encryption()
-            .get_user_devices(&self.user_id)
-            .await
-            .ok();
-        let current = self.client.device_id();
+            .devices)
+    }
 
+    /// Check the homeserver's current list each time an action is submitted.
+    /// A failed check also wakes the list so the UI can report it.
+    pub(super) async fn require_listed_devices(&self, ids: &[OwnedDeviceId]) -> Result<()> {
+        let result = self
+            .listed_devices()
+            .await
+            .and_then(|listed| require_listed(ids.iter().map(|id| id.as_ref()), &listed));
+        if result.is_err() {
+            let _ = self.devices_changed.send(());
+        }
+        result
+    }
+
+    async fn devices(&self) -> Result<Vec<Device>> {
+        let listed = self.listed_devices().await?;
+        let encryption = self.client.encryption();
+        let keys = encryption.get_user_devices(&self.user_id).await;
+        let identity = encryption.get_user_identity(&self.user_id).await;
+        let unknown_keys = keys.as_ref().is_ok_and(|keys| {
+            listed
+                .iter()
+                .any(|device| keys.get(&device.device_id).is_none())
+        });
+        // An empty local cache is not proof that a listed device has no
+        // keys. Ask only for rows whose keys are absent from this store.
+        let served = if unknown_keys {
+            Some(
+                self.client
+                    .send(self.own_keys_request())
+                    .with_request_config(super::auth::at_once())
+                    .await,
+            )
+        } else {
+            None
+        };
+        let served = served.as_ref().map(|answer| {
+            answer.as_ref().ok().filter(|response| {
+                !response
+                    .failures
+                    .contains_key(self.user_id.server_name().as_str())
+            })
+        });
+        let current = self.client.device_id();
         Ok(listed
             .into_iter()
             .map(|device| {
-                let keys = keys.as_ref().and_then(|keys| keys.get(&device.device_id));
-                let verified = keys
+                let proof = keys
                     .as_ref()
-                    .is_some_and(|keys| keys.is_cross_signed_by_owner());
+                    .ok()
+                    .and_then(|keys| keys.get(&device.device_id))
+                    .filter(|device| !device.is_deleted());
+                let missing = served.flatten().is_some_and(|response| {
+                    response
+                        .device_keys
+                        .get(&self.user_id)
+                        .is_none_or(|devices| !devices.contains_key(&device.device_id))
+                });
+                let verification_error = keys.is_err()
+                    || identity.is_err()
+                    || (proof.is_none() && served.is_some_and(|response| response.is_none()));
+                let (has_keys, verified) = if let Some(keys) = proof {
+                    let verified = identity.as_ref().ok().and_then(|identity| {
+                        let signed = keys.is_cross_signed_by_owner();
+                        if self.identity_missing.get() {
+                            // A server-confirmed missing identity contradicts a
+                            // signature that still validates against the store.
+                            (!signed).then_some(false)
+                        } else {
+                            identity.as_ref().map(|_| signed)
+                        }
+                    });
+                    (Some(true), verified)
+                } else {
+                    (missing.then_some(false), missing.then_some(false))
+                };
                 Device {
                     current: current == Some(&*device.device_id),
                     device_id: device.device_id.to_string(),
                     display_name: device.display_name,
                     last_seen_ts: device.last_seen_ts.map(|ts| u64::from(ts.0)),
                     last_seen_ip: device.last_seen_ip,
-                    has_keys: keys.is_some(),
+                    has_keys,
                     verified,
+                    verification_error,
                 }
             })
             .collect())
     }
 
     pub(super) async fn devices_stream(&self, emitter: &Emitter) -> Result<()> {
-        let keyed = |devices: &[Device]| {
-            devices
-                .iter()
-                .map(|d| (d.device_id.clone(), d.clone()))
-                .collect::<Vec<_>>()
-        };
-        // The list is read again when a device's keys change (a login, a
-        // logout, a verification), when this device's own standing changes,
-        // and when a command here changed something.
+        let encryption = self.client.encryption();
+        let own = self.user_id.clone();
         let mut changes = select_all([
             boxed(
-                self.client
-                    .encryption()
-                    .devices_stream()
-                    .await
-                    .context("watching devices")?
-                    .map(|_| ()),
+                futures_util::stream::iter(encryption.devices_stream().await.ok())
+                    .flatten()
+                    .filter_map(move |updates| {
+                        // The SDK omits removed devices from these maps.
+                        let affects_own = updates.new.contains_key(&own)
+                            || updates.changed.contains_key(&own)
+                            || (updates.new.is_empty() && updates.changed.is_empty());
+                        async move { affects_own.then_some(true) }
+                    }),
             ),
-            boxed(self.client.encryption().verification_state().map(|_| ())),
-            boxed(changes(self.devices_changed.subscribe())),
+            boxed(self.device_trust_changes().await.map(|_| true)),
+            boxed(self.identity_missing.subscribe().map(|_| true)),
+            boxed(changes(self.devices_changed.subscribe()).map(|_| false)),
         ]);
 
-        let devices = self.devices().await?;
-        let mut differ = KeyedDiffer::new();
-        differ.reset(keyed(&devices));
-        emitter.snap(&devices);
-        while changes.next().await.is_some() {
-            match self.devices().await {
-                Ok(devices) => emitter.diff(&differ.update(keyed(&devices))),
-                Err(error) => tracing::debug!(%error.message, "could not list the devices"),
+        let mut snapshot = DeviceList {
+            devices: self.device_descriptions.lock().unwrap().clone(),
+            ..Default::default()
+        };
+        clear_device_trust(&mut snapshot.devices);
+        emitter.snap(&snapshot);
+        loop {
+            let change = tokio::select! {
+                biased;
+                change = changes.next() => change,
+                result = self.devices() => {
+                    self.publish_devices(emitter, &mut snapshot, result);
+                    let retry = snapshot.status == DeviceListStatus::Error
+                        || snapshot.devices.iter().any(|device| {
+                            device.verification_error || device.has_keys.is_none()
+                        });
+                    tokio::select! {
+                        change = changes.next() => change,
+                        () = sleep(Duration::from_secs(5)), if retry => Some(false),
+                    }
+                }
+            };
+            match change {
+                None => return Ok(()),
+                Some(true) if snapshot.status != DeviceListStatus::Checking => {
+                    snapshot.status = DeviceListStatus::Checking;
+                    clear_device_trust(&mut snapshot.devices);
+                    emitter.snap(&snapshot);
+                }
+                Some(_) => {}
             }
         }
-        Ok(())
+    }
+
+    fn publish_devices(
+        &self,
+        emitter: &Emitter,
+        snapshot: &mut DeviceList,
+        result: Result<Vec<Device>>,
+    ) {
+        let next = match result {
+            Ok(updated) => {
+                let mut descriptions = self.device_descriptions.lock().unwrap();
+                descriptions.clone_from(&updated);
+                clear_device_trust(&mut descriptions);
+                DeviceList {
+                    devices: updated,
+                    status: DeviceListStatus::Ready,
+                }
+            }
+            Err(error) => {
+                tracing::debug!(%error.message, "could not list the devices");
+                let mut devices = snapshot.devices.clone();
+                clear_device_trust(&mut devices);
+                DeviceList {
+                    devices,
+                    status: DeviceListStatus::Error,
+                }
+            }
+        };
+        if next != *snapshot {
+            emitter.snap(&next);
+            *snapshot = next;
+        }
     }
 
     /// The pages of the account's identity provider for its devices and for
@@ -119,12 +238,7 @@ impl Active {
                 .ok()
                 .and_then(|metadata| provider(&metadata)),
             Err(error) => {
-                let status = error
-                    .as_client_api_error()
-                    .map(|error| error.status_code.as_u16());
-                let refused =
-                    status.is_some_and(|status| (400..500).contains(&status) && status != 429);
-                if !refused && !error.is_endpoint_not_implemented() {
+                if !error.is_endpoint_not_implemented() {
                     tracing::debug!(%error, "could not ask for the account management metadata");
                     return AccountManagement {
                         unreachable: true,
@@ -154,6 +268,8 @@ impl Active {
 
     pub(super) async fn rename_device(&self, params: RenameDeviceParams) -> Result<()> {
         let device_id = OwnedDeviceId::from(params.device_id);
+        self.require_listed_devices(std::slice::from_ref(&device_id))
+            .await?;
         self.client
             .rename_device(&device_id, params.display_name.trim())
             .await
@@ -183,6 +299,9 @@ impl Active {
             .run(|auth| {
                 let device_ids = &device_ids;
                 async move {
+                    self.require_listed_devices(device_ids)
+                        .await
+                        .map_err(Refusal::Failed)?;
                     let mut request = delete_devices::v3::Request::new(device_ids.clone());
                     request.auth = auth;
                     // The dialog waits on this: a limit the homeserver sets
@@ -202,6 +321,29 @@ impl Active {
             });
         let _ = self.devices_changed.send(());
         outcome
+    }
+}
+
+fn require_listed<'a>(
+    ids: impl IntoIterator<Item = &'a DeviceId>,
+    listed: &[device::Device],
+) -> Result<()> {
+    for id in ids {
+        if !listed
+            .iter()
+            .any(|device| device.device_id.as_str() == id.as_str())
+        {
+            return Err(BackendError::not_found("device not found"));
+        }
+    }
+    Ok(())
+}
+
+fn clear_device_trust(devices: &mut [Device]) {
+    for device in devices {
+        device.has_keys = None;
+        device.verified = None;
+        device.verification_error = false;
     }
 }
 
@@ -347,7 +489,31 @@ fn changes(receiver: broadcast::Receiver<()>) -> impl futures_util::Stream<Item 
 mod tests {
     use serde_json::{Value, json};
 
-    use super::provider;
+    use super::{Device, clear_device_trust, provider, require_listed};
+
+    #[test]
+    fn a_stale_list_retains_descriptions_without_obsolete_proof() {
+        let mut devices = [Device {
+            device_id: "DEVICE".into(),
+            display_name: Some("Phone".into()),
+            last_seen_ts: None,
+            last_seen_ip: None,
+            current: false,
+            has_keys: Some(true),
+            verified: Some(true),
+            verification_error: false,
+        }];
+        clear_device_trust(&mut devices);
+        assert_eq!(devices[0].display_name.as_deref(), Some("Phone"));
+        assert_eq!(devices[0].has_keys, None);
+        assert_eq!(devices[0].verified, None);
+    }
+
+    #[test]
+    fn an_action_cannot_submit_an_id_missing_from_the_latest_list() {
+        let id = matrix_sdk::ruma::device_id!("REMOVED");
+        assert!(require_listed([id], &[]).is_err());
+    }
 
     fn metadata(changes: Value) -> Value {
         let mut value = json!({

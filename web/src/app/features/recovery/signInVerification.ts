@@ -1,5 +1,4 @@
-import type { Session } from '../../../backend/protocol.gen';
-import type { RecoveryNeed } from './recoveryNeed';
+import { deviceVerification, DeviceVerificationState, RecoveryNeed } from './recoveryNeed';
 
 /**
  * The sign-ins that are still to be asked to verify their device, as
@@ -70,13 +69,15 @@ export type SignInPrompt = 'verify' | 'unverified' | 'damaged';
  * unverified until its identity is set up, moments after its first sign-in.
  */
 export const signInPrompt = (
-  session: Pick<Session, 'verified'> | undefined,
+  session: DeviceVerificationState | undefined,
   need: RecoveryNeed | undefined,
   settled: boolean
 ): SignInPrompt | 'none' | undefined => {
   if (!session) return undefined;
   if (need === 'damaged') return 'damaged';
-  if (session.verified) return 'none';
+  const verified = deviceVerification(session);
+  if (verified === undefined) return undefined;
+  if (verified) return 'none';
   if (need === 'verify') return 'verify';
   if (need === 'unverified') return settled ? 'unverified' : undefined;
   return undefined;

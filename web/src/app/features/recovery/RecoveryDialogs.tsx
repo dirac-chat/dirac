@@ -24,6 +24,7 @@ import {
   color,
   config,
 } from 'folds';
+import { deviceVerification, verificationCheckDescription } from './recoveryNeed';
 import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -31,7 +32,7 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
-import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import type { BackupDeletionPlan, RecoveryKey, ResetProgress } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
@@ -218,17 +219,19 @@ export function VerifyWithRecovery({
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const replaced = session?.identityReplaced === true;
-  const onlyKeys = recoverKeys && session?.verified === true;
+  const verified = deviceVerification(session);
+  const checking = verified === undefined;
+  const onlyKeys = recoverKeys && verified === true;
   const keys = useMessageKeys();
   const [state, recover] = useAsyncCallback<null, unknown, [string]>(
     useCallback((key) => command('crypto.recover', { key }), [command])
   );
   const recovering = state.status === AsyncStatus.Loading;
   const waitingForVerification =
-    state.status === AsyncStatus.Success && !session?.verified && !replaced;
-  const loading = recovering || waitingForVerification;
+    state.status === AsyncStatus.Success && verified !== true && !replaced;
+  const loading = recovering || waitingForVerification || checking;
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -241,7 +244,7 @@ export function VerifyWithRecovery({
     if (key?.trim()) recover(key).catch(() => undefined);
   };
 
-  if (session?.verified && (!recoverKeys || state.status === AsyncStatus.Success)) {
+  if (verified && (!recoverKeys || state.status === AsyncStatus.Success)) {
     return (
       <RecoveryDialog title="Device Verified" phase="done" onClose={onClose}>
         <Text size="T300" role="status">
@@ -257,7 +260,10 @@ export function VerifyWithRecovery({
 
   return (
     <RecoveryDialog
-      title={onlyKeys ? 'Recover Message Keys' : 'Verify This Device'}
+      title={
+        (checking && 'Device Verification') ||
+        (onlyKeys ? 'Recover Message Keys' : 'Verify This Device')
+      }
       onClose={recovering ? undefined : onClose}
     >
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
@@ -266,33 +272,37 @@ export function VerifyWithRecovery({
             <b>{IDENTITY_REPLACED_NOTICE}</b>
           </Text>
         )}
-        {onlyKeys ? (
-          <Text size="T300">
-            Enter your <b>Recovery Key</b> or passphrase to recover your message keys.
-          </Text>
-        ) : (
-          <Text size="T300">
-            {backupOff === undefined && (
-              <>
-                Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-              </>
-            )}
-            {backupOff === true && (
-              <>
-                Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-                Your account is set not to use a key backup, so this device may need the keys of
-                your other devices to read encrypted messages from before this login: one of them
-                can share its keys, or you import the keys you exported on one.
-              </>
-            )}
-            {backupOff === false && (
-              <>
-                Enter the <b>Recovery Key</b> or passphrase of your account to verify this device
-                and read on it the encrypted messages whose keys are in your key backup.
-              </>
-            )}
-          </Text>
+        {checking && (
+          <Text size="T300">{verificationCheckDescription(session?.verificationError)}</Text>
         )}
+        {!checking &&
+          (onlyKeys ? (
+            <Text size="T300">
+              Enter your <b>Recovery Key</b> or passphrase to recover your message keys.
+            </Text>
+          ) : (
+            <Text size="T300">
+              {backupOff === undefined && (
+                <>
+                  Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+                </>
+              )}
+              {backupOff === true && (
+                <>
+                  Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+                  Your account is set not to use a key backup, so this device may need the keys of
+                  your other devices to read encrypted messages from before this login: one of them
+                  can share its keys, or you import the keys you exported on one.
+                </>
+              )}
+              {backupOff === false && (
+                <>
+                  Enter the <b>Recovery Key</b> or passphrase of your account to verify this device
+                  and read on it the encrypted messages whose keys are in your key backup.
+                </>
+              )}
+            </Text>
+          ))}
         <Box direction="Column" gap="100">
           <Text size="L400">Recovery Key or Passphrase</Text>
           <PasswordInput name="keyInput" size="400" autoFocus required readOnly={loading} />
@@ -301,7 +311,7 @@ export function VerifyWithRecovery({
               <b>{recoverFailure(state.error)}</b>
             </Text>
           )}
-          {waitingForVerification && (
+          {waitingForVerification && !checking && (
             <Text size="T200" role="status">
               Waiting for the homeserver to confirm device verification.
             </Text>
@@ -315,7 +325,7 @@ export function VerifyWithRecovery({
         >
           <Text size="B400">{onlyKeys ? 'Recover' : 'Verify'}</Text>
         </Button>
-        {!onlyKeys && (
+        {!onlyKeys && !checking && (
           <>
             <Text size="T300">
               Or compare a few emoji with a device of yours that is verified already.
@@ -337,20 +347,22 @@ export function MessageKeysDialog({
   openDevices: () => void;
 }) {
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const { status, progress, error } = useMessageKeys();
   const [recover, setRecover] = useState(false);
-  if (recover && session?.verified) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
-  const needsHelp = session?.verified && (status === 'stalled' || status === 'failed');
+  if (recover) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
+  const verified = deviceVerification(session);
+  const needsHelp = verified && (status === 'stalled' || status === 'failed');
   const unverified = session?.identityReplaced
     ? IDENTITY_REPLACED_NOTICE
     : 'Verify this device to recover your message keys.';
   return (
     <RecoveryDialog title="Message Keys" testId="message-keys-dialog" onClose={onClose}>
       <Text size="T300" role="status">
-        {session?.verified ? messageKeysDescription(status, error) : unverified}
+        {(verified === undefined && verificationCheckDescription(session?.verificationError)) ||
+          (verified ? messageKeysDescription(status, error) : unverified)}
       </Text>
-      {session?.verified && progress && <BackupProgress {...progress} />}
+      {verified && progress && <BackupProgress {...progress} />}
       {needsHelp && (
         <Button
           variant="Secondary"
@@ -1275,7 +1287,7 @@ type ResetIdentityProps = {
 export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: ResetIdentityProps) {
   const command = useCommand();
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const progress = session?.resetProgress;
   const damaged = session?.identityDamaged === true;
   const [finishing, setFinishing] = useState(false);
@@ -1468,6 +1480,7 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
 
 type DamagedIdentityNoticeProps = {
   onClose: () => void;
+  onResolved?: () => void;
   /** Shown at sign-in: closing goes on with the device unverified. */
   atSignIn?: boolean;
 };
@@ -1475,15 +1488,19 @@ type DamagedIdentityNoticeProps = {
  * Tells the user that the identity their homeserver serves does not
  * validate, and offers the reset, the one way on from there.
  */
-export function DamagedIdentityNotice({ onClose, atSignIn = false }: DamagedIdentityNoticeProps) {
+export function DamagedIdentityNotice({
+  onClose,
+  onResolved = onClose,
+  atSignIn = false,
+}: DamagedIdentityNoticeProps) {
   const account = useAccount();
-  const damaged = useStreamValue('session', {}, account)?.identityDamaged === true;
+  const damaged = useSessionVerification(account)?.identityDamaged === true;
   const [resetting, setResetting] = useState(false);
   // The notice goes with the damage: once the homeserver serves an identity
   // that validates, or none, there is nothing to reset any more.
   useEffect(() => {
-    if (!damaged && !resetting) onClose();
-  }, [damaged, resetting, onClose]);
+    if (!damaged && !resetting) onResolved();
+  }, [damaged, resetting, onResolved]);
   if (resetting) return <ResetIdentity onClose={onClose} onlyIfDamaged />;
   if (!damaged) return null;
   return (
@@ -1519,9 +1536,26 @@ type UnverifiedNoticeProps = {
  */
 export function UnverifiedNotice({ onClose, atSignIn = false, onSetUp }: UnverifiedNoticeProps) {
   const account = useAccount();
-  const missing = useStreamValue('session', {}, account)?.identityMissing === true;
+  const session = useSessionVerification(account);
+  const missing = session?.identityMissing === true;
   const [settingUp, setSettingUp] = useState(false);
   if (settingUp) return <ResetIdentity onClose={onClose} firstSetup />;
+  if (deviceVerification(session) === undefined) {
+    return (
+      <RecoveryDialog title="Device Verification" onClose={onClose}>
+        <Text size="T300" role="status">
+          {verificationCheckDescription(session?.verificationError)}
+        </Text>
+        {atSignIn ? (
+          <ContinueForNow onClick={onClose} />
+        ) : (
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        )}
+      </RecoveryDialog>
+    );
+  }
   if (missing) {
     return (
       <RecoveryDialog title="Set Up Device Verification" onClose={onClose} testId="first-setup">

@@ -70,6 +70,8 @@ export type StreamSink<S extends StreamName> = {
   snapshot(data: Streams[S]['snapshot']): void;
   /** Changes since the previous message. */
   diff(ops: Array<Streams[S]['op']>): void;
+  /** The next subscription will begin with a replacement snapshot. */
+  gap?(): void;
   /** The stream is over; nothing more arrives. */
   end(error: BackendError): void;
 };
@@ -334,6 +336,7 @@ export class BackendClient {
             );
             break;
           }
+          open.sink.gap?.();
           open.nextSeq = 0;
           this.open(open);
           break;

@@ -67,6 +67,7 @@ test('nothing is decided before the state is known', () => {
   assert.equal(signInPrompt(undefined, undefined, false), undefined);
   // Recovery still being read.
   assert.equal(signInPrompt({ verified: false }, undefined, true), undefined);
+  assert.equal(signInPrompt({ verified: true, verificationError: true }, undefined, true), undefined);
 });
 
 test('a verified device is never asked', () => {

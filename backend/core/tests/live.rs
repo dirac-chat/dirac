@@ -3095,12 +3095,12 @@ async fn a_new_device_recovers_the_encrypted_history() {
     let devices = second.subscribe::<p::Devices>(Some(&erin), Empty {}).await;
     let (this_device, other_device) = second
         .wait(devices, "both devices, verified", |r| {
-            if r.keyed.len() != 2 || !r.keyed.values().all(|d| d["verified"] == true) {
+            let rows = r.value["devices"].as_array()?;
+            if rows.len() != 2 || !rows.iter().all(|d| d["verified"] == true) {
                 return None;
             }
             let id_of = |current: bool| {
-                r.keyed
-                    .values()
+                rows.iter()
                     .find(|d| d["current"] == current)
                     .and_then(|d| d["deviceId"].as_str().map(str::to_owned))
             };
@@ -3120,7 +3120,13 @@ async fn a_new_device_recovers_the_encrypted_history() {
         .await;
     second
         .wait(devices, "the new name", |r| {
-            (r.keyed.get(&this_device)?["displayName"] == "Spare laptop").then_some(())
+            r.value["devices"]
+                .as_array()?
+                .iter()
+                .any(|d| {
+                    d["deviceId"] == this_device.as_str() && d["displayName"] == "Spare laptop"
+                })
+                .then_some(())
         })
         .await;
 
@@ -3153,7 +3159,8 @@ async fn a_new_device_recovers_the_encrypted_history() {
     }
     second
         .wait(devices, "one device left", |r| {
-            (r.keyed.len() == 1 && r.keyed.contains_key(&this_device)).then_some(())
+            let rows = r.value["devices"].as_array()?;
+            (rows.len() == 1 && rows[0]["deviceId"] == this_device.as_str()).then_some(())
         })
         .await;
 
@@ -3427,6 +3434,89 @@ async fn a_replacement_identity_invalidates_the_session_before_recovery_answers(
     let _ = std::fs::remove_dir_all(&other_dir);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_device_list_holds_actions_until_membership_is_current() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let list_answer = Arc::new(std::sync::Mutex::new(None));
+    let answer = list_answer.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        if request.method == "GET"
+            && request.path.ends_with("/devices")
+            && let Some((status, body)) = answer.lock().unwrap().clone()
+        {
+            return Verdict::Answer(status, body);
+        }
+        Verdict::Forward
+    })
+    .await;
+    let dir = data_dir("failed-device-list");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[15]).await;
+    let devices = ui.subscribe::<p::Devices>(Some(&me), Empty {}).await;
+    let device_id = ui
+        .wait(devices, "the current device is listed", |r| {
+            r.value["devices"]
+                .as_array()?
+                .iter()
+                .find(|row| row["current"] == true)?["deviceId"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .await;
+    let rename = || RenameDeviceParams {
+        device_id: device_id.clone(),
+        display_name: "New name".to_owned(),
+    };
+
+    *list_answer.lock().unwrap() = Some((503, json!({ "errcode": "M_UNKNOWN" })));
+    ui.request::<p::DevicesRefresh>(Some(&me), Empty {}).await;
+    ui.wait(
+        devices,
+        "the failed list keeps the device without its proof",
+        |r| {
+            (r.value["status"] == "error"
+                && r.value["devices"].as_array()?.iter().any(|device| {
+                    device["deviceId"] == device_id.as_str() && device.get("verified").is_none()
+                }))
+            .then_some(())
+        },
+    )
+    .await;
+    ui.try_request::<p::DevicesRename>(Some(&me), rename())
+        .await
+        .expect_err("an unknown list holds a rename");
+    assert_eq!(proxy.count_all(&["PUT ", "/devices/"]), 0);
+
+    *list_answer.lock().unwrap() = Some((200, json!({ "devices": [] })));
+    let gone = ui
+        .try_request::<p::DevicesRename>(Some(&me), rename())
+        .await
+        .expect_err("the latest list removed the target");
+    assert_eq!(gone.code, ErrorCode::NotFound);
+    assert_eq!(proxy.count_all(&["PUT ", "/devices/"]), 0);
+
+    *list_answer.lock().unwrap() = None;
+    ui.request::<p::DevicesRefresh>(Some(&me), Empty {}).await;
+    ui.wait(devices, "the next good list releases the hold", |r| {
+        (r.value["status"] == "ready"
+            && r.value["devices"]
+                .as_array()?
+                .iter()
+                .any(|row| row["deviceId"] == device_id.as_str()))
+        .then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The Devices screen opens the account's devices, or the removal of one,
 /// at the identity provider the homeserver's account management metadata
 /// names: only an `https` page of the issuer. Of the test homeservers only
@@ -3497,21 +3587,22 @@ async fn the_identity_provider_manages_the_devices() {
     // None: nothing is offered.
     gate.answer_auth_metadata(Some((404, json!({ "errcode": "M_UNRECOGNIZED" }))));
     assert_eq!(pages(&mut ui).await, (None, None));
-    // A homeserver that cannot answer now is told apart from one that has
-    // no provider.
-    gate.answer_auth_metadata(Some((503, json!({ "errcode": "M_UNKNOWN" }))));
-    let unreachable = ui
-        .request::<p::DevicesAccountManagement>(
-            Some(&me),
-            p::devices::AccountManagementParams {
-                device_ids: vec!["PHONE".to_owned()],
-            },
-        )
-        .await;
-    assert!(
-        unreachable.unreachable && unreachable.devices.is_none(),
-        "{unreachable:?}"
-    );
+    // A denial or a temporary failure leaves the route unresolved.
+    for (status, code) in [(403, "M_FORBIDDEN"), (503, "M_UNKNOWN")] {
+        gate.answer_auth_metadata(Some((status, json!({ "errcode": code }))));
+        let unreachable = ui
+            .request::<p::DevicesAccountManagement>(
+                Some(&me),
+                p::devices::AccountManagementParams {
+                    device_ids: vec!["PHONE".to_owned()],
+                },
+            )
+            .await;
+        assert!(
+            unreachable.unreachable && unreachable.devices.is_none(),
+            "{unreachable:?}"
+        );
+    }
 
     // A provider that is not served over https, or an account page that is
     // not the issuer's, is not opened.
@@ -4132,7 +4223,13 @@ async fn a_new_device_is_verified_by_another() {
     let devices = first.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
     first
         .wait(devices, "the first to list both devices", |r| {
-            (r.keyed.values().filter(|d| d["hasKeys"] == true).count() == 2).then_some(())
+            (r.value["devices"]
+                .as_array()?
+                .iter()
+                .filter(|d| d["hasKeys"] == true)
+                .count()
+                == 2)
+                .then_some(())
         })
         .await;
 
@@ -4237,7 +4334,13 @@ async fn a_new_device_is_verified_by_another() {
         .await;
     first
         .wait(devices, "the first to list three devices", |r| {
-            (r.keyed.values().filter(|d| d["hasKeys"] == true).count() == 3).then_some(())
+            (r.value["devices"]
+                .as_array()?
+                .iter()
+                .filter(|d| d["hasKeys"] == true)
+                .count()
+                == 3)
+                .then_some(())
         })
         .await;
     verify_by_qr_code(
@@ -4338,8 +4441,9 @@ async fn a_new_device_is_verified_by_another() {
     let fourth_devices = fourth.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
     let fourth_id = fourth
         .wait(fourth_devices, "the fourth device's own ID", |r| {
-            r.keyed
-                .values()
+            r.value["devices"]
+                .as_array()?
+                .iter()
                 .find(|d| d["current"] == true)
                 .and_then(|d| d["deviceId"].as_str().map(str::to_owned))
         })
@@ -4349,8 +4453,9 @@ async fn a_new_device_is_verified_by_another() {
         .await;
     first
         .wait(devices, "the first to list the fourth device's keys", |r| {
-            r.keyed
-                .values()
+            r.value["devices"]
+                .as_array()?
+                .iter()
                 .any(|d| d["deviceId"] == fourth_id.as_str() && d["hasKeys"] == true)
                 .then_some(())
         })
@@ -4527,16 +4632,24 @@ async fn a_new_device_is_verified_by_another() {
     // holds nothing of that verification: no verification shown, no trust,
     // no secrets.
     let gate = UploadGate::start(&homeserver).await;
-    let with_keys = first
-        .replica(devices)
-        .keyed
-        .values()
-        .filter(|d| d["hasKeys"] == true)
-        .count();
     let fifth_dir = data_dir("verify-fifth");
     let fifth_backend = start(&fifth_dir).await;
     let mut fifth = Ui::connect(&fifth_backend);
     assert_eq!(login(&mut fifth, &gate.url, account).await, ivan);
+    let fifth_session = fifth
+        .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
+        .await;
+    let fifth_id = fifth
+        .wait(
+            fifth_session,
+            "the fifth device to know the identity",
+            |r| {
+                ready(r, "incomplete", false)?;
+                r.value["deviceId"].as_str().map(str::to_owned)
+            },
+        )
+        .await;
+    fifth.unsubscribe(fifth_session);
     let fifth_flow = fifth
         .subscribe::<p::VerificationStream>(Some(&ivan), Empty {})
         .await;
@@ -4545,7 +4658,10 @@ async fn a_new_device_is_verified_by_another() {
             devices,
             "the first to list the device that signs out",
             |r| {
-                (r.keyed.values().filter(|d| d["hasKeys"] == true).count() > with_keys)
+                r.value["devices"]
+                    .as_array()?
+                    .iter()
+                    .any(|d| d["deviceId"] == fifth_id.as_str() && d["hasKeys"] == true)
                     .then_some(())
             },
         )
@@ -18089,8 +18205,9 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
             devices,
             "the first device, verified, as the second sees it",
             |r| {
-                r.keyed
-                    .values()
+                r.value["devices"]
+                    .as_array()?
+                    .iter()
                     .any(|d| d["current"] == false && d["verified"] == true)
                     .then_some(())
             },

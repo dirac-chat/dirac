@@ -30,8 +30,13 @@ pub struct Session {
     #[ts(optional)]
     pub room_count: Option<u32>,
     pub recovery: RecoveryState,
-    /// Whether this device is verified by the account's own identity.
-    pub verified: bool,
+    /// Whether this device is verified by the account's own identity, once known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub verified: Option<bool>,
+    /// The latest lookup of this device's verification failed.
+    #[serde(default)]
+    pub verification_error: bool,
     /// Where an identity reset this device started stands, from before its
     /// keys go out until the user kept its new recovery key; none otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,9 +58,8 @@ pub struct Session {
     /// reset can. A homeserver that failed to answer leaves it as it was.
     #[serde(default)]
     pub identity_damaged: bool,
-    /// True when the account has no identity as far as this device knows:
-    /// it was never set up, or its first setup did not go through. The user
-    /// can set it up (`crypto.resetIdentity` with `firstSetup`).
+    /// True when the homeserver confirmed the account has no identity.
+    /// The user can set it up (`crypto.resetIdentity` with `firstSetup`).
     pub identity_missing: bool,
 }
 

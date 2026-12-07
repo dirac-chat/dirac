@@ -21,14 +21,18 @@ import {
   VerifyWithRecovery,
 } from '../src/app/features/recovery/RecoveryDialogs';
 import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
+import { SignInVerification } from '../src/app/features/recovery/SignInVerification';
+import { markSignIn, signInToAsk } from '../src/app/features/recovery/signInVerification';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
 import { Devices } from '../src/app/features/settings/devices';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
+import { UnverifiedTab } from '../src/app/pages/client/sidebar/UnverifiedTab';
 import { useAccount, useStreamValue } from '../src/backend/hooks';
 import type {
   AccountManagement,
   BackendError as BackendErrorData,
   Device,
+  DeviceListStatus,
   Session,
   Verification,
 } from '../src/backend/protocol.gen';
@@ -53,6 +57,7 @@ const baseSession: Session = {
   roomListLoaded: true,
   recovery: 'enabled',
   verified: true,
+  verificationError: false,
   identityReplaced: false,
   identityDamaged: false,
   identityMissing: false,
@@ -96,12 +101,16 @@ const device = (deviceId: string, current: boolean): Device => ({
   current,
   hasKeys: true,
   verified: true,
+  verificationError: false,
 });
-backend.keyed('devices', {}, [
-  device('MOCKDEVICE', true),
-  device('PHONE', false),
-  device('TABLET', false),
-]);
+const devices = backend.value(
+  'devices',
+  {},
+  {
+    status: 'ready',
+    devices: [device('MOCKDEVICE', true), device('PHONE', false), device('TABLET', false)],
+  }
+);
 backend.value(
   'keyBackup',
   {},
@@ -128,6 +137,20 @@ backend.handle('devices.accountManagement', ({ deviceIds }) =>
         ),
       })
 );
+backend.handle('devices.refresh', () => {
+  devices.set({ ...devices.get(), status: 'ready' });
+  return null;
+});
+backend.handle('devices.delete', (_params, _account, requestId) => {
+  backend.deliver({
+    t: 'ask',
+    id: requestId,
+    req: requestId,
+    kind: 'uia',
+    data: { flows: [['m.login.password']], completed: [], params: {}, fallback: {} },
+  });
+  return hold('devices.delete');
+});
 
 const api = {
   /** Shows a verification, as the backend's stream would. */
@@ -137,6 +160,38 @@ const api = {
   /** Changes the session, as the backend's stream would. */
   session(fields: Partial<Session>) {
     session.set({ ...session.get(), ...fields });
+  },
+  markSignIn() {
+    markSignIn(baseSession.userId, baseSession.deviceId);
+  },
+  signInPending() {
+    return signInToAsk(baseSession.userId, baseSession.deviceId);
+  },
+  device(deviceId: string, fields: Partial<Device>) {
+    const snapshot = devices.get();
+    const previous = snapshot.devices.find((row) => row.deviceId === deviceId);
+    devices.set({
+      ...snapshot,
+      devices: previous
+        ? snapshot.devices.map((row) => (row === previous ? { ...row, ...fields } : row))
+        : [...snapshot.devices, { ...device(deviceId, false), ...fields }],
+    });
+  },
+  removeDevice(deviceId: string) {
+    const snapshot = devices.get();
+    devices.set({
+      ...snapshot,
+      devices: snapshot.devices.filter((row) => row.deviceId !== deviceId),
+    });
+  },
+  devicesStatus(status: DeviceListStatus) {
+    devices.set({ ...devices.get(), status });
+  },
+  gap(stream: 'session' | 'devices') {
+    (stream === 'session' ? session : devices).gap();
+  },
+  resume(stream: 'session' | 'devices') {
+    (stream === 'session' ? session : devices).resume();
   },
   /** How many calls of a command wait for their answer. */
   waiting(method: string): number {
@@ -229,6 +284,8 @@ function Page() {
   if (view === 'verify-with-recovery') {
     return <Closable>{(close) => <VerifyWithRecovery onClose={close} />}</Closable>;
   }
+  if (view === 'sign-in') return <SignInVerification />;
+  if (view === 'rail') return <UnverifiedTab />;
   if (view === 'devices') {
     return (
       <ScreenSizeProvider value={ScreenSize.Desktop}>

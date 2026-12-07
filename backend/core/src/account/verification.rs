@@ -1868,6 +1868,8 @@ impl Active {
                 "this device cannot verify itself",
             ));
         }
+        self.require_listed_devices(std::slice::from_ref(&device_id))
+            .await?;
         let device = self
             .client
             .encryption()

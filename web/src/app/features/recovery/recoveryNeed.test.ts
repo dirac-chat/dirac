@@ -5,6 +5,7 @@ import { recoveryNeed, unverifiedOtherDevices } from './recoveryNeed';
 test('nothing is asked before the state of recovery is known', () => {
   assert.equal(recoveryNeed(undefined), undefined);
   assert.equal(recoveryNeed({ recovery: 'unknown', verified: false }), undefined);
+  assert.equal(recoveryNeed({ recovery: 'enabled' }), undefined);
 });
 
 test('a device that has not opened the recovery of its account is asked for the key', () => {
@@ -45,6 +46,7 @@ test('the other devices that can be verified and are not are counted', () => {
       device(false, true, false),
       device(false, true, false),
       device(false, true, true),
+      { current: false, hasKeys: true },
       // No keys: nothing to verify.
       device(false, false, false),
     ]),

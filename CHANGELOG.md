@@ -32,6 +32,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Debian package managers recognize Dirac prereleases as older than the stable release.
 - Dirac takes up less disk space on Linux and macOS.
 - Settings > Devices keeps your selection and the device dashboard during refreshes, and shows an error when it cannot check device verification.
+- Settings > Devices pauses actions when it cannot refresh the device list and offers to retry the check.
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
 - The startup screen says “Loading.”

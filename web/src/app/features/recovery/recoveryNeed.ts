@@ -3,9 +3,20 @@ import { Device, Session } from '../../../backend/protocol.gen';
 /** What the account's encryption wants from the user, if anything. */
 export type RecoveryNeed = 'damaged' | 'verify' | 'setup' | 'unverified';
 
+export type DeviceVerificationState = Pick<Session, 'verified'> &
+  Partial<Pick<Session, 'verificationError'>>;
+
+export const deviceVerification = (session: DeviceVerificationState | undefined) =>
+  session?.verificationError ? undefined : session?.verified ?? undefined;
+
+export const verificationCheckDescription = (failed?: boolean) =>
+  failed ? 'Could not check this device’s verification.' : 'Checking this device’s verification.';
+
 export const recoveryNeed = (
   session:
-    | (Pick<Session, 'recovery' | 'verified'> & Partial<Pick<Session, 'identityDamaged'>>)
+    | (DeviceVerificationState &
+        Pick<Session, 'recovery'> &
+        Partial<Pick<Session, 'identityDamaged'>>)
     | undefined
 ): RecoveryNeed | undefined => {
   if (!session) return undefined;
@@ -13,11 +24,13 @@ export const recoveryNeed = (
   // recovery key nor another device can verify this one with it, only a
   // reset can.
   if (session.identityDamaged) return 'damaged';
-  if ((session.recovery === 'incomplete' || session.recovery === 'enabled') && !session.verified)
+  const verified = deviceVerification(session);
+  if (verified === undefined) return undefined;
+  if ((session.recovery === 'incomplete' || session.recovery === 'enabled') && !verified)
     return 'verify';
   // Without recovery, a verified device can set it up. One that is not
   // verified has nothing to be verified with.
-  if (session.recovery === 'disabled') return session.verified ? 'setup' : 'unverified';
+  if (session.recovery === 'disabled') return verified ? 'setup' : 'unverified';
   return undefined;
 };
 
@@ -27,6 +40,10 @@ export const recoveryNeed = (
  * did. A device without encryption keys cannot be verified, and is left out.
  */
 export const unverifiedOtherDevices = (
-  devices: ReadonlyArray<Pick<Device, 'current' | 'hasKeys' | 'verified'>>
+  devices: ReadonlyArray<
+    Pick<Device, 'current' | 'hasKeys' | 'verified'> & Partial<Pick<Device, 'verificationError'>>
+  >
 ): number =>
-  devices.filter((device) => !device.current && device.hasKeys && !device.verified).length;
+  devices.filter(
+    (device) => !device.current && device.hasKeys && deviceVerification(device) === false
+  ).length;

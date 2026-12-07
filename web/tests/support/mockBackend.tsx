@@ -48,7 +48,8 @@ type Result<M extends CommandName> = Commands[M]['result'];
 /** Answers one command. Throwing a `BackendError` fails it with that error. */
 export type CommandHandler<M extends CommandName> = (
   params: Params<M>,
-  account: string | undefined
+  account: string | undefined,
+  requestId: number
 ) => Result<M> | Promise<Result<M>>;
 
 /** A command the page ran, as the backend received it. */
@@ -97,6 +98,8 @@ abstract class Fixture {
 
   protected readonly backend: MockBackend;
 
+  private holdSnapshots = false;
+
   constructor(backend: MockBackend) {
     this.backend = backend;
   }
@@ -108,12 +111,33 @@ abstract class Fixture {
 
   abstract snapshotData(): unknown;
 
+  begin(sub: Subscription) {
+    this.subs.add(sub);
+    this.sendSnapshot(sub);
+  }
+
+  private sendSnapshot(sub: Subscription) {
+    if (this.holdSnapshots) return;
+    this.backend.deliver({ t: 'snap', sub: sub.id, seq: sub.seq, data: this.snapshotData() });
+    // eslint-disable-next-line no-param-reassign
+    sub.seq += 1;
+  }
+
   protected broadcastSnapshot() {
-    this.subs.forEach((sub) => {
-      this.backend.deliver({ t: 'snap', sub: sub.id, seq: sub.seq, data: this.snapshotData() });
-      // eslint-disable-next-line no-param-reassign
-      sub.seq += 1;
+    this.subs.forEach((sub) => this.sendSnapshot(sub));
+  }
+
+  /** Drops a frame and holds the replacement snapshot until the test releases it. */
+  gap() {
+    this.holdSnapshots = true;
+    Array.from(this.subs).forEach((sub) => {
+      this.backend.deliver({ t: 'snap', sub: sub.id, seq: sub.seq + 1, data: this.snapshotData() });
     });
+  }
+
+  resume() {
+    this.holdSnapshots = false;
+    this.broadcastSnapshot();
   }
 
   protected broadcastOps(ops: unknown[]) {
@@ -504,10 +528,9 @@ export class MockBackend {
           });
           break;
         }
-        const sub: Subscription = { id: up.id, seq: 1 };
-        fixture.subs.add(sub);
+        const sub: Subscription = { id: up.id, seq: 0 };
         this.subscriptions.set(up.id, { fixture, sub });
-        this.deliver({ t: 'snap', sub: up.id, seq: 0, data: fixture.snapshotData() });
+        fixture.begin(sub);
         break;
       }
       case 'unsub': {
@@ -535,7 +558,7 @@ export class MockBackend {
       return;
     }
     Promise.resolve()
-      .then(() => handler(params as never, account))
+      .then(() => handler(params as never, account, id))
       .then(
         (result) => this.deliver({ t: 'res', id, ok: true, result }),
         (error) => this.deliver({ t: 'res', id, ok: false, error: toErrorData(error) })

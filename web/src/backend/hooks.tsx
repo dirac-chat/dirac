@@ -397,3 +397,19 @@ export const useStreamStatus = <S extends StreamName>(
   const get = useCallback(() => store.status, [store]);
   return useSyncExternalStore(store.subscribe, get);
 };
+
+/** Retains the session's details while a replacement snapshot is pending. */
+export const useSessionVerification = (account: string | undefined) => {
+  const session = useStreamValue('session', {}, account);
+  const status = useStreamStatus('session', {}, account);
+  return useMemo(() => {
+    if (status === 'ready' || !session) return session;
+    return {
+      ...session,
+      verified: undefined,
+      verificationError: false,
+      identityDamaged: false,
+      identityMissing: false,
+    };
+  }, [session, status]);
+};

@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Button, Spinner, Text, color, config, toRem } from 'folds';
+import { deviceVerification, verificationCheckDescription } from '../recovery/recoveryNeed';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../backend/hooks';
 import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { BackupProgress } from '../recovery/BackupProgress';
@@ -82,8 +83,8 @@ export function DeviceVerification() {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   // A verified device asks one other device, from Settings > Devices.
-  const session = useStreamValue('session', {}, account);
-  const verifiedHere = session?.verified === true;
+  const session = useSessionVerification(account);
+  const verifiedHere = deviceVerification(session);
   const { status: messageKeys, progress, error: messageKeysError } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
@@ -111,7 +112,7 @@ export function DeviceVerification() {
     if (flowId && live) setSeen(flowId);
   }, [flowId, live]);
   useEffect(() => {
-    if (flowId && live && verifier?.flowId !== flowId) {
+    if (flowId && live && verifiedHere !== undefined && verifier?.flowId !== flowId) {
       setVerifier({ flowId, verified: verifiedHere });
     }
   }, [flowId, live, verifier, verifiedHere]);
@@ -224,7 +225,11 @@ export function DeviceVerification() {
     return null;
 
   const { phase, incoming, qrCode } = verification;
-  const verifiesHere = !otherUser && !(verifier?.flowId === flowId ? verifier.verified : incoming);
+  const verifiesOtherDevice = !otherUser && verifier?.verified === true && verifier.flowId === flowId;
+  const checkingRole = !otherUser && verifiedHere === undefined;
+  const waitingForTrust =
+    checkingRole ||
+    (!verifiedHere && (session?.identityReplaced || (!otherUser && !verifiesOtherDevice)));
   const scannedCode = verification.scanned;
   const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
   const other = otherUser ?? otherDeviceLabel(verification);
@@ -325,6 +330,7 @@ export function DeviceVerification() {
                 what you both see with them in person or over a call you trust.
               </>
             ) : (
+              (checkingRole && verificationCheckDescription(session?.verificationError)) ||
               (verifiedHere && (
                 <>
                   <b>{other}</b> asks to be verified. Accept only if it is you who is logging in
@@ -338,7 +344,7 @@ export function DeviceVerification() {
             )}
           </Text>
           <Box direction="Column" gap="200">
-            <Button variant="Primary" disabled={busy} onClick={() => run('accept')}>
+            <Button variant="Primary" disabled={busy || checkingRole} onClick={() => run('accept')}>
               <Text size="B400">Accept</Text>
             </Button>
             <Button variant="Secondary" fill="Soft" disabled={busy} onClick={cancel}>
@@ -356,6 +362,7 @@ export function DeviceVerification() {
                 another Matrix app.
               </>
             ) : (
+              (checkingRole && verificationCheckDescription(session?.verificationError)) ||
               (verifiedHere &&
                 'Accept the request on your other device, in Dirac or another Matrix app.') ||
               'Open Dirac, or another Matrix app, on a device of yours that is verified, and accept the request there.'
@@ -519,11 +526,12 @@ export function DeviceVerification() {
       )}
       {phase === 'done' && (
         <>
-          {!verifiedHere && (verifiesHere || session?.identityReplaced) ? (
+          {waitingForTrust ? (
             <Text size="T300" role="status">
-              {session?.identityReplaced
-                ? IDENTITY_REPLACED_NOTICE
-                : 'Waiting for this device to be verified…'}
+              {(checkingRole && verificationCheckDescription(session?.verificationError)) ||
+                (session?.identityReplaced
+                  ? IDENTITY_REPLACED_NOTICE
+                  : 'Waiting for this device to be verified…')}
             </Text>
           ) : (
             <Text size="T300">
@@ -532,7 +540,7 @@ export function DeviceVerification() {
                 <>
                   <b>{other}</b> is verified.
                 </>
-              ) : !verifiesHere ? (
+              ) : verifiesOtherDevice ? (
                 <>
                   <b>{other}</b> is verified. It can read your encrypted messages now.
                 </>
@@ -541,7 +549,9 @@ export function DeviceVerification() {
               )}
             </Text>
           )}
-          {verifiesHere && verifiedHere && progress && <BackupProgress {...progress} />}
+          {!otherUser && !verifiesOtherDevice && verifiedHere && progress && (
+            <BackupProgress {...progress} />
+          )}
           <Button variant="Primary" onClick={dismiss}>
             <Text size="B400">Done</Text>
           </Button>

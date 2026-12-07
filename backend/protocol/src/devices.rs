@@ -3,7 +3,24 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// One device of the account. The `devices` stream is keyed by `deviceId`.
+/// The account's devices and whether the homeserver's list is current.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceList {
+    pub devices: Vec<Device>,
+    pub status: DeviceListStatus,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DeviceListStatus {
+    #[default]
+    Checking,
+    Ready,
+    Error,
+}
+
+/// One device of the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
@@ -24,9 +41,16 @@ pub struct Device {
     /// Whether this device knows the other's encryption keys. A device
     /// without keys takes no part in encryption: it cannot be verified, and
     /// nothing it asks for is answered.
-    pub has_keys: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_keys: Option<bool>,
     /// Signed by the account's own identity: the account vouches for it.
-    pub verified: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub verified: Option<bool>,
+    /// The latest key lookup failed. Unknown trust fields are omitted.
+    #[serde(default)]
+    pub verification_error: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

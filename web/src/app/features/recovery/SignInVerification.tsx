@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useSessionVerification } from '../../../backend/hooks';
 import { DamagedIdentityNotice, UnverifiedNotice, VerifyWithRecovery } from './RecoveryDialogs';
-import { recoveryNeed } from './recoveryNeed';
+import { deviceVerification, recoveryNeed } from './recoveryNeed';
 import { SignInPrompt, signInAsked, signInPrompt, signInToAsk } from './signInVerification';
 
 // As long as the sidebar waits before it says a device without recovery is
@@ -18,18 +18,18 @@ const SETTLE_MS = 10_000;
  */
 export function SignInVerification() {
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const need = recoveryNeed(session);
+  const proof = deviceVerification(session);
+  const waiting = proof === undefined || need === 'unverified';
 
   const [settled, setSettled] = useState(false);
   useEffect(() => {
-    if (need !== 'unverified') {
-      setSettled(false);
-      return undefined;
-    }
+    setSettled(false);
+    if (!waiting) return undefined;
     const timer = window.setTimeout(() => setSettled(true), SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [need]);
+  }, [account, waiting]);
 
   const decision = signInPrompt(session, need, settled);
   const deviceId = session?.deviceId;
@@ -52,7 +52,7 @@ export function SignInVerification() {
 
   // Verified while asked: the sign-in is done with, whatever the dialog
   // still shows.
-  const verified = session?.verified === true;
+  const verified = proof === true;
   useEffect(() => {
     if (open && verified) signInAsked(account);
   }, [account, open, verified]);
@@ -64,13 +64,18 @@ export function SignInVerification() {
     signInAsked(account);
     setOpen(false);
   }, [account]);
+  const damageResolved = useCallback(() => {
+    setShown(undefined);
+    setOpen(false);
+  }, []);
 
   const kind = live ?? shown;
   if (!open || !kind) return null;
   if (settingUp || (kind === 'unverified' && !verified)) {
     return <UnverifiedNotice onClose={close} atSignIn onSetUp={() => setSettingUp(true)} />;
   }
-  if (kind === 'damaged' && !verified) return <DamagedIdentityNotice onClose={close} atSignIn />;
+  if (kind === 'damaged' && !verified)
+    return <DamagedIdentityNotice onClose={close} onResolved={damageResolved} atSignIn />;
   // Shows the device verified once it is.
   return <VerifyWithRecovery onClose={close} onLater={close} />;
 }

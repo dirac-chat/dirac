@@ -3,7 +3,9 @@ import React, {
   MouseEventHandler,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { FocusTrap } from 'focus-trap-react';
@@ -49,13 +51,19 @@ import { timeDayMonYear, timeHourMinute, today, yesterday } from '../../../utils
 import {
   useAccount,
   useCommand,
-  useStreamItems,
+  useSessionVerification,
+  useSignIn,
   useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
 import { AccountManagement, Device } from '../../../../backend/protocol.gen';
+import { BackendError } from '../../../../backend/client';
 import { openExternalUrl } from '../../../utils/desktop';
-import { recoveryNeed } from '../../recovery/recoveryNeed';
+import {
+  deviceVerification,
+  recoveryNeed,
+  verificationCheckDescription,
+} from '../../recovery/recoveryNeed';
 import { messageKeysDescription } from '../../recovery/messageKeys';
 import { useMessageKeys } from '../../recovery/MessageKeysProvider';
 import {
@@ -103,9 +111,11 @@ function DeviceActiveTime({ ts }: { ts: number }) {
 
 type DeviceRenameProps = {
   device: Device;
+  held: boolean;
   onDone: () => void;
+  onActionError: (error: unknown) => void;
 };
-function DeviceRename({ device, onDone }: DeviceRenameProps) {
+function DeviceRename({ device, held, onDone, onActionError }: DeviceRenameProps) {
   const command = useCommand();
   const [renameState, rename] = useAsyncCallback<void, Error, [string]>(
     useCallback(
@@ -120,11 +130,11 @@ function DeviceRename({ device, onDone }: DeviceRenameProps) {
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (renaming) return;
+    if (renaming || held) return;
     const input = (evt.target as HTMLFormElement).nameInput as HTMLInputElement | undefined;
     const name = input?.value.trim();
     if (!name || name === device.displayName) return;
-    rename(name).catch(() => undefined);
+    rename(name).catch(onActionError);
   };
 
   return (
@@ -148,7 +158,7 @@ function DeviceRename({ device, onDone }: DeviceRenameProps) {
           size="300"
           variant="Success"
           radii="300"
-          disabled={renaming}
+          disabled={renaming || held}
           before={renaming && <Spinner size="100" variant="Success" fill="Solid" />}
         >
           <Text size="B300">Save</Text>
@@ -190,6 +200,8 @@ type DeviceTileProps = {
   removeUrl?: string;
   /** Sign Out is shown but cannot be used yet, or now. */
   signOutHeld?: boolean;
+  actionsHeld: boolean;
+  onActionError: (error: unknown) => void;
 };
 function DeviceTile({
   device,
@@ -198,6 +210,8 @@ function DeviceTile({
   canVerify,
   removeUrl,
   signOutHeld,
+  actionsHeld,
+  onActionError,
 }: DeviceTileProps) {
   const [details, setDetails] = useState(false);
   const [edit, setEdit] = useState(false);
@@ -211,6 +225,8 @@ function DeviceTile({
     }, [command, device.deviceId, canScan])
   );
   const asking = verifyState.status === AsyncStatus.Loading;
+  const verified = deviceVerification(device);
+  const unverified = verified === false && (device.current || device.hasKeys === true);
 
   return (
     <SequenceCard
@@ -236,41 +252,47 @@ function DeviceTile({
         after={
           !edit && (
             <Box shrink="No" alignItems="Center" gap="200">
-              {device.verified && (
+              {verified && (
                 <Badge variant="Success" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Verified</Text>
                 </Badge>
               )}
-              {!device.verified && device.hasKeys && (
+              {unverified && (
                 <Badge variant="Critical" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Unverified</Text>
                 </Badge>
               )}
-              {canVerify && !device.current && !device.verified && device.hasKeys && (
+              {canVerify && !device.current && unverified && !device.verificationError && (
                 <Chip
                   variant="Primary"
                   radii="Pill"
                   disabled={asking}
                   before={asking && <Spinner size="50" variant="Primary" fill="Solid" />}
-                  onClick={() => verify().catch(() => undefined)}
+                  onClick={() => verify().catch(onActionError)}
                   data-testid="verify-device"
                 >
                   <Text size="B300">Verify</Text>
                 </Chip>
               )}
               {/* A device that takes no part in encryption has nothing to verify. */}
-              {!device.hasKeys && (
+              {device.hasKeys === false && !device.current && !device.verificationError && (
                 <Badge variant="Secondary" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">No Encryption</Text>
                 </Badge>
               )}
-              <Chip variant="Secondary" radii="Pill" onClick={() => setEdit(true)}>
+              <Chip
+                variant="Secondary"
+                radii="Pill"
+                disabled={actionsHeld}
+                onClick={() => setEdit(true)}
+              >
                 <Text size="B300">Rename</Text>
               </Chip>
               {removeUrl && (
                 <Chip
                   variant="Secondary"
                   radii="Pill"
+                  disabled={signOutHeld}
                   onClick={() => {
                     openExternalUrl(removeUrl).catch(() => undefined);
                   }}
@@ -312,7 +334,14 @@ function DeviceTile({
           )}
         </Box>
       </SettingTile>
-      {edit && <DeviceRename device={device} onDone={closeEdit} />}
+      {edit && (
+        <DeviceRename
+          device={device}
+          held={actionsHeld}
+          onDone={closeEdit}
+          onActionError={onActionError}
+        />
+      )}
       {verifyState.status === AsyncStatus.Error && (
         <Text size="T200" style={{ color: color.Critical.Main }}>
           {(verifyState.error instanceof Error && verifyState.error.message) || 'Unexpected Error!'}
@@ -324,19 +353,28 @@ function DeviceTile({
 
 type SignOutBarProps = {
   deviceIds: string[];
+  held: boolean;
   onDone: () => void;
   onCancel: () => void;
+  onActionError: (error: unknown) => void;
 };
 /** Signs the picked devices out, asking what the homeserver asks first. */
-function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
+function SignOutBar({ deviceIds, held, onDone, onCancel, onActionError }: SignOutBarProps) {
   const command = useCommand();
   const { question, run } = useUia();
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const [signOutState, signOut] = useAsyncCallback<void, unknown, []>(
     useCallback(async () => {
       const done = await run((onAsk) =>
         command('devices.delete', { deviceIds }, { onAsk }).then(() => true)
       );
-      if (done) onDone();
+      if (done && active.current) onDone();
     }, [command, run, deviceIds, onDone])
   );
   const busy = signOutState.status === AsyncStatus.Loading;
@@ -385,8 +423,8 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
             size="300"
             variant="Critical"
             radii="300"
-            onClick={() => signOut().catch(() => undefined)}
-            disabled={busy}
+            onClick={() => signOut().catch(onActionError)}
+            disabled={busy || held}
             before={busy && !question && <Spinner size="100" variant="Critical" fill="Solid" />}
           >
             <Text size="B300">Sign Out</Text>
@@ -514,77 +552,85 @@ function VerificationOptions({ recoveryOpen, onPick }: VerificationOptionsProps)
   );
 }
 
-/** Accounts whose homeserver named an identity provider in this page. */
-const providerAccounts = new Set<string>();
-
 /**
- * How the other devices are signed out: not known yet (`pending`), here
- * (`local`), at the identity provider the homeserver names (`provider`), or
- * not now (`unreachable`: the homeserver could not be asked, and it named a
- * provider before; signing out here could take the wrong way).
+ * The last known provider pages stay visible while the device IDs change.
+ * Signing out waits for the lookup for the current set of IDs.
  */
-type SignOutWay = 'pending' | 'local' | 'provider' | 'unreachable';
-
-/**
- * The identity provider's pages for the account's devices, when the
- * homeserver names one: asked again whenever the other devices change, and
- * only an answer for the current account and devices counts, so that each
- * device has its removal page before anything signs it out.
- */
-function useAccountManagement(
-  account: string | undefined,
-  deviceIds: string[]
-): { way: SignOutWay; management?: AccountManagement; retry: () => void } {
+function useAccountManagement(deviceIds: string[], listReady: boolean) {
   const command = useCommand();
-  const key = JSON.stringify([account, deviceIds]);
   const [attempt, setAttempt] = useState(0);
-  const [answer, setAnswer] = useState<{ key: string; management: AccountManagement }>();
+  const key = JSON.stringify([attempt, listReady, deviceIds.slice().sort()]);
+  const [request, setRequest] = useState({ key, generation: 0 });
+  if (request.key !== key) {
+    setRequest({ key, generation: request.generation + 1 });
+  }
+  const { generation } = request;
+  const [answer, setAnswer] = useState<{
+    command: typeof command;
+    generation: number;
+    management?: AccountManagement;
+    failed: boolean;
+  }>();
   useEffect(() => {
     let current = true;
-    const [, ids] = JSON.parse(key) as [string | undefined, string[]];
-    command('devices.accountManagement', { deviceIds: ids }).then(
-      (management) => {
-        if (current) setAnswer({ key, management });
-      },
-      () => {
-        if (current) setAnswer({ key, management: { remove: {}, unreachable: true } });
+    const [, ready, ids] = JSON.parse(key) as [number, boolean, string[]];
+    if (!ready) return undefined;
+    const failed = () => {
+      if (current) {
+        setAnswer((last) => ({
+          command,
+          generation,
+          management: last?.command === command ? last.management : undefined,
+          failed: true,
+        }));
       }
-    );
+    };
+    command('devices.accountManagement', { deviceIds: ids }).then((management) => {
+      if (management.unreachable) failed();
+      else if (current) setAnswer({ command, generation, management, failed: false });
+    }, failed);
     return () => {
       current = false;
     };
-  }, [command, key, attempt]);
+  }, [command, generation, key]);
   const retry = useCallback(() => {
-    setAnswer(undefined);
     setAttempt((count) => count + 1);
   }, []);
-  if (answer?.key !== key) return { way: 'pending', retry };
-  const { management } = answer;
-  if (management.devices) {
-    if (account) providerAccounts.add(account);
-    return { way: 'provider', management, retry };
-  }
-  if (management.unreachable && account && providerAccounts.has(account)) {
-    return { way: 'unreachable', retry };
-  }
-  return { way: 'local', retry };
+  const last = answer?.command === command ? answer : undefined;
+  const current =
+    request.key === key && last?.generation === generation && listReady ? last : undefined;
+  return {
+    generation,
+    management: last?.management,
+    signOutHeld: !current || current.failed,
+    failed: current?.failed ?? false,
+    retry,
+  };
 }
 
 type DevicesProps = {
   requestClose: () => void;
 };
-/**
- * The devices the account is logged in on: this one, the others, whether
- * the account vouches for each, and signing the others out.
- */
-export function Devices({ requestClose }: DevicesProps) {
+
+const EMPTY_DEVICES: Device[] = [];
+
+function DevicesForSignIn({ requestClose }: DevicesProps) {
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const command = useCommand();
+  const session = useSessionVerification(account);
   const { status: messageKeys, error: recoveryError } = useMessageKeys();
-  const devices = useStreamItems('devices', {}, account);
-  const status = useStreamStatus('devices', {}, account);
+  const list = useStreamValue('devices', {}, account);
+  const listStreamReady = useStreamStatus('devices', {}, account) === 'ready';
+  const devices = list?.devices ?? EMPTY_DEVICES;
+  const listReady = listStreamReady && list?.status === 'ready';
+  const listFailed = listStreamReady && list?.status === 'error';
   const [picked, setPicked] = useState<string[]>([]);
   const [dialog, setDialog] = useState<RecoveryDialog>();
+  const [unavailable, setUnavailable] = useState<string>();
+  const reportActionError = useCallback((error: unknown) => {
+    // The row may already have disappeared by the time the command answers.
+    if (error instanceof BackendError && error.code === 'not_found') setUnavailable(error.message);
+  }, []);
 
   const current = useMemo(() => devices.find((device) => device.current), [devices]);
   const others = useMemo(
@@ -595,22 +641,31 @@ export function Devices({ requestClose }: DevicesProps) {
     [devices]
   );
   const {
-    way,
+    generation,
     management,
+    signOutHeld,
+    failed: managementFailed,
     retry: retryManagement,
   } = useAccountManagement(
-    account,
-    useMemo(() => others.map((device) => device.deviceId), [others])
+    others.map((device) => device.deviceId),
+    listReady
   );
   const dashboard = management?.devices;
-  // With the identity provider's pages, devices are removed there.
-  const removeUrls = way === 'provider' ? management?.remove : undefined;
-  // A device that was signed out elsewhere drops out of what is picked, and
-  // nothing is picked unless devices are signed out here.
-  const pickedIds =
-    way === 'local' ? picked.filter((id) => others.some((device) => device.deviceId === id)) : [];
+  const pickedIds = dashboard
+    ? []
+    : picked.filter((id) => others.some((device) => device.deviceId === id));
+
+  const removedPick = !dashboard && pickedIds.length < picked.length;
+  useEffect(() => {
+    if (removedPick) setUnavailable('device not found');
+    setPicked((ids) => {
+      const remaining = dashboard ? [] : ids.filter((id) => others.some((d) => d.deviceId === id));
+      return remaining.length === ids.length ? ids : remaining;
+    });
+  }, [dashboard, others, removedPick]);
 
   const togglePick = useCallback((deviceId: string) => {
+    setUnavailable(undefined);
     setPicked((ids) =>
       ids.includes(deviceId) ? ids.filter((id) => id !== deviceId) : [...ids, deviceId]
     );
@@ -618,7 +673,19 @@ export function Devices({ requestClose }: DevicesProps) {
   const clearPicked = useCallback(() => setPicked([]), []);
 
   const need = recoveryNeed(session);
-  const verified = session?.verified === true;
+  const verified = deviceVerification(session);
+  const verificationFailed = session?.verificationError;
+  const currentRowProof = verified === true && listReady ? current?.verified : undefined;
+  const verificationErrors = [
+    unavailable,
+    listFailed && 'Unexpected Error!',
+    verificationFailed && verificationCheckDescription(true),
+    listReady && devices.some((device) => device.verificationError) && 'Could not load device keys.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const knownTrustLabel = verified ? 'Verified' : 'Unverified';
+  const knownTrustVariant = verified ? 'Success' : 'Critical';
   const keysNeedHelp = messageKeys === 'stalled' || messageKeys === 'failed';
 
   return (
@@ -656,25 +723,41 @@ export function Devices({ requestClose }: DevicesProps) {
                   <SettingTile
                     title="Device Verification"
                     description={
+                      verificationErrors ||
                       (verified && messageKeysDescription(messageKeys, recoveryError)) ||
                       (need === 'damaged' && (
                         <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
                       )) ||
                       (session?.identityReplaced &&
                         'Your identity was reset on another device. Verify this device again.') ||
-                      'Verify this device to read your encrypted messages on it.'
+                      (verified === false
+                        ? 'Verify this device to read your encrypted messages on it.'
+                        : verificationCheckDescription())
                     }
                     after={
                       <Box gap="200" alignItems="Center">
                         <Badge
-                          variant={verified ? 'Success' : 'Critical'}
+                          variant={verified === undefined ? 'Secondary' : knownTrustVariant}
                           fill="Soft"
                           radii="Pill"
                           outlined
                         >
-                          <Text size="L400">{verified ? 'Verified' : 'Unverified'}</Text>
+                          <Text size="L400">
+                            {verified === undefined ? 'Unknown' : knownTrustLabel}
+                          </Text>
                         </Badge>
-                        {need && (
+                        {listFailed && (
+                          <Button
+                            size="300"
+                            variant="Secondary"
+                            fill="Soft"
+                            radii="300"
+                            onClick={() => command('devices.refresh', {}).catch(() => undefined)}
+                          >
+                            <Text size="B300">Try Again</Text>
+                          </Button>
+                        )}
+                        {need && !verificationFailed && (
                           <Button
                             size="300"
                             radii="300"
@@ -721,7 +804,15 @@ export function Devices({ requestClose }: DevicesProps) {
                 <Text size="L400">Current</Text>
                 {current ? (
                   <DeviceTile
-                    device={{ ...current, verified: session ? verified : current.verified }}
+                    device={{
+                      ...current,
+                      verified: verified === false ? false : currentRowProof,
+                      verificationError:
+                        verified !== false &&
+                        (Boolean(verificationFailed) || (listReady && current.verificationError)),
+                    }}
+                    actionsHeld={!listReady}
+                    onActionError={reportActionError}
                   />
                 ) : (
                   <DeviceTilePlaceholder />
@@ -735,7 +826,7 @@ export function Devices({ requestClose }: DevicesProps) {
                   <KeyBackupTile />
                 </SequenceCard>
               </Box>
-              {status !== 'ready' && devices.length === 0 && (
+              {!listReady && devices.length === 0 && (
                 <Box direction="Column" gap="100">
                   <DeviceTilePlaceholder />
                   <DeviceTilePlaceholder />
@@ -775,15 +866,21 @@ export function Devices({ requestClose }: DevicesProps) {
                   {others.map((device) => (
                     <DeviceTile
                       key={device.deviceId}
-                      device={device}
+                      device={
+                        listReady ? device : { ...device, verified: undefined, hasKeys: undefined }
+                      }
                       picked={pickedIds.includes(device.deviceId)}
                       onPick={togglePick}
-                      canVerify={verified}
-                      removeUrl={removeUrls?.[device.deviceId]}
-                      signOutHeld={way === 'pending' || way === 'unreachable'}
+                      canVerify={listReady && verified === true}
+                      actionsHeld={!listReady}
+                      onActionError={reportActionError}
+                      removeUrl={management?.remove[device.deviceId]}
+                      signOutHeld={
+                        signOutHeld || (!!dashboard && !management?.remove[device.deviceId])
+                      }
                     />
                   ))}
-                  {way === 'unreachable' && (
+                  {managementFailed && (
                     <Box
                       direction="Column"
                       gap="200"
@@ -805,7 +902,14 @@ export function Devices({ requestClose }: DevicesProps) {
                     </Box>
                   )}
                   {pickedIds.length > 0 && (
-                    <SignOutBar deviceIds={pickedIds} onDone={clearPicked} onCancel={clearPicked} />
+                    <SignOutBar
+                      key={JSON.stringify([generation, signOutHeld, pickedIds.slice().sort()])}
+                      deviceIds={pickedIds}
+                      held={signOutHeld}
+                      onDone={clearPicked}
+                      onCancel={clearPicked}
+                      onActionError={reportActionError}
+                    />
                   )}
                 </Box>
               )}
@@ -830,4 +934,14 @@ export function Devices({ requestClose }: DevicesProps) {
       {dialog === 'finishReset' && <FinishReset onClose={() => setDialog(undefined)} />}
     </Page>
   );
+}
+
+/**
+ * The devices the account is logged in on: this one, the others, whether
+ * the account vouches for each, and signing the others out.
+ */
+export function Devices({ requestClose }: DevicesProps) {
+  const account = useAccount();
+  const signIn = useSignIn();
+  return <DevicesForSignIn key={JSON.stringify([account, signIn])} requestClose={requestClose} />;
 }

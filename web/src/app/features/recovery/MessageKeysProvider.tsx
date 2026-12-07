@@ -1,6 +1,6 @@
 import React, { ReactNode, createContext, useContext, useEffect, useMemo, useState } from 'react';
 import { RestoreProgress } from '../../../backend/protocol.gen';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { useAccount, useStreamValue, useSessionVerification } from '../../../backend/hooks';
 import { MessageKeysStatus, messageKeysStatus } from './messageKeys';
 
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupChoice } from './backupChoice';
@@ -15,7 +15,7 @@ const MessageKeysContext = createContext<{
 
 export function MessageKeysProvider({ children }: { children: ReactNode }) {
   const account = useAccount();
-  const session = useStreamValue('session', {}, account);
+  const session = useSessionVerification(account);
   const backup = useStreamValue('keyBackup', {}, account);
   const choice = useStreamValue('accountData', { type: KEY_BACKUP_EVENT }, account);
   const oldChoice = useStreamValue('accountData', { type: BACKUP_DISABLED_EVENT }, account);

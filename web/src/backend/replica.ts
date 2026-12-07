@@ -104,6 +104,11 @@ export abstract class StreamStore {
     this.failures = 0;
   }
 
+  markLoading() {
+    this.status = 'loading';
+    this.error = undefined;
+  }
+
   markEnded(error: BackendError) {
     this.status = 'ended';
     this.error = error;
@@ -505,6 +510,11 @@ export class Replica {
             store.markReady();
           }),
         diff: (ops) => this.queue(store, () => store.applyOps(ops)),
+        gap: () => {
+          if (store.stream === 'session' || store.stream === 'devices') {
+            this.queue(store, () => store.markLoading());
+          }
+        },
         end: (error) => {
           store.setClose(undefined);
           this.queue(store, () => store.markEnded(error));

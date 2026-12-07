@@ -14,7 +14,7 @@ use dirac_protocol::{
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     Room, RoomState,
-    encryption::recovery::RecoveryState as SdkRecoveryState,
+    encryption::{CryptoStoreError, recovery::RecoveryState as SdkRecoveryState},
     ruma::{
         OwnedMxcUri, OwnedRoomId, RoomId,
         api::client::profile::{AvatarUrl, DisplayName},
@@ -106,7 +106,33 @@ impl Active {
         ) && !self.identity_damaged.get()
     }
 
-    fn session(&self, verified: bool) -> Session {
+    async fn own_device_verification(&self) -> std::result::Result<Option<bool>, CryptoStoreError> {
+        if self.identity_damaged.get() {
+            return Ok(Some(false));
+        }
+        let encryption = self.client.encryption();
+        let device = encryption.get_own_device().await?;
+        if self.identity_damaged.get() {
+            return Ok(Some(false));
+        }
+        let Some(device) = device.filter(|device| !device.is_deleted()) else {
+            return Ok(None);
+        };
+        let signed = device.is_cross_signed_by_owner();
+        if self.identity_missing.get() {
+            return Ok((!signed).then_some(false));
+        }
+        if signed {
+            return Ok(Some(true));
+        }
+        // Until the identity is known, the lack of a signature proves nothing.
+        Ok(encryption
+            .get_user_identity(&self.user_id)
+            .await?
+            .map(|_| false))
+    }
+
+    fn session(&self, verified: Option<bool>, verification_error: bool) -> Session {
         let (sync, sync_error) = sync_state(&self.sync.state().get(), self.ended.get());
         let reset = self.reset.get();
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
@@ -140,6 +166,7 @@ impl Active {
             room_count,
             recovery,
             verified,
+            verification_error,
             reset_progress: reset.map(|(progress, _)| progress),
             reset_id: reset.map(|(_, id)| id),
             identity_replaced: self.identity_replaced.get(),
@@ -171,51 +198,89 @@ impl Active {
                 futures_util::stream::iter(devices)
                     .flatten()
                     .filter_map(move |updates| {
-                        let changed = own.as_ref().is_some_and(|current| {
-                            [
-                                updates.new.get(&devices_user),
-                                updates.changed.get(&devices_user),
-                            ]
-                            .into_iter()
-                            .flatten()
-                            .any(|devices| devices.contains_key(current))
-                        });
+                        let changed = (updates.new.is_empty() && updates.changed.is_empty())
+                            || own.as_ref().is_some_and(|current| {
+                                [
+                                    updates.new.get(&devices_user),
+                                    updates.changed.get(&devices_user),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .any(|devices| devices.contains_key(current))
+                            });
                         async move { changed.then_some(()) }
                     }),
             ),
-            boxed(encryption.verification_state().map(|_| ())),
             boxed(self.identity_damaged.subscribe().map(|_| ())),
+            boxed(self.identity_missing.subscribe().map(|_| ())),
         ]))
     }
 
     pub(super) async fn session_stream(&self, emitter: &Emitter) -> Result<()> {
+        self.session_stream_with(emitter, || self.own_device_verification())
+            .await
+    }
+
+    async fn session_stream_with<F>(
+        &self,
+        emitter: &Emitter,
+        read_trust: impl Fn() -> F + matrix_sdk::SendOutsideWasm,
+    ) -> Result<()>
+    where
+        F: std::future::Future<Output = std::result::Result<Option<bool>, CryptoStoreError>>
+            + matrix_sdk::SendOutsideWasm,
+    {
         let mut changes = select_all([
-            boxed(self.device_trust_changes().await),
-            boxed(self.sync.state().map(|_| ())),
-            boxed(self.room_list.loading_state().map(|_| ())),
+            boxed(self.device_trust_changes().await.map(|_| true)),
+            boxed(self.sync.state().map(|_| false)),
+            boxed(self.room_list.loading_state().map(|_| false)),
+            boxed(self.client.encryption().verification_state().map(|_| false)),
             boxed(
                 self.client
                     .encryption()
                     .recovery()
                     .state_stream()
-                    .map(|_| ()),
+                    .map(|_| false),
             ),
-            boxed(self.ended.subscribe().map(|_| ())),
-            boxed(self.reset_unfinished.subscribe().map(|_| ())),
-            boxed(self.reset.subscribe().map(|_| ())),
-            boxed(self.identity_replaced.subscribe().map(|_| ())),
-            boxed(self.identity_missing.subscribe().map(|_| ())),
-            boxed(self.unreachable.subscribe().map(|_| ())),
+            boxed(self.ended.subscribe().map(|_| false)),
+            boxed(self.reset_unfinished.subscribe().map(|_| false)),
+            boxed(self.reset.subscribe().map(|_| false)),
+            boxed(self.identity_replaced.subscribe().map(|_| false)),
+            boxed(self.unreachable.subscribe().map(|_| false)),
         ]);
-        let mut last = None;
+        let mut last: Option<Session> = None;
         loop {
-            let session = self.session(self.own_device_verified().await);
-            if last.as_ref() != Some(&session) {
-                emitter.snap(&session);
-                last = Some(session);
-            }
-            if changes.next().await.is_none() {
-                return Ok(());
+            let change = tokio::select! {
+                biased;
+                change = changes.next() => change,
+                trust = read_trust() => {
+                    if let Err(error) = &trust {
+                        tracing::debug!(%error, "could not read this device's verification");
+                    }
+                    let (verified, verification_error) = verification_read(trust);
+                    let session = self.session(verified, verification_error);
+                    if last.as_ref() != Some(&session) {
+                        emitter.snap(&session);
+                        last = Some(session);
+                    }
+                    tokio::select! {
+                        change = changes.next() => change,
+                        () = sleep(Duration::from_secs(5)), if verification_error => Some(false),
+                    }
+                }
+            };
+            match change {
+                None => return Ok(()),
+                Some(true)
+                    if last
+                        .as_ref()
+                        .is_some_and(|session| session.verified.is_some()) =>
+                {
+                    let checking = self.session(None, false);
+                    emitter.snap(&checking);
+                    last = Some(checking);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -232,6 +297,13 @@ impl Active {
             notifications: unread.notifications,
             mentions: unread.mentions,
         })
+    }
+}
+
+fn verification_read<E>(proof: std::result::Result<Option<bool>, E>) -> (Option<bool>, bool) {
+    match proof {
+        Ok(proof) => (proof, false),
+        Err(_) => (None, true),
     }
 }
 
@@ -617,6 +689,58 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lost_proof_is_withdrawn_from_the_open_session_stream() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use dirac_protocol::Down;
+
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let (sender, mut snapshots) = mpsc::unbounded_channel();
+        let connection = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let proof = Arc::new(AtomicBool::new(true));
+        let stream = tokio::spawn({
+            let active = active.clone();
+            let proof = proof.clone();
+            async move {
+                let emitter = Emitter::new(connection, 1);
+                active
+                    .session_stream_with(&emitter, || {
+                        std::future::ready(Ok(proof.load(Ordering::SeqCst).then_some(true)))
+                    })
+                    .await
+            }
+        });
+        let mut wait_for = async |expected: Option<bool>| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(message) = snapshots.recv().await {
+                    if let Down::Snap { data, .. } = message {
+                        let got: Session =
+                            serde_json::from_value(data).expect("a session snapshot");
+                        if got.verified == expected {
+                            assert!(!got.verification_error);
+                            return;
+                        }
+                    }
+                }
+                panic!("the session stream ended")
+            })
+            .await
+            .expect("the session stream published the current proof");
+        };
+        wait_for(Some(true)).await;
+        proof.store(false, Ordering::SeqCst);
+        // A refresh unrelated to the identity flags must read the proof again.
+        active.reset_unfinished.set_if_not_eq(true);
+        wait_for(None).await;
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// A fetch of the profile that was under way when the user changed the
     /// name here does not put the older name back.

@@ -579,6 +579,8 @@ commands! {
     /// is answered by the user through `ask` (`uia`); a user who gives up
     /// fails the command `cancelled`.
     "devices.delete" => DevicesDelete(DeleteDevicesParams) -> (), Account;
+    /// Read the homeserver's device list again.
+    "devices.refresh" => DevicesRefresh(Empty) -> (), Account;
     /// The pages of the account's identity provider that list the account's
     /// devices and remove each device asked for, when the homeserver
     /// publishes account management metadata (whatever way the account
@@ -687,7 +689,7 @@ streams! {
     /// moment it is opened.
     "typingRooms" => TypingRooms(Empty) -> Shape::Keyed { key: "roomId" }, RoomTyping, Account;
     /// The devices the account is logged in on.
-    "devices" => Devices(Empty) -> Shape::Keyed { key: "deviceId" }, Device, Account;
+    "devices" => Devices(Empty) -> Shape::Value, DeviceList, Account;
     /// The verification with another device of the account, or with another
     /// user, that is under way, or the last one; `null` when there has been
     /// none.
