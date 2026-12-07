@@ -424,7 +424,9 @@ const run = async (page) => {
     await page.keyboard.press('Enter');
     await row.getByText(edited).waitFor(PATIENCE);
     await eventually(async () =>
-      (await friend.latest(talk)).some(
+      (
+        await friend.latest(talk)
+      ).some(
         (event) =>
           event.content?.['m.relates_to']?.event_id === eventId &&
           event.content?.['m.new_content']?.body === edited
@@ -744,14 +746,13 @@ const run = async (page) => {
   await threadBadge.waitFor(PATIENCE);
   // The row shows the reply as the room's row shows the room, where it is
   // the one unread message: the same number, or the same dot.
-  const roomBadge = page
-    .locator(`[data-room-id="${talk}"]`)
-    .first()
-    .locator('[data-testid="unread-badge"]');
+  // (A room's row marks itself unread and shows a badge only for a count.)
+  const roomRow = page.locator(`[data-room-id="${talk}"]`).first();
+  const roomBadge = roomRow.locator('[data-testid="unread-badge"]');
   await eventually(
     async () =>
-      (await roomBadge.count()) === 1 &&
-      (await roomBadge.getAttribute('data-count')) ===
+      (await roomRow.getAttribute('data-highlight')) === 'true' &&
+      ((await roomBadge.count()) === 1 ? await roomBadge.getAttribute('data-count') : '0') ===
         (await threadBadge.getAttribute('data-count'))
   );
   await threadRow.click();

@@ -185,16 +185,18 @@ const run = async () => {
   };
   page = await signIn();
 
-  // Read at once: a badge can go away between two reads.
+  // Read at once: a badge can go away between two reads. An unread row is
+  // marked on the row itself (`data-highlight`); only a count has a badge.
   const badgeOn = (tab, roomId) =>
-    tab.locator(`[data-room-id="${roomId}"] [data-testid="unread-badge"]`).evaluateAll((found) =>
-      found.length === 0
-        ? undefined
-        : {
-            count: Number(found[0].getAttribute('data-count')),
-            highlight: found[0].getAttribute('data-highlight') === 'true',
-          }
-    );
+    tab.locator(`[data-room-id="${roomId}"]`).evaluateAll((rows) => {
+      const row = rows.find((el) => el.getAttribute('data-highlight') === 'true');
+      if (!row) return undefined;
+      const badge = row.querySelector('[data-testid="unread-badge"]');
+      return {
+        count: badge ? Number(badge.getAttribute('data-count')) : 0,
+        highlight: badge?.getAttribute('data-highlight') === 'true',
+      };
+    });
   const badgeOf = (roomId) => badgeOn(page, roomId);
   // A row under the pointer shows its options instead of its badge, so
   // the pointer is moved off the rows before a badge is read.
@@ -207,7 +209,10 @@ const run = async () => {
   const homeBadge = () =>
     page.getByTestId('home-tab').locator('[data-testid="unread-badge"]').count();
   const icon = () => page.evaluate(() => document.querySelector('#favicon')?.dataset.state ?? '');
-  const anyBadge = () => page.locator('[data-room-id] [data-testid="unread-badge"]').count();
+  const anyBadge = () =>
+    page
+      .locator('[data-room-id][data-highlight="true"], [data-room-id] [data-testid="unread-badge"]')
+      .count();
 
   // The room is marked as read from its row, without being opened, while
   // all this device holds of it is the thread reply.

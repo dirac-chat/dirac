@@ -470,9 +470,9 @@ function RoomNavRow({
         <RoomIcon
           style={{
             cursor: dragHandleRef ? 'grab' : undefined,
-            opacity: unread ? config.opacity.P500 : config.opacity.P300,
+            opacity: unread || selected ? undefined : config.opacity.P300,
           }}
-          filled={selected}
+          filled={!!unread}
           size="100"
           joinRule={room.joinRule}
           roomType={room.roomType}
@@ -500,7 +500,8 @@ function RoomNavRow({
           <TypingIndicator size="300" disableAnimation />
         </Badge>
       )}
-      {!optionsVisible && unread && (
+      {/* An unread row is marked by its bold name and heavier icon; only a count is shown. */}
+      {!optionsVisible && unread && unread.total > 0 && (
         <UnreadBadgeCenter>
           <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
         </UnreadBadgeCenter>

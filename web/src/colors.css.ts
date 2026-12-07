@@ -75,7 +75,8 @@ createGlobalTheme(`:root.${darkTheme}`, diracColor, {
   RailMarker: '#D4D4D4',
   Selected: color.Background.ContainerActive,
   Unread: color.Background.OnContainer,
-  MentionCount: color.Critical.Main,
+  // The dark red a step deeper than Critical.Main, so its white count reads at 4.5:1.
+  MentionCount: '#D63D42',
   OnMentionCount: color.Critical.OnMain,
   MentionSurface: 'rgba(242, 183, 64, 0.1)',
   MentionBar: '#E8A63A',

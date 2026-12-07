@@ -1,6 +1,7 @@
 import React, { CSSProperties, ReactNode } from 'react';
 import { Box, Badge, toRem, Text } from 'folds';
 import { millify } from '../../plugins/millify';
+import { diracColor } from '../../../colors.css';
 
 type UnreadBadgeProps = {
   highlight?: boolean;
@@ -8,6 +9,12 @@ type UnreadBadgeProps = {
 };
 const styles: CSSProperties = {
   minWidth: toRem(16),
+};
+// A mention count is drawn in the count's own red, which keeps white text
+// readable in both themes.
+const mentionStyle: CSSProperties = {
+  backgroundColor: diracColor.MentionCount,
+  color: diracColor.OnMentionCount,
 };
 export function UnreadBadgeCenter({ children }: { children: ReactNode }) {
   return (
@@ -28,6 +35,7 @@ export function UnreadBadge({ highlight, count }: UnreadBadgeProps) {
       data-testid="unread-badge"
       data-count={count}
       data-highlight={highlight ? 'true' : 'false'}
+      style={highlight ? mentionStyle : undefined}
     >
       {count > 0 && (
         <Text as="span" size="L400">

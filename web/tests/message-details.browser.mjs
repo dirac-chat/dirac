@@ -772,7 +772,7 @@ const run = async () => {
   // Details was left while it offered the way back to where reading
   // stopped, so it is still unread, and an unread row shows no typing.
   await openRoom(page, notes, 'Field notes');
-  const detailsBadge = page.locator(`[data-room-id="${details}"]`).getByTestId('unread-badge');
+  const detailsBadge = page.locator(`[data-room-id="${details}"][data-highlight="true"]`);
   if (await shows(detailsBadge)) {
     await page.locator(`[data-room-id="${details}"]`).click({ button: 'right' });
     await page.getByRole('button', { name: 'Mark as Read' }).click();
