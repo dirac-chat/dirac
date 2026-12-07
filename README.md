@@ -140,11 +140,12 @@ The matrix-rust-sdk fork is a submodule in `backend/sdk`; in a clone made withou
 
 On Windows, run `powershell -ExecutionPolicy Bypass -File scripts/build-production.ps1` for the desktop build. A plain `npm run tauri build` fails without an updater signing key; both scripts skip the updater files when none is set.
 
-Tests: `npm test` for the tooling in `scripts/`, `npm test --prefix web` with `npm run typecheck --prefix web` for the web client, and `cargo test --workspace` in `backend/` for the backend.
+Tests: `npm test` for the tooling in `scripts/` and the push gateway in `gateway/`, `npm test --prefix web` with `npm run typecheck --prefix web` for the web client, and `cargo test --workspace` in `backend/` for the backend.
 
 - Web client details, self-hosting, browser suites and performance tooling: [web/README.md](web/README.md)
 - The backend, its protocol and its live tests: [backend/README.md](backend/README.md)
 - Android builds: [docs/android.md](docs/android.md)
+- The push gateway for Android notifications: [gateway/README.md](gateway/README.md)
 - Release procedure: [AGENTS.md](AGENTS.md)
 
 ## Documentation

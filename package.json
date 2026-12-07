@@ -18,7 +18,7 @@
     "changelog": "node scripts/changelog.mjs",
     "release:prepare": "node scripts/release.mjs prepare",
     "release:check": "node scripts/release.mjs check",
-    "test": "node --test \"scripts/*.test.mjs\""
+    "test": "node --test \"scripts/*.test.mjs\" \"gateway/*/*.test.mjs\""
   },
   "keywords": [],
   "author": "Dirac contributors",

@@ -334,3 +334,27 @@ test('a test build run must choose a platform', { skip: process.platform === 'wi
     assert.match(readFileSync(output, 'utf8'), new RegExp(`^desktop=.*\ndesktop-count=${count}\n$`));
   }
 });
+
+test('the push gateway deploys only from master and keeps its secrets out of pull requests', () => {
+  const text = workflow('gateway');
+  assert.match(text, /^permissions:\n  contents: read\n/m);
+  assert.match(text, /^  pull_request:\n    paths: \[gateway\/\*\*, \.github\/workflows\/gateway\.yml\]$/m);
+  assert.doesNotMatch(text, /pull_request_target|secrets: inherit|contents: write/);
+  const gatewayJobs = jobs(text);
+  assert.deepEqual([...gatewayJobs.keys()], ['test', 'deploy']);
+  const testJob = gatewayJobs.get('test');
+  assert.doesNotMatch(testJob, /secrets\./);
+  assert.ok(testJob.includes('npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file'));
+  const deploy = gatewayJobs.get('deploy');
+  assert.ok(deploy.includes("    needs: test\n    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'\n"));
+  for (const [name, job] of gatewayJobs) {
+    assert.equal(job.match(/uses: actions\/checkout@/g).length, 1, name);
+    assert.match(job, /uses: actions\/checkout@\S+(?: # v\d+)?\n        with:\n          persist-credentials: false\n/, name);
+  }
+  const uses = [...deploy.matchAll(/uses: [^@\s]+@(\S+)/g)].map(([, ref]) => ref);
+  assert.equal(uses.length, 3);
+  for (const ref of uses) assert.match(ref, /^[a-f0-9]{40}$/);
+  assert.ok(shellStep(deploy, 'Prepare Worker secret')
+    .startsWith('test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty'));
+  assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
+});
