@@ -31,6 +31,8 @@ import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { userIdName } from '../../hooks/useMembers';
+import { androidNotifications } from '../../utils/androidNotifications';
+import { AndroidNotifier } from './AndroidNotifier';
 
 function PageZoomFeature() {
   const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
@@ -188,6 +190,8 @@ function InviteNotifications() {
     if (known === undefined || invites.length <= known) return;
 
     const count = invites.length - known;
+    // The Android app notifies, with its sound, natively.
+    if (androidNotifications()) return;
     claimNotification(`invites:${account}:${invites.length}`).then((mine) => {
       // A client that is gone (another account is on the screen) tells nothing.
       if (!mine || !alive()) return;
@@ -302,6 +306,8 @@ function MessageNotifications() {
     const state = stateRef.current;
     const room = state.rooms.get(roomId);
     if (!room || isSpaceRoom(room)) return;
+    // The Android app notifies, with its sound, natively.
+    if (androidNotifications()) return;
 
     // The backend sends only what this device's rules make a notification,
     // and says whether it rings.
@@ -355,6 +361,7 @@ export function ClientNonUIFeatures() {
       <FaviconUpdater />
       <InviteNotifications />
       <MessageNotifications />
+      <AndroidNotifier />
     </>
   );
 }

@@ -1,0 +1,12 @@
+[default]
+description = "What the app's page may ask of its notifications"
+permissions = [
+    "allow-set-settings",
+    "allow-set-focus",
+    "allow-test",
+    "allow-state",
+    "allow-take-tap",
+    "allow-open-settings",
+    "allow-request-permission",
+    "allow-registerListener",
+]

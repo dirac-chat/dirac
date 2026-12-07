@@ -25,6 +25,8 @@ pub mod android;
 pub mod ledger;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub mod text;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub mod wire;
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},

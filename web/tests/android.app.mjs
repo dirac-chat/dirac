@@ -929,6 +929,7 @@ const run = async () => {
   await showRoomList();
   await shot('1-room-list-again');
 
+
   // In both orientations the app keeps clear of the status bar, the
   // navigation bar and the camera cutout that Android reports to it, also
   // after a reload. Landscape used to have the status bar and the cutout
@@ -1576,6 +1577,70 @@ const run = async () => {
   await phone.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   await eventually(async () => (await myPresence()) === 'online', PATIENCE);
   await timeline.getByText('sent from the phone').waitFor(PATIENCE);
+
+  // Notifications: the app shows them itself, natively, also while its page
+  // is frozen in the background. Android 13 and later ask the user first;
+  // the suite answers for the user.
+  await phone.shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  const notificationRecords = async () =>
+    (await phone.shell('dumpsys notification --noredact'))
+      .toString()
+      .split(/\n(?=\s*NotificationRecord\()/)
+      .filter((record) => record.includes(`pkg=${pkg}`));
+  const roomTag = `room|${me.userId}|${talk}`;
+  const roomNotification = async () =>
+    (await notificationRecords()).find((record) => record.includes(`tag=${roomTag}`));
+  // A mention notifies in any room, whatever its level.
+  const mentionMe = (text) =>
+    friend.sendEvent(talk, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `${me.userId} ${text}`,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+  // Nothing for the room the user has in front of them. (After the
+  // presence steps: reading the room is the user's own activity, which
+  // Tuwunel counts for minutes.)
+  await showRoomList();
+  await row.click();
+  await mentionMe('seen right here');
+  await page.getByTestId('timeline').getByText('seen right here').waitFor(PATIENCE);
+  await new Promise((resolve) => {
+    setTimeout(resolve, 3_000);
+  });
+  assert.equal(await roomNotification(), undefined, 'a notification for the room in front');
+  await showRoomList();
+  // In the background: one notification for the room, in the channel for
+  // mentions, with the message, private on the lock screen.
+  await back();
+  await eventually(async () => !(await inFront()), { timeout: 5_000 });
+  await mentionMe('lunch at noon?');
+  const posted = await eventually(roomNotification, { timeout: 25_000 });
+  assert.match(posted, /channel=messages_mentions/);
+  assert.match(posted, /lunch at noon\?/);
+  assert.match(posted, /vis=PRIVATE/);
+  // A second message joins the room's notification.
+  const second = await mentionMe('or at one?');
+  const both = await eventually(
+    async () => {
+      const record = await roomNotification();
+      return /or at one\?/.test(record ?? '') && record;
+    },
+    { timeout: 25_000 }
+  );
+  assert.match(both, /lunch at noon\?/);
+  assert.equal(
+    (await notificationRecords()).filter((record) => record.includes(`tag=room|`)).length,
+    1,
+    'more than one notification for one room'
+  );
+  console.log(`notification: ${scrub(both.split('\n').slice(0, 3).join(' ').trim())}`);
+  // Read on another device of the account, it goes.
+  await reopen();
+  await row.waitFor(PATIENCE);
+  await me.post(`/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`, {});
+  await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
+  await row.click();
+  await page.getByTestId('timeline').getByText('or at one?').waitFor(PATIENCE);
 
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);

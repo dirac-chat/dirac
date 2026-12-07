@@ -123,6 +123,7 @@ mod tests {
             highlight: false,
             matched: None,
             ts: None,
+            shield: None,
         }
     }
 

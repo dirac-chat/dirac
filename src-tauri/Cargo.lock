@@ -1333,6 +1333,7 @@ dependencies = [
  "tauri-plugin-connectivity",
  "tauri-plugin-dialog",
  "tauri-plugin-http",
+ "tauri-plugin-notifier",
  "tauri-plugin-opener",
  "tauri-plugin-sharetarget",
  "tauri-plugin-single-instance",
@@ -6532,6 +6533,16 @@ dependencies = [
  "tokio",
  "url",
  "urlpattern",
+]
+
+[[package]]
+name = "tauri-plugin-notifier"
+version = "0.1.0"
+dependencies = [
+ "dirac-host-tauri",
+ "serde",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The status bar's mark for Dirac's notifications: a speech bubble, drawn
+     in one color as Android asks of a notification's small icon. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,3h14a3,3 0,0 1,3 3v9a3,3 0,0 1,-3 3h-7.5l-4.6,3.7a0.7,0.7 0,0 1,-1.1 -0.55V18H5a3,3 0,0 1,-3 -3V6a3,3 0,0 1,3 -3z" />
+</vector>

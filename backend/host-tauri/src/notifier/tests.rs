@@ -93,6 +93,7 @@ fn notification(room_id: &str, event_id: &str) -> Notification {
         highlight: false,
         matched: None,
         ts: None,
+        shield: None,
     }
 }
 

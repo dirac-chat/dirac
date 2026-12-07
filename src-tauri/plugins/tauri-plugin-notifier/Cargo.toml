@@ -1,0 +1,25 @@
+# First-party plugin: Dirac's system notifications on Android. The backend's
+# notifier (dirac_host_tauri::notifier) decides and posts through the Kotlin
+# helper this plugin's android/ project carries; the plugin gives the page the
+# permission prompt, the device's switches, the room in front, a test
+# notification, and the taps on notifications. Registered on Android only.
+[package]
+name = "tauri-plugin-notifier"
+description = "Dirac's system notifications on Android"
+version = "0.1.0"
+license = "AGPL-3.0-only"
+authors = [ "Marduk Institute, LLC" ]
+edition = "2021"
+rust-version = "1.77.2"
+# Required: tauri-build reads DEP_<links>_ANDROID_LIBRARY_PATH to wire the
+# plugin's android/ project into gen/android/tauri.settings.gradle.
+links = "tauri-plugin-notifier"
+repository = "https://github.com/dirac-chat/dirac"
+
+[dependencies]
+tauri = { version = "~2.12" }
+serde = "1.0"
+dirac-host-tauri = { path = "../../../backend/host-tauri" }
+
+[build-dependencies]
+tauri-plugin = { version = "~2.7", features = ["build"] }

@@ -90,6 +90,9 @@ tauri-plugin-sharetarget = { path = "plugins/tauri-plugin-sharetarget" }
 # Metered-network signal (ConnectivityManager). Groundwork for auto-loading
 # media only on unmetered networks; see plugins/tauri-plugin-connectivity.
 tauri-plugin-connectivity = { path = "plugins/tauri-plugin-connectivity" }
+# The app's system notifications: the Kotlin helper the backend's notifier
+# posts through, the permission, and the taps. See plugins/tauri-plugin-notifier.
+tauri-plugin-notifier = { path = "plugins/tauri-plugin-notifier" }
 # The activity's capture gate calls into the app (see media_permission); the
 # version Wry uses.
 jni = "0.21.1"

@@ -1,0 +1,236 @@
+//! What the Android output hands the Kotlin helper (`DiracNotifications`):
+//! one JSON object per call, so that the JNI surface stays two strings.
+
+use serde_json::{Value, json};
+
+use super::{Close, Settings, Shown, text};
+
+// The helper's channels (`DiracNotifications.CHANNEL_*`).
+pub const CHANNEL_DIRECT: &str = "messages_direct";
+pub const CHANNEL_MENTIONS: &str = "messages_mentions";
+pub const CHANNEL_ROOMS: &str = "messages_rooms";
+pub const CHANNEL_SILENT: &str = "messages_silent";
+pub const CHANNEL_INVITATIONS: &str = "invitations";
+
+/// The channel a notification goes to: its sound and how it interrupts are
+/// the channel's, which the user tunes in the system's settings.
+pub fn channel(shown: &Shown, settings: Settings) -> &'static str {
+    match shown {
+        Shown::Message {
+            notification,
+            direct,
+            ..
+        } => {
+            if !settings.sound || !notification.sound {
+                CHANNEL_SILENT
+            } else if notification.matched.is_some() {
+                // Named or a keyword: `highlight` alone also covers every
+                // message of a room set to notify with a sound.
+                CHANNEL_MENTIONS
+            } else if *direct {
+                CHANNEL_DIRECT
+            } else {
+                CHANNEL_ROOMS
+            }
+        }
+        Shown::Invites { .. } if settings.sound => CHANNEL_INVITATIONS,
+        Shown::Invites { .. } => CHANNEL_SILENT,
+        Shown::Test if settings.sound => CHANNEL_DIRECT,
+        Shown::Test => CHANNEL_SILENT,
+    }
+}
+
+/// The request for `DiracNotifications.post`.
+pub fn post(shown: &Shown, settings: Settings) -> Value {
+    let channel = channel(shown, settings);
+    match shown {
+        Shown::Message {
+            account,
+            account_name,
+            room_name,
+            direct,
+            unread,
+            notification,
+            replaces,
+        } => {
+            let sender_name = notification
+                .sender_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| localpart(&notification.sender));
+            let text = if settings.content {
+                text::message_text(notification)
+            } else {
+                "New message".to_owned()
+            };
+            json!({
+                "kind": "message",
+                "account": account,
+                "accountName": account_name,
+                "roomId": notification.room_id,
+                "roomName": room_name,
+                "direct": direct,
+                "eventId": notification.event_id,
+                "sender": notification.sender,
+                "senderName": sender_name,
+                "text": text,
+                "unread": unread,
+                "channel": channel,
+                "replaces": replaces,
+            })
+        }
+        Shown::Invites {
+            account,
+            account_name,
+            new,
+        } => json!({
+            "kind": "invites",
+            "account": account,
+            "accountName": account_name,
+            "rooms": new,
+            "channel": channel,
+        }),
+        Shown::Test => json!({ "kind": "test", "channel": channel }),
+    }
+}
+
+/// The request for `DiracNotifications.cancel`.
+pub fn cancel(close: &Close) -> Value {
+    match close {
+        Close::Rooms { account, room_ids } => json!({ "account": account, "roomIds": room_ids }),
+        Close::Invites { account } => json!({ "account": account, "invites": true }),
+        Close::Account { account } => json!({ "account": account }),
+        Close::All => json!({}),
+        Close::LeftOver {
+            account,
+            unread,
+            before,
+        } => {
+            let mut keep: Vec<&String> = unread.iter().collect();
+            keep.sort();
+            json!({ "account": account, "keep": keep, "before": before })
+        }
+    }
+}
+
+fn localpart(user_id: &str) -> String {
+    user_id
+        .trim_start_matches('@')
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use dirac_protocol::notifications::{MatchKind, Matched, Notification};
+
+    use super::*;
+
+    fn message(sound: bool, named: bool, direct: bool) -> Shown {
+        Shown::Message {
+            account: "@ana:example.org".into(),
+            account_name: "Ana Lima".into(),
+            room_name: Some("Weekend hike".into()),
+            direct,
+            unread: 2,
+            notification: Box::new(Notification {
+                room_id: "!hike:example.org".into(),
+                event_id: "$e1".into(),
+                sender: "@bo:example.org".into(),
+                sender_name: None,
+                event_type: "m.room.message".into(),
+                content: json!({"msgtype": "m.text", "body": "Trailhead at 8?"}),
+                sound,
+                highlight: named || direct,
+                matched: named.then(|| Matched {
+                    kinds: vec![MatchKind::UserMention],
+                    keywords: Vec::new(),
+                }),
+                ts: None,
+                shield: None,
+            }),
+            replaces: false,
+        }
+    }
+
+    #[test]
+    fn the_channel_follows_the_rules_and_the_sound_switch() {
+        let on = Settings::default();
+        let quiet = Settings { sound: false, ..on };
+        assert_eq!(channel(&message(true, false, true), on), CHANNEL_DIRECT);
+        assert_eq!(channel(&message(true, true, true), on), CHANNEL_MENTIONS);
+        assert_eq!(channel(&message(true, true, false), on), CHANNEL_MENTIONS);
+        assert_eq!(channel(&message(true, false, false), on), CHANNEL_ROOMS);
+        // A room set to notify every message with a sound pings without
+        // naming anyone: it is a room's message, not a mention.
+        let Shown::Message {
+            mut notification, ..
+        } = message(true, false, false)
+        else {
+            unreachable!()
+        };
+        notification.highlight = true;
+        let loud_room = Shown::Message {
+            account: "@ana:example.org".into(),
+            account_name: "Ana".into(),
+            room_name: None,
+            direct: false,
+            unread: 1,
+            notification,
+            replaces: false,
+        };
+        assert_eq!(channel(&loud_room, on), CHANNEL_ROOMS);
+        // Notify Silent.
+        assert_eq!(channel(&message(false, true, true), on), CHANNEL_SILENT);
+        // The device's sound switch off silences every one.
+        assert_eq!(channel(&message(true, true, true), quiet), CHANNEL_SILENT);
+        let invites = Shown::Invites {
+            account: "@ana:example.org".into(),
+            account_name: "Ana".into(),
+            new: vec!["Book club".into()],
+        };
+        assert_eq!(channel(&invites, on), CHANNEL_INVITATIONS);
+        assert_eq!(channel(&invites, quiet), CHANNEL_SILENT);
+    }
+
+    #[test]
+    fn a_message_shows_its_text_only_when_the_user_lets_it() {
+        let shown = message(true, false, false);
+        let with = post(&shown, Settings::default());
+        assert_eq!(with["text"], "Trailhead at 8?");
+        assert_eq!(with["senderName"], "bo");
+        assert_eq!(with["roomName"], "Weekend hike");
+        assert_eq!(with["eventId"], "$e1");
+        assert_eq!(with["unread"], 2);
+        let without = post(
+            &shown,
+            Settings {
+                content: false,
+                ..Settings::default()
+            },
+        );
+        assert_eq!(without["text"], "New message");
+        assert!(!without.to_string().contains("Trailhead"));
+    }
+
+    #[test]
+    fn closing_what_an_earlier_run_left_keeps_unread_rooms_and_this_runs() {
+        let request = cancel(&Close::LeftOver {
+            account: "@ana:example.org".into(),
+            unread: vec!["!b".into(), "!a".into()],
+            before: 1_700,
+        });
+        assert_eq!(request["keep"], json!(["!a", "!b"]));
+        // Only what was posted before this run began.
+        assert_eq!(request["before"], 1_700);
+        assert_eq!(cancel(&Close::All), json!({}));
+        assert_eq!(
+            cancel(&Close::Invites {
+                account: "@ana:example.org".into()
+            }),
+            json!({"account": "@ana:example.org", "invites": true})
+        );
+    }
+}

@@ -88,7 +88,8 @@ pub fn run() {
     #[cfg(target_os = "android")]
     let builder = builder
         .plugin(tauri_plugin_sharetarget::init())
-        .plugin(tauri_plugin_connectivity::init());
+        .plugin(tauri_plugin_connectivity::init())
+        .plugin(tauri_plugin_notifier::init());
 
     builder
         .run(context)

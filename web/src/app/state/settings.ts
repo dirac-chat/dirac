@@ -90,6 +90,9 @@ export interface Settings {
 
   showNotifications: boolean;
   isNotificationSounds: boolean;
+  // Android: whether a notification shows what the message says. The lock
+  // screen shows only the room's name either way.
+  showNotificationContent: boolean;
   // Global levels and keywords only. Per-room overrides used to live in here
   // too; they now have their own per-account atom
   // (`state/roomNotificationOverrides.ts`), because this blob is shared by
@@ -166,6 +169,7 @@ const defaultSettings: Settings = {
 
   showNotifications: true,
   isNotificationSounds: true,
+  showNotificationContent: true,
   notificationSettings: DEFAULT_GLOBAL_NOTIFICATION_SETTINGS,
   confirmExternalLinks: true,
 
