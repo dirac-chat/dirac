@@ -2471,6 +2471,117 @@ impl Active {
         Ok(raw)
     }
 
+    /// Local metadata for comparing the timeline's decryption failure with
+    /// the key and event that are currently in the stores.
+    pub(super) async fn event_decryption_info(&self, params: EventParams) -> Result<Json> {
+        use matrix_sdk::{
+            deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
+            encryption::backups::BackupState,
+        };
+        use matrix_sdk_base::{
+            crypto::vodozemac::{Ed25519PublicKey, megolm::MegolmMessage},
+            event_cache::store::EventCacheStoreLockState,
+        };
+
+        #[derive(serde::Deserialize)]
+        struct EncryptedContent {
+            ciphertext: String,
+        }
+
+        let room = self.room(&params.room_id)?;
+        let id = event_id(&params.event_id)?;
+        let encryption = self.client.encryption();
+        let event = {
+            let store = match self.client.event_cache_store().lock().await {
+                Ok(
+                    EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store),
+                ) => store,
+                Err(error) => {
+                    return Err(BackendError::internal(format!(
+                        "reading the event cache: {error}"
+                    )));
+                }
+            };
+            store
+                .find_event(room.room_id(), &id)
+                .await
+                .map_err(|error| {
+                    BackendError::internal(format!("reading the cached event: {error}"))
+                })?
+        };
+        let session_id = event
+            .as_ref()
+            .and_then(|event| event.kind.session_id())
+            .filter(|id| Ed25519PublicKey::from_base64(id).is_ok());
+        let index = match session_id {
+            Some(session_id) => encryption
+                .room_key_first_known_index(room.room_id(), session_id)
+                .await
+                .map_err(matrix_sdk::Error::from)
+                .context("reading room key coverage")?,
+            None => None,
+        };
+        let (message_index, reason) = match event.as_ref().map(|event| &event.kind) {
+            Some(TimelineEventKind::UnableToDecrypt { event, utd_info }) => {
+                let message_index = event
+                    .get_field::<EncryptedContent>("content")
+                    .ok()
+                    .flatten()
+                    .and_then(|content| MegolmMessage::from_base64(&content.ciphertext).ok())
+                    .map(|message| message.message_index());
+                let reason = match &utd_info.reason {
+                    UnableToDecryptReason::Unknown => "unknown",
+                    UnableToDecryptReason::MalformedEncryptedEvent => "malformedEncryptedEvent",
+                    UnableToDecryptReason::MissingMegolmSession {
+                        withheld_code: None,
+                    } => "missingMegolmSession",
+                    UnableToDecryptReason::MissingMegolmSession {
+                        withheld_code: Some(_),
+                    } => "withheldMegolmSession",
+                    UnableToDecryptReason::UnknownMegolmMessageIndex => "unknownMegolmMessageIndex",
+                    UnableToDecryptReason::MegolmDecryptionFailure => "megolmDecryptionFailure",
+                    UnableToDecryptReason::PayloadDeserializationFailure => {
+                        "payloadDeserializationFailure"
+                    }
+                    UnableToDecryptReason::MismatchedIdentityKeys => "mismatchedIdentityKeys",
+                    UnableToDecryptReason::SenderIdentityNotTrusted(_) => {
+                        "senderIdentityNotTrusted"
+                    }
+                    #[allow(unreachable_patterns)]
+                    _ => "unknown",
+                };
+                (message_index, Some(reason))
+            }
+            _ => (None, None),
+        };
+        let device = encryption
+            .get_own_device()
+            .await
+            .map_err(matrix_sdk::Error::from)
+            .context("reading current device verification")?;
+        let backups = encryption.backups();
+        let backup = backups.state();
+        let lookup = session_id.and_then(|id| backups.room_key_lookup_state(room.room_id(), id));
+        Ok(serde_json::json!({
+            "eventId": id,
+            "sessionId": session_id,
+            "messageIndex": message_index,
+            "sessionInStore": session_id.map(|_| index.is_some()),
+            "firstKnownIndex": index,
+            "deviceVerified": device.map(|device| device.is_verified_with_cross_signing()),
+            "backupUsable": backup == BackupState::Enabled,
+            "backupState": lower_first(&format!("{backup:?}")),
+            "backupLookup": lookup.map(|state| lower_first(&format!("{state:?}"))),
+            "recoveryState": lower_first(&format!("{:?}", encryption.recovery().state())),
+            "decryptionError": reason,
+            "cacheState": event.as_ref().map(|event| match event.kind {
+                TimelineEventKind::UnableToDecrypt { .. } => "unableToDecrypt",
+                TimelineEventKind::Decrypted(_) => "decrypted",
+                TimelineEventKind::PlainText { .. } => "plainText",
+            }),
+        }))
+    }
+
     /// One event of a room, and what it reads after its latest edit when it
     /// has one: an edit this device has, else the one the homeserver bundles
     /// with it. A deleted edit is not one. `fresh` reads the event from the

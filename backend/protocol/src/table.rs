@@ -295,6 +295,8 @@ commands! {
     "timeline.markRead" => TimelineMarkRead(MarkReadParams) -> (), Account;
     /// The full JSON of one event, for view-source.
     "event.raw" => EventRaw(EventParams) -> Json, Account;
+    /// Local metadata for Developer Tools when a message cannot be decrypted.
+    "event.decryptionInfo" => EventDecryptionInfo(EventParams) -> Json, Account;
     /// One event as a timeline shows it, as it reads after its latest edit
     /// when the homeserver bundles that, without reactions or receipts: for
     /// a list that the timeline it belongs to did not load.

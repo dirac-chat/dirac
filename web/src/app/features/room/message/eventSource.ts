@@ -23,6 +23,15 @@ async function roomEventSource(command: RunCommand, roomId: string, item: EventI
   const { eventId } = item;
   if (!eventId) return { notice: 'This local event has no server source yet.', localEvent: item };
 
+  if (item.body.t === 'utd') {
+    const { cause } = item.body;
+    const details = await command('event.decryptionInfo', { roomId, eventId }).catch(() => ({
+      eventId,
+      notice: 'Decryption details are unavailable.',
+    }));
+    return { ...details, timelineCause: cause };
+  }
+
   const roomPath = `/rooms/${encodeURIComponent(roomId)}`;
   const encodedId = encodeURIComponent(eventId);
   const readEffective = (id: string): Promise<SourceEvent | undefined> =>

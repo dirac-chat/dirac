@@ -5,8 +5,9 @@
 // homeserver through a gate the suite runs, opens recovery and is refused
 // every room key of a single room or message from the backup: it
 // reads the old messages and finds them with the search only because it
-// restored the whole backup by itself, without the room being opened. Restore
-// Backup on the Devices page still fetches it again. It needs what the `app`
+// started restoring the whole backup before opening the room. It can inspect
+// an unreadable row while the response is held. Restore Backup on the Devices
+// page still fetches it again. It needs what the `app`
 // suite needs, and an account that has never used encryption; see the README.
 
 import assert from 'node:assert/strict';
@@ -193,8 +194,8 @@ const run = async () => {
   // The second device reaches the homeserver through the gate.
   const second = await newDevice(gated);
 
-  // It opens recovery, and restores the whole backup by itself, before the
-  // room is ever opened.
+  // It opens recovery and starts restoring the whole backup before the
+  // room is opened.
   await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
   await second.getByTestId('recovery-tab').click();
   const verify = second.getByTestId('recovery-dialog');
@@ -231,6 +232,49 @@ const run = async () => {
   assert.equal(await security.getByRole('button', { name: 'Verify', exact: true }).count(), 0);
   await second.getByTestId('backup-restore-progress').waitFor(PATIENCE);
   await second.keyboard.press('Escape');
+
+  // Inspect a real encrypted row while its key is still in the held backup.
+  await roomRow(second).click(PATIENCE);
+  const sealed = (await outside.latest(vault)).find((event) => event.type === 'm.room.encrypted');
+  assert.ok(sealed, 'the message has an encrypted server event');
+  const row = second.locator(`[data-message-id="${sealed.event_id}"]`);
+  await row.hover(PATIENCE);
+  await row.getByRole('button', { name: 'Message options', exact: true }).click(PATIENCE);
+  const viewSource = second.getByRole('button', { name: 'View Source', exact: true });
+  assert.equal(await viewSource.count(), 0, 'Developer Tools is off');
+  await second.keyboard.press('Escape');
+  await second.evaluate(() => {
+    const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+    localStorage.setItem('settings', JSON.stringify({ ...settings, developerTools: true }));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+  });
+  await row.hover(PATIENCE);
+  await row.getByRole('button', { name: 'Message options', exact: true }).click(PATIENCE);
+  await viewSource.click(PATIENCE);
+  const copy = second.getByRole('button', { name: 'Copy All', exact: true });
+  await copy.waitFor(PATIENCE);
+  const json = (await second.locator('pre:visible').allTextContents()).join('\n');
+  const details = JSON.parse(json);
+  assert.equal(details.eventId, sealed.event_id);
+  assert.equal(details.sessionId, sealed.content.session_id);
+  assert.equal(details.sessionInStore, false);
+  assert.equal(details.firstKnownIndex, null);
+  assert.equal(details.deviceVerified, true);
+  assert.equal(details.cacheState, 'unableToDecrypt');
+  assert.equal(details.decryptionError, 'missingMegolmSession');
+  assert.equal(typeof details.messageIndex, 'number');
+  assert.equal(typeof details.timelineCause, 'string');
+  assert.doesNotMatch(json, /ciphertext|session_key|senderKey|m\.room\.encrypted/);
+  if (browserName === 'chromium') {
+    await second.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+    await copy.click(PATIENCE);
+    assert.deepEqual(
+      JSON.parse(await second.evaluate(() => navigator.clipboard.readText())),
+      details
+    );
+  }
+  await second.keyboard.press('Escape');
+
   download.release();
 
   const version = (await outside.get('/room_keys/version')).version;

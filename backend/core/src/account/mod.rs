@@ -67,8 +67,8 @@ use dirac_protocol::{
     CryptoDropRecoveryKey, CryptoEnableRecovery, CryptoExportKeys, CryptoImportKeys,
     CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification, CryptoResetIdentity,
     CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey, DevicesDelete, DevicesRename,
-    EmojiImportUsage, ErrorCode, EventItemGet, EventRaw, HomeserverFeaturesOf, MediaCancelUpload,
-    MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
+    EmojiImportUsage, ErrorCode, EventDecryptionInfo, EventItemGet, EventRaw, HomeserverFeaturesOf,
+    MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
     NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
     RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
     RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
@@ -1550,6 +1550,9 @@ impl Inner {
             )),
             Request::TimelineMarkRead(p) => op!(reply::<TimelineMarkRead>(
                 self.bound(bound).await?.mark_read(p).await?
+            )),
+            Request::EventDecryptionInfo(p) => op!(reply::<EventDecryptionInfo>(
+                self.bound(bound).await?.event_decryption_info(p).await?
             )),
             Request::EventRaw(p) => {
                 op!(reply::<EventRaw>(
