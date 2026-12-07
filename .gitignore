@@ -3,6 +3,7 @@ dist
 node_modules
 devAssets
 src-tauri/gen/android/
+/src-tauri/google-services.json
 src-tauri/gen/apple/
 # The backend's web host, built from backend/host-web
 web/backend-pkg/

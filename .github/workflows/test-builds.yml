@@ -137,6 +137,7 @@ jobs:
     env:
       NDK_VERSION: 27.2.12479018
       BUILD_TOOLS: 36.0.0
+      DIRAC_REQUIRE_FIREBASE: ${{ vars.DIRAC_REQUIRE_FIREBASE }}
       TEST_VERSION: ${{ needs.check.outputs.version }}
       TEST_VERSION_CODE: ${{ needs.check.outputs.version-code }}
     steps:
@@ -151,6 +152,10 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             web/package-lock.json
+      - name: Configure Firebase for Android
+        env:
+          ANDROID_GOOGLE_SERVICES_JSON: ${{ secrets.ANDROID_GOOGLE_SERVICES_JSON }}
+        run: node scripts/prepare-android-firebase-ci.mjs
       - uses: actions/setup-java@v6
         with:
           distribution: temurin

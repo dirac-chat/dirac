@@ -10,13 +10,16 @@ const googlePlugin = '    id("com.google.gms.google-services")';
 const classpath = '        classpath("com.google.gms:google-services:4.6.0")';
 const dependency = '    implementation("com.google.firebase:firebase-messaging:26.0.0")';
 
-const manifestService = [
+const manifestEntries = [
   '<!-- Dirac Firebase -->',
   '<service android:name="chat.dirac.DiracFirebaseMessagingService" android:exported="false">',
   '    <intent-filter>',
   '        <action android:name="com.google.firebase.MESSAGING_EVENT" />',
   '    </intent-filter>',
   '</service>',
+  '<provider android:name="chat.dirac.DiracFirebaseStartup"',
+  '    android:authorities="${applicationId}.dirac-firebase-startup"',
+  '    android:exported="false" />',
   '<!-- End Dirac Firebase -->',
 ];
 
@@ -39,9 +42,13 @@ function patchManifest(path, enabled) {
     if (!after.includes('</application>')) throw new Error(`Cannot configure Firebase in ${path}`);
     const eol = after.includes('\r\n') ? '\r\n' : '\n';
     after = after.replace(/^([ \t]*)<\/application>/m, (_, indent) =>
-      `${manifestService.map((line) => `${indent}    ${line}${eol}`).join('')}${indent}</application>`);
+      `${manifestEntries.map((line) => `${indent}    ${line}${eol}`).join('')}${indent}</application>`);
   }
   if (before !== after) writeFileSync(path, after);
+}
+
+export function firebaseRequired(value = process.env.DIRAC_REQUIRE_FIREBASE) {
+  return value === '1' || value?.toLowerCase() === 'true';
 }
 
 export function prepareAndroidFirebase(genDir, configPath = config) {
@@ -60,6 +67,9 @@ export function prepareAndroidFirebase(genDir, configPath = config) {
 
   // Also accept a local file already in the generated app directory.
   const enabled = existsSync(appConfig);
+  if (!enabled && firebaseRequired()) {
+    throw new Error('DIRAC_REQUIRE_FIREBASE is set, but google-services.json is missing');
+  }
   patchGradle(join(genDir, 'build.gradle.kts'), enabled, [
     [/^([ \t]*classpath\("com\.android\.tools\.build:gradle:[^"]+"\)[ \t]*)(\r?\n)/m, classpath],
   ]);
@@ -70,7 +80,7 @@ export function prepareAndroidFirebase(genDir, configPath = config) {
   patchManifest(join(app, 'src/main/AndroidManifest.xml'), enabled);
 
   if (enabled) mkdirSync(java, { recursive: true });
-  for (const file of ['DiracFirebaseMessagingService.kt', 'DiracPushPayload.kt']) {
+  for (const file of ['DiracFirebaseMessagingService.kt', 'DiracFirebaseStartup.kt', 'DiracPushPayload.kt']) {
     const target = join(java, file);
     if (enabled) copyFileSync(join(sources, file), target);
     else rmSync(target, { force: true });

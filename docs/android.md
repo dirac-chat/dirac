@@ -12,12 +12,18 @@ contain both Android app registrations. You can also supply the config in the
 generated project's `app/google-services.json` for local builds. Without the
 config, the build leaves out Firebase and its messaging service.
 
+The Android release and test-build workflows use the repository secret
+`ANDROID_GOOGLE_SERVICES_JSON` for the raw JSON containing both registrations.
+If it is missing, the workflows put a warning in the log and job summary and
+build without push. Set the repository variable `DIRAC_REQUIRE_FIREBASE` to
+`1` once the secret is in place to make missing configuration fail the build.
+
 The `android.app.mjs` suite enables its closed-app push case when both
 `DIRAC_TEST_PUSH_URL` (the fake gateway's Matrix notify URL) and
 `DIRAC_TEST_PUSH_CAPTURE` (its capture endpoint) are set. The case uses a
-debug APK and works without a Firebase configuration. Android's adb shell
-hands the captured event to the debug receiver. The suite then checks Android's
-active notifications.
+debug APK built without Firebase so that Firebase startup will not replace the
+throwaway test token. Android's adb shell hands the captured event to the debug
+receiver. The suite then checks Android's active notifications.
 
 ## App identities
 

@@ -11,6 +11,7 @@ const manifest = 'app/src/main/AndroidManifest.xml';
 const config = 'app/google-services.json';
 const service = 'app/src/main/java/chat/dirac/DiracFirebaseMessagingService.kt';
 const payload = 'app/src/main/java/chat/dirac/DiracPushPayload.kt';
+const startup = 'app/src/main/java/chat/dirac/DiracFirebaseStartup.kt';
 
 function fixture(t, id) {
   const project = mkdtempSync(join(tmpdir(), 'dirac-firebase-'));
@@ -42,6 +43,7 @@ for (const id of ['chat.dirac', 'chat.dirac.dev']) {
     for (const [name, original] of Object.entries(files)) assert.equal(read(name), original);
     assert.equal(has(service), false);
     assert.equal(has(payload), false);
+    assert.equal(has(startup), false);
 
     const androidApps = ['chat.dirac', 'chat.dirac.dev'].map((package_name) => ({
       client_info: { android_client_info: { package_name } },
@@ -49,21 +51,25 @@ for (const id of ['chat.dirac', 'chat.dirac.dev']) {
     const json = JSON.stringify({ client: androidApps });
     writeFileSync(suppliedConfig, json);
     prepareAndroidFirebase(project, suppliedConfig);
-    const enabled = [rootGradle, appGradle, manifest, config, service, payload].map(read);
+    const enabled = [rootGradle, appGradle, manifest, config, service, payload, startup].map(read);
     assert.match(read(rootGradle), /classpath\("com.google.gms:google-services:4\.6\.0"\)/);
     assert.match(read(appGradle), /id\("com.google.gms.google-services"\)/);
     assert.match(read(appGradle), /implementation\("com.google.firebase:firebase-messaging:26\.0\.0"\)/);
     assert.ok(read(appGradle).includes(`applicationId = "${id}"`));
     assert.match(read(manifest), /android:name="chat.dirac.DiracFirebaseMessagingService" android:exported="false"/);
+    assert.match(read(manifest), /android:name="chat.dirac.DiracFirebaseStartup"/);
+    assert.ok(read(manifest).includes('android:authorities="${applicationId}.dirac-firebase-startup"'));
+    assert.match(read(startup), /FirebaseMessaging\.getInstance\(\)\.token\.addOnSuccessListener/);
+    assert.match(read(startup), /DiracBackend\.setPushToken\(app, "fcm", token\)/);
     assert.equal(read(config), json);
     assert.match(read(service), /DiracBackend\.setPushToken\(applicationContext, "fcm", token\)/);
 
     prepareAndroidFirebase(project, suppliedConfig);
-    assert.deepEqual([rootGradle, appGradle, manifest, config, service, payload].map(read), enabled);
+    assert.deepEqual([rootGradle, appGradle, manifest, config, service, payload, startup].map(read), enabled);
     rmSync(suppliedConfig);
     prepareAndroidFirebase(project, suppliedConfig);
     for (const [name, original] of Object.entries(files)) assert.equal(read(name), original);
-    for (const name of [service, payload, config]) assert.equal(has(name), false);
+    for (const name of [service, payload, startup, config]) assert.equal(has(name), false);
   });
 }
 
@@ -73,4 +79,15 @@ test('an Android config supplied directly to the generated app is preserved', (t
   prepareAndroidFirebase(project, file('missing.json'));
   assert.equal(read(config), '{}');
   assert.equal(has(service), true);
+});
+
+test('a required Firebase config fails Android preparation when absent', (t) => {
+  const { project, file } = fixture(t, 'chat.dirac.dev');
+  const previous = process.env.DIRAC_REQUIRE_FIREBASE;
+  process.env.DIRAC_REQUIRE_FIREBASE = '1';
+  t.after(() => {
+    if (previous === undefined) delete process.env.DIRAC_REQUIRE_FIREBASE;
+    else process.env.DIRAC_REQUIRE_FIREBASE = previous;
+  });
+  assert.throws(() => prepareAndroidFirebase(project, file('missing.json')), /google-services\.json is missing/);
 });

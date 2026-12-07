@@ -92,7 +92,7 @@ test('release and staging use the existing repository secrets without environmen
   assert.doesNotMatch(release + web, /^    environment:/m);
   assert.deepEqual(references(releaseJobs.get('check')), [...cloudflare, ...android, tauri].sort());
   assert.deepEqual(references(releaseJobs.get('desktop')), [tauri, `${tauri}_PASSWORD`]);
-  assert.deepEqual(references(releaseJobs.get('android')), android);
+  assert.deepEqual(references(releaseJobs.get('android')), ['ANDROID_GOOGLE_SERVICES_JSON', ...android]);
   assert.deepEqual(references(releaseJobs.get('web')), cloudflare);
   assert.deepEqual(references(webJobs.get('staging')), cloudflare);
   assert.deepEqual(references(webJobs.get('production')), cloudflare);
@@ -197,15 +197,16 @@ test('test builds are started by hand on master and publish nothing', () => {
   assert.match(android, new RegExp(`application-label:'${devConfig.productName}'`));
 });
 
-test('test builds use the Android signing secrets and nothing else', () => {
+test('test builds scope signing and optional Firebase secrets to the Android build', () => {
   const text = workflow('test-builds');
   const testJobs = jobs(text);
   const references = (job) => [...job.matchAll(/\bsecrets\.([A-Z_]+)/g)].map(([, name]) => name).sort();
   const android = ['ANDROID_KEYSTORE', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
-  assert.deepEqual([...new Set(references(text))], android);
+  const androidBuild = ['ANDROID_GOOGLE_SERVICES_JSON', ...android];
+  assert.deepEqual([...new Set(references(text))], androidBuild);
   assert.deepEqual(references(testJobs.get('check')), android);
   assert.deepEqual(references(testJobs.get('backend')), []);
-  assert.deepEqual(references(testJobs.get('android')), android);
+  assert.deepEqual(references(testJobs.get('android')), androidBuild);
   assert.deepEqual(references(testJobs.get('desktop')), []);
   assert.doesNotMatch(text, /TAURI_SIGNING/);
   assert.doesNotMatch(text, /echo "\$ANDROID_|printf '%s' "\$ANDROID_(?!KEYSTORE" \| base64 -d > "\$KEYSTORE")/);
