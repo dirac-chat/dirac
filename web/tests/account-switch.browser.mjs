@@ -242,6 +242,15 @@ const sampleSwitch = async (page, run, arg) => {
             '[data-message-id], [data-item-id], [data-room-intro], [data-timeline-loading], [data-testid="timeline-handoff"]:not(:empty)'
           ),
           groups: document.querySelectorAll('[data-testid="account-group"]').length,
+          // On a phone: where the page has slid, the room list beside the
+          // rail open or covered.
+          panel: (() => {
+            const page = document.querySelector('[data-testid="client-content"]');
+            if (!page?.parentElement) return null;
+            const x = new DOMMatrixReadOnly(getComputedStyle(page).transform).m41;
+            if (x <= 0.5) return 'closed';
+            return x >= page.parentElement.clientWidth - 57 ? 'open' : 'moving';
+          })(),
           ...(() => {
             const box = document.querySelector('[data-testid="rail-scroll"]');
             return box
@@ -339,6 +348,13 @@ const checkFrames = (label, frames, { from, to, fromUrl, toUrl, foreign, rail, o
       if (frame.title !== null || !frame.timeline) note(`title ${frame.title}`);
     }
   });
+  // On a phone the panel moves once at most: it opens or it closes, and a
+  // switch between two lists keeps it open.
+  const ends = frames
+    .map((frame) => frame.panel)
+    .filter((panel) => panel === 'open' || panel === 'closed')
+    .filter((panel, at, all) => !at || panel !== all[at - 1]);
+  if (ends.length > 2) problems.push(`the panel went ${ends.join(' > ')}`);
   console.log(
     `${label}: ${frames.length} frames; ${problems.length} problems; ${JSON.stringify(
       compress(frames)

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { matchPath, useLocation } from 'react-router-dom';
 import { useSetMobileNavOpen } from '../state/mobileNav';
 import { HOME_PATH, DIRECT_PATH, SPACE_PATH, EXPLORE_PATH, INBOX_PATH } from '../pages/paths';
@@ -36,7 +36,9 @@ export function useCloseMobileNavOnRoute(): boolean {
   const setNavOpen = useSetMobileNavOpen();
   const isIndexRoute = useIsMobileIndexRoute();
 
-  useEffect(() => {
+  // Before the paint, so a page never shows a frame with the panel in the
+  // place the previous page had it.
+  useLayoutEffect(() => {
     if (isIndexRoute) {
       // At a top-level path with no room content — show the nav
       setNavOpen(true);

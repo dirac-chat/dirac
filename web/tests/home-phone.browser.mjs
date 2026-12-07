@@ -201,6 +201,114 @@ try {
     await page.waitForURL('about:blank', PATIENCE);
   }
 
+  // The panel beside the rail, frame by frame: a page that opens covers the
+  // list in one slide, Back or the header's arrow uncovers it in one, and a
+  // fresh start on Home shows the list from its first frame, never the page
+  // sliding off it. The layout never scrolls sideways.
+  await page.close();
+  await context.addInitScript(() => {
+    const frames = [];
+    /** @type {any} */ (window).__panelFrames = frames;
+    const tick = () => {
+      const layer = document.querySelector('[data-testid="client-content"]');
+      if (layer?.parentElement) {
+        const x = new DOMMatrixReadOnly(getComputedStyle(layer).transform).m41;
+        const travel = layer.parentElement.clientWidth - 56;
+        let at = 'moving';
+        if (x <= 0.5) at = 'closed';
+        else if (x >= travel - 1) at = 'open';
+        if (frames[frames.length - 1] !== at) frames.push(at);
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  page = await context.newPage();
+  watch(page);
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/home/`);
+  await eventuallyOnScreen(row(lounge));
+  const panelMoves = async (label, action, settled) => {
+    await page.evaluate(() => {
+      const frames = /** @type {any} */ (window).__panelFrames;
+      frames.splice(0, frames.length - 1);
+    });
+    await action();
+    await settled();
+    await page.waitForTimeout(600);
+    const frames = await page.evaluate(() => [.../** @type {any} */ (window).__panelFrames]);
+    return [label, frames.join(' > ')];
+  };
+  const moves = [];
+  moves.push([
+    'start',
+    (await page.evaluate(() => [.../** @type {any} */ (window).__panelFrames])).join(' > '),
+  ]);
+  moves.push(
+    await panelMoves(
+      'room',
+      () => row(lounge).click(),
+      () => eventuallyOnScreen(timeline().getByText('Lounge on the phone'))
+    )
+  );
+  const header = page.locator('header').filter({ has: page.getByTestId('room-title') });
+  moves.push(
+    await panelMoves(
+      'header arrow',
+      () => header.getByRole('button', { name: 'Back', exact: true }).click(),
+      () => eventuallyOnScreen(row(lounge))
+    )
+  );
+  moves.push(
+    await panelMoves(
+      'room again',
+      () => row(chat).click(),
+      () => eventuallyOnScreen(timeline().getByText('Chat on the phone'))
+    )
+  );
+  moves.push(
+    await panelMoves(
+      'back',
+      () => back(home),
+      () => eventuallyOnScreen(row(chat))
+    )
+  );
+  moves.push(
+    await panelMoves(
+      'notifications',
+      () => list().getByRole('link', { name: 'Notifications', exact: true }).click(),
+      () => eventuallyOnScreen(notificationsPage())
+    )
+  );
+  moves.push(
+    await panelMoves(
+      'back',
+      () => back(home),
+      () => eventuallyOnScreen(row(lounge))
+    )
+  );
+  assert.deepEqual(moves, [
+    ['start', 'open'],
+    ['room', 'open > moving > closed'],
+    ['header arrow', 'closed > moving > open'],
+    ['room again', 'open > moving > closed'],
+    ['back', 'closed > moving > open'],
+    ['notifications', 'open > moving > closed'],
+    ['back', 'closed > moving > open'],
+  ]);
+  assert.equal(
+    await page.evaluate(
+      () =>
+        [
+          ...document.querySelectorAll(
+            '[data-testid="client-layout"], [data-testid="client-layout"] *'
+          ),
+        ].filter((element) => element.scrollLeft !== 0).length
+    ),
+    0,
+    'nothing in the layout scrolled sideways'
+  );
+
   // Create Room from the Rooms "+" on a phone: its menu is a drawer with a
   // history entry of its own, which is gone once the page opens. Back returns
   // to Home once, and Back again leaves the app.
@@ -226,6 +334,7 @@ try {
       invites: true,
       rooms: true,
       cold: cold.length,
+      panel: true,
     })
   );
   await context.close();

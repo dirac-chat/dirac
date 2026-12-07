@@ -37,6 +37,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Dirac builds on Windows and macOS with the new sign-in verification screen.
 
+- On a phone, the room list beside the rail no longer shifts sideways out of place, and a room slid aside lets go of the keyboard.
 - Message search leaves out messages from people you ignore, including when it counts results.
 - Nothing shows the name or words of someone you ignore where a message is quoted or previewed: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results show nothing of them, also after a reload. All of it shows again once you stop ignoring them.
 - A message search result that answers another message shows the message it answers above it.

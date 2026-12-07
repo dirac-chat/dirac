@@ -19,7 +19,15 @@ export const mobileLayoutRoot = style({
   position: 'relative',
   width: '100%',
   height: '100%',
+  // Clipped, not merely hidden: the content layer slid aside reaches far past
+  // the right edge, and a hidden overflow can still be scrolled by focus or
+  // by scrolling an element into view, which moved the whole panel sideways.
   overflow: 'hidden',
+  '@supports': {
+    '(overflow: clip)': {
+      overflow: 'clip',
+    },
+  },
   display: 'flex',
   flexGrow: 1,
 });

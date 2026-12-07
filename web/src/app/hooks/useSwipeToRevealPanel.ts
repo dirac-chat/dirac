@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 
 export interface SwipePanelConfig {
   isNavOpen: boolean;
@@ -81,6 +81,11 @@ export function useSwipeToRevealPanel(config: SwipePanelConfig): {
   const directionLockedRef = useRef<'horizontal' | 'vertical' | null>(null);
   const startTimeRef = useRef(0);
   const touchActiveRef = useRef(false); // Whether touchstart was accepted (not bailed)
+  // Whether the content layer has been on screen yet. Until it has, it is put
+  // in place without sliding: a layer mounted afresh (another account's
+  // client, a settings page) must open where the panel already is, not slide
+  // there from the closed position.
+  const shownRef = useRef(false);
 
   // Hand the scrim back to its CSS transition (driven by data-visible).
   const releaseScrim = useCallback(() => {
@@ -94,7 +99,7 @@ export function useSwipeToRevealPanel(config: SwipePanelConfig): {
     releaseScrim();
     if (!contentElementRef.current) return;
     const navWidth = getNavWidth();
-    contentElementRef.current.style.transition = SNAP_TRANSITION;
+    contentElementRef.current.style.transition = shownRef.current ? SNAP_TRANSITION : 'none';
     contentElementRef.current.style.transform = isNavOpenRef.current
       ? `translateX(${navWidth}px)`
       : 'translateX(0)';
@@ -341,6 +346,14 @@ export function useSwipeToRevealPanel(config: SwipePanelConfig): {
 
   const contentRef = useCallback((node: HTMLElement | null) => {
     contentElementRef.current = node;
+    shownRef.current = false;
+    if (!node) return;
+    // Two frames: the first runs before the layer's first paint.
+    window.requestAnimationFrame(() =>
+      window.requestAnimationFrame(() => {
+        if (contentElementRef.current === node) shownRef.current = true;
+      })
+    );
   }, []);
 
   const scrimRef = useCallback((node: HTMLElement | null) => {
@@ -348,7 +361,8 @@ export function useSwipeToRevealPanel(config: SwipePanelConfig): {
   }, []);
 
   // External navigation (including hardware Back) cancels any in-flight drag.
-  useEffect(() => {
+  // Before the paint: a layer mounted with the panel open is drawn open.
+  useLayoutEffect(() => {
     cancelGesture();
   }, [isNavOpen, canCloseNav, cancelGesture]);
 

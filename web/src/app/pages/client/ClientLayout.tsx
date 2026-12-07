@@ -122,7 +122,10 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
     <MobileNavPortalContext.Provider value={pageNavPortal}>
       <div ref={rootRef} className={css.mobileLayoutRoot} data-testid="client-layout">
         {/* Nav layer: SidebarNav + page nav portal target */}
-        <div className={css.mobileNavLayer}>
+        {/* Whichever layer is out of sight takes no focus and no input: a
+            hidden list cannot be tabbed into, and a room slid aside lets go
+            of the keyboard. */}
+        <div className={css.mobileNavLayer} inert={!isNavOpen}>
           <Box shrink="No" data-testid="client-rail">
             {nav}
           </Box>
@@ -130,8 +133,8 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
         </div>
 
         {/* Content layer: slides right to reveal nav */}
-        <div ref={contentRef} className={css.mobileContentLayer}>
-          <Box grow="Yes" direction="Column">
+        <div ref={contentRef} className={css.mobileContentLayer} data-testid="client-content">
+          <Box grow="Yes" direction="Column" inert={isNavOpen}>
             {children}
           </Box>
           {/* Tap-to-close scrim overlay — covers the content sliver that peeks
