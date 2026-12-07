@@ -982,6 +982,39 @@ const run = async (page) => {
   // long ago it was written.
   await message('a look back').locator(`[data-event-id="${entryIds[2]}"]`).click();
   await onScreen('entry 3');
+  // It blinks once to say which it is, for two seconds as in v1.9.3, and
+  // stays still after that: also when the window changes size or something
+  // new arrives.
+  const highlighted = () =>
+    message('entry 3')
+      .first()
+      .evaluate((row) =>
+        [row, ...row.querySelectorAll('*')].some((element) =>
+          getComputedStyle(element).animationName.includes('highlight')
+        )
+      );
+  const jumped = Date.now();
+  assert.equal(await highlighted(), true, 'the message jumped to is not highlighted');
+  await eventually(async () => !(await highlighted()), { timeout: 4_000 }).catch(() => {
+    throw new Error(`still highlighted ${Date.now() - jumped} ms after the jump`);
+  });
+  const stillAfter = async (what, checks = 10) => {
+    for (let check = 0; check < checks; check += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await page.waitForTimeout(150);
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await highlighted(), false, `highlighted again after ${what}`);
+    }
+  };
+  const windowSize = page.viewportSize();
+  await page.setViewportSize({ width: windowSize.width - 120, height: windowSize.height - 80 });
+  await stillAfter('a resize');
+  await page.setViewportSize(windowSize);
+  await stillAfter('a resize back');
+  // Far from the newest messages, the new one is not drawn: the view only
+  // takes it in.
+  await me.send(archive, 'meanwhile, on another device');
+  await stillAfter('a new message', 20);
   // Writing something returns to today, where it shows.
   await composer.click();
   await page.keyboard.type('back in the present');

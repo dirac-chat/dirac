@@ -173,6 +173,11 @@ const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 const SEEK_SETTLE_MS = 3000;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
+/**
+ * How long the message a jump went to stays highlighted: one run of its
+ * animation, as in v1.9.3.
+ */
+const JUMP_HIGHLIGHT_MS = 2000;
 
 type ThreadSummaryChipProps = {
   eventId: string;
@@ -1128,7 +1133,18 @@ export function RoomTimeline({
   const positionedRef = useRef(false);
   const placedLinkRef = useRef<string>(undefined);
   const eventAnchorRef = useRef<{ id: string; top: number; scrollTop: number }>(undefined);
-  const [highlightId, setHighlightId] = useState<string>();
+  // The message a jump went to, highlighted for a moment. Each jump is a new
+  // value, so that its highlight lasts its own full time.
+  const [highlight, setHighlight] = useState<{ id: string }>();
+  const highlightId = highlight?.id;
+  useEffect(() => {
+    if (!highlight) return undefined;
+    const timer = window.setTimeout(
+      () => setHighlight((shown) => (shown === highlight ? undefined : shown)),
+      JUMP_HIGHLIGHT_MS
+    );
+    return () => window.clearTimeout(timer);
+  }, [highlight]);
   type ManualJump = { route?: string; jump: ReturnType<typeof timelineJump> };
   const [reveal, setReveal] = useState<ManualJump>();
   const [manualSeek, setManualSeek] = useState<ManualJump>();
@@ -1149,7 +1165,7 @@ export function RoomTimeline({
     eventAnchorRef.current = undefined;
     setReveal(undefined);
     setManualSeek(undefined);
-    setHighlightId(undefined);
+    setHighlight(undefined);
   }, [eventId]);
 
   useEffect(() => {
@@ -1392,7 +1408,7 @@ export function RoomTimeline({
     };
     positionedRef.current = true;
     setFollowingState(false);
-    setHighlightId(exact ? id : undefined);
+    setHighlight(exact ? { id } : undefined);
     if (revealJump) setReveal(undefined);
     else placedLinkRef.current = linkedId;
     recordAnchor();
@@ -1594,7 +1610,7 @@ export function RoomTimeline({
     const scroll = scrollRef.current;
     eventAnchorRef.current = undefined;
     setFollowingState(true);
-    setHighlightId(undefined);
+    setHighlight(undefined);
     if (scroll) scrollToBottom(scroll, 'instant');
     // The event the address named has been left behind.
     if (eventId) onJump(undefined);
