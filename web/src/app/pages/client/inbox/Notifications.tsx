@@ -52,6 +52,13 @@ const notificationsQuery = (command: Command, account: string, onlyHighlights: b
       onlyHighlights,
     }),
   initialPageParam: '',
+  // Fresh for a while: the page opened just after Home asked shows what that
+  // brought, and this device's own rows (`notifications.local`) are current.
+  staleTime: 30_000,
+  // A homeserver that keeps no such list says so at once; asking again does
+  // not change that.
+  retry: (failures: number, error: unknown) =>
+    !(error instanceof BackendError && error.code === 'unsupported') && failures < 3,
   getNextPageParam: (
     lastPage: { nextToken?: string },
     _pages: unknown[],

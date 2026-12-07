@@ -78,9 +78,30 @@ try {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   const list = page.getByTestId('home-room-list');
   const row = (roomId) => list.locator(`[data-room-id="${roomId}"]`);
-  await row(pals[0]).waitFor(PATIENCE);
-  await page.goto(`${base}/#/home/`);
-  await row(first).waitFor(PATIENCE);
+  // Only the rows near the list's window are there: scroll until one is.
+  const reveal = async (roomId) => {
+    await eventually(
+      () =>
+        list.evaluate((content, id) => {
+          const scroll = /** @type {HTMLElement} */ (content.parentElement);
+          const found = content.querySelector(`[data-room-id="${id}"]`);
+          if (found) {
+            found.scrollIntoView({ block: 'center' });
+            return true;
+          }
+          scroll.scrollTop =
+            scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight
+              ? 0
+              : scroll.scrollTop + scroll.clientHeight / 2;
+          return false;
+        }, roomId),
+      { ...PATIENCE, every: 100 }
+    );
+    await row(roomId).waitFor(PATIENCE);
+  };
+  await list.getByText('People', { exact: true }).waitFor(PATIENCE);
+  await reveal(pals[0]);
+  await reveal(first);
 
   // The whole list, top to bottom: at each step the middle of the list's
   // window holds a row or a section's header, never an empty gap.
@@ -115,12 +136,15 @@ try {
   await list.getByRole('link', { name: /^Invites/ }).waitFor(PATIENCE);
 
   // Marking the people read leaves the rooms unread.
-  await row(unreadChat).and(page.locator('[data-highlight="true"]')).waitFor(PATIENCE);
+  await reveal(unreadRoom);
   await row(unreadRoom).and(page.locator('[data-highlight="true"]')).waitFor(PATIENCE);
+  await reveal(unreadChat);
+  await row(unreadChat).and(page.locator('[data-highlight="true"]')).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Home options' }).click();
   await page.getByRole('button', { name: 'Mark People as Read' }).click();
   await row(unreadChat).and(page.locator('[data-highlight="false"]')).waitFor(PATIENCE);
   await page.waitForTimeout(2000);
+  await reveal(unreadRoom);
   assert.equal(await row(unreadRoom).getAttribute('data-highlight'), 'true');
   await page.getByRole('button', { name: 'Home options' }).click();
   await page.getByRole('button', { name: 'Mark Rooms as Read' }).click();
@@ -128,6 +152,7 @@ try {
 
   // A focused room that becomes a direct chat moves to People; the room that
   // takes its place in Rooms does not get its focus, and Enter opens nothing.
+  await reveal(first);
   const firstLink = row(first).locator('a').first();
   await firstLink.focus();
   assert.ok(await firstLink.evaluate((element) => element === document.activeElement));
