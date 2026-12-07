@@ -10,6 +10,10 @@
     "logs": { "enabled": true, "invocation_logs": false },
     "traces": { "enabled": false }
   },
+  "ratelimits": [
+    { "name": "ADDRESS_LIMITER", "namespace_id": "4101", "simple": { "limit": 600, "period": 60 } },
+    { "name": "PUSHKEY_LIMITER", "namespace_id": "4102", "simple": { "limit": 120, "period": 60 } }
+  ],
   "routes": [
     { "pattern": "push.dirac.chat", "custom_domain": true }
   ]

@@ -9,6 +9,30 @@ const maxDevices = 24;
 const retryDelayMs = 1000;
 const concurrentSends = 5;
 const utf8 = new TextEncoder();
+// The rate limiters' period in seconds (wrangler.jsonc), sent as Retry-After.
+const ratePeriodSeconds = 60;
+
+// Ask a Workers Rate Limiting binding. A missing binding or a failing call lets
+// the request through: the limits protect the gateway, and push must not stop
+// because a limiter is unavailable.
+async function allowed(limiter, key) {
+  if (!limiter) return true;
+  try {
+    return (await limiter.limit({ key })).success !== false;
+  } catch {
+    return true;
+  }
+}
+
+// Pushkeys are device tokens: the limiter only ever sees their hash.
+async function pushkeyKey(pushkey) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(pushkey)));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+function tooMany() {
+  return reply(429, {}, { 'retry-after': String(ratePeriodSeconds) });
+}
 
 function reply(status, body, headers = {}) {
   return Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } });
@@ -79,6 +103,12 @@ export function createWorker({
     async fetch(request, env) {
       if (new URL(request.url).pathname !== path) return reply(404, {});
       if (request.method !== 'POST') return reply(405, {}, { allow: 'POST' });
+      // Each connecting address has its own budget, so one caller cannot use up another's.
+      const address = request.headers.get('cf-connecting-ip') ?? 'unknown';
+      if (!await allowed(env.ADDRESS_LIMITER, address)) {
+        await request.body?.cancel();
+        return tooMany();
+      }
       if (Number(request.headers.get('content-length')) > maxRequestBytes) return reply(413, {});
 
       let messages;
@@ -91,6 +121,13 @@ export function createWorker({
       }
       if (!messages) return reply(400, {});
       if (!messages.length) return reply(200, { rejected: [] });
+
+      // One device cannot be flooded through any number of addresses. Nothing
+      // has been sent yet, so the homeserver's retry repeats no delivery.
+      const pushkeys = [...new Set(messages.map(({ token }) => token))];
+      const keys = await Promise.all(pushkeys.map(pushkeyKey));
+      const verdicts = await Promise.all(keys.map((key) => allowed(env.PUSHKEY_LIMITER, key)));
+      if (verdicts.includes(false)) return tooMany();
 
       let access;
       try {

@@ -344,7 +344,11 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   assert.deepEqual([...gatewayJobs.keys()], ['test', 'deploy']);
   const testJob = gatewayJobs.get('test');
   assert.doesNotMatch(testJob, /secrets\./);
-  assert.ok(testJob.includes('npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file'));
+  const dryRun = shellStep(testJob, 'Dry-run the Worker with a fixture secret');
+  assert.ok(dryRun.includes('npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file'));
+  for (const binding of ['FCM_SERVICE_ACCOUNT_JSON', 'ADDRESS_LIMITER', 'PUSHKEY_LIMITER']) {
+    assert.ok(dryRun.includes(`grep -F 'env.${binding}' "$RUNNER_TEMP/dirac-push-dry-run.log"`), binding);
+  }
   const deploy = gatewayJobs.get('deploy');
   assert.ok(deploy.includes("    needs: test\n    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'\n"));
   for (const [name, job] of gatewayJobs) {
@@ -356,5 +360,13 @@ test('the push gateway deploys only from master and keeps its secrets out of pul
   for (const ref of uses) assert.match(ref, /^[a-f0-9]{40}$/);
   assert.ok(shellStep(deploy, 'Prepare Worker secret')
     .startsWith('test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty'));
+  // The edge rules need a token permission the deployment does not: without it the
+  // Worker still deploys, with a warning, and its own rate limits stay in force.
+  const edge = deploy.indexOf('      - name: Apply the push gateway edge rules\n        id: edge\n        continue-on-error: true\n');
+  assert.ok(edge > deploy.indexOf('name: Prepare Worker secret'));
+  assert.ok(deploy.includes('        run: node gateway/push.dirac.chat/edge-rules.mjs\n'));
+  const note = deploy.indexOf("      - name: Note missing edge rules\n        if: steps.edge.outcome == 'failure'\n        run: echo \"::warning::");
+  assert.ok(note > edge && note < deploy.indexOf('uses: cloudflare/wrangler-action@'));
+  assert.equal(deploy.match(/continue-on-error/g).length, 1);
   assert.match(deploy, /name: Remove temporary Worker secret\n        if: always\(\)\n        run: rm -f "\$RUNNER_TEMP\/dirac-push-secrets\.json"\n/);
 });

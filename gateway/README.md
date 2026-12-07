@@ -18,7 +18,8 @@ An event waits in FCM for up to 24 hours for an offline phone. A count-only push
 | The OAuth call to Google failed before any send | HTTP 502, so the homeserver retries. |
 | The request is malformed, or lists too many devices | HTTP 400. |
 | The body is larger than 64 KiB | HTTP 413. |
-| Any other path, or another method | HTTP 404 or 405, and Cloudflare blocks these at the edge before they reach the Worker. |
+| The connecting address, or a device in the request, is over its rate limit | HTTP 429 with `Retry-After: 60`, before anything is sent. |
+| Any other path, or another method | HTTP 404 or 405. |
 
 Error answers always have the body `{}`.
 
@@ -28,18 +29,37 @@ The Worker writes one log event, `matrix_push_partial_delivery`, when some sends
 
 The Worker never logs a request or notification body, a device token, an account tag, a room or event ID, an FCM answer or the service account. Cloudflare itself keeps request metadata (time, path, status, client address) as it does for any site it serves.
 
-## Edge rules
+## Protection against floods
 
-Before each deployment the workflow applies two Cloudflare rules to the `dirac.chat` zone, keeping every other rule of the zone in place:
+The gateway's address is public and every homeserver is a legitimate caller, so it cannot ask for credentials. It protects itself in two layers.
+
+### In the Worker
+
+These are part of the Worker and always in force:
+
+- Only `POST /_matrix/push/v1/notify` is served. Any other path gets 404 and any other method 405, before the Worker reads the body, consults a limiter, calls Google or logs anything.
+- Each connecting address may make 600 requests a minute (`ADDRESS_LIMITER` in `wrangler.jsonc`). Over that, the Worker answers 429 without reading the body. Callers are homeservers, and each has its own address, so one caller cannot use up another's budget.
+- Each device may receive 120 pushes a minute, whichever addresses they come from (`PUSHKEY_LIMITER`). The limiter is keyed by a SHA-256 hash of the device token, never by the token. If any device in a request is over its limit, the Worker answers 429 and sends nothing, so the homeserver's retry repeats no delivery.
+- Bodies over 64 KiB are refused while they are read, and malformed requests before any call to Google.
+
+The limiters are Cloudflare's Workers Rate Limiting bindings. Their counts are approximate, kept separately in each Cloudflare location and shared between instances only eventually, so they stop floods rather than enforce exact numbers. If a limiter is unavailable, the Worker serves the request: a fault in the protection must not stop notifications.
+
+Synapse treats a 429 like any other failed push. It does not read `Retry-After`. It retries that pusher after one second, doubling the wait up to an hour, holds the pusher's later notifications behind the failed one, and drops a notification only after it has failed for a day. A 429 therefore delays every notification of the affected pusher, which is why the limits sit far above what a phone or a homeserver normally sends. A homeserver with many Dirac users may need a higher address limit one day.
+
+What the Worker cannot do: every request that reaches it counts toward the account's daily Workers request allowance (100,000 on the Free plan, shared by every Worker of the account), refused ones included. Only the edge rules below keep a flood from reaching the Worker at all.
+
+### Edge rules
+
+Before each deployment the workflow tries to apply two Cloudflare rules to the `dirac.chat` zone, keeping every other rule of the zone in place:
 
 - A custom WAF rule blocks anything other than `POST /_matrix/push/v1/notify` on `push.dirac.chat`.
 - A rate limiting rule blocks one address at one Cloudflare data center for ten seconds after 60 notify requests in ten seconds. On the Free plan this rule can match the path but not the host or the method, so it covers the notify path across the zone.
 
-Blocked requests never reach the Worker and do not count against its daily request limit. If the plan has no free slot for a rule, the deployment stops instead of replacing another rule.
+Requests these rules block never reach the Worker and do not count against its daily allowance. Applying them needs the Zone WAF Edit permission on the Cloudflare token. Without it, or if the plan has no free slot for a rule, the step fails, the run shows a warning, and the Worker is deployed anyway with only its own protection.
 
 ## Deployment
 
-The Push gateway workflow (`.github/workflows/gateway.yml`) runs the tests and a Wrangler dry run with a fixture secret on every pull request and push to `master` that touches `gateway/`. On `master` it then applies the edge rules and deploys the Worker. A pull request never deploys and never sees a secret.
+The Push gateway workflow (`.github/workflows/gateway.yml`) runs the tests and a Wrangler dry run with a fixture secret, which also checks that both rate limiters are bound, on every pull request and push to `master` that touches `gateway/`. On `master` it then applies the edge rules where the token allows it and deploys the Worker. A pull request never deploys and never sees a secret.
 
 Run the tests locally with `node --test gateway/push.dirac.chat/*.test.mjs` (they are also part of `npm test`). They use fake OAuth, FCM and Cloudflare services.
 
@@ -47,6 +67,6 @@ Run the tests locally with `node --test gateway/push.dirac.chat/*.test.mjs` (the
 
 The deployment uses three repository secrets:
 
-- `CLOUDFLARE_API_TOKEN`: besides what the web deployment needs, the token needs Zone Read and Zone WAF Edit on `dirac.chat`, and Workers Scripts Edit and Workers Routes Edit for the Worker and its custom domain. If Cloudflare refuses the edge rules, the run's error names the missing permission.
+- `CLOUDFLARE_API_TOKEN`: the token needs Workers Scripts Edit and Workers Routes Edit for the Worker and its custom domain. The edge rules also need Zone Read and Zone WAF Edit on `dirac.chat`; if Cloudflare refuses them, the run's error names the missing permission and the Worker is deployed without them.
 - `CLOUDFLARE_ACCOUNT_ID`.
 - `FCM_SERVICE_ACCOUNT_JSON`: the key of a dedicated service account for the gateway. Enable the Firebase Cloud Messaging API (v1) in the Android app's Firebase project, create a service account that has only the Firebase Cloud Messaging API Admin role (`roles/firebasecloudmessaging.admin`, which includes `cloudmessaging.messages.create`), and store a JSON key for that account. Keep the project's default Firebase Admin SDK key out of the workflow: it has admin rights over the whole project. The workflow installs the key as an encrypted Worker secret of the same name. Until this secret exists, the deploy job fails with an error saying so.

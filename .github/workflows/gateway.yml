@@ -33,6 +33,8 @@ jobs:
           printf '%s\n' '{"FCM_SERVICE_ACCOUNT_JSON":"{}"}' > "$RUNNER_TEMP/dirac-push-fixture.json"
           npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file "$RUNNER_TEMP/dirac-push-fixture.json" | tee "$RUNNER_TEMP/dirac-push-dry-run.log"
           grep -F 'env.FCM_SERVICE_ACCOUNT_JSON' "$RUNNER_TEMP/dirac-push-dry-run.log"
+          grep -F 'env.ADDRESS_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
+          grep -F 'env.PUSHKEY_LIMITER' "$RUNNER_TEMP/dirac-push-dry-run.log"
 
   deploy:
     needs: test
@@ -63,7 +65,7 @@ jobs:
         run: node gateway/push.dirac.chat/edge-rules.mjs
       - name: Note missing edge rules
         if: steps.edge.outcome == 'failure'
-        run: echo "::warning::The push gateway is deployed without its edge rules (path filter and rate limit). The error above names what the Cloudflare token lacks."
+        run: echo "::warning::The push gateway is deployed without its edge rules (path filter and edge rate limit); the Worker's own limits still apply. The error above names what the Cloudflare token lacks."
       - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

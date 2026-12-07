@@ -268,3 +268,77 @@ test('validates paths, methods, envelopes and sizes before talking to Google', a
   assert.equal((await notify({ ...notification, devices: Array(25).fill(device) })).status, 400);
   assert.equal(assertions.length, 0);
 });
+
+function fakeLimiter(limit) {
+  const counts = new Map();
+  const keys = [];
+  return {
+    keys,
+    async limit({ key }) {
+      keys.push(key);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+      return { success: counts.get(key) <= limit };
+    },
+  };
+}
+
+const from = (address, payload = notification) => new Request(endpoint, {
+  method: 'POST',
+  headers: { 'cf-connecting-ip': address },
+  body: JSON.stringify({ notification: payload }),
+});
+
+test('limits each connecting address on its own with 429 and Retry-After before reading the body', async () => {
+  const { worker, messages, assertions } = setup();
+  const ADDRESS_LIMITER = fakeLimiter(2);
+  const limited = { ...env, ADDRESS_LIMITER };
+  assert.equal((await worker.fetch(from('192.0.2.1'), limited)).status, 200);
+  assert.equal((await worker.fetch(from('192.0.2.1'), limited)).status, 200);
+  const refused = await worker.fetch(from('192.0.2.1', { devices: 'not read' }), limited);
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers.get('retry-after'), '60');
+  assert.deepEqual(await refused.json(), {});
+  assert.equal((await worker.fetch(from('198.51.100.7'), limited)).status, 200);
+  assert.deepEqual(ADDRESS_LIMITER.keys, ['192.0.2.1', '192.0.2.1', '192.0.2.1', '198.51.100.7']);
+  assert.equal(messages.length, 3);
+  assert.equal(assertions.length, 1);
+  // Wrong paths and methods are refused before the limiter or any other work.
+  assert.equal((await worker.fetch(new Request('https://push.example.test/'), limited)).status, 404);
+  assert.equal((await worker.fetch(new Request(endpoint), limited)).status, 405);
+  assert.equal(ADDRESS_LIMITER.keys.length, 4);
+});
+
+test('limits each pushkey across addresses and sends nothing in a refused request', async () => {
+  const { worker, messages } = setup();
+  const PUSHKEY_LIMITER = fakeLimiter(2);
+  const limited = { ...env, PUSHKEY_LIMITER };
+  const other = { ...device, pushkey: 'other-token' };
+  for (const address of ['192.0.2.1', '198.51.100.7']) {
+    assert.equal((await worker.fetch(from(address), limited)).status, 200);
+  }
+  const refused = await worker.fetch(from('203.0.113.9', { ...notification, devices: [other, device] }), limited);
+  assert.equal(refused.status, 429);
+  assert.equal(refused.headers.get('retry-after'), '60');
+  assert.equal(messages.length, 2);
+  assert.equal((await worker.fetch(from('203.0.113.9', { ...notification, devices: [other] }), limited)).status, 200);
+  assert.equal(messages.length, 3);
+  // The limiter sees a SHA-256 of the pushkey, never the token itself.
+  assert(PUSHKEY_LIMITER.keys.every((key) => /^[0-9a-f]{64}$/.test(key)));
+  assert(!PUSHKEY_LIMITER.keys.includes(device.pushkey));
+});
+
+test('a missing or failing limiter lets push through', async () => {
+  const { worker, messages } = setup();
+  const broken = { limit: async () => { throw new Error('unavailable'); } };
+  assert.equal((await worker.fetch(from('192.0.2.1'), { ...env, ADDRESS_LIMITER: broken, PUSHKEY_LIMITER: broken })).status, 200);
+  assert.equal((await worker.fetch(from('192.0.2.1'), env)).status, 200);
+  assert.equal(messages.length, 2);
+});
+
+test('configures both rate limiters with the period the Worker sends as Retry-After', () => {
+  const { ratelimits } = JSON.parse(readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8'));
+  assert.deepEqual(ratelimits, [
+    { name: 'ADDRESS_LIMITER', namespace_id: '4101', simple: { limit: 600, period: 60 } },
+    { name: 'PUSHKEY_LIMITER', namespace_id: '4102', simple: { limit: 120, period: 60 } },
+  ]);
+});
