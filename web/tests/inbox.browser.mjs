@@ -10,10 +10,16 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 
-/** Home's notifications: Home from the rail, then its Notifications row. */
+/**
+ * Home's notifications, from the Notifications row of Home's list. Home is
+ * opened from the rail only when its list is not on screen: Home resumes
+ * where it was, and opening a room there would read what the test wants
+ * unread.
+ */
 const openHomeNotifications = async (tab) => {
-  await tab.getByTestId('home-tab').click();
-  await tab.getByTestId('home-notifications').click();
+  const row = tab.getByTestId('home-notifications');
+  if (!(await row.isVisible())) await tab.getByTestId('home-tab').click();
+  await row.click();
 };
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
