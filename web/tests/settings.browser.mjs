@@ -96,9 +96,10 @@ const run = async (page) => {
   await page.getByRole('button', { name: friend.userId }).click();
   await eventually(async () => !(await ignored()).includes(friend.userId), PATIENCE);
 
-  // The About page says what the app is built on.
+  // The About page includes the web client's license and credits.
   await menu('About').click();
   await page.getByRole('link', { name: 'Cinny', exact: true }).waitFor(PATIENCE);
+  await page.getByRole('link', { name: 'AGPL-3.0-only', exact: true }).waitFor(PATIENCE);
   await page.getByRole('link', { name: 'matrix-rust-sdk', exact: true }).waitFor();
 
   // After a reload the name and the device's setting are still there.

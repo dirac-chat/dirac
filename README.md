@@ -1,6 +1,6 @@
 # Dirac
 
-Dirac is a Matrix chat client for desktop, Android and the web. It is built on [Cinny](https://github.com/cinnyapp/cinny) and adds calls, search in encrypted rooms, a send queue that survives bad connections, finer control over notifications and media, and a mobile interface.
+Dirac is a Matrix chat client for desktop, Android and the web. It supports calls, search in encrypted rooms, a send queue that survives bad connections, and controls for notifications and media.
 
 Dirac's Matrix side is its own backend on [matrix-rust-sdk](https://github.com/matrix-org/matrix-rust-sdk). In the desktop and Android apps it runs natively inside the app. On the web it runs as WebAssembly in workers that all of the app's tabs share, so several tabs use one session.
 
@@ -17,7 +17,7 @@ Use the web app at [app.dirac.chat](https://app.dirac.chat), or install the late
 
 The desktop apps update themselves through the built-in updater. macOS builds are not yet signed with an Apple Developer ID, so macOS blocks the first launch until you allow the app under System Settings > Privacy & Security.
 
-## What Dirac adds to Cinny
+## Features
 
 ### Calls
 
@@ -165,4 +165,4 @@ Questions and bug reports go in the [issue tracker](https://github.com/dirac-cha
 
 Dirac is published by Marduk Institute, LLC and licensed under [AGPL-3.0-only](LICENSE).
 
-Dirac is based on [Cinny](https://github.com/cinnyapp/cinny), copyright (c) Ajay Bura and contributors.
+The web client includes code from [Cinny](https://github.com/cinnyapp/cinny), copyright (c) Ajay Bura and contributors, licensed under AGPL-3.0-only.

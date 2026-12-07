@@ -123,7 +123,7 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                         />
                       </Text>
                     </Box>
-                    <Text>A Matrix chat client, built on Cinny.</Text>
+                    <Text>A Matrix chat client.</Text>
                     <Text size="T200">
                       Published by Marduk Institute, LLC.{' '}
                       <a href={PRIVACY_URL} rel="noreferrer noopener" target="_blank">
@@ -238,7 +238,7 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                   >
                     <li>
                       <Text size="T300">
-                        {displayName} is based on{' '}
+                        The web client includes code from{' '}
                         <a
                           href="https://github.com/cinnyapp/cinny"
                           rel="noreferrer noopener"
@@ -246,13 +246,13 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                         >
                           Cinny
                         </a>
-                        , which is © Ajay Bura and contributors, and is released under the terms of{' '}
+                        , © Ajay Bura and contributors, licensed under{' '}
                         <a
                           href="https://www.gnu.org/licenses/agpl-3.0.html"
                           rel="noreferrer noopener"
                           target="_blank"
                         >
-                          AGPL 3.0
+                          AGPL-3.0-only
                         </a>
                         .
                       </Text>

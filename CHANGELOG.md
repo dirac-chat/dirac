@@ -14,6 +14,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac takes up less disk space on Linux and macOS.
 - Settings > Devices keeps your selection and the device dashboard during refreshes, and shows an error when it cannot check device verification.
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
+- The timeline stays anchored when a slow send appears in the outbox tray.
+- The startup screen says “Loading.”
+- Settings > About lists Cinny and its license in Credits.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 
