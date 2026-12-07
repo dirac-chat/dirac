@@ -11,6 +11,8 @@ import {
   samePath,
   startPendingSwitch,
   subscribePendingSwitch,
+  switchState,
+  switchedAccount,
 } from './accountSwitch';
 import {
   getDirectRoomPath,
@@ -202,4 +204,11 @@ test('a pending switch ends once, and a newer one drops the older', () => {
   assert.deepEqual(ended[ended.length - 1], [3, false]);
   assert.ok(heard >= 4);
   stop();
+});
+
+test("a switch's history entry names its account, other entries none", () => {
+  assert.equal(switchedAccount(switchState('@a:example.org')), '@a:example.org');
+  assert.equal(switchedAccount(null), undefined);
+  assert.equal(switchedAccount({ other: 1 }), undefined);
+  assert.equal(switchedAccount({ diracAccount: 3 }), undefined);
 });

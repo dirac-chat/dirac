@@ -231,6 +231,17 @@ export const samePath = (a: string, b: string): boolean => {
   return norm(a) === norm(b);
 };
 
+/** The history state of a switch's navigation: the account it opens. */
+export type SwitchState = { diracAccount: string };
+
+export const switchState = (account: string): SwitchState => ({ diracAccount: account });
+
+/** The account a history entry made by a switch opens, if it is one. */
+export const switchedAccount = (state: unknown): string | undefined => {
+  const account = (state as Partial<SwitchState> | null | undefined)?.diracAccount;
+  return typeof account === 'string' ? account : undefined;
+};
+
 const ENTRY_ACCOUNTS_KEY = 'dirac-history-accounts';
 const ENTRY_ACCOUNTS_MAX = 300;
 

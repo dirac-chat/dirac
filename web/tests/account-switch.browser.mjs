@@ -28,6 +28,18 @@ if (!homeserver || allAccounts.length < count) {
   process.exit(0);
 }
 const accounts = allAccounts.slice(0, count);
+// Writes in the shared room as someone who is signed in nowhere in the page.
+const outsiderAccount = allAccounts[count];
+if (!outsiderAccount) {
+  console.log(`skipped: ${count + 1} DIRAC_TEST_ACCOUNTS are needed (one writes from outside)`);
+  process.exit(0);
+}
+if ((process.env.BACKEND_TEST_BROWSER ?? 'chromium') === 'webkit') {
+  // Its tabs do not offer the login page while another tab is signed in, and
+  // the suite signs the further accounts in from such tabs.
+  console.log('skipped: WebKit, until accounts are added through Add Account');
+  process.exit(0);
+}
 const widths = String(process.env.ACCOUNT_SWITCH_WIDTHS ?? options.widths ?? '1280,390')
   .split(',')
   .map(Number);
@@ -88,8 +100,10 @@ const seed = async () => {
   const [first, ...others] = devices;
   const hall = await first.me.createRoom({ name: 'Shared Hall', preset: 'public_chat' });
   for (const other of others) await other.me.join(hall);
+  const outsider = await device(homeserver, outsiderAccount);
+  await outsider.join(hall);
   await first.me.send(hall, 'welcome to the hall');
-  return { devices, hall };
+  return { devices, hall, outsider };
 };
 
 const titlesOf = (entry) => [
@@ -229,7 +243,7 @@ const checkFrames = (label, frames, { from, to, fromUrl, toUrl, foreign, rail, o
 const shownAccount = (page) => page.evaluate(() => document.documentElement.dataset.account);
 
 const run = async (context, page) => {
-  const { devices, hall } = await seed();
+  const { devices, hall, outsider } = await seed();
   const byUser = new Map(devices.map((entry) => [entry.me.userId, entry]));
   const allTitles = devices.flatMap(titlesOf);
   const foreign = (userId) => {
@@ -337,21 +351,22 @@ const run = async (context, page) => {
     });
 
     // To a room of another account, as a notification opens it.
+    const fourth = third === a ? b : a;
     fromUrl = toUrl;
     sampled = await sampleSwitch(page, switchIn, {
-      account: a.me.userId,
-      destination: { kind: 'room', roomId: a.notes },
+      account: fourth.me.userId,
+      destination: { kind: 'room', roomId: fourth.notes },
     });
     assert.equal(sampled.outcome.status, 'opened');
     toUrl = await page.evaluate(() => document.documentElement.dataset.path);
     checkFrames(label('Home to a room of another account'), sampled.frames, {
       from: third.me.userId,
-      to: a.me.userId,
+      to: fourth.me.userId,
       fromUrl,
       toUrl,
       foreign,
       rail: !phone,
-      ownTitle: `${a.who}'s Notes`,
+      ownTitle: `${fourth.who}'s Notes`,
     });
 
     // At the same address: the room both accounts are in. It shows as the
@@ -384,7 +399,7 @@ const run = async (context, page) => {
     const asB = `from ${b.who} at ${width}px`;
     await say(page, asB);
     await until(async () => {
-      const latest = await a.me.latest(hall, 10);
+      const latest = await outsider.latest(hall, 30);
       const sent = latest.find((event) => event.content?.body === asB);
       assert.ok(sent, 'the message reached the room');
       assert.equal(sent.sender, b.me.userId);
@@ -418,7 +433,7 @@ const run = async (context, page) => {
     const asA = `from ${a.who} at ${width}px`;
     await say(page, asA);
     await until(async () => {
-      const latest = await b.me.latest(hall, 10);
+      const latest = await outsider.latest(hall, 30);
       const sent = latest.find((event) => event.content?.body === asA);
       assert.ok(sent, 'the message reached the room');
       assert.equal(sent.sender, a.me.userId);
@@ -440,7 +455,7 @@ const run = async (context, page) => {
     // unread for the first account.
     await open(a, { kind: 'room', roomId: a.notes });
     await titleShows(`${a.who}'s Notes`);
-    await (c ?? a).me.send(hall, `ping at ${width}px`);
+    await outsider.send(hall, `ping at ${width}px`);
     const hallRow = page.locator(`[data-room-id="${hall}"]`).first();
     const unreadIn = async (entry) => {
       await open(entry, { kind: 'home' });

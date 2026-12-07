@@ -13,6 +13,7 @@ import {
   endPendingSwitch,
   samePath,
   startPendingSwitch,
+  switchState,
 } from '../state/accountSwitch';
 import { readNavToActivePath } from '../state/navToActivePath';
 import { setLastActivePath } from '../pages/lastActivePath';
@@ -226,7 +227,7 @@ export const useSwitchAccount = () => {
         // undoes; the same account at the same address is not.
         const replace = options?.replace || (!switching && samePath(path, here.current.path));
         if (!switching) {
-          navigate(path, { replace });
+          navigate(path, { replace, state: switchState(account) });
           return { status: 'opened', account, path };
         }
         // Where the account opens next time, also if this tab closes now.
@@ -245,7 +246,7 @@ export const useSwitchAccount = () => {
               resolve(ok);
             },
           });
-          navigate(path, { replace });
+          navigate(path, { replace, state: switchState(account) });
         });
         if (!shown || attempt !== latest) return { status: 'superseded' };
         return { status: 'opened', account, path };

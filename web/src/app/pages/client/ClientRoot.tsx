@@ -54,6 +54,7 @@ import {
   getPendingSwitch,
   rememberEntryAccount,
   subscribePendingSwitch,
+  switchedAccount,
 } from '../../state/accountSwitch';
 import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
 import { removeAccount } from '../../utils/accountRemoval';
@@ -552,32 +553,29 @@ function LeaveForLogin() {
 export function ClientRoot({ children }: ClientRootProps) {
   const backend = useAppBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
+  const accountsStatus = useStreamStatus('accounts', {}, undefined);
   const pending = useSyncExternalStore(subscribePendingSwitch, getPendingSwitch);
-  const { key: locationKey } = useLocation();
+  const location = useLocation();
+  const { key: locationKey } = location;
   const current = pickActiveAccount(accounts, backend.lastActive);
 
-  // Which account this address is for. A switch on its way shows its
-  // account from the first render at its own address, never at the old
-  // one. An address of this tab's history that was shown under another
-  // account (Back or Forward across a switch) opens in that account.
+  // Which account this address is for. A switch names its account in the
+  // history entry it makes, so that the account shows from the first render
+  // at its own address and never at another's, whatever else happens
+  // meanwhile. Another entry of this tab's history opens in the account it
+  // was shown under (Back or Forward across a switch). An entry of an
+  // account that is gone is not shown under another one.
+  const usable = (account: string | undefined): boolean =>
+    account !== undefined &&
+    accounts.some((summary) => summary.account === account && isLoggedIn(summary));
+  const owner = switchedAccount(location.state) ?? entryAccount(locationKey);
   let preferred = backend.lastActive;
   let arrived = false;
-  if (pending) {
-    if (locationKey !== pending.fromKey) {
-      preferred = pending.account;
-      arrived = true;
-    }
-  } else {
-    const owner = entryAccount(locationKey);
-    if (
-      owner !== undefined &&
-      owner !== current?.account &&
-      accounts.some((summary) => summary.account === owner && isLoggedIn(summary))
-    ) {
-      preferred = owner;
-      arrived = true;
-    }
+  if (owner !== undefined && owner !== current?.account && usable(owner)) {
+    preferred = owner;
+    arrived = true;
   }
+  const ownerGone = owner !== undefined && accountsStatus === 'ready' && !usable(owner);
   const active = pickActiveAccount(accounts, preferred);
   useWarmAccounts(accounts, active?.account);
   useShellNotifications();
@@ -592,7 +590,6 @@ export function ClientRoot({ children }: ClientRootProps) {
   }, [accounts]);
   // An account removed in another tab leaves this tab's list: what this tab
   // kept for it goes too.
-  const accountsStatus = useStreamStatus('accounts', {}, undefined);
   const listed = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (accountsStatus !== 'ready') return;
@@ -676,6 +673,8 @@ export function ClientRoot({ children }: ClientRootProps) {
     return <SessionEnded summary={active} />;
   }
   if (stale) return <Navigate replace to={getHomePath()} />;
+  if (ownerGone)
+    return <Navigate replace to={getLastActivePath(active.account) ?? getHomePath()} />;
   return (
     // Mounted afresh for each sign-in, also one of the same user.
     <AccountProvider
