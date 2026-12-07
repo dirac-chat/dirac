@@ -214,7 +214,9 @@ const run = async (page) => {
     creation_content: { type: 'm.space' },
     initial_state: [{ type: 'm.space.child', state_key: hall, content: { via: [server] } }],
   });
-  await page.goto(`${base}/#/${encodeURIComponent(keep)}/${encodeURIComponent(hall)}/`);
+  await page.goto(`${base}/#/${encodeURIComponent(keep)}/lobby/`);
+  await page.getByTestId('space-lobby').waitFor(PATIENCE);
+  await page.getByTestId('space-room-list').locator(`[data-room-id="${hall}"]`).click(PATIENCE);
   await timeline.getByText('reporting for duty').waitFor(PATIENCE);
   if ((await drawer.count()) === 0) await membersButton.click();
   await row(me.userId).click(PATIENCE);
@@ -486,7 +488,7 @@ const run = async (page) => {
     .click();
   await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
   await profile.getByRole('button', { name: 'Message', exact: true }).click();
-  await page.waitForURL(/#\/direct\/create/, PATIENCE);
+  await page.waitForURL(/#\/home\/new-chat\/(?:\?|$)/, PATIENCE);
 
   assert.deepEqual(errors, []);
 };
