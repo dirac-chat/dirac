@@ -70,6 +70,13 @@ const addAccount = async (page, { user, password }) => {
   await dialog.locator('input[name="passwordInput"]').fill(password);
   await dialog.getByRole('button', { name: 'Login', exact: true }).click();
   await dialog.waitFor({ state: 'detached', ...PATIENCE });
+  // The dialog closes a moment before the new account shows: a click on the
+  // rail meanwhile is undone when it does.
+  await page.waitForFunction(
+    (localpart) => document.documentElement.dataset.account?.startsWith(`@${localpart}:`),
+    user,
+    PATIENCE
+  );
 };
 
 const errors = [];
