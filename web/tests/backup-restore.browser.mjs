@@ -94,6 +94,7 @@ const gate = http.createServer(async (request, response) => {
     }
   );
   forwarded.on('error', () => response.destroy());
+  response.on('close', () => forwarded.destroy());
   request.pipe(forwarded);
 });
 await new Promise((resolve) => {

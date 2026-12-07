@@ -12,6 +12,7 @@ export const holdRequests = () => {
 /** Replaces selected answers, keeping the browser's worker connected to a real homeserver. */
 export const matrixProxy = async (upstream, answer, beforeResponse = undefined) => {
   let proxyUrl;
+  const agent = new http.Agent({ keepAlive: true });
   const server = http.createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url, upstream);
     let mock;
@@ -25,6 +26,7 @@ export const matrixProxy = async (upstream, answer, beforeResponse = undefined) 
       outgoing.destroy(error);
       return;
     }
+    if (outgoing.destroyed) return;
     if (mock) {
       outgoing.writeHead(mock.status ?? 200, {
         'content-type': 'application/json',
@@ -36,7 +38,7 @@ export const matrixProxy = async (upstream, answer, beforeResponse = undefined) 
 
     const request = http.request(
       url,
-      { method: incoming.method, headers: { ...incoming.headers, host: url.host } },
+      { agent, method: incoming.method, headers: { ...incoming.headers, host: url.host } },
       async (response) => {
         try {
           if (beforeResponse) await beforeResponse(incoming.method, url);
@@ -62,6 +64,7 @@ export const matrixProxy = async (upstream, answer, beforeResponse = undefined) 
     close: () => {
       server.close();
       server.closeAllConnections();
+      agent.destroy();
     },
   };
 };
