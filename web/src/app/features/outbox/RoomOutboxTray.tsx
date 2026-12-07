@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
@@ -223,13 +223,19 @@ type RoomOutboxTrayProps = {
   threadRootId?: string;
   /** Cheap undo: hands the canceled entry's composer text and reply back. */
   onRestoreEntry: (entry: MediaOutboxEntry) => void;
+  onCardsChanged?: () => void;
 };
 /**
  * Shows sends that are taking a while, have failed, or were recovered.
  * Once the backend accepts a send, the timeline shows it. The timeline
  * watches the composer height and re-pins to the bottom as cards come and go.
  */
-export function RoomOutboxTray({ roomId, threadRootId, onRestoreEntry }: RoomOutboxTrayProps) {
+export function RoomOutboxTray({
+  roomId,
+  threadRootId,
+  onRestoreEntry,
+  onCardsChanged,
+}: RoomOutboxTrayProps) {
   const entries = useAtomValue(roomOutboxAtomFamily(roomId));
   const [revealTick, setRevealTick] = useState(0);
   const now = Date.now();
@@ -253,6 +259,13 @@ export function RoomOutboxTray({ roomId, threadRootId, onRestoreEntry }: RoomOut
     );
     return () => window.clearTimeout(timer);
   }, [nextRevealAt, revealTick]);
+
+  const visibleCardIds = visibleEntries.map(({ entry }) => entry.id).join('\n');
+  // Keep the timeline anchored in the commit that inserts or removes a card.
+  // Its resize observer runs after animation-frame callbacks.
+  useLayoutEffect(() => {
+    onCardsChanged?.();
+  }, [onCardsChanged, visibleCardIds]);
 
   if (visibleEntries.length === 0) return null;
 

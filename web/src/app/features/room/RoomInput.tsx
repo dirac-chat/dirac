@@ -175,6 +175,7 @@ interface RoomInputProps {
   onEdit?: (item?: EventItem) => void;
   /** Called once after submit with the destination of what was handed over. */
   onSent?: (threadId?: string) => void;
+  onOutboxCardsChanged?: () => void;
   /**
    * Notifies when the mobile inline emoji board opens/closes, so the room view
    * can hide the read-receipt bar that would otherwise sit below the board and
@@ -199,6 +200,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       sendFocus = LIVE,
       onEdit,
       onSent,
+      onOutboxCardsChanged,
       onInlineEmojiOpenChange,
     },
     ref
@@ -1357,6 +1359,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             roomId={roomId}
             threadRootId={threadRootId}
             onRestoreEntry={restoreCancelledEntry}
+            onCardsChanged={onOutboxCardsChanged}
           />
         )}
         {canSend && selectedFiles.length > 0 && (

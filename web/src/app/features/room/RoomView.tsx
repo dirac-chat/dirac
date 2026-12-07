@@ -4,7 +4,7 @@ import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
-import { RoomTimeline } from './RoomTimeline';
+import { RoomTimeline, RoomTimelineHandle } from './RoomTimeline';
 import { MessageViewerProvider } from './message/MessageViewerRenderer';
 import { RoomTimelineHandoff, RoomTimelinePlaceholder } from './RoomTimelineHandoff';
 import { RoomViewTyping } from './RoomViewTyping';
@@ -88,6 +88,10 @@ export function RoomView({
   callPanel?: ReactNode;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
+  const timelineRef = useRef<RoomTimelineHandle>(null);
+  const handleOutboxCardsChanged = useCallback(() => {
+    timelineRef.current?.restoreAfterResize();
+  }, []);
   const roomViewRef = useRef<HTMLDivElement>(null);
   // The upload board caps its height at a share of the timeline's (see
   // `UploadBoard.css`). Publish that height as a CSS variable on the room view
@@ -279,6 +283,7 @@ export function RoomView({
                     <MessageViewerProvider key={timelineKey}>
                       <PerfProfiler id="RoomTimeline">
                         <RoomTimeline
+                          ref={timelineRef}
                           room={room}
                           details={details}
                           permissions={permissions}
@@ -334,6 +339,7 @@ export function RoomView({
                     sendFocus={threadRootId ? focus : undefined}
                     onEdit={setEditItem}
                     onSent={handleSent}
+                    onOutboxCardsChanged={handleOutboxCardsChanged}
                     onInlineEmojiOpenChange={setInlineEmojiOpen}
                     ref={roomInputRef}
                   />

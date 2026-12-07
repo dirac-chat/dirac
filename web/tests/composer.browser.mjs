@@ -341,6 +341,71 @@ const run = async (page) => {
     .click(PATIENCE);
   await message('what are you making?').waitFor(PATIENCE);
 
+  // Hold a send before queue acceptance and measure the first frame with its
+  // tray card. Checking after waiting for the card would miss a brief gap.
+  const outboxRoom = await me.createRoom({ name: 'Outbox Layout', preset: 'public_chat' });
+  const history = 'The wood has been cut.\nThe ends need sanding.\nThe varnish comes next.';
+  for (let index = 1; index <= 16; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.send(outboxRoom, `${index}. ${history}`);
+  }
+  await page.locator(`[data-room-id="${outboxRoom}"]`).getByText('Outbox Layout').click(PATIENCE);
+  await message('16. The wood has been cut.').waitFor(PATIENCE);
+  const distanceFromBottom = (scroll) =>
+    scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
+  await eventually(() =>
+    timeline.evaluate(
+      (scroll) =>
+        scroll.scrollHeight > scroll.clientHeight &&
+        scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 1
+    )
+  );
+  const heightBefore = await timeline.evaluate((scroll) => scroll.clientHeight);
+  const delayedBody = 'a plank waiting to be sent';
+  await composer.click();
+  await page.keyboard.type(delayedBody);
+  await page.evaluate(() => window.held.add('timeline.send'));
+  const [firstCardFrame] = await Promise.all([
+    timeline.evaluate(
+      (scroll, text) =>
+        new Promise((resolve) => {
+          const sample = () => {
+            const card = [...document.querySelectorAll('[data-outbox-entry="text"]')].find(
+              (element) => element.textContent?.includes(text)
+            );
+            if (card) {
+              window.clearTimeout(timeout);
+              resolve({
+                gap: scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop,
+                height: scroll.clientHeight,
+              });
+              return;
+            }
+            frame = requestAnimationFrame(sample);
+          };
+          let frame = requestAnimationFrame(sample);
+          const timeout = window.setTimeout(() => {
+            cancelAnimationFrame(frame);
+            resolve(undefined);
+          }, 15_000);
+        }),
+      delayedBody
+    ),
+    page.keyboard.press('Enter'),
+  ]);
+  assert.ok(firstCardFrame, 'the slow send never appeared in the outbox tray');
+  assert.ok(firstCardFrame.height < heightBefore, 'the tray did not shrink the timeline');
+  assert.ok(firstCardFrame.gap <= 1, `the first card frame left a ${firstCardFrame.gap}px gap`);
+  await page.evaluate(() => window.release('timeline.send'));
+  await timeline.locator('[data-message-id^="$"]').getByText(delayedBody).waitFor(PATIENCE);
+  assert.ok((await timeline.evaluate(distanceFromBottom)) <= 1);
+  await page
+    .locator(`[data-room-id="${workshop}"]`)
+    .getByText('Workshop', { exact: true })
+    .click(PATIENCE);
+  await message('what are you making?').waitFor(PATIENCE);
+  done.slowSendKeepsTimelineAnchored = true;
+
   // While the user types, the others see it the whole time, not with a gap
   // every few seconds; once they stop, the others see that too.
   await composer.click();
@@ -612,6 +677,7 @@ const run = async (page) => {
     await attach('offcut.png');
     await submit();
   };
+
   const sendAndOpen = async (send, roomId = workshop, root = asked) => {
     await page.evaluate(() => {
       window.navigations.length = 0;

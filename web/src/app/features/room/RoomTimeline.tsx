@@ -1,10 +1,12 @@
 import React, {
   MouseEventHandler,
   ReactNode,
+  Ref,
   RefObject,
   memo,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -816,7 +818,12 @@ const DEFAULT_POWER_TAGS: PowerLevelTags = {
 // is not offered again when the room's timeline is built anew.
 const dismissedUnread = new Map<string, string>();
 
+export type RoomTimelineHandle = {
+  restoreAfterResize: () => void;
+};
+
 type RoomTimelineProps = {
+  ref?: Ref<RoomTimelineHandle>;
   room: RoomSummary;
   details: RoomDetails;
   permissions: OwnPermissions;
@@ -848,6 +855,7 @@ type RoomTimelineProps = {
 };
 
 export function RoomTimeline({
+  ref,
   room,
   details,
   permissions,
@@ -1542,23 +1550,26 @@ export function RoomTimeline({
     };
   }, [onClosed, onHold]);
 
+  const restoreAfterResize = useCallback(() => {
+    if (!positionedRef.current || placeLinked()) return;
+    restorePosition();
+    recordAnchor();
+    scheduleMarkRead();
+  }, [placeLinked, restorePosition, recordAnchor, scheduleMarkRead]);
+  useImperativeHandle(ref, () => ({ restoreAfterResize }), [restoreAfterResize]);
+
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
     const content = contentRef.current;
     const scroll = scrollRef.current;
     if (!content || !scroll || typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(() => {
-      if (placeLinked() || !positionedRef.current) return;
-      restorePosition();
-      recordAnchor();
-      scheduleMarkRead();
-    });
+    const observer = new ResizeObserver(restoreAfterResize);
     observer.observe(content);
     observer.observe(scroll);
     const input = roomInputRef.current;
     if (input) observer.observe(input);
     return () => observer.disconnect();
-  }, [placeLinked, restorePosition, recordAnchor, roomInputRef, scheduleMarkRead]);
+  }, [restoreAfterResize, roomInputRef]);
 
   // A room that does not fill the view, or was opened near its top, loads
   // more without waiting for a scroll.
