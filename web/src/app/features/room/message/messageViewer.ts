@@ -1,3 +1,4 @@
+import { createContext, useContext } from 'react';
 import { atom } from 'jotai';
 import { EventItem, Focus } from '../../../../backend/protocol.gen';
 import { MessageEmoji } from './messageEmojis';
@@ -5,8 +6,7 @@ import { MessageEmoji } from './messageEmojis';
 // A single "secondary" viewer (reactions / read receipts) opened from a message
 // menu or a reaction chip. It is held outside the menu's React subtree, so closing
 // the menu drawer (which unmounts the menu) does not unmount the viewer — letting the
-// viewer *replace* the menu rather than spawn behind it. Only one is open at a
-// time, so a single app-wide atom + a single renderer suffices.
+// viewer *replace* the menu rather than spawn behind it.
 export type MessageViewerState =
   | { kind: 'reactions'; roomId: string; item: EventItem; initialKey?: string; touch?: boolean }
   | { kind: 'emojis'; roomId: string; emojis: MessageEmoji[] }
@@ -23,4 +23,6 @@ export type MessageViewerState =
   | { kind: 'delete'; roomId: string; focus: Focus; showHidden: boolean; itemId: string }
   | null;
 
-export const messageViewerAtom = atom<MessageViewerState>(null);
+export const createMessageViewerAtom = () => atom<MessageViewerState>(null);
+export const MessageViewerContext = createContext(createMessageViewerAtom());
+export const useMessageViewerAtom = () => useContext(MessageViewerContext);

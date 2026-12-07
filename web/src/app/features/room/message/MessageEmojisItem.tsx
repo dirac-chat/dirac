@@ -3,7 +3,7 @@ import { Icon, Icons, MenuItem, Text } from 'folds';
 import { useSetAtom } from 'jotai';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { getMessageEmojis } from './messageEmojis';
-import { messageViewerAtom } from './messageViewer';
+import { useMessageViewerAtom } from './messageViewer';
 import * as css from './styles.css';
 
 export function MessageEmojisItem({
@@ -15,7 +15,7 @@ export function MessageEmojisItem({
   item: EventItem;
   onClose: () => void;
 }) {
-  const setViewer = useSetAtom(messageViewerAtom);
+  const setViewer = useSetAtom(useMessageViewerAtom());
   const emojis = getMessageEmojis(item);
   if (emojis.length === 0) return null;
 

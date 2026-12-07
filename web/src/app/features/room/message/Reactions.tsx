@@ -6,7 +6,7 @@ import { Reaction, ReactionTooltipMsg } from '../../../components/message';
 import { EmojiTooltip } from '../../../components/EmojiTooltip';
 import * as css from './styles.css';
 import { useMediaQuery } from '../../../hooks/useMediaQuery';
-import { messageViewerAtom } from './messageViewer';
+import { useMessageViewerAtom } from './messageViewer';
 import { EventItem } from '../../../../backend/protocol.gen';
 import { useAccount } from '../../../../backend/hooks';
 import { useMemberNames } from '../../../hooks/useMembers';
@@ -22,7 +22,7 @@ export const Reactions = as<'div', ReactionsProps>(
   ({ className, roomId, item, canSendReaction, onReactionToggle, ...props }, ref) => {
     const myUserId = useAccount();
     const nameOf = useMemberNames(roomId);
-    const setViewer = useSetAtom(messageViewerAtom);
+    const setViewer = useSetAtom(useMessageViewerAtom());
     const reactions = shownReactions(item.reactions);
     const showTooltips = useMediaQuery('(hover: hover) and (pointer: fine)');
     const [touch, setTouch] = useState(false);

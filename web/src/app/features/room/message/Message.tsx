@@ -46,7 +46,7 @@ import { trimReplyFromBody } from '../../../utils/room';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
 import * as css from './styles.css';
-import { messageViewerAtom } from './messageViewer';
+import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
 import { EncryptionHeld } from './EncryptionHeld';
 import { EmojiBoard } from '../../../components/emoji-board';
@@ -184,7 +184,7 @@ type ItemProps = {
 
 export const MessageAllReactionItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
-    const setViewer = useSetAtom(messageViewerAtom);
+    const setViewer = useSetAtom(useMessageViewerAtom());
 
     // Close this menu first, then open the reactions viewer (rendered outside the
     // menu by MessageViewerRenderer) so it replaces the menu rather than stacking.
@@ -215,7 +215,7 @@ export const MessageAllReactionItem = as<'button', ItemProps>(
 
 export const MessageReadReceiptItem = as<'button', ItemProps & { focus: Focus }>(
   ({ roomId, focus, item, onClose, ...props }, ref) => {
-    const setViewer = useSetAtom(messageViewerAtom);
+    const setViewer = useSetAtom(useMessageViewerAtom());
 
     // See MessageAllReactionItem: close the menu, then open the viewer after the
     // menu's history.back() popstate settles, so the viewer isn't auto-dismissed.
@@ -243,7 +243,7 @@ export const MessageReadReceiptItem = as<'button', ItemProps & { focus: Focus }>
 
 export const MessageSourceCodeItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
-    const setViewer = useSetAtom(messageViewerAtom);
+    const setViewer = useSetAtom(useMessageViewerAtom());
     const command = useCommand();
 
     const handleClick = () => {
@@ -458,7 +458,7 @@ export function MessageCopyTextItem({ item, onClose }: MessageItemProps) {
 // a selectable box (TextViewer) for snippet copying, hosted by
 // MessageViewerRenderer outside the menu — same pattern as the reactions viewer.
 export function MessageSelectTextItem({ item, onClose }: MessageItemProps) {
-  const setViewer = useSetAtom(messageViewerAtom);
+  const setViewer = useSetAtom(useMessageViewerAtom());
   const text = getMessageTextForCopy(item);
   if (!text) return null;
 
@@ -547,7 +547,7 @@ export const MessagePinItem = as<
 
 export const MessageDeleteItem = as<'button', ItemProps & { focus: Focus; showHidden: boolean }>(
   ({ roomId, focus, showHidden, item, onClose, ...props }, ref) => {
-    const setViewer = useSetAtom(messageViewerAtom);
+    const setViewer = useSetAtom(useMessageViewerAtom());
 
     // See MessageReadReceiptItem: close the menu, then open the confirmation after
     // the menu's history.back() popstate settles, so the drawer replaces the menu
@@ -578,7 +578,7 @@ export const MessageDeleteItem = as<'button', ItemProps & { focus: Focus; showHi
 
 export const MessageReportItem = as<'button', ItemProps>(
   ({ roomId, item, onClose, ...props }, ref) => {
-    const setViewer = useSetAtom(messageViewerAtom);
+    const setViewer = useSetAtom(useMessageViewerAtom());
 
     return (
       <Button

@@ -1,7 +1,11 @@
-import React, { useCallback } from 'react';
+import React, { ReactNode, useCallback, useState } from 'react';
 import { useAtom } from 'jotai';
 
-import { messageViewerAtom } from './messageViewer';
+import {
+  createMessageViewerAtom,
+  MessageViewerContext,
+  useMessageViewerAtom,
+} from './messageViewer';
 import { DrawerOrModal } from '../../../components/drawer/DrawerOrModal';
 import { ReactionViewer } from '../reaction-viewer';
 import { EventReaders } from '../../../components/event-readers';
@@ -11,15 +15,19 @@ import { MessageReportViewer } from './MessageReportViewer';
 import { Drawer } from '../../../components/drawer/Drawer';
 import { MessageEmojisViewer } from './MessageEmojisViewer';
 
+// A menu can open a viewer after it closes. Keep that update in its own timeline.
+export function MessageViewerProvider({ children }: { children: ReactNode }) {
+  const [viewer] = useState(createMessageViewerAtom);
+  return <MessageViewerContext.Provider value={viewer}>{children}</MessageViewerContext.Provider>;
+}
+
 /**
  * Single host for the message reactions / read-receipts viewers. Mounted once
- * (in the room timeline), it reads {@link messageViewerAtom} and renders the
- * active viewer as a drawer (mobile) or modal (desktop). Living here — outside
- * any message menu — means opening a viewer can close the menu drawer and still
- * present the viewer, i.e. replace the menu instead of stacking behind it.
+ * in the room timeline, it renders the active viewer as a drawer on mobile
+ * or a modal on desktop. The viewer stays mounted while its message menu closes.
  */
 export function MessageViewerRenderer() {
-  const [viewer, setViewer] = useAtom(messageViewerAtom);
+  const [viewer, setViewer] = useAtom(useMessageViewerAtom());
   const close = useCallback(() => setViewer(null), [setViewer]);
 
   if (!viewer) return null;

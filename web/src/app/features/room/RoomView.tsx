@@ -5,6 +5,7 @@ import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline } from './RoomTimeline';
+import { MessageViewerProvider } from './message/MessageViewerRenderer';
 import { RoomTimelineHandoff, RoomTimelinePlaceholder } from './RoomTimelineHandoff';
 import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
@@ -275,28 +276,29 @@ export function RoomView({
               {(hold, ready) =>
                 details ? (
                   <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
-                    <PerfProfiler id="RoomTimeline">
-                      <RoomTimeline
-                        key={timelineKey}
-                        room={room}
-                        details={details}
-                        permissions={permissions}
-                        direct={direct}
-                        focus={focus}
-                        showHidden={showHidden}
-                        eventId={eventId}
-                        onJump={handleJump}
-                        onOpenThread={handleOpenThread}
-                        roomInputRef={roomInputRef}
-                        editor={editor}
-                        editId={edit.showHidden === showHidden ? editItem?.id : undefined}
-                        onEdit={setEditItem}
-                        onHold={hold}
-                        onReady={ready}
-                        onPainted={handleFirstPaint}
-                        onClosed={handleTimelineClosed}
-                      />
-                    </PerfProfiler>
+                    <MessageViewerProvider key={timelineKey}>
+                      <PerfProfiler id="RoomTimeline">
+                        <RoomTimeline
+                          room={room}
+                          details={details}
+                          permissions={permissions}
+                          direct={direct}
+                          focus={focus}
+                          showHidden={showHidden}
+                          eventId={eventId}
+                          onJump={handleJump}
+                          onOpenThread={handleOpenThread}
+                          roomInputRef={roomInputRef}
+                          editor={editor}
+                          editId={edit.showHidden === showHidden ? editItem?.id : undefined}
+                          onEdit={setEditItem}
+                          onHold={hold}
+                          onReady={ready}
+                          onPainted={handleFirstPaint}
+                          onClosed={handleTimelineClosed}
+                        />
+                      </PerfProfiler>
+                    </MessageViewerProvider>
                   </PanelErrorBoundary>
                 ) : (
                   <RoomTimelinePlaceholder />
