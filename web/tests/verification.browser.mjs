@@ -12,7 +12,7 @@ import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -177,6 +177,18 @@ const run = async () => {
       { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
     ],
   });
+  const gallery = await outside.createRoom({ name: 'Gallery', preset: 'private_chat' });
+  const greeting = await outside.send(gallery, 'Pictures from the pier');
+  const picture = await outside.upload(png(16, [40, 100, 160]));
+  for (const body of ['pier.png', 'dock.png']) {
+    // eslint-disable-next-line no-await-in-loop
+    await outside.sendEvent(gallery, 'm.room.message', {
+      msgtype: 'm.image',
+      body,
+      url: picture,
+      info: { w: 16, h: 16, mimetype: 'image/png' },
+    });
+  }
   const openVault = async (page) => {
     await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
     await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
@@ -236,6 +248,47 @@ const run = async () => {
   // do, and the message is readable where it stands.
   await second.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
   await timeline.getByText(SECRET).waitFor(PATIENCE);
+
+  // A freshly verified sign-in learns its first reaction once the homeserver
+  // has it. Both menus show it on the next opening, in this same session.
+  await second.locator(`[data-room-id="${gallery}"]`).getByText('Gallery', { exact: true }).click();
+  const message = timeline.locator(`[data-message-id="${greeting}"]`);
+  const openMessageMenu = async () => {
+    await message.hover();
+    await message.getByRole('button', { name: 'Message options' }).click();
+  };
+  const octopus = second.getByRole('button', { name: 'octopus', exact: true });
+  const addReaction = second.getByText('Add Reaction', { exact: true });
+  await openMessageMenu();
+  await addReaction.waitFor(PATIENCE);
+  assert.equal(await octopus.count(), 0);
+  await addReaction.click();
+  await second.getByPlaceholder('Search or Text Reaction').fill('octopus');
+  await second.locator('[data-emoji-data="🐙"]').first().click(PATIENCE);
+  await eventually(async () =>
+    (
+      await outside.latest(gallery)
+    ).some(
+      (event) =>
+        event.type === 'm.reaction' &&
+        event.sender === outside.userId &&
+        event.content['m.relates_to']?.event_id === greeting &&
+        event.content['m.relates_to']?.key === '🐙'
+    )
+  );
+  await openMessageMenu();
+  await octopus.waitFor(PATIENCE);
+  await second.keyboard.press('Escape');
+  await octopus.waitFor({ state: 'hidden', ...PATIENCE });
+  await timeline
+    .getByTestId('image-group')
+    .locator('[data-image-tile]')
+    .filter({ has: second.getByRole('img', { name: 'dock.png', exact: true }) })
+    .getByRole('button', { name: 'Image options' })
+    .click();
+  await octopus.waitFor(PATIENCE);
+  await second.keyboard.press('Escape');
+  await openVault(second);
 
   // Its settings agree: this device and the first are vouched for.
   await second.getByTestId('account-tab').click();
