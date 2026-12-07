@@ -79,6 +79,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - This device counts as verified only under an identity it verified itself: when another device or your homeserver replaces your identity and signs this device with it, Dirac asks you to verify this device again.
 - A Recovery Key that holds none of your identity's keys says it could not verify this device, also when your identity changes while it is being used, and a failed recovery is reported as one of a verified device only while this device is verified.
 - Settings > Devices shows another device as verified only while the keys Dirac holds for it are the ones your homeserver has now: a device signed in again under the same ID, or one whose new keys are not checked yet, shows as being checked.
+- When you verify another device from this one, the end of the verification says that device is verified only once Settings > Devices shows it verified. Sign Out at your account's identity provider checks that the device is still signed in before it opens the provider's page.
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
 - The startup screen says “Loading.”

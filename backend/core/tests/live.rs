@@ -4205,6 +4205,21 @@ async fn the_identity_provider_manages_the_devices() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &gate.url, account).await;
+    // Another device of the account, under the ID the removal pages name:
+    // a page is given only for a device the homeserver lists.
+    let phone = matrix_sdk::Client::builder()
+        .homeserver_url(&homeserver)
+        .build()
+        .await
+        .expect("a client");
+    phone
+        .matrix_auth()
+        .login_username(&account.user, &account.password)
+        .device_id("PHONE")
+        .initial_device_display_name("Phone")
+        .send()
+        .await
+        .expect("the phone's login");
     let pages = async |ui: &mut Ui| {
         let pages = ui
             .request::<p::DevicesAccountManagement>(
@@ -4351,6 +4366,19 @@ async fn the_identity_provider_manages_the_devices() {
                 "https://auth.example.org/account/?action=org.matrix.device_delete&device_id=PHONE"
                     .to_owned()
             ),
+        )
+    );
+    // A device the homeserver no longer lists gets no removal page.
+    phone
+        .matrix_auth()
+        .logout()
+        .await
+        .expect("the phone logs out");
+    assert_eq!(
+        pages(&mut ui).await,
+        (
+            Some("https://auth.example.org/account/?action=org.matrix.devices_list".to_owned()),
+            None,
         )
     );
 

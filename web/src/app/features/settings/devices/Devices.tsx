@@ -198,6 +198,8 @@ type DeviceTileProps = {
    * instead of picking the device.
    */
   removeUrl?: string;
+  /** Opens the removal page, asked for again at the click. */
+  onRemoveAtProvider?: (deviceId: string) => Promise<void>;
   /** Sign Out is shown but cannot be used yet, or now. */
   signOutHeld?: boolean;
   actionsHeld: boolean;
@@ -209,12 +211,14 @@ function DeviceTile({
   onPick,
   canVerify,
   removeUrl,
+  onRemoveAtProvider,
   signOutHeld,
   actionsHeld,
   onActionError,
 }: DeviceTileProps) {
   const [details, setDetails] = useState(false);
   const [edit, setEdit] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const closeEdit = useCallback(() => setEdit(false), []);
   const command = useCommand();
   const canScan = useCanScan();
@@ -292,9 +296,12 @@ function DeviceTile({
                 <Chip
                   variant="Secondary"
                   radii="Pill"
-                  disabled={signOutHeld}
+                  disabled={signOutHeld || removing}
                   onClick={() => {
-                    openExternalUrl(removeUrl).catch(() => undefined);
+                    setRemoving(true);
+                    (onRemoveAtProvider?.(device.deviceId) ?? Promise.resolve())
+                      .catch(onActionError)
+                      .finally(() => setRemoving(false));
                   }}
                   data-testid="remove-at-provider"
                 >
@@ -671,6 +678,25 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
     );
   }, []);
   const clearPicked = useCallback(() => setPicked([]), []);
+  // The removal page is asked for again at the click, as every other action
+  // on a device checks the homeserver's list when it is submitted: nothing
+  // opens for a device that left since the page last asked.
+  const removeAtProvider = useCallback(
+    async (deviceId: string) => {
+      setUnavailable(undefined);
+      const answer = await command('devices.accountManagement', { deviceIds: [deviceId] });
+      const url = answer.remove[deviceId];
+      if (url) {
+        await openExternalUrl(url);
+        return;
+      }
+      if (answer.unreachable) {
+        setUnavailable('Could not reach your homeserver to sign this device out.');
+      } else if (answer.devices) setUnavailable('device not found');
+      else retryManagement();
+    },
+    [command, retryManagement]
+  );
 
   const need = recoveryNeed(session);
   const verified = deviceVerification(session);
@@ -680,7 +706,9 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
     unavailable,
     listFailed && 'Unexpected Error!',
     verificationFailed && verificationCheckDescription(true),
-    listReady && devices.some((device) => device.verificationError) && 'Could not load device keys.',
+    listReady &&
+      devices.some((device) => device.verificationError) &&
+      'Could not load device keys.',
   ]
     .filter(Boolean)
     .join(' ');
@@ -875,6 +903,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                       actionsHeld={!listReady}
                       onActionError={reportActionError}
                       removeUrl={management?.remove[device.deviceId]}
+                      onRemoveAtProvider={removeAtProvider}
                       signOutHeld={
                         signOutHeld || (!!dashboard && !management?.remove[device.deviceId])
                       }

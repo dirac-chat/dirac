@@ -66,7 +66,8 @@ export type AccountManagement = {
  */
 devices?: string,
 /**
- * The page that removes each device asked for, by device ID.
+ * The page that removes each device asked for that the homeserver lists
+ * now, by device ID.
  */
 remove: { [key in string]: string },
 /**

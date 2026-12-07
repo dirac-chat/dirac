@@ -236,8 +236,8 @@ impl Active {
     }
 
     /// The pages of the account's identity provider for its devices and for
-    /// removing each one asked for, from the homeserver's metadata, read
-    /// anew. None when the homeserver has none or none that validates, and
+    /// removing each one asked for that the homeserver lists now, from the
+    /// homeserver's metadata, read anew. None when the homeserver has none or none that validates, and
     /// `unreachable` when it could not be asked.
     pub(super) async fn account_management(
         &self,
@@ -269,8 +269,33 @@ impl Active {
         let Some(provider) = provider else {
             return AccountManagement::default();
         };
-        let remove = params
-            .device_ids
+        // Only for devices the homeserver lists now, as for every other
+        // action on a device: the page asks again when Sign Out is clicked,
+        // and opens nothing for a device that left meanwhile.
+        let listed = if params.device_ids.is_empty() {
+            Vec::new()
+        } else {
+            match self.listed_devices().await {
+                Ok(listed) => listed,
+                Err(error) => {
+                    tracing::debug!(%error.message, "could not list the devices");
+                    let _ = self.devices_changed.send(());
+                    return AccountManagement {
+                        unreachable: true,
+                        ..Default::default()
+                    };
+                }
+            }
+        };
+        let (remove, gone): (Vec<_>, Vec<_>) = params.device_ids.into_iter().partition(|id| {
+            listed
+                .iter()
+                .any(|device| device.device_id.as_str() == id.as_str())
+        });
+        if !gone.is_empty() {
+            let _ = self.devices_changed.send(());
+        }
+        let remove = remove
             .into_iter()
             .map(|device_id| {
                 let url = provider.url(Some(&device_id)).into();

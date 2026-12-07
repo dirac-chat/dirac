@@ -85,7 +85,8 @@ pub struct AccountManagement {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub devices: Option<String>,
-    /// The page that removes each device asked for, by device ID.
+    /// The page that removes each device asked for that the homeserver lists
+    /// now, by device ID.
     #[serde(default)]
     pub remove: std::collections::BTreeMap<String, String>,
     /// The homeserver could not be asked: whether it names a provider is not

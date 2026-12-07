@@ -347,6 +347,32 @@ try {
   await phone.getByText('Keep', { exact: true }).click(PATIENCE);
   await signOutBar.waitFor({ state: 'detached', ...PATIENCE });
 
+  // This device verified the other one, and lost its own verification
+  // before the end: the end says the other device is verified only once its
+  // row says so now.
+  const verifier = await open('verification');
+  const otherFlow = shown({ flowId: 'verifies-other', incoming: false });
+  await show(verifier, otherFlow);
+  await verifier.getByText('Waiting for your other device', { exact: false }).waitFor(PATIENCE);
+  await verifier.evaluate(() => {
+    window.cryptoDialogs.session({ verified: false });
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: false });
+  });
+  await show(verifier, { ...otherFlow, phase: 'done' });
+  await verifier.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
+  const claim = verifier.getByText(/It can read your encrypted messages now/);
+  await verifier.getByText('is verified…', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await claim.count(), 0, 'no claim without the other device’s current proof');
+  await verifier.evaluate(() =>
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: undefined, verificationError: true })
+  );
+  await verifier.getByText('Could not check whether', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await claim.count(), 0);
+  await verifier.evaluate(() =>
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: true, verificationError: false })
+  );
+  await claim.waitFor(PATIENCE);
+
   const provider = 'https://auth.example.org/account/';
   await devices
     .context()
@@ -391,6 +417,46 @@ try {
   );
   assert.equal(await devices.getByTestId('sign-out-bar').count(), 0);
   assert.equal(await devices.getByText('Keep', { exact: true }).count(), 0);
+  // Signed out elsewhere since the page asked: Sign Out asks the homeserver
+  // again at the click and opens nothing for a device it no longer lists.
+  const asked = (await callsOf(devices, 'devices.accountManagement')).length;
+  const management = (remove) =>
+    devices.evaluate(
+      ([account, ids]) =>
+        window.cryptoDialogs.management({
+          unreachable: false,
+          devices: `${account}?action=org.matrix.devices_list`,
+          remove: Object.fromEntries(
+            ids.map((id) => [id, `${account}?action=org.matrix.device_delete&device_id=${id}`])
+          ),
+        }),
+      [provider, remove]
+    );
+  await management(['TABLET']);
+  let popups = 0;
+  const popup = () => {
+    popups += 1;
+  };
+  devices.context().on('page', popup);
+  await phone.getByTestId('remove-at-provider').click(PATIENCE);
+  await devices
+    .getByTestId('device-security')
+    .getByText('device not found', { exact: false })
+    .waitFor(PATIENCE);
+  devices.context().off('page', popup);
+  assert.equal(popups, 0, 'no page opens for a device no longer listed');
+  assert.deepEqual((await callsOf(devices, 'devices.accountManagement')).slice(asked), [
+    { deviceIds: ['PHONE'] },
+  ]);
+  await management(['PHONE', 'TABLET']);
+  assert.equal(
+    await opened(() => phone.getByTestId('remove-at-provider').click(PATIENCE)),
+    `${provider}?action=org.matrix.device_delete&device_id=PHONE`
+  );
+  await devices
+    .getByTestId('device-security')
+    .getByText('device not found', { exact: false })
+    .waitFor({ state: 'detached', ...PATIENCE });
 
   // A list failure keeps descriptions and the dashboard but suspends actions.
   await tablet.getByRole('button', { name: 'Rename' }).click(PATIENCE);
@@ -661,7 +727,9 @@ try {
   await completedBeforeRole.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
   await checking.waitFor(PATIENCE);
   await completedBeforeRole.evaluate(() => window.cryptoDialogs.session({ verified: true }));
-  await completedBeforeRole.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
+  await completedBeforeRole
+    .getByText('This device is verified.', { exact: true })
+    .waitFor(PATIENCE);
   assert.equal(
     await completedBeforeRole.getByText(/It can read your encrypted messages now/).count(),
     0

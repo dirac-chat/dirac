@@ -2,7 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Box, Button, Spinner, Text, color, config, toRem } from 'folds';
 import { deviceVerification, verificationCheckDescription } from '../recovery/recoveryNeed';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
-import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useStreamStatus,
+  useStreamValue,
+  useSessionVerification,
+} from '../../../backend/hooks';
 import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { BackupProgress } from '../recovery/BackupProgress';
@@ -85,6 +91,11 @@ export function DeviceVerification() {
   // A verified device asks one other device, from Settings > Devices.
   const session = useSessionVerification(account);
   const verifiedHere = deviceVerification(session);
+  // The other device as the account has it now: a verification this device
+  // did says the other device is verified only while its row does.
+  const deviceList = useStreamValue('devices', {}, account);
+  const deviceListReady =
+    useStreamStatus('devices', {}, account) === 'ready' && deviceList?.status === 'ready';
   const { status: messageKeys, progress, error: messageKeysError } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
@@ -227,12 +238,30 @@ export function DeviceVerification() {
   const { phase, incoming, qrCode } = verification;
   const verifiesOtherDevice = !otherUser && verifier?.verified === true && verifier.flowId === flowId;
   const checkingRole = !otherUser && verifiedHere === undefined;
+  const otherRow = deviceListReady
+    ? deviceList.devices.find((device) => device.deviceId === verification.otherDeviceId)
+    : undefined;
+  const checkingOtherDevice = verifiesOtherDevice && deviceVerification(otherRow) !== true;
+  const otherDeviceCheckFailed =
+    deviceList?.status === 'error' || otherRow?.verificationError === true;
   const waitingForTrust =
+    checkingOtherDevice ||
     checkingRole ||
     (!verifiedHere && (session?.identityReplaced || (!otherUser && !verifiesOtherDevice)));
   const scannedCode = verification.scanned;
   const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
   const other = otherUser ?? otherDeviceLabel(verification);
+  let waitingText: React.ReactNode = 'Waiting for this device to be verified…';
+  if (checkingRole) waitingText = verificationCheckDescription(session?.verificationError);
+  else if (session?.identityReplaced && !verifiedHere) waitingText = IDENTITY_REPLACED_NOTICE;
+  else if (checkingOtherDevice)
+    waitingText = (
+      <>
+        {otherDeviceCheckFailed ? 'Could not check whether ' : 'Checking that '}
+        <b>{other}</b> is verified
+        {otherDeviceCheckFailed ? '.' : '…'}
+      </>
+    );
   const dismiss = () => setDismissed(flowId);
   // Closing only takes the dialog out of sight: the verification goes on,
   // and Cancel or Decline end it.
@@ -528,10 +557,7 @@ export function DeviceVerification() {
         <>
           {waitingForTrust ? (
             <Text size="T300" role="status">
-              {(checkingRole && verificationCheckDescription(session?.verificationError)) ||
-                (session?.identityReplaced
-                  ? IDENTITY_REPLACED_NOTICE
-                  : 'Waiting for this device to be verified…')}
+              {waitingText}
             </Text>
           ) : (
             <Text size="T300">
