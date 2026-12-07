@@ -13,6 +13,22 @@ export const editableActiveElement = (): boolean =>
     document.activeElement.getAttribute('role') === 'input' ||
     document.activeElement.getAttribute('role') === 'textarea');
 
+/**
+ * Whether something is open above the page that an Escape closes: a dialog,
+ * a menu or the image viewer (in `#portalContainer`; a tooltip does not
+ * count), or a sheet.
+ */
+export const overlayOpen = (): boolean => {
+  const portal = document.getElementById('portalContainer');
+  const inPortal = Array.from(portal?.children ?? []).some((child) => {
+    const tooltip =
+      child.matches('[role="tooltip"]') ||
+      (child.children.length === 1 && !!child.firstElementChild?.matches('[role="tooltip"]'));
+    return !tooltip;
+  });
+  return inPortal || !!document.querySelector('[data-vaul-drawer][data-state="open"]');
+};
+
 export const isIntersectingScrollView = (
   scrollElement: HTMLElement,
   childElement: HTMLElement

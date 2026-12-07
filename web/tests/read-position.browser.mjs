@@ -147,6 +147,7 @@ const origin = await room('Square');
 // Rooms read to their end, for what comes in while they are open.
 const covered = await room('Covered');
 await markers(covered.roomId, covered.latest, covered.latest);
+const escaped = await room('Escaped');
 const sliver = await room('Sliver');
 await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
@@ -434,6 +435,33 @@ try {
     await eventually(async () => (await fullyRead(sliver)) === below, PATIENCE).catch(() =>
       assert.fail('not read at the bottom')
     );
+  });
+
+  // Escape belongs to a dialog that is open, also when it stays open (in its
+  // reason field): it does not read the room. (The room's own reads are
+  // held, so that only Escape could read it.)
+  await check('Escape in a dialog does not read the room', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    await controls('holdReads');
+    await open(escaped);
+    await page.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('button', { name: 'Invite', exact: true }).click();
+    const reason = page.locator('textarea[name="reasonInput"]');
+    await reason.waitFor(PATIENCE);
+    await reason.focus();
+    await page.keyboard.press('Escape');
+    await pause(SETTLE);
+    const escapes = (await controls('reads')).filter(
+      ({ roomId, method }) => roomId === escaped.roomId && method === 'room.markRead'
+    );
+    assert.equal(escapes.length, 0, 'Escape in the dialog read the room');
+    await page.mouse.click(4, 4);
+    await reason.waitFor({ state: 'detached', ...PATIENCE });
+    await controls('releaseReads');
   });
 } finally {
   await browser.close();

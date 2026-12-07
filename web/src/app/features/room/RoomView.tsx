@@ -18,7 +18,7 @@ import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollo
 import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
-import { editableActiveElement } from '../../utils/dom';
+import { editableActiveElement, overlayOpen } from '../../utils/dom';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
 import { PerfProfiler } from '../../perf/PerfProbe';
@@ -229,9 +229,17 @@ export function RoomView({
 
   useLayoutEffect(() => {
     if (!showsChat) return undefined;
+    // An Escape pressed while something is open above the timeline (a
+    // dialog, a menu, a sheet, the image viewer) belongs to that, whether it
+    // closes it or not: it does not read the room, now or once painted.
+    // What is open is noted before any handler closes it.
+    let escapeTaken = false;
+    const onKeyDownFirst = (evt: KeyboardEvent) => {
+      if (isKeyHotkey('escape', evt)) escapeTaken = overlayOpen();
+    };
     const onKeyDown = (evt: KeyboardEvent) => {
       const view = readViewRef.current;
-      if (view && isKeyHotkey('escape', evt)) {
+      if (view && isKeyHotkey('escape', evt) && !escapeTaken) {
         if (view.painted) markAsRead(roomId);
         else view.markOnPaint = true;
       }
@@ -244,8 +252,12 @@ export function RoomView({
         ReactEditor.focus(editor);
       }
     };
+    window.addEventListener('keydown', onKeyDownFirst, true);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDownFirst, true);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [editor, markAsRead, roomId, showsChat]);
 
   return (
