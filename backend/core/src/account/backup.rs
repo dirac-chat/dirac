@@ -331,7 +331,7 @@ pub(super) async fn backup_status_task(active: Arc<Active>) {
         if let Some(error) = restoring.recovery_error.get() {
             let complete = recovery.state() == RecoveryState::Enabled;
             let clear = (complete && !error.recovery_was_complete)
-                || !active.own_device_verified().await
+                || active.own_device_verified().await == Some(false)
                 || active.stored_backup_turned_off().await;
             restoring.recovery_error.update_if(|current| {
                 if current.as_ref() != Some(&error) {
@@ -430,7 +430,7 @@ impl Active {
         // Publishing the failure must not require another homeserver answer.
         // The backup observer checks the scope when a version becomes known.
         if !self.stored_backup_turned_off().await
-            && self.own_device_verified().await
+            && self.own_device_verified().await == Some(true)
             && matches!(self.restoring.availability.get(), BackupAvailability::Present(current) if current == backup)
         {
             self.restoring

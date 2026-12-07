@@ -641,10 +641,9 @@ impl Active {
         // Under the lock a reset's commands hold, from the import on: a reset
         // is never finished for an identity this recovery puts in use.
         let _resetting = self.resetting.lock().await;
-        let verified_before = self.own_device_verified().await;
         self.restoring.clear_recovery_error();
         let backup = self.recovery_backup().await;
-        let result = self.open_recovery(&params.key, verified_before).await;
+        let result = self.open_recovery(&params.key).await;
         if let (Err(error), Some(backup)) = (&result, backup) {
             self.report_recovery_error(backup, error.message.clone())
                 .await;
@@ -652,7 +651,7 @@ impl Active {
         result
     }
 
-    async fn open_recovery(&self, key: &str, verified_before: bool) -> Result<()> {
+    async fn open_recovery(&self, key: &str) -> Result<()> {
         self.client
             .encryption()
             .recovery()
@@ -675,7 +674,9 @@ impl Active {
                 ),
                 other => recovery_error(other),
             })?;
-        if !verified_before
+        // Read after the recovery, which takes the account's keys in anew:
+        // whatever this device was verified by before may be gone.
+        if self.own_device_verified().await != Some(true)
             && !self
                 .client
                 .encryption()

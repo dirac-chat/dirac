@@ -77,6 +77,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Settings > Devices keeps your selection and the device dashboard during refreshes, and shows an error when it cannot check device verification.
 - Settings > Devices pauses actions when it cannot refresh the device list and offers to retry the check.
 - This device counts as verified only under an identity it verified itself: when another device or your homeserver replaces your identity and signs this device with it, Dirac asks you to verify this device again.
+- A Recovery Key that holds none of your identity's keys says it could not verify this device, also when your identity changes while it is being used, and a failed recovery is reported as one of a verified device only while this device is verified.
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
 - The startup screen says “Loading.”

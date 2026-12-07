@@ -3517,6 +3517,8 @@ struct KeyQueryGate {
     closed: Arc<std::sync::atomic::AtomicBool>,
     opened: Arc<tokio::sync::watch::Sender<u64>>,
     forged: Arc<std::sync::Mutex<Option<(String, ForgedIdentity)>>>,
+    /// How many answers went back to the client.
+    answered: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl KeyQueryGate {
@@ -3530,6 +3532,10 @@ impl KeyQueryGate {
         self.opened.send_modify(|times| *times += 1);
     }
 
+    fn answered(&self) -> u64 {
+        self.answered.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn forge(&self, user: &str) {
         *self.forged.lock().unwrap() = Some((user.to_owned(), ForgedIdentity::new()));
     }
@@ -3540,10 +3546,12 @@ impl KeyQueryGate {
             return None;
         }
         let forged = self.forged.clone();
+        let answered = self.answered.clone();
         let edit = Verdict::Edit(Box::new(move |status, mut body| {
             if let Some((user, forged)) = &*forged.lock().unwrap() {
                 forged.serve(user, &mut body);
             }
+            answered.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             (status, body)
         }));
         if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
@@ -3816,6 +3824,152 @@ async fn an_identity_this_device_never_verified_does_not_verify_it() {
     stays_unverified(&mut first, session, "with a made-up identity").await;
 
     for client in [&third, &other, &witness] {
+        let _ = client.matrix_auth().logout().await;
+    }
+    drop(first);
+    first_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+}
+
+/// What recovery and the key backup decide from this device's verification
+/// rests on the verification as it is when they decide. A recovery that
+/// takes in no self-signing key (here: a Recovery Key whose store holds no
+/// secrets) reports that it could not verify this device when the device
+/// lost its verification while the recovery ran; and a failed recovery is
+/// reported as one of a verified device only while the device is verified
+/// as the session says, not merely signed by an identity it never verified.
+#[tokio::test(flavor = "multi_thread")]
+async fn recovery_reads_this_devices_verification_when_it_decides() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let keys = KeyQueryGate::default();
+    let default_key = Hold::new("the recovery's read of its default key");
+    let gate = Proxy::start(&homeserver, {
+        let keys = keys.clone();
+        let default_key = default_key.clone();
+        move |request| {
+            if let Some(verdict) = keys.verdict(request) {
+                return verdict;
+            }
+            if request.method == "GET"
+                && request
+                    .path
+                    .ends_with("/account_data/m.secret_storage.default_key")
+            {
+                return default_key.request();
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+
+    let first_dir = data_dir("recovery-reads-verification");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &gate.url, account).await;
+    hold_recovery(&mut first, &me, &account.password).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    let first_device = first
+        .wait(session, "this device to be verified", |r| {
+            (r.value["verified"] == true)
+                .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+    let backup = first
+        .subscribe::<p::KeyBackupStream>(Some(&me), Empty {})
+        .await;
+    let wrong_key = || RecoverParams {
+        key: "EsTc LW2K PGiF wKEA 3As5 g5dd 6ZgN WD2B wXa6 E6Ae RE4c Gm4d".to_owned(),
+    };
+    first
+        .try_request::<p::CryptoRecover>(Some(&me), wrong_key())
+        .await
+        .expect_err("a wrong key opens nothing");
+    first
+        .wait(
+            backup,
+            "a verified device to report its failed recovery",
+            |r| r.value["recoveryError"].is_string().then_some(()),
+        )
+        .await;
+
+    // Another device resets the identity, and a device that holds none of
+    // its keys makes a Recovery Key whose store holds no secrets. This
+    // device starts a recovery with it while it is still verified, and
+    // learns of the new identity while the recovery reads its key.
+    keys.close();
+    let other = sdk_client(&homeserver, account).await;
+    reset_identity_on(&other, &account.password).await;
+    let keyless = sdk_client(&homeserver, account).await;
+    let empty_key = keyless
+        .encryption()
+        .secret_storage()
+        .create_secret_store()
+        .await
+        .expect("a secret store")
+        .secret_storage_key();
+    default_key.arm();
+    let recovery = first.start::<p::CryptoRecover>(
+        Some(&me),
+        RecoverParams {
+            key: empty_key.clone(),
+        },
+    );
+    default_key.caught().await;
+    keys.open();
+    first
+        .wait(session, "the new identity to unverify this device", |r| {
+            (r.value["verified"] == false).then_some(())
+        })
+        .await;
+    default_key.release();
+    let answer = first.answer::<p::CryptoRecover>(recovery).await;
+    let error = answer
+        .expect_err("a recovery that verified nothing while the device lost its verification");
+    assert!(
+        error.message.contains("could not verify this device"),
+        "{error:?}"
+    );
+
+    // The new identity signs this device, which leaves it unverified: a
+    // failed recovery is not reported as one of a verified device.
+    keys.close();
+    sign_device_on(&other, &first_device).await;
+    let answered = keys.answered();
+    keys.open();
+    first
+        .until("this device to take the signature in", |_| {
+            (keys.answered() > answered).then_some(())
+        })
+        .await;
+    stays_unverified(&mut first, session, "signed by the new identity").await;
+    assert!(
+        first.replica(backup).value.get("recoveryError").is_none(),
+        "{}",
+        first.replica(backup).value
+    );
+    first
+        .try_request::<p::CryptoRecover>(Some(&me), wrong_key())
+        .await
+        .expect_err("a wrong key opens nothing");
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        first.pump(left).await;
+        let value = &first.replica(backup).value;
+        assert!(
+            value.get("recoveryError").is_none(),
+            "a failed recovery of an unverified device: {value}"
+        );
+    }
+
+    for client in [&keyless, &other] {
         let _ = client.matrix_auth().logout().await;
     }
     drop(first);

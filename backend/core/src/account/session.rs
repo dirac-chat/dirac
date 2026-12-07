@@ -97,15 +97,17 @@ impl Active {
         }
     }
 
-    /// Read the stored identity and its signature independently of the SDK's
-    /// verification observable, which can wait for secret storage over HTTP.
-    pub(super) async fn own_device_verified(&self) -> bool {
-        matches!(
-            self.client.encryption().get_own_device().await,
-            Ok(Some(device)) if device.is_cross_signed_by_owner()
-        ) && !self.identity_damaged.get()
+    /// Whether this device is verified now, as the `session` stream says:
+    /// `None` while that is unknown or could not be read. Every decision
+    /// that rests on this device's verification reads it here, at the point
+    /// where it is used.
+    pub(super) async fn own_device_verified(&self) -> Option<bool> {
+        self.own_device_verification().await.ok().flatten()
     }
 
+    /// Reads the stored identity and its signature independently of the
+    /// SDK's verification observable, which can wait for secret storage over
+    /// HTTP.
     async fn own_device_verification(&self) -> std::result::Result<Option<bool>, CryptoStoreError> {
         if self.identity_damaged.get() {
             return Ok(Some(false));
