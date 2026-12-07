@@ -316,24 +316,79 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                 judged(active, event);
                 continue;
             }
+            let Some(event_id) = event.event_id().map(ToOwned::to_owned) else {
+                continue;
+            };
             let active = active.clone();
             let room = room.clone();
-            let raw = event.raw().clone();
             spawn(async move {
+                let Some(cache) = active.client.event_cache() else {
+                    return;
+                };
+                let Ok((cache, _handles)) = cache.room(room.room_id()).await else {
+                    return;
+                };
                 for _ in 0..KEY_WAIT_TRIES {
                     sleep(KEY_WAIT_STEP).await;
-                    if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
-                        super::rings::observe(&active, room.room_id(), event.raw());
-                        if let Some(notification) = notice(&active, &room, &event).await {
-                            let _ = tell(&active, notification, true);
-                        }
-                        judged(&active, &event);
+                    let Ok(Some(current)) = cache.find_event(&event_id).await else {
+                        continue;
+                    };
+                    if is_redacted(&current) {
+                        judged(&active, &current);
+                        return;
+                    }
+                    let event = if current
+                        .raw()
+                        .get_field::<String>("type")
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        == Some(ENCRYPTED)
+                    {
+                        let Ok(event) = room
+                            .decrypt_event(current.raw().cast_ref_unchecked(), None)
+                            .await
+                        else {
+                            continue;
+                        };
+                        event
+                    } else {
+                        current
+                    };
+                    let notification = notice(&active, &room, &event).await;
+                    // A sync can delete the message while we decrypt it or
+                    // calculate the notification. Hold its view through sending.
+                    let applied = active.client.hold_applied_sync().await;
+                    if !applied.state.settled() {
+                        continue;
+                    }
+                    let judged_current = cache
+                        .with_current_event(&event_id, |current| {
+                            let Some(current) = current else { return false };
+                            if !is_redacted(current) {
+                                super::rings::observe(&active, room.room_id(), event.raw());
+                                if let Some(notification) = notification {
+                                    let _ = tell(&active, notification, true);
+                                }
+                            }
+                            judged(&active, &event);
+                            true
+                        })
+                        .await;
+                    if matches!(judged_current, Ok(true)) {
                         return;
                     }
                 }
             });
         }
     }
+}
+
+fn is_redacted(event: &TimelineEvent) -> bool {
+    event
+        .raw()
+        .deserialize()
+        .is_ok_and(|event| event.is_redacted())
 }
 
 /// Notes that the sync judged an event, and wakes the pushes that wait on
@@ -1232,7 +1287,148 @@ mod tests {
     };
     use serde_json::json;
 
-    use super::{Newest, Told, is_mute, take_sent};
+    use super::{Newest, RoomId, Told, is_mute, take_sent};
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_key_cannot_notify_about_a_deleted_message() {
+        use std::time::Duration;
+
+        use dirac_protocol::notifications::{MessageLevel, UnreadRules};
+        use matrix_sdk::ruma::{device_id, event_id, user_id};
+        use matrix_sdk_base::crypto::{
+            olm::{InboundGroupSession, SenderData},
+            types::EventEncryptionAlgorithm,
+            vodozemac::{
+                Curve25519PublicKey, Curve25519SecretKey, Ed25519SecretKey,
+                megolm::{GroupSession, SessionConfig},
+            },
+        };
+
+        const ROOM: &str = "!vault:example.org";
+        const SENDER: &str = "@writer:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            if request.method == "POST" && request.path.contains("/join") {
+                Some((200, json!({ "room_id": ROOM })))
+            } else if request.path.contains("/state/m.room.encryption") {
+                Some((200, json!({ "algorithm": "m.megolm.v1.aes-sha2" })))
+            } else {
+                None
+            }
+        })
+        .await;
+        let room_id = RoomId::parse(ROOM).unwrap();
+        let room_id = room_id.as_ref();
+        let room = active.client.join_room_by_id(room_id).await.unwrap();
+        room.request_encryption_state().await.unwrap();
+        assert!(room.encryption_state().is_encrypted());
+
+        let mut rules = UnreadRules::default();
+        rules.defaults.encrypted_room = MessageLevel::NotifySilent;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let cache = active.client.event_cache().unwrap();
+        let cache_handles = cache.room(room_id).await.unwrap();
+        let mut feed = active.notifications.subscribe();
+        let mut outbound = GroupSession::new(SessionConfig::version_1());
+        let sender_key = Curve25519PublicKey::from(&Curve25519SecretKey::new());
+        let signing_key = Ed25519SecretKey::new().public_key();
+        let inbound = InboundGroupSession::new(
+            sender_key,
+            signing_key,
+            room_id,
+            &outbound.session_key(),
+            SenderData::sender_verified(
+                user_id!("@writer:example.org"),
+                device_id!("WRITER"),
+                signing_key,
+            ),
+            None,
+            EventEncryptionAlgorithm::MegolmV1AesSha2,
+            None,
+            false,
+        )
+        .unwrap();
+        let mut encrypted = |id, body| {
+            let ciphertext = outbound.encrypt(
+                json!({
+                    "room_id": ROOM, "type": "m.room.message",
+                    "content": { "msgtype": "m.text", "body": body },
+                })
+                .to_string()
+                .as_bytes(),
+            );
+            json!({
+                "event_id": id, "sender": SENDER, "origin_server_ts": 2,
+                "type": "m.room.encrypted", "content": {
+                    "algorithm": "m.megolm.v1.aes-sha2", "ciphertext": ciphertext.to_base64(),
+                    "session_id": outbound.session_id(), "sender_key": sender_key.to_base64(),
+                    "device_id": "WRITER",
+                },
+            })
+        };
+        let updates = |events: Vec<serde_json::Value>| {
+            let mut update = JoinedRoomUpdate::default();
+            update.timeline.events = events
+                .into_iter()
+                .map(|event| {
+                    TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+                })
+                .collect();
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(room_id.to_owned(), update);
+            updates
+        };
+        let messages = updates(vec![
+            encrypted("$deleted", "delete this"),
+            encrypted("$survivor", "keep this"),
+        ]);
+        cache.handle_room_updates(messages.clone()).await.unwrap();
+        super::announce(&active, &messages).await;
+        cache
+            .handle_room_updates(updates(vec![json!({
+                "event_id": "$redaction", "type": "m.room.redaction", "sender": SENDER,
+                "origin_server_ts": 3, "redacts": "$deleted", "content": { "redacts": "$deleted" },
+            })]))
+            .await
+            .unwrap();
+
+        let machine = active.client.olm_machine_for_testing().await;
+        matrix_sdk_base::crypto::store::CryptoStore::save_inbound_group_sessions(
+            &**machine.as_ref().unwrap().store(),
+            vec![inbound],
+            None,
+        )
+        .await
+        .unwrap();
+        drop(machine);
+        tokio::time::timeout(Duration::from_secs(8), async {
+            loop {
+                let judged = {
+                    let told = active.told.lock().unwrap();
+                    ["$deleted", "$survivor"]
+                        .into_iter()
+                        .all(|id| told.judged.contains(&id.try_into().unwrap()))
+                };
+                if judged {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("both notifications were judged after the key arrived");
+        let notice = feed.try_recv().expect("the surviving message notifies");
+        assert_eq!(notice.event_id, event_id!("$survivor").as_str());
+        assert_eq!(notice.shield, None);
+        assert_eq!(notice.content["body"], "keep this");
+        assert!(
+            feed.try_recv().is_err(),
+            "only the surviving message notifies"
+        );
+
+        account.shutdown().await;
+        drop((account, active, room, cache_handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     /// `take_sent` with the syncs told from the start of time, as the tests
     /// of rooms the first sync brought have it.

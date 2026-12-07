@@ -34,6 +34,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixed
 
 - Recent encrypted messages become readable without reloading when another device backs up the missing room key.
+- Deleted messages stay out of notifications when their encryption keys arrive late.
 - Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
 - Account and space pictures stay visible on the rail when you switch accounts.
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
