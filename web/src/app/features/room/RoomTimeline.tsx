@@ -165,6 +165,7 @@ const PAUSED_ROWS = LATEST_ROWS + PAGE_ROWS;
 const LOAD_MORE_DISTANCE = 600;
 // Let opening history settle before allowing the automatic read receipt.
 const UNREAD_LOOK_DELAY = 800;
+const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
 const SEEK_SETTLE_MS = 3000;
@@ -1457,15 +1458,21 @@ export function RoomTimeline({
     onPaintedRef.current = onPainted;
   }, [onPainted]);
   const exposePositionedTimeline = useCallback(() => {
+    const scroll = scrollRef.current;
+    // A ready snapshot can still contain only loading placeholders.
+    if (!scroll?.querySelector(TIMELINE_CONTENT)) return;
     onReady();
     if (paintedRef.current || paintFrameRef.current !== undefined) return;
     const isExposed = () => {
-      const scroll = scrollRef.current;
-      if (!scroll || scroll.hasAttribute('data-timeline-loading')) return false;
+      if (scroll.hasAttribute('data-timeline-loading')) return false;
       const rect = scroll.getBoundingClientRect();
       // The room may still be sliding in from behind mobile navigation.
       const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-      return hit !== null && scroll.contains(hit);
+      if (!hit || !scroll.contains(hit)) return false;
+      return Array.from(scroll.querySelectorAll(TIMELINE_CONTENT)).some((element) => {
+        const row = element.getBoundingClientRect();
+        return row.height > 0 && row.bottom > rect.top && row.top < rect.bottom;
+      });
     };
     // Two consecutive animation frames with the positioned timeline exposed
     // ensure its first visible paint happened before releasing read actions.

@@ -111,6 +111,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- Switching rooms keeps the composer and member list in place, and Escape waits until the destination timeline shows before marking it read. Switching spaces shows the destination member count as soon as the space opens.
 - Quick attachment sends no longer flash a card above the composer. A pending attachment gets a card after one second, and failures show immediately.
 - Settings > About > Clear Cache returns to the current page with drafts and staged files intact. Other tabs stay open, and Dirac explains if it cannot clear the cache.
 - Hide Typing & Read Receipts also hides typing indicators in the room list.
