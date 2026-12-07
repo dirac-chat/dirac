@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
 const mac = platform === 'macos';
+const windowsDebug = platform === 'windows' ? process.env.SMOKE_WEBVIEW2_PORT : undefined;
 const port = process.env.SMOKE_DRIVER_URL ?? 'http://127.0.0.1:4444';
 const app = process.env.SMOKE_APP;
 const output = process.env.SMOKE_RESULTS ?? 'desktop-smoke.json';
@@ -27,6 +28,7 @@ const results = {
 };
 const blocked = (reason) => Object.assign(new Error(reason), { blockedByFixture: true });
 let session;
+let installedProcess;
 let fixture;
 let checkpoint;
 let livekit;
@@ -41,7 +43,7 @@ const locators = {
   server: ['input:not([name])', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[1]'],
   username: ['input[name="usernameInput"]', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[2]'],
   password: ['input[name="passwordInput"]', '//XCUIElementTypeWebView//XCUIElementTypeSecureTextField'],
-  composer: ['[data-editable-name="RoomInput"]', '//XCUIElementTypeWebView//XCUIElementTypeTextView'],
+  composer: ['[data-editable-name="RoomInput"]', `//XCUIElementTypeWebView//XCUIElementTypeTextView | ${nativeText('Send a message...')}`],
   login: ['button[type="submit"]', nativeButton('Login')],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
@@ -65,15 +67,37 @@ const clickText = async (text, scope = 'button') => {
 };
 
 async function start() {
+  const task = checkpoint;
+  checkpoint = 'find the installed desktop bundle';
   assert.ok(app && existsSync(app), 'installed executable or bundle is missing');
+  checkpoint = 'wait for the desktop automation driver';
   await eventually(async () => {
     const reply = await fetch(`${port}/status`, { signal: AbortSignal.timeout(3_000) });
     return reply.ok && (await reply.json()).value?.ready !== false;
   }, { timeout: 20_000, what: 'driver readiness' });
+  if (windowsDebug) {
+    checkpoint = 'launch the installed Windows app and detect its WebView2 endpoint';
+    const child = spawn(app, [], { cwd: dirname(app), stdio: 'ignore' });
+    installedProcess = child;
+    child.on('error', () => { results.startupEvidence = 'Windows could not start the installed process'; });
+    await eventually(async () => {
+      const version = await fetch(`http://127.0.0.1:${windowsDebug}/json/version`, { signal: AbortSignal.timeout(2_000) });
+      return version.ok && Boolean((await version.json()).webSocketDebuggerUrl);
+    }, { timeout: 20_000, what: 'WebView2 debugger endpoint' }).catch((error) => {
+      results.startupEvidence ??= child.exitCode === null
+        ? 'installed process stayed alive without a WebView2 debugger endpoint'
+        : 'installed process exited before WebView2 exposed its debugger endpoint';
+      throw error;
+    });
+  }
+  checkpoint = 'start the installed app through the desktop driver';
   session = await webdriver(port).session(mac ? {
     platformName: 'Mac', 'appium:automationName': 'Mac2', 'appium:bundleId': 'chat.dirac',
     'appium:appPath': app, 'appium:skipAppKill': false,
+  } : windowsDebug ? {
+    browserName: 'webview2', 'ms:edgeOptions': { debuggerAddress: `127.0.0.1:${windowsDebug}` },
   } : { browserName: 'wry', 'tauri:options': { application: app } });
+  checkpoint = 'observe the main window after startup';
   if (mac) {
     await eventually(async () => (await session.find('//XCUIElementTypeWindow', 'xpath')).length > 0,
       { what: 'Dirac main window' });
@@ -83,13 +107,25 @@ async function start() {
     await eventually(async () => /^tauri:\/\/localhost$|^https?:\/\/tauri\.localhost$/.test(
       await session.execute('return location.origin')), { what: 'Dirac main webview origin' });
   }
+  checkpoint = task;
 }
 
 async function quit() {
-  if (!session) return;
   const current = session;
   session = undefined;
-  await current.end();
+  const child = installedProcess;
+  installedProcess = undefined;
+  try {
+    await current?.end();
+  } finally {
+    // EdgeDriver doesn't own an attached process. Stop it and wait for exit
+    // before relaunching with the same on-disk account.
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      await eventually(() => child.exitCode !== null || child.signalCode !== null,
+        { timeout: 10_000, what: 'installed Windows process exit' });
+    }
+  }
 }
 
 async function signedOut() {
@@ -98,30 +134,52 @@ async function signedOut() {
 }
 
 async function login(details) {
+  checkpoint = 'locate the logged-out homeserver picker';
   await signedOut();
+  checkpoint = 'select the fixture homeserver';
   if (mac) {
-    // Replace the field in one native key sequence so its debounce never
-    // sees a half-typed server. The URL is HTTPS on the hosted workflow.
+    // Paste the public fixture address atomically so React receives a real
+    // edit and never tries discovery on a partially typed address.
     const server = await first(locators.server);
     await session.click(server);
-    await session.execute('macos: keys', { keys: [{ key: 'a', modifierFlags: 1 << 4 }] });
-    await session.type(server, details.url);
+    const command = 1 << 4;
+    await session.execute('macos: setClipboard', { content: Buffer.from(details.url).toString('base64') });
+    try {
+      await session.execute('macos: keys', { keys: [{ key: 'a', modifierFlags: command }, { key: 'v', modifierFlags: command }, 'XCUIKeyboardKeyReturn'] });
+    } finally {
+      await session.execute('macos: setClipboard', { content: Buffer.from(' ').toString('base64') });
+    }
+    await first(['', `//XCUIElementTypeWebView//XCUIElementTypeTextField[@value=${JSON.stringify(details.url)}]`]);
   } else {
     // Keep the real form and native discovery. Only select its server via
     // the same route as the picker, as the existing desktop suite does.
     await session.execute('location.hash = arguments[0]', `#/login/${encodeURIComponent(details.url)}/`);
   }
+  checkpoint = 'wait for password discovery on the fixture homeserver';
+  try {
+    await first(locators.username);
+  } catch (error) {
+    if (await textPresent('Failed to find homeserver.') ||
+        await textPresent('Failed to connect. Either homeserver is unavailable at this moment or does not exist.')) {
+      results.loginEvidence = 'Dirac displayed its homeserver discovery error';
+    }
+    throw error;
+  }
+  checkpoint = 'enter the username and password';
   await type(locators.username, details.account.user);
   await type(locators.password, details.account.password);
+  checkpoint = 'submit the password form';
   await click(locators.login);
 }
 
 async function openRoom(details) {
+  checkpoint = 'wait for the fixture room in the sidebar';
   const room = await eventually(async () => mac
-    ? (await session.find(`//XCUIElementTypeWebView//*[self::XCUIElementTypeButton or self::XCUIElementTypeLink][${names(details.roomName)} or .//*[${names(details.roomName)}]]`, 'xpath'))[0]
+    ? (await session.find(nativeText(details.roomName), 'xpath'))[0]
     : (await session.find(`[data-room-id=${JSON.stringify(details.room)}]`))[0],
   { what: 'fixture room in the sidebar' });
   await session.click(room);
+  checkpoint = 'find the room composer';
   await first(locators.composer);
 }
 
@@ -190,6 +248,24 @@ function saveResults() {
   writeFileSync(output, `${JSON.stringify(results, null, 2)}\n`);
 }
 
+// Driver messages can embed server addresses, file paths and credentials.
+// Persist only the fixed diagnostic that matches, never the driver's text.
+function driverFinding(error) {
+  const message = String(error.message);
+  const findings = [
+    [/not trusted|accessibility permission|assistive access|not authorized.*automation/i, 'automation permission required'],
+    [/DevToolsActivePort/i, 'WebView2 did not publish its DevTools port'],
+    [/cannot connect to (microsoft edge|msedge)|chrome not reachable|msedge not reachable/i, 'EdgeDriver could not connect to WebView2'],
+    [/unable to discover open pages/i, 'EdgeDriver found no WebView2 page'],
+    [/only supports .* version/i, 'driver rejected the installed web engine version'],
+    [/session not created/i, 'driver could not create a session'],
+    [/element not interactable|not hittable|element click intercepted/i, 'visible control could not be activated'],
+    [/invalid selector/i, 'driver rejected a test locator'],
+    [/timed out|operation was aborted/i, 'expected condition timed out'],
+  ];
+  return findings.find(([pattern]) => pattern.test(message))?.[1];
+}
+
 async function runTier(name, run) {
   if (!chosen(name)) return;
   checkpoint = 'initialize';
@@ -199,6 +275,10 @@ async function runTier(name, run) {
   } catch (error) {
     results.tiers[name] = { result: error.blockedByFixture ? 'blocked by fixture' : 'failed', checkpoint };
     if (error.blockedByFixture) results.tiers[name].reason = error.message;
+    else {
+      const finding = driverFinding(error);
+      if (finding) results.tiers[name].reason = finding;
+    }
     if (process.env.SMOKE_DEBUG === '1') console.error(error);
     process.exitCode = 1;
   } finally {
@@ -277,7 +357,8 @@ await runTier(tiers[2], async () => {
   try {
     await eventually(async () => (await progress()).inCall, { what: 'peer sees MatrixRTC membership' });
   } catch (error) {
-    await progress();
+    const observed = await progress();
+    results.callEvidence = { jwtIssued: observed.rtcTokenIssued, membershipObserved: observed.inCall };
     if (livekitFailed) throw blocked('runner-local SFU stopped during the call');
     throw error;
   }
