@@ -337,7 +337,9 @@ const run = async (first) => {
   await call('accounts.remove', { account: carol });
   await harness.close();
 
-  await message('a held picture').getByRole('button', { name: 'Cancel upload' }).click();
+  await uploading('a held picture')
+    .getByRole('button', { name: 'Cancel upload', exact: true })
+    .click();
   await message('a held picture').waitFor({ state: 'detached', ...PATIENCE });
   gate.drop();
   gate.mode = 'pass';

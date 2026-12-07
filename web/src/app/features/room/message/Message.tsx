@@ -11,6 +11,8 @@ import {
   ProgressBar,
   RectCords,
   Text,
+  Tooltip,
+  TooltipProvider,
   as,
   color,
   config,
@@ -729,33 +731,44 @@ export function MessageUploading({ roomId, focus, item }: EchoProps) {
   return (
     <Box
       className={css.MessageUploading}
-      alignItems="Center"
-      gap="200"
+      direction="Column"
+      gap="100"
       data-upload-state={done ? 'sending' : 'uploading'}
     >
-      <Box grow="Yes" direction="Column" gap="100">
-        <Text as="span" size="T200" priority="300">
-          {label}
-        </Text>
+      <Text as="span" size="T200" priority="300">
+        {label}
+      </Text>
+      <Box alignItems="Center" gap="200">
         <ProgressBar
+          className={css.MessageUploadProgress}
           variant="Secondary"
           size="300"
           min={0}
           max={total > 0 ? total : 1}
           value={progress ? progress.current : 0}
         />
-      </Box>
-      <Box className={css.MessageFailedToSendActions} alignItems="Center" shrink="No">
-        <button
-          className={css.MessageFailedToSendAction}
-          type="button"
-          onClick={discard}
-          aria-label="Cancel upload"
+        <TooltipProvider
+          tooltip={
+            <Tooltip>
+              <Text>Cancel upload</Text>
+            </Tooltip>
+          }
         >
-          <Text as="span" size="T200">
-            Cancel
-          </Text>
-        </button>
+          {(triggerRef) => (
+            <IconButton
+              ref={triggerRef}
+              type="button"
+              onClick={discard}
+              aria-label="Cancel upload"
+              variant="SurfaceVariant"
+              fill="None"
+              radii="Pill"
+              size="300"
+            >
+              <Icon src={Icons.Cross} size="200" />
+            </IconButton>
+          )}
+        </TooltipProvider>
       </Box>
     </Box>
   );
