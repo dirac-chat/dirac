@@ -1011,10 +1011,11 @@ export const Message = as<'div', MessageProps>(
 
     const headerJSX = !collapse && (
       <Box
-        gap="300"
         direction={messageLayout === MessageLayout.Compact ? 'RowReverse' : 'Row'}
-        justifyContent="SpaceBetween"
+        // The time sits beside the name, except in Compact, where it leads the row.
+        justifyContent={messageLayout === MessageLayout.Compact ? 'SpaceBetween' : 'Start'}
         alignItems="Baseline"
+        gap={messageLayout === MessageLayout.Compact ? '300' : '200'}
         grow="Yes"
       >
         <Box alignItems="Center" gap="200">
@@ -1036,22 +1037,22 @@ export const Message = as<'div', MessageProps>(
           {tagIcon && <PowerIcon size="100" iconSrc={tagIcon} name={senderLook?.tagName} />}
         </Box>
         <Box shrink="No" gap="100">
-          {messageLayout === MessageLayout.Modern && (
-            <span className={css.MessageHoverSenderId}>
-              <Text as="span" size="T200" priority="300">
-                {senderId}
-              </Text>
-              <Text as="span" size="T200" priority="300">
-                |
-              </Text>
-            </span>
-          )}
           <Time
             ts={item.ts}
             compact={messageLayout === MessageLayout.Compact}
             hour24Clock={hour24Clock}
             dateFormatString={dateFormatString}
           />
+          {messageLayout === MessageLayout.Modern && (
+            <span className={css.MessageHoverSenderId}>
+              <Text as="span" size="T200" priority="300">
+                |
+              </Text>
+              <Text as="span" size="T200" priority="300">
+                {senderId}
+              </Text>
+            </span>
+          )}
         </Box>
       </Box>
     );
