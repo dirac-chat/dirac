@@ -20677,6 +20677,233 @@ async fn indexed_bodies(ui: &mut Ui, account: &str, room_id: &str, last: &str) -
     }
 }
 
+/// What the index holds of a room picked for its history, as the index's
+/// state says: its message count, and whether its history is complete.
+fn room_indexed(state: &Value, room_id: &str) -> Option<(u64, bool)> {
+    let room = state["rooms"]
+        .as_array()?
+        .iter()
+        .find(|room| room["roomId"] == room_id)?;
+    Some((room["messages"].as_u64()?, room["history"] == "complete"))
+}
+
+/// The app stops, at moments the test does not choose, while the search
+/// index fetches the history of a large encrypted room from a homeserver
+/// that takes a while over each page, and starts again: a page of history
+/// is almost always on its way then. Each start keeps
+/// everything the index held of the room, and fetching goes on from where
+/// it was, to the room's first message, each counted once. Says how many
+/// stops lost the room's index, for the record.
+#[tokio::test(flavor = "multi_thread")]
+async fn stopping_while_history_is_fetched_keeps_the_room_index() {
+    const TOTAL: u64 = 2500;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 15, "this test needs a fifteenth account");
+    let account = &accounts[14];
+    // Another device of the account writes the room's history first. A
+    // rate limit is waited out.
+    let http = matrix_sdk::reqwest::Client::new();
+    let call =
+        |method: matrix_sdk::reqwest::Method, path: String, token: Option<String>, body: Value| {
+            let mut request = http
+                .request(method, format!("{homeserver}/_matrix/client/v3{path}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            async move {
+                loop {
+                    let answer = request.try_clone().unwrap().send().await.unwrap();
+                    let status = answer.status().as_u16();
+                    let body: Value = serde_json::from_slice(&answer.bytes().await.unwrap())
+                        .unwrap_or(Value::Null);
+                    if status == 429 {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    assert_eq!(status, 200, "{path}: {body}");
+                    return body;
+                }
+            }
+        };
+    let session = call(
+        matrix_sdk::reqwest::Method::POST,
+        "/login".to_owned(),
+        None,
+        json!({
+            "type": "m.login.password",
+            "identifier": { "type": "m.id.user", "user": account.user },
+            "password": account.password,
+        }),
+    )
+    .await;
+    let token = session["access_token"].as_str().unwrap().to_owned();
+    let created = call(
+        matrix_sdk::reqwest::Method::POST,
+        "/createRoom".to_owned(),
+        Some(token.clone()),
+        json!({
+            "name": "Logbook",
+            "preset": "private_chat",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_owned();
+    let run = dirac_core::util::random_id();
+    let send = |n: u64| {
+        call(
+            matrix_sdk::reqwest::Method::PUT,
+            format!(
+                "/rooms/{}/send/m.room.message/stop-{run}-{n}",
+                urlencoding(&room_id)
+            ),
+            Some(token.clone()),
+            json!({ "msgtype": "m.text", "body": format!("Logbook entry {n}") }),
+        )
+    };
+    for first in (1..=TOTAL).step_by(25) {
+        futures_util::future::join_all((first..(first + 25).min(TOTAL + 1)).map(&send)).await;
+    }
+
+    let proxy = Proxy::start(&homeserver, |request| {
+        if request.method == "GET"
+            && request.path.ends_with("/messages")
+            && request.query.contains("limit=100")
+        {
+            Verdict::Hold(std::time::Duration::from_millis(300))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("search-stops");
+    let mut backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, account).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.unsubscribe(rooms);
+    let mut index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    stored_index_choice(&mut ui, &me, true).await;
+    ui.wait(index, "the index to be on", |r| {
+        (r.value.get("unavailable").is_none_or(Value::is_null)
+            && r.value["settled"] == true
+            && r.value["enabled"] == true)
+            .then_some(())
+    })
+    .await;
+    pick_for_search(&mut ui, &me, &room_id).await;
+    ui.until_within(
+        std::time::Duration::from_secs(300),
+        "history to be fetched",
+        |ui| {
+            room_indexed(&ui.replica(index).value, &room_id)
+                .filter(|(messages, _)| *messages >= 300)
+        },
+    )
+    .await;
+
+    let mut lost = Vec::new();
+    for (stop, after_ms) in [150u64, 900, 400, 1300, 650, 50, 1100, 300, 800, 500]
+        .into_iter()
+        .enumerate()
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(after_ms)).await;
+        let (before, complete) = room_indexed(&ui.replica(index).value, &room_id).unwrap();
+        if complete {
+            break;
+        }
+        backend.shutdown().await;
+        drop(ui);
+        drop(backend);
+        backend = start(&dir).await;
+        ui = Ui::connect(&backend);
+        index = ui
+            .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+            .await;
+        ui.wait(index, "the index to open again", |r| {
+            room_indexed(&r.value, &room_id)
+        })
+        .await;
+        // The fewest it holds over the next seconds, as what the start
+        // finds waiting is applied.
+        let fewest = std::cell::Cell::new(u64::MAX);
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            ui.wait(index, "nothing", |r| {
+                if let Some((messages, _)) = room_indexed(&r.value, &room_id) {
+                    fewest.set(fewest.get().min(messages));
+                }
+                None::<()>
+            }),
+        )
+        .await;
+        let after = fewest.get();
+        eprintln!(
+            "stop {}: {before} messages indexed, then at least {after}",
+            stop + 1
+        );
+        if after < before {
+            lost.push((before, after));
+        }
+    }
+    eprintln!(
+        "{} stops while history was fetched lost the room's index: {lost:?}",
+        lost.len()
+    );
+    // How much of the time a page is on its way, at least: what a hard stop
+    // (the process killed) meets, for the record.
+    let asked: Vec<std::time::Instant> = proxy
+        .lines("/messages")
+        .into_iter()
+        .filter(|(_, line)| line.contains("limit=100"))
+        .map(|(at, _)| at)
+        .collect();
+    let mut gaps: Vec<u128> = asked
+        .windows(2)
+        .map(|pair| (pair[1] - pair[0]).as_millis())
+        .filter(|gap| *gap < 5_000)
+        .collect();
+    gaps.sort_unstable();
+    if let Some(median) = gaps.get(gaps.len() / 2) {
+        eprintln!(
+            "a page of history asked for every {median} ms, each on its way at least 300 ms of it"
+        );
+    }
+    assert!(lost.is_empty(), "stops lost the room's index: {lost:?}");
+    let (messages, _) = ui
+        .until_within(
+            std::time::Duration::from_secs(600),
+            "the room's history to be complete",
+            |ui| room_indexed(&ui.replica(index).value, &room_id).filter(|(_, complete)| *complete),
+        )
+        .await;
+    assert_eq!(messages, TOTAL);
+    backend.shutdown().await;
+}
+
+fn urlencoding(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (byte as char).to_string()
+            }
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_search_index_keeps_what_the_rooms_say() {
     let Some((homeserver, accounts)) = live() else {
