@@ -28,6 +28,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Emoji are always shown as Twemoji, avatars are always rounded squares, the people following the conversation always show as small avatars under the composer, names always take their role's color (each person has a color of their own in direct chats), and messages use the Modern or Compact layout: the Twitter Emoji, Round Avatars, Avatar Following Indicator and Legacy Username Color settings and the Bubble layout are gone.
 - The rail on the left shows each signed-in account as a group: its picture opens its Home and counts its direct chats, rooms and invitations, and below it are its spaces and folders and an add button. One click on any of them opens that account where you left off. A group collapses to its picture. Explore Community is in the add button's menu, and Search Messages, Find Rooms and Settings sit at the bottom of the rail. The reminder to verify or set up recovery is a small shield on the account's picture.
 - Switching accounts keeps the window and the rail on screen, with no loading screen, and Back returns to the account you came from.
+- Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
 
 ### Fixed
 
@@ -51,9 +52,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a browser that colors its toolbar to match the page, the toolbar follows Dirac's theme instead of staying black.
 - Message search results name the people a message mentions, and in encrypted rooms its sender, as Dirac knows them instead of by their user ID.
 - A message in Home's Notifications stays listed while the list is checked, instead of disappearing for a moment and coming back.
-### Changed
-
-- Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 
