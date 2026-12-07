@@ -33,6 +33,7 @@ import { checkFrame, probeFrame, startOldService } from './support/legacyFrame.m
 import { scrubber } from './support/scrub.mjs';
 import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './support/secrets.mjs';
 import { within } from './support/bounded.mjs';
+import { checkAndroidStarts } from './support/androidStart.mjs';
 import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
@@ -242,6 +243,9 @@ const cleanDevice = async () => {
     cleanDevice().finally(() => process.exit(1));
   });
 });
+// The first frames of a start in each theme (support/androidStart.mjs). The
+// app goes on running with no theme chosen and the system's light.
+await checkAndroidStarts({ adb, android, serial, pkg, shots });
 const { phone, page } = await (async () => {
   try {
     if (tlsStep) {

@@ -3,6 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 import { prepareAndroidBackend } from './prepare-android-backend.mjs';
+import { prepareAndroidAppearance } from './prepare-android-appearance.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultDevUrl = JSON.parse(readFileSync(join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'))
@@ -199,6 +200,7 @@ ${everything}
     writeFileSync(manifestPath, manifest);
   }
   if (['all', 'manifest', 'activity'].includes(mode)) prepareMainActivity(genDir, devUrl);
+  if (['all', 'manifest', 'activity'].includes(mode)) prepareAndroidAppearance(genDir);
   if (mode === 'all' || mode === 'manifest') prepareAndroidBackend(genDir);
 }
 
@@ -251,13 +253,13 @@ import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
-import androidx.activity.enableEdgeToEdge
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import chat.dirac.appearance.Appearance
 import chat.dirac.capture.CaptureGate
 import chat.dirac.capture.CaptureQueue
 
@@ -286,7 +288,7 @@ class MainActivity : TauriActivity() {
   }
 
   override fun onCreate(savedInstanceState: Bundle?) {
-    enableEdgeToEdge()
+    Appearance.start(this)
     onBackPressedDispatcher.addCallback(this, back)
     super.onCreate(savedInstanceState)
 
@@ -375,6 +377,7 @@ class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
     this.webView = webView
+    Appearance.attach(this, webView, insetOrigins)
     dropTauriBack()
     insetsJs = null
     showInsets(initialInsets())
