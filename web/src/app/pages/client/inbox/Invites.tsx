@@ -685,6 +685,26 @@ const useSenderRooms = (
   }, [senderIds, values]);
 };
 
+/**
+ * Keeps the senders of the account's invites looked up while Home is open,
+ * so that the invites page sorts its cards at once instead of waiting.
+ */
+export function WarmInviteSenders() {
+  const account = useAccount();
+  const allInviteIds = useAtomValue(allInvitesAtom);
+  const rooms = useStreamItems('rooms', {}, account);
+  const senderIds = useMemo(() => {
+    const invited = new Set(allInviteIds);
+    const ids = rooms
+      .filter((room) => invited.has(room.roomId))
+      .map((room) => room.inviter?.userId)
+      .filter((userId): userId is string => !!userId);
+    return Array.from(new Set(ids));
+  }, [rooms, allInviteIds]);
+  useSenderRooms(senderIds, account);
+  return null;
+}
+
 export function Invites() {
   const mediaUrl = useMediaUrl();
   const account = useAccount();
@@ -793,7 +813,7 @@ export function Invites() {
                   />
                 </Box>
                 {sorting && (
-                  <Box justifyContent="Center">
+                  <Box justifyContent="Center" data-testid="invites-sorting">
                     <Spinner variant="Secondary" size="400" />
                   </Box>
                 )}

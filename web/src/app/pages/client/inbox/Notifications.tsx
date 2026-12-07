@@ -2,7 +2,12 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -35,6 +40,38 @@ import {
 import { nextNotificationCursor } from './pagination';
 
 const PAGE_SIZE = 30;
+
+type Command = ReturnType<typeof useCommand>;
+/** The homeserver's list of the account's notifications, page by page. */
+const notificationsQuery = (command: Command, account: string, onlyHighlights: boolean) => ({
+  queryKey: ['inbox-notifications', account, onlyHighlights],
+  queryFn: ({ pageParam }: { pageParam: string }) =>
+    command('notifications.list', {
+      from: pageParam || undefined,
+      limit: PAGE_SIZE,
+      onlyHighlights,
+    }),
+  initialPageParam: '',
+  getNextPageParam: (
+    lastPage: { nextToken?: string },
+    _pages: unknown[],
+    _lastPageParam: string,
+    pageParams: string[]
+  ) => nextNotificationCursor(lastPage.nextToken, pageParams),
+});
+
+/**
+ * Asks for the first page of notifications while Home is open, so that
+ * opening Notifications shows them at once instead of a loading list.
+ */
+export const useWarmNotifications = () => {
+  const command = useCommand();
+  const account = useAccount();
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    queryClient.prefetchInfiniteQuery(notificationsQuery(command, account, false));
+  }, [queryClient, command, account]);
+};
 
 type NotificationGroup = { roomId: string; items: ResultItem[] };
 
@@ -127,18 +164,7 @@ export function Notifications() {
     isFetchingNextPage,
     isFetchNextPageError,
     refetch,
-  } = useInfiniteQuery({
-    queryKey: ['inbox-notifications', account, onlyHighlights],
-    queryFn: ({ pageParam }) =>
-      command('notifications.list', {
-        from: pageParam || undefined,
-        limit: PAGE_SIZE,
-        onlyHighlights,
-      }),
-    initialPageParam: '',
-    getNextPageParam: (lastPage, _pages, _lastPageParam, pageParams) =>
-      nextNotificationCursor(lastPage.nextToken, pageParams),
-  });
+  } = useInfiniteQuery(notificationsQuery(command, account, onlyHighlights));
 
   // The ledger publishes this revision when receipts or the rows they
   // cover change. Use it for both queries so a fetch started before a sync
@@ -315,7 +341,7 @@ export function Notifications() {
                 </Box>
 
                 {status === 'pending' && (
-                  <Box direction="Column" gap="100">
+                  <Box direction="Column" gap="100" data-testid="notifications-loading">
                     {[...Array(4).keys()].map((key) => (
                       <SequenceCard
                         variant="SurfaceVariant"

@@ -9,9 +9,16 @@ type MarkAsReadMenuItemProps = Omit<
 > & {
   roomIds: string[];
   requestClose: () => void;
+  /** What the item marks, when that is not plain from where it is. */
+  label?: string;
 };
 
-export function MarkAsReadMenuItem({ roomIds, requestClose, ...props }: MarkAsReadMenuItemProps) {
+export function MarkAsReadMenuItem({
+  roomIds,
+  requestClose,
+  label = 'Mark as Read',
+  ...props
+}: MarkAsReadMenuItemProps) {
   const markRoomsAsRead = useMarkRoomsAsRead();
   const disabled =
     !!props.disabled || props['aria-disabled'] === true || props['aria-disabled'] === 'true';
@@ -23,7 +30,7 @@ export function MarkAsReadMenuItem({ roomIds, requestClose, ...props }: MarkAsRe
       after={<Icon size="100" src={Icons.CheckTwice} />}
     >
       <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-        Mark as Read
+        {label}
       </Text>
     </MenuItem>
   );

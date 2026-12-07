@@ -83,6 +83,9 @@ async function sample(page, label, action, expected = {}) {
               !timelineText.includes('History marker'),
             roomList: seen('[data-room-id], [data-testid="space-room-list"]'),
             call: seen('[aria-label="Join Call"]'),
+            notificationsLoading: seen('[data-testid="notifications-loading"]'),
+            invitesSorting: seen('[data-testid="invites-sorting"]'),
+            newChatForm: seen('input[name="userIdInput"]'),
             settings: document.body.innerText.includes(legacyBuild ? 'Permissions' : 'Room Access'),
             sameComposer: oldComposer?.isConnected,
             sameMembers: oldMembers?.isConnected,
@@ -285,6 +288,8 @@ try {
       [friend.userId]: [...(direct[friend.userId] ?? []), chat],
     });
     await friend.send(chat, 'Chat marker');
+    const invitation = await friend.createRoom({ name: 'Switch Invite', preset: 'private_chat' });
+    await friend.invite(invitation, me.userId);
   }
   const root = await friend.send(a, 'Alpha marker');
   await friend.sendEvent(a, 'm.room.message', {
@@ -535,10 +540,54 @@ try {
     const notifications = page
       .getByTestId('home-room-list')
       .getByRole('link', { name: 'Notifications', exact: true });
-    await sample(page, 'direct chat to notifications', () => notifications.click(), inHome);
+    await sample(page, 'direct chat to notifications', () => notifications.click(), {
+      ...inHome,
+      notificationsLoading: false,
+    });
     await page.getByText('Notification Messages', { exact: true }).waitFor(wait);
-    await sample(page, 'notifications to direct chat', () => chatRow.click(), inHome);
+    const invites = page.getByTestId('home-room-list').getByRole('link', { name: /^Invites/ });
+    await sample(page, 'notifications to invites', () => invites.click(), {
+      ...inHome,
+      invitesSorting: false,
+    });
+    await page.getByText('Switch Invite', { exact: true }).waitFor(wait);
+    await sample(page, 'invites to direct chat', () => chatRow.click(), inHome);
     await message(page, 'Chat marker').waitFor(wait);
+    // Links followed from a room. Each is clicked, as a link in a message is.
+    const follow = (hash) =>
+      page.evaluate((target) => {
+        const link = document.createElement('a');
+        link.href = target;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, hash);
+    // A person's link, with a chat that exists: the chat opens, never the
+    // form that starts one.
+    await sample(
+      page,
+      'person link to an existing chat',
+      () => follow(`#/home/new-chat/?userId=${encodeURIComponent(friend.userId)}`),
+      {
+        newChatForm: false,
+        noMembers: false,
+      }
+    );
+    await page.getByTestId('timeline').waitFor(wait);
+    // An old link to a room of a space: the room is on screen all along while
+    // its address moves into the space.
+    await openRoom(bRow, 'Bravo marker');
+    await sample(
+      page,
+      'old link to a room of a space',
+      () => follow(`#/direct/${encodeURIComponent(s1Room)}/`),
+      {
+        timeline: true,
+        noMembers: false,
+      }
+    );
+    await page.waitForURL(new RegExp(encodeURIComponent(s1)), wait);
+    await follow('#/home/');
     await openRoom(bRow, 'Bravo marker');
   }
 

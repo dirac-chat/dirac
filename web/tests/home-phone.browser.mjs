@@ -201,6 +201,23 @@ try {
     await page.waitForURL('about:blank', PATIENCE);
   }
 
+  // Create Room from the Rooms "+" on a phone: its menu is a drawer with a
+  // history entry of its own, which is gone once the page opens. Back returns
+  // to Home once, and Back again leaves the app.
+  await page.close();
+  page = await context.newPage();
+  watch(page);
+  await page.goto('about:blank');
+  await page.goto(`${base}/#/home/`);
+  await eventuallyOnScreen(row(lounge));
+  await list().getByRole('button', { name: 'Add a room' }).click();
+  await page.getByRole('button', { name: 'Create Room' }).click();
+  await page.waitForURL(/#\/home\/create\/$/, PATIENCE);
+  await back(home);
+  await eventuallyOnScreen(row(lounge));
+  await page.goBack({ waitUntil: 'commit' });
+  await page.waitForURL('about:blank', PATIENCE);
+
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
