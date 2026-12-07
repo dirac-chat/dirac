@@ -3329,7 +3329,50 @@ async fn a_replacement_identity_invalidates_the_session_before_recovery_answers(
     };
     let account = &accounts[15];
     let _turn = SIXTEENTH_ACCOUNT.lock().await;
-    let gate = UploadGate::start(&homeserver).await;
+    let default_key = Hold::new("recovery after the replacement keys query");
+    let original_master = Arc::new(std::sync::Mutex::new(None::<Value>));
+    let replacement = Arc::new(std::sync::Mutex::new(None));
+    let gate = Proxy::start(&homeserver, {
+        let default_key = default_key.clone();
+        let original_master = original_master.clone();
+        let replacement = replacement.clone();
+        move |request| match (request.method, request.path) {
+            ("POST", "/_matrix/client/v3/keys/query") => {
+                let original_master = original_master.clone();
+                let replacement = replacement.clone();
+                Verdict::Edit(Box::new(move |status, body| {
+                    let original = original_master.lock().unwrap();
+                    if let Some(original) = &*original
+                        && let Some(masters) = body["master_keys"].as_object()
+                        && let Some(master) = masters.values().find_map(|master| {
+                            (master["user_id"] == original["user_id"]
+                                && master["keys"].is_object()
+                                && master["keys"] != original["keys"])
+                                .then_some(&master["keys"])
+                        })
+                    {
+                        let mut replacement = replacement.lock().unwrap();
+                        if replacement.is_none() {
+                            *replacement = Some(master.clone());
+                        }
+                    }
+                    (status, body)
+                }))
+            }
+            ("GET", path)
+                if path.ends_with("/account_data/m.secret_storage.default_key")
+                    && replacement.lock().unwrap().is_some() =>
+            {
+                let default_key = default_key.clone();
+                Verdict::Wait(Box::pin(async move {
+                    default_key.held(Value::Null).await;
+                    Verdict::Forward
+                }))
+            }
+            _ => Verdict::Forward,
+        }
+    })
+    .await;
 
     let first_dir = data_dir("replaced-identity-first");
     let first_backend = start(&first_dir).await;
@@ -3350,16 +3393,31 @@ async fn a_replacement_identity_invalidates_the_session_before_recovery_answers(
     let other_backend = start(&other_dir).await;
     let mut other = Ui::connect(&other_backend);
     assert_eq!(login(&mut other, &homeserver, account).await, me);
-    gate.default_secret_held.send_replace(true);
+    let original_keys = master_key(&mut other, &me).await;
+    assert!(original_keys.is_object());
+    *original_master.lock().unwrap() = Some(json!({ "user_id": me, "keys": original_keys }));
     hold_recovery(&mut other, &me, &account.password).await;
+    assert_eq!(
+        default_key.caught().await,
+        Value::Null,
+        "the request is blocked"
+    );
+    let new_master = master_key(&mut other, &me).await;
+    assert_ne!(new_master, original_keys);
+    assert_eq!(replacement.lock().unwrap().as_ref(), Some(&new_master));
     first
         .wait(
             session,
             "the old signature to stop counting while recovery is held",
-            |r| (r.value["verified"] == false && r.value["identityDamaged"] == false).then_some(()),
+            |r| {
+                (r.value["verified"] == false
+                    && r.value["identityReplaced"] == true
+                    && r.value["identityDamaged"] == false)
+                    .then_some(())
+            },
         )
         .await;
-    gate.default_secret_held.send_replace(false);
+    default_key.release();
 
     drop(first);
     drop(other);
@@ -19262,7 +19320,6 @@ struct UploadGate {
     /// recovery.
     backup_key_refused: Arc<std::sync::atomic::AtomicBool>,
     backup_secret_held: tokio::sync::watch::Sender<bool>,
-    default_secret_held: tokio::sync::watch::Sender<bool>,
     /// Whether verification messages to devices wait before they are
     /// passed, and how many waited so far.
     verification_held: tokio::sync::watch::Sender<bool>,
@@ -19308,7 +19365,6 @@ impl UploadGate {
             sends_held: tokio::sync::watch::channel(false).0,
             backup_key_refused: Default::default(),
             backup_secret_held: tokio::sync::watch::channel(false).0,
-            default_secret_held: tokio::sync::watch::channel(false).0,
             verification_held: tokio::sync::watch::channel(false).0,
             verification_waited: tokio::sync::watch::channel(0).0,
             keys_kept: Default::default(),
@@ -19590,12 +19646,6 @@ impl UploadGate {
         }
         if line.starts_with(b"GET ") && has(b"/account_data/m.megolm_backup.v1") {
             let mut held = self.backup_secret_held.subscribe();
-            if held.wait_for(|held| !*held).await.is_err() {
-                return Ok(());
-            }
-        }
-        if line.starts_with(b"GET ") && has(b"/account_data/m.secret_storage.default_key") {
-            let mut held = self.default_secret_held.subscribe();
             if held.wait_for(|held| !*held).await.is_err() {
                 return Ok(());
             }

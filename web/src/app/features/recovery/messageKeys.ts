@@ -2,6 +2,9 @@ import { KeyBackup, Session } from '../../../backend/protocol.gen';
 
 export type MessageKeysStatus = 'waiting' | 'loading' | 'stalled' | 'failed';
 
+export const IDENTITY_REPLACED_NOTICE =
+  'Your identity was reset on another device. Verify this device again.';
+
 export const messageKeysStatus = (
   session: Pick<Session, 'verified' | 'recovery'> | undefined,
   backup:
@@ -10,14 +13,11 @@ export const messageKeysStatus = (
   stalled = false,
   backupOff = false
 ): MessageKeysStatus | undefined => {
-  if (!session?.verified) return undefined;
-  if (backup?.recoveryError) return 'failed';
-  if (
-    backup?.restoreFailed &&
-    (backup.state === 'enabled' || (!backupOff && backup.backupAvailable))
-  ) {
-    return 'failed';
-  }
+  if (!session?.verified || backupOff || !backup || backup.backupAvailable === false)
+    return undefined;
+  const available = backup.backupAvailable === true || backup.state === 'enabled';
+  if (available && backup.recoveryError) return 'failed';
+  if (available && backup.restoreFailed) return 'failed';
   if (
     backup?.restore ||
     backup?.state === 'enabling' ||
@@ -26,7 +26,7 @@ export const messageKeysStatus = (
   ) {
     return stalled ? 'stalled' : 'loading';
   }
-  if (session.recovery === 'incomplete' && backup?.backupAvailable && !backupOff) {
+  if (session.recovery === 'incomplete' && available) {
     return stalled ? 'stalled' : 'waiting';
   }
   return undefined;

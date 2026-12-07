@@ -33,3 +33,22 @@ test('backup restore has its own status during download, import, and failure', (
   assert.equal(messageKeysStatus(recovered, { ...enabled, restoreFailed: true }), 'failed');
   assert.equal(messageKeysStatus(recovered, enabled), undefined);
 });
+
+const failedRecovery = {
+  ...enabled,
+  backupAvailable: true,
+  recoveryError: 'The backup secret could not be opened',
+};
+
+test('deleting the backup hides an earlier Recovery Key error', () => {
+  assert.equal(messageKeysStatus(waiting, failedRecovery), 'failed');
+  assert.equal(
+    messageKeysStatus(waiting, { ...failedRecovery, backupAvailable: false }, true),
+    undefined
+  );
+});
+
+test('turning off the backup hides an earlier Recovery Key error', () => {
+  assert.equal(messageKeysStatus(waiting, failedRecovery), 'failed');
+  assert.equal(messageKeysStatus(waiting, failedRecovery, true, true), undefined);
+});

@@ -42,8 +42,11 @@ const pages = [];
  */
 const whole = [];
 let secretStarted;
+let secretRequests = 0;
 let secret = holdRequests();
 let refuseSecret = false;
+let refuseBackupInfo = false;
+let refusedBackupInfo = 0;
 const download = holdRequests();
 const upstreamAgent = new http.Agent();
 const gate = http.createServer(async (request, response) => {
@@ -60,8 +63,14 @@ const gate = http.createServer(async (request, response) => {
     answer(404, { errcode: 'M_NOT_FOUND' });
     return;
   }
+  if (refuseBackupInfo && request.method === 'GET' && url.pathname.endsWith('/room_keys/version')) {
+    refusedBackupInfo += 1;
+    answer(403, { errcode: 'M_FORBIDDEN', error: 'the backup version could not be read' });
+    return;
+  }
   if (request.method === 'GET' && url.pathname.endsWith('/account_data/m.megolm_backup.v1')) {
     secretStarted ??= Date.now();
+    secretRequests += 1;
     await secret.pending;
     if (refuseSecret) {
       answer(403, { errcode: 'M_FORBIDDEN', error: 'refused by the suite' });
@@ -317,7 +326,63 @@ const run = async () => {
   await third.locator('[data-testid="recovery-tab"][data-keys="failed"]').click(PATIENCE);
   const failed = third.getByTestId('message-keys-dialog');
   await failed.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
-  await failed.getByRole('button', { name: 'Enter Recovery Key', exact: true }).waitFor(PATIENCE);
+  // Retry while already verified. The command failure must still be shared
+  // after closing the form.
+  await failed.getByRole('button', { name: 'Enter Recovery Key', exact: true }).click(PATIENCE);
+  const previousRequests = secretRequests;
+  secret = holdRequests();
+  await thirdVerify.locator('input[name="keyInput"]').fill(recoveryKey);
+  await thirdVerify.getByRole('button', { name: 'Recover', exact: true }).click();
+  await eventually(async () => secretRequests > previousRequests, PATIENCE);
+  refuseBackupInfo = true;
+  secret.release();
+  await thirdVerify.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
+  const errorRail = third.locator('[data-testid="recovery-tab"][data-keys="failed"]');
+  await errorRail.waitFor(PATIENCE);
+  await eventually(async () => refusedBackupInfo > 0, PATIENCE);
+
+  // Read the synchronized preference and the shared error independently of
+  // the rail. Re-enabling the preference can leave recovery already complete.
+  await third.evaluate(async (account) => {
+    const { BackendClient } = await import('/src/backend/client');
+    const { Replica } = await import('/src/backend/replica');
+    const { WebTransport } = await import('/src/backend/webTransport');
+    const replica = new Replica(new BackendClient(new WebTransport()));
+    const choice = replica.store('accountData', { type: 'm.key_backup' }, account, undefined);
+    const backup = replica.store('keyBackup', {}, account, undefined);
+    replica.retain(choice);
+    replica.retain(backup);
+    Object.assign(window, {
+      diracBackupProbe: () => ({ choice: choice.get(), backup: backup.get() }),
+    });
+  }, outside.userId);
+  await third.waitForFunction(
+    () => !!Reflect.get(window, 'diracBackupProbe')().backup?.recoveryError,
+    undefined,
+    PATIENCE
+  );
+  const preference = `/user/${encodeURIComponent(outside.userId)}/account_data/m.key_backup`;
+  refuseBackupInfo = false;
+  await outside.put(preference, { enabled: false });
+  await errorRail.waitFor({ state: 'detached', ...PATIENCE });
+  await third.waitForFunction(
+    () => {
+      const { choice, backup } = Reflect.get(window, 'diracBackupProbe')();
+      return choice?.enabled === false && !!backup && !backup.recoveryError;
+    },
+    undefined,
+    PATIENCE
+  );
+  await outside.put(preference, { enabled: true });
+  await third.waitForFunction(
+    () => {
+      const { choice, backup } = Reflect.get(window, 'diracBackupProbe')();
+      return choice?.enabled === true && !!backup && !backup.recoveryError;
+    },
+    undefined,
+    PATIENCE
+  );
+  assert.equal(await errorRail.count(), 0);
 
   assert.deepEqual(errors, []);
 };

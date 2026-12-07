@@ -100,11 +100,10 @@ impl Active {
     /// Read the stored identity and its signature independently of the SDK's
     /// verification observable, which can wait for secret storage over HTTP.
     pub(super) async fn own_device_verified(&self) -> bool {
-        !self.identity_damaged.get()
-            && matches!(
-                self.client.encryption().get_own_device().await,
-                Ok(Some(device)) if device.is_cross_signed_by_owner()
-            )
+        matches!(
+            self.client.encryption().get_own_device().await,
+            Ok(Some(device)) if device.is_cross_signed_by_owner()
+        ) && !self.identity_damaged.get()
     }
 
     fn session(&self, verified: bool) -> Session {
@@ -149,7 +148,7 @@ impl Active {
         }
     }
 
-    pub(super) async fn session_stream(&self, emitter: &Emitter) -> Result<()> {
+    pub(super) async fn device_trust_changes(&self) -> crate::util::BoxStream<()> {
         let encryption = self.client.encryption();
         // Subscribe before reading the initial proof. A keys query may
         // change only the identity, with no entry for our device.
@@ -158,49 +157,56 @@ impl Active {
         let user = self.user_id.clone();
         let own = self.client.device_id().map(ToOwned::to_owned);
         let devices_user = user.clone();
-        let mut changes =
-            select_all([
-                boxed(futures_util::stream::iter(identities).flatten().filter_map(
-                    move |updates| {
+        boxed(select_all([
+            boxed(
+                futures_util::stream::iter(identities)
+                    .flatten()
+                    .filter_map(move |updates| {
                         let changed =
                             updates.new.contains_key(&user) || updates.changed.contains_key(&user);
                         async move { changed.then_some(()) }
-                    },
-                )),
-                boxed(
-                    futures_util::stream::iter(devices)
-                        .flatten()
-                        .filter_map(move |updates| {
-                            let changed = own.as_ref().is_some_and(|current| {
-                                [
-                                    updates.new.get(&devices_user),
-                                    updates.changed.get(&devices_user),
-                                ]
-                                .into_iter()
-                                .flatten()
-                                .any(|devices| devices.contains_key(current))
-                            });
-                            async move { changed.then_some(()) }
-                        }),
-                ),
-                boxed(self.sync.state().map(|_| ())),
-                boxed(self.room_list.loading_state().map(|_| ())),
-                boxed(
-                    self.client
-                        .encryption()
-                        .recovery()
-                        .state_stream()
-                        .map(|_| ()),
-                ),
-                boxed(self.client.encryption().verification_state().map(|_| ())),
-                boxed(self.ended.subscribe().map(|_| ())),
-                boxed(self.reset_unfinished.subscribe().map(|_| ())),
-                boxed(self.reset.subscribe().map(|_| ())),
-                boxed(self.identity_replaced.subscribe().map(|_| ())),
-                boxed(self.identity_damaged.subscribe().map(|_| ())),
-                boxed(self.identity_missing.subscribe().map(|_| ())),
-                boxed(self.unreachable.subscribe().map(|_| ())),
-            ]);
+                    }),
+            ),
+            boxed(
+                futures_util::stream::iter(devices)
+                    .flatten()
+                    .filter_map(move |updates| {
+                        let changed = own.as_ref().is_some_and(|current| {
+                            [
+                                updates.new.get(&devices_user),
+                                updates.changed.get(&devices_user),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .any(|devices| devices.contains_key(current))
+                        });
+                        async move { changed.then_some(()) }
+                    }),
+            ),
+            boxed(encryption.verification_state().map(|_| ())),
+            boxed(self.identity_damaged.subscribe().map(|_| ())),
+        ]))
+    }
+
+    pub(super) async fn session_stream(&self, emitter: &Emitter) -> Result<()> {
+        let mut changes = select_all([
+            boxed(self.device_trust_changes().await),
+            boxed(self.sync.state().map(|_| ())),
+            boxed(self.room_list.loading_state().map(|_| ())),
+            boxed(
+                self.client
+                    .encryption()
+                    .recovery()
+                    .state_stream()
+                    .map(|_| ()),
+            ),
+            boxed(self.ended.subscribe().map(|_| ())),
+            boxed(self.reset_unfinished.subscribe().map(|_| ())),
+            boxed(self.reset.subscribe().map(|_| ())),
+            boxed(self.identity_replaced.subscribe().map(|_| ())),
+            boxed(self.identity_missing.subscribe().map(|_| ())),
+            boxed(self.unreachable.subscribe().map(|_| ())),
+        ]);
         let mut last = None;
         loop {
             let session = self.session(self.own_device_verified().await);

@@ -23,10 +23,7 @@ use matrix_sdk::{
         recovery::RecoveryError,
         secret_storage::{ImportError, SecretStorageError},
     },
-    ruma::{
-        events::{GlobalAccountDataEventType, secret::request::SecretName},
-        serde::Raw,
-    },
+    ruma::{events::GlobalAccountDataEventType, serde::Raw},
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
@@ -145,8 +142,8 @@ fn derivation(
 
 /// The user's choice about the key backup, in any client: `m.key_backup`
 /// (Matrix 1.19), or the unstable event before it, which the SDK reads.
-const KEY_BACKUP: &str = "m.key_backup";
-const BACKUP_DISABLED: &str = "m.org.matrix.custom.backup_disabled";
+pub(super) const KEY_BACKUP: &str = "m.key_backup";
+pub(super) const BACKUP_DISABLED: &str = "m.org.matrix.custom.backup_disabled";
 
 /// The state store's custom value that records an identity reset, from
 /// before its new identity goes to the homeserver until the user kept the
@@ -640,15 +637,12 @@ impl Active {
         // is never finished for an identity this recovery puts in use.
         let _resetting = self.resetting.lock().await;
         let verified_before = self.own_device_verified().await;
-        self.restoring.recovery_error.set_if_not_eq(None);
+        self.restoring.clear_recovery_error();
+        let backup = self.recovery_backup().await;
         let result = self.open_recovery(&params.key, verified_before).await;
-        if let Err(error) = &result
-            && !verified_before
-            && self.own_device_verified().await
-        {
-            self.restoring
-                .recovery_error
-                .set_if_not_eq(Some(error.message.clone()));
+        if let (Err(error), Some(backup)) = (&result, backup) {
+            self.report_recovery_error(backup, error.message.clone())
+                .await;
         }
         result
     }
@@ -674,17 +668,6 @@ impl Active {
                      messages from the key backup it holds, but cannot verify this device: use \
                      the new Recovery Key for that.",
                 ),
-                error @ RecoveryError::SecretStorage(
-                    SecretStorageError::MissingOrInvalidBackupDecryptionKey
-                    | SecretStorageError::InconsistentBackupDecryptionKey
-                    | SecretStorageError::ImportError {
-                        name: SecretName::RecoveryKey,
-                        ..
-                    },
-                ) => {
-                    self.restoring.check_failed();
-                    recovery_error(error)
-                }
                 other => recovery_error(other),
             })?;
         if !verified_before
@@ -1615,6 +1598,7 @@ impl Active {
             .set_account_data_raw(GlobalAccountDataEventType::from(BACKUP_DISABLED), content)
             .await
             .context("keeping the key backup off")?;
+        self.restoring.clear_recovery_error();
         Ok(())
     }
 

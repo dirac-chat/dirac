@@ -377,6 +377,25 @@ try {
   await phone.getByTestId('remove-at-provider').waitFor(PATIENCE);
   assert.equal(await devices.getByTestId('provider-unreachable').count(), 0);
 
+  const identityReplaced = 'Your identity was reset on another device. Verify this device again.';
+  const completed = await open('verification');
+  const self = shown({ flowId: 'identity-replacement', phase: 'requested', incoming: false });
+  await completed.evaluate(() => {
+    window.cryptoDialogs.session({ verified: false, recovery: 'incomplete' });
+  });
+  await show(completed, self);
+  await completed.getByText('Waiting for your other device', { exact: false }).waitFor(PATIENCE);
+  await show(completed, { ...self, phase: 'done' });
+  await completed.getByText('Waiting for this device to be verified…').waitFor(PATIENCE);
+  await completed.evaluate(() => window.cryptoDialogs.session({ verified: true }));
+  const success = completed.getByText('This device is verified.', { exact: true });
+  await success.waitFor(PATIENCE);
+  await completed.evaluate(() => {
+    window.cryptoDialogs.session({ verified: false, identityReplaced: true });
+  });
+  await completed.getByText(identityReplaced).waitFor(PATIENCE);
+  assert.equal(await success.count(), 0);
+
   const keys = await open('message-keys');
   const keysDialog = keys.getByTestId('message-keys-dialog');
   await keysDialog.getByText('This device is verified.').waitFor(PATIENCE);
@@ -387,7 +406,7 @@ try {
       identityReplaced: true,
     });
   });
-  await keysDialog.getByText('Verify this device to recover your message keys.').waitFor(PATIENCE);
+  await keysDialog.getByText(identityReplaced).waitFor(PATIENCE);
   assert.equal(await keysDialog.getByText('This device is verified.').count(), 0);
 
   const recover = await open('verify-with-recovery');
@@ -404,6 +423,25 @@ try {
   await recover.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
   await recover.getByText('The dialog is closed.').waitFor(PATIENCE);
 
+  const completedRecovery = await open('verify-with-recovery');
+  await completedRecovery.evaluate(() => {
+    window.cryptoDialogs.session({ verified: false, recovery: 'incomplete' });
+  });
+  await completedRecovery.locator('input[name="keyInput"]').fill('a throwaway recovery key');
+  await completedRecovery.getByRole('button', { name: 'Verify', exact: true }).click(PATIENCE);
+  await waitingFor(completedRecovery, 'crypto.recover');
+  await completedRecovery.evaluate(() => window.cryptoDialogs.session({ verified: true }));
+  await completedRecovery.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
+  await completedRecovery.evaluate(() => {
+    window.cryptoDialogs.session({ verified: false, identityReplaced: true });
+  });
+  await completedRecovery.getByText(identityReplaced).waitFor(PATIENCE);
+  await answer(completedRecovery, 'crypto.recover', null, NETWORK);
+  assert.equal(
+    await completedRecovery.getByText('This device is verified.', { exact: true }).count(),
+    0
+  );
+
   for (const page of [
     verify,
     relogin,
@@ -414,8 +452,10 @@ try {
     unreadable,
     reread,
     devices,
+    completed,
     keys,
     recover,
+    completedRecovery,
   ]) {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   }

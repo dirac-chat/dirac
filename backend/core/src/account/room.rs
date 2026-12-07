@@ -1111,6 +1111,12 @@ impl Active {
             .room_id
             .as_deref()
             .and_then(|room_id| OwnedRoomId::try_from(room_id).ok());
+        if room_id.is_none()
+            && params.event_type == super::crypto::KEY_BACKUP
+            && params.content["enabled"] == false
+        {
+            self.restoring.clear_recovery_error();
+        }
         let _ = self
             .account_data_written
             .send((room_id, params.event_type, params.content));

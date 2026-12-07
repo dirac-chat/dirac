@@ -5,7 +5,7 @@ import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
 import { BackupProgress } from '../recovery/BackupProgress';
-import { messageKeysDescription } from '../recovery/messageKeys';
+import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from '../recovery/messageKeys';
 import { useMessageKeys } from '../recovery/MessageKeysProvider';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { deviceOnlyAdvice, isLive, notVouchedSummary, otherDeviceLabel } from './verification';
@@ -84,7 +84,7 @@ export function DeviceVerification() {
   // A verified device asks one other device, from Settings > Devices.
   const session = useStreamValue('session', {}, account);
   const verifiedHere = session?.verified === true;
-  const { status: messageKeys, progress } = useMessageKeys();
+  const { status: messageKeys, progress, error: messageKeysError } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
   const [scanning, setScanning] = useState<string>();
@@ -519,21 +519,29 @@ export function DeviceVerification() {
       )}
       {phase === 'done' && (
         <>
-          <Text size="T300">
-            {/* eslint-disable-next-line no-nested-ternary */}
-            {otherUser ? (
-              <>
-                <b>{other}</b> is verified.
-              </>
-            ) : !verifiesHere ? (
-              <>
-                <b>{other}</b> is verified. It can read your encrypted messages now.
-              </>
-            ) : (
-              messageKeysDescription(messageKeys)
-            )}
-          </Text>
-          {verifiesHere && progress && <BackupProgress {...progress} />}
+          {!verifiedHere && (verifiesHere || session?.identityReplaced) ? (
+            <Text size="T300" role="status">
+              {session?.identityReplaced
+                ? IDENTITY_REPLACED_NOTICE
+                : 'Waiting for this device to be verified…'}
+            </Text>
+          ) : (
+            <Text size="T300">
+              {/* eslint-disable-next-line no-nested-ternary */}
+              {otherUser ? (
+                <>
+                  <b>{other}</b> is verified.
+                </>
+              ) : !verifiesHere ? (
+                <>
+                  <b>{other}</b> is verified. It can read your encrypted messages now.
+                </>
+              ) : (
+                messageKeysDescription(messageKeys, messageKeysError)
+              )}
+            </Text>
+          )}
+          {verifiesHere && verifiedHere && progress && <BackupProgress {...progress} />}
           <Button variant="Primary" onClick={dismiss}>
             <Text size="B400">Done</Text>
           </Button>

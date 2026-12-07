@@ -40,7 +40,7 @@ import { keyChangeReplaced } from './keyChange';
 import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
 import { BackupProgress } from './BackupProgress';
-import { messageKeysDescription } from './messageKeys';
+import { IDENTITY_REPLACED_NOTICE, messageKeysDescription } from './messageKeys';
 import { useMessageKeys } from './MessageKeysProvider';
 
 /**
@@ -188,12 +188,14 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
   const replaced = session?.identityReplaced === true;
+  const onlyKeys = recoverKeys && session?.verified === true;
   const keys = useMessageKeys();
   const [state, recover] = useAsyncCallback<null, unknown, [string]>(
     useCallback((key) => command('crypto.recover', { key }), [command])
   );
   const recovering = state.status === AsyncStatus.Loading;
-  const waitingForVerification = state.status === AsyncStatus.Success && !session?.verified;
+  const waitingForVerification =
+    state.status === AsyncStatus.Success && !session?.verified && !replaced;
   const loading = recovering || waitingForVerification;
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
@@ -214,11 +216,6 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
           {messageKeysDescription(keys.status, keys.error)}
         </Text>
         {keys.progress && <BackupProgress {...keys.progress} />}
-        {state.status === AsyncStatus.Error && !keys.error && (
-          <Text size="T200" style={{ color: color.Critical.Main }}>
-            {recoverFailure(state.error)}
-          </Text>
-        )}
         <Button variant="Primary" onClick={onClose}>
           <Text size="B400">Done</Text>
         </Button>
@@ -228,16 +225,16 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
 
   return (
     <RecoveryDialog
-      title={recoverKeys ? 'Recover Message Keys' : 'Verify This Device'}
+      title={onlyKeys ? 'Recover Message Keys' : 'Verify This Device'}
       onClose={recovering ? undefined : onClose}
     >
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         {replaced && (
           <Text size="T300" data-testid="identity-replaced">
-            <b>Your identity was reset on another device. Verify this device again.</b>
+            <b>{IDENTITY_REPLACED_NOTICE}</b>
           </Text>
         )}
-        {recoverKeys ? (
+        {onlyKeys ? (
           <Text size="T300">
             Enter your <b>Recovery Key</b> or passphrase to recover your message keys.
           </Text>
@@ -284,9 +281,9 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
           disabled={loading}
           before={recovering && <Spinner size="200" variant="Primary" fill="Solid" />}
         >
-          <Text size="B400">{recoverKeys ? 'Recover' : 'Verify'}</Text>
+          <Text size="B400">{onlyKeys ? 'Recover' : 'Verify'}</Text>
         </Button>
-        {!recoverKeys && (
+        {!onlyKeys && (
           <>
             <Text size="T300">
               Or compare a few emoji with a device of yours that is verified already.
@@ -311,13 +308,14 @@ export function MessageKeysDialog({
   const { status, progress, error } = useMessageKeys();
   const [recover, setRecover] = useState(false);
   if (recover && session?.verified) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
-  const needsHelp = status === 'stalled' || status === 'failed';
+  const needsHelp = session?.verified && (status === 'stalled' || status === 'failed');
+  const unverified = session?.identityReplaced
+    ? IDENTITY_REPLACED_NOTICE
+    : 'Verify this device to recover your message keys.';
   return (
     <RecoveryDialog title="Message Keys" testId="message-keys-dialog" onClose={onClose}>
       <Text size="T300" role="status">
-        {session?.verified
-          ? messageKeysDescription(status, error)
-          : 'Verify this device to recover your message keys.'}
+        {session?.verified ? messageKeysDescription(status, error) : unverified}
       </Text>
       {session?.verified && progress && <BackupProgress {...progress} />}
       {needsHelp && (

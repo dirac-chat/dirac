@@ -22,9 +22,13 @@ use matrix_sdk::{
         },
         recovery::RecoveryState,
     },
-    ruma::api::{
-        client::backup::{delete_backup_version, get_backup_info, get_latest_backup_info},
-        error::ErrorKind,
+    event_handler::RawEvent,
+    ruma::{
+        api::{
+            client::backup::{delete_backup_version, get_backup_info, get_latest_backup_info},
+            error::ErrorKind,
+        },
+        events::{AnyGlobalAccountDataEvent, GlobalAccountDataEventType},
     },
     sleep::sleep,
 };
@@ -44,7 +48,7 @@ const RESTORE_RETRY_MOST: Duration = Duration::from_secs(30 * 60);
 
 use super::{
     Active,
-    crypto::{BackupMark, key_change_error, recovery_error},
+    crypto::{BACKUP_DISABLED, BackupMark, KEY_BACKUP, key_change_error, recovery_error},
 };
 use crate::{
     conn::Emitter,
@@ -92,7 +96,6 @@ impl Upload {
 enum Change {
     Upload(UploadState),
     Other,
-    Availability(Option<bool>),
 }
 
 /// The one restore of the key backup that runs at a time, and the outcome of
@@ -101,8 +104,34 @@ pub struct Restoring {
     lock: tokio::sync::Mutex<()>,
     done: tokio::sync::watch::Sender<Option<Result<RestoredBackup>>>,
     status: SharedObservable<RestoreStatus>,
-    pub(super) recovery_error: SharedObservable<Option<String>>,
+    recovery_error: SharedObservable<Option<RecoveryErrorNotice>>,
+    availability: SharedObservable<BackupAvailability>,
     availability_changed: Arc<tokio::sync::Notify>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RecoveryErrorNotice {
+    backup: SdkBackup,
+    message: String,
+    recovery_was_complete: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum BackupAvailability {
+    #[default]
+    Unknown,
+    Absent,
+    Present(SdkBackup),
+}
+
+impl BackupAvailability {
+    fn available(&self) -> Option<bool> {
+        match self {
+            Self::Unknown => None,
+            Self::Absent => Some(false),
+            Self::Present(_) => Some(true),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -120,12 +149,39 @@ impl Default for Restoring {
             done: tokio::sync::watch::channel(None).0,
             status: SharedObservable::new(RestoreStatus::Idle),
             recovery_error: SharedObservable::new(None),
+            availability: SharedObservable::new(BackupAvailability::Unknown),
             availability_changed: Default::default(),
         }
     }
 }
 
 impl Restoring {
+    pub(super) fn clear_recovery_error(&self) {
+        self.recovery_error.set_if_not_eq(None);
+    }
+
+    fn update_backup_availability(&self, availability: BackupAvailability) {
+        // A failed read cannot establish that the last known backup is gone.
+        if availability != BackupAvailability::Unknown {
+            self.clear_stale_error(&availability);
+            self.availability.set_if_not_eq(availability);
+        }
+    }
+
+    fn clear_stale_error(&self, availability: &BackupAvailability) {
+        self.recovery_error.update_if(|error| {
+            let stale = error.as_ref().is_some_and(|error| match availability {
+                BackupAvailability::Unknown => false,
+                BackupAvailability::Absent => true,
+                BackupAvailability::Present(backup) => backup != &error.backup,
+            });
+            if stale {
+                *error = None;
+            }
+            stale
+        });
+    }
+
     fn failed(&self) {
         self.status.set_if_not_eq(RestoreStatus::Failed);
     }
@@ -200,6 +256,104 @@ pub(super) async fn auto_restore_task(active: Arc<Active>) {
     }
 }
 
+/// Follow the backup version even when no Devices view is open. A version
+/// check can wait for HTTP without holding up local changes in trust or recovery.
+pub(super) async fn backup_status_task(active: Arc<Active>) {
+    let encryption = active.client.encryption();
+    let backups = encryption.backups();
+    let recovery = encryption.recovery();
+    let restoring = &active.restoring;
+    let availability_changed = &restoring.availability_changed;
+    let versions = futures_util::stream::unfold(
+        (
+            true,
+            backups.state_stream(),
+            recovery.state_stream(),
+            restoring.recovery_error.subscribe(),
+        ),
+        |(initial, mut states, mut recovery_states, mut errors)| {
+            let backups = &backups;
+            let recovery = &recovery;
+            async move {
+                if !initial {
+                    let poll = restoring.recovery_error.get().is_some()
+                        || (backups.state() != BackupState::Enabled
+                            && recovery.state() == RecoveryState::Incomplete);
+                    tokio::select! {
+                        _ = states.next() => {},
+                        _ = recovery_states.next() => {},
+                        _ = errors.next() => {},
+                        () = availability_changed.notified() => {},
+                        () = sleep(Duration::from_secs(30)), if poll => {},
+                    }
+                }
+                let available = match backups.deletion_plan().await {
+                    Ok(Some(backup)) => BackupAvailability::Present(backup),
+                    Ok(None) => BackupAvailability::Absent,
+                    Err(_) => BackupAvailability::Unknown,
+                };
+                Some((available, (false, states, recovery_states, errors)))
+            }
+        },
+    );
+    let mut versions = std::pin::pin!(versions);
+    let (preference_changed, mut preference_changes) = tokio::sync::mpsc::channel::<()>(1);
+    let notices = restoring.recovery_error.clone();
+    let handle =
+        active
+            .client
+            .add_event_handler(move |_: AnyGlobalAccountDataEvent, raw: RawEvent| {
+                if let Ok(event) = serde_json::from_str::<serde_json::Value>(raw.get()) {
+                    let event_type = event["type"].as_str();
+                    if event_type == Some(KEY_BACKUP) && event["content"]["enabled"] == false {
+                        notices.set_if_not_eq(None);
+                    }
+                    if matches!(event_type, Some(KEY_BACKUP | BACKUP_DISABLED)) {
+                        let _ = preference_changed.try_send(());
+                    }
+                }
+                async {}
+            });
+    let _guard = active.client.event_handler_drop_guard(handle);
+    let mut trust = active.device_trust_changes().await;
+    let mut recovery_states = std::pin::pin!(recovery.state_stream());
+    let mut errors = restoring.recovery_error.subscribe();
+    loop {
+        tokio::select! {
+            Some(availability) = versions.next() => {
+                restoring.update_backup_availability(availability);
+            }
+            Some(_) = trust.next() => {},
+            Some(_) = recovery_states.next() => {},
+            Some(()) = preference_changes.recv() => {},
+            Some(_) = errors.next() => {},
+        }
+        if let Some(error) = restoring.recovery_error.get() {
+            let complete = recovery.state() == RecoveryState::Enabled;
+            let clear = (complete && !error.recovery_was_complete)
+                || !active.own_device_verified().await
+                || active.stored_backup_turned_off().await;
+            restoring.recovery_error.update_if(|current| {
+                if current.as_ref() != Some(&error) {
+                    return false;
+                }
+                if clear {
+                    *current = None;
+                    return true;
+                }
+                if error.recovery_was_complete && !complete {
+                    *current = Some(RecoveryErrorNotice {
+                        recovery_was_complete: false,
+                        ..error
+                    });
+                    return true;
+                }
+                false
+            });
+        }
+    }
+}
+
 impl Active {
     pub(super) async fn key_backup_stream(&self, emitter: &Emitter) -> Result<()> {
         let backups = self.client.encryption().backups();
@@ -208,45 +362,14 @@ impl Active {
             .wait_for_steady_state()
             .subscribe_to_progress()
             .filter_map(|state| async move { state.ok().map(Change::Upload) });
-        let recovery = self.client.encryption().recovery();
-        let availability_changed = self.restoring.availability_changed.clone();
-        let checks = futures_util::stream::unfold(
-            (true, backups.state_stream(), recovery.state_stream()),
-            {
-                let backups = backups.clone();
-                let client = self.client.clone();
-                move |(initial, mut states, mut recovery_states)| {
-                    let backups = backups.clone();
-                    let client = client.clone();
-                    let availability_changed = availability_changed.clone();
-                    async move {
-                        if !initial {
-                            let possibly_waiting = backups.state() != BackupState::Enabled
-                                && client.encryption().recovery().state()
-                                    == RecoveryState::Incomplete;
-                            tokio::select! {
-                                _ = states.next() => {},
-                                _ = recovery_states.next() => {},
-                                () = availability_changed.notified() => {},
-                                () = sleep(Duration::from_secs(30)), if possibly_waiting => {},
-                            }
-                        }
-                        let available = if backups.state() == BackupState::Enabled {
-                            Some(true)
-                        } else {
-                            backups.fetch_exists_on_server().await.ok()
-                        };
-                        Some((
-                            Change::Availability(available),
-                            (false, states, recovery_states),
-                        ))
-                    }
-                }
-            },
-        );
         let mut changes = select_all([
             boxed(uploads),
-            boxed(checks),
+            boxed(
+                self.restoring
+                    .availability
+                    .subscribe()
+                    .map(|_| Change::Other),
+            ),
             boxed(
                 self.restoring
                     .recovery_error
@@ -257,10 +380,14 @@ impl Active {
             boxed(self.restoring.status.subscribe().map(|_| Change::Other)),
         ]);
         let mut upload = Upload::default();
-        let mut available = None;
         let mut last = None;
         loop {
             let restore = self.restoring.status.get();
+            let availability = self.restoring.availability.get();
+            let recovery_error = self.restoring.recovery_error.get().and_then(|error| {
+                matches!(&availability, BackupAvailability::Present(backup) if backup == &error.backup)
+                    .then_some(error.message)
+            });
             let value = KeyBackup {
                 state: backup_state(backups.state()),
                 waiting: upload.waiting,
@@ -270,8 +397,8 @@ impl Active {
                     _ => None,
                 },
                 restore_failed: restore == RestoreStatus::Failed,
-                backup_available: available,
-                recovery_error: self.restoring.recovery_error.get(),
+                backup_available: availability.available(),
+                recovery_error,
             };
             if last.as_ref() != Some(&value) {
                 emitter.snap(&value);
@@ -280,10 +407,67 @@ impl Active {
             match changes.next().await {
                 Some(Change::Upload(state)) => upload.update(&state),
                 Some(Change::Other) => {}
-                Some(Change::Availability(value)) => available = value,
                 None => return Ok(()),
             }
         }
+    }
+
+    pub(super) async fn recovery_backup(&self) -> Option<SdkBackup> {
+        let backups = self.client.encryption().backups();
+        if let Ok(backup) = backups.deletion_plan().await {
+            self.restoring.update_backup_availability(match backup {
+                Some(backup) => BackupAvailability::Present(backup),
+                None => BackupAvailability::Absent,
+            });
+        }
+        match self.restoring.availability.get() {
+            BackupAvailability::Present(backup) => Some(backup),
+            BackupAvailability::Unknown | BackupAvailability::Absent => None,
+        }
+    }
+
+    pub(super) async fn report_recovery_error(&self, backup: SdkBackup, message: String) {
+        // Publishing the failure must not require another homeserver answer.
+        // The backup observer checks the scope when a version becomes known.
+        if !self.stored_backup_turned_off().await
+            && self.own_device_verified().await
+            && matches!(self.restoring.availability.get(), BackupAvailability::Present(current) if current == backup)
+        {
+            self.restoring
+                .recovery_error
+                .set_if_not_eq(Some(RecoveryErrorNotice {
+                    backup,
+                    message,
+                    // An error in the rest of the command can come after the SDK
+                    // finished importing recovery. The next completion clears it.
+                    recovery_was_complete: self.client.encryption().recovery().state()
+                        == RecoveryState::Enabled,
+                }));
+        }
+    }
+
+    async fn stored_backup_turned_off(&self) -> bool {
+        let account = self.client.account();
+        let read = |event_type: &'static str| {
+            let account = account.clone();
+            async move {
+                account
+                    .account_data_raw(GlobalAccountDataEventType::from(event_type))
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|raw| raw.deserialize_as::<serde_json::Value>().ok())
+            }
+        };
+        if let Some(enabled) = read(KEY_BACKUP)
+            .await
+            .and_then(|content| content["enabled"].as_bool())
+        {
+            return !enabled;
+        }
+        read(BACKUP_DISABLED)
+            .await
+            .is_some_and(|content| content["disabled"] == true)
     }
 
     /// The version of the homeserver's current key backup, if it has one.
@@ -674,12 +858,17 @@ impl Active {
             .context("could not delete the key backup")?;
         Ok(match deletion {
             SdkDeletion::Deleted => {
+                self.restoring
+                    .update_backup_availability(BackupAvailability::Absent);
                 self.restoring.availability_changed.notify_one();
                 BackupDeletion::Deleted
             }
-            SdkDeletion::Changed(now) => BackupDeletion::Changed {
-                now: deletion_plan(now),
-            },
+            SdkDeletion::Changed(now) => {
+                self.restoring.availability_changed.notify_one();
+                BackupDeletion::Changed {
+                    now: deletion_plan(now),
+                }
+            }
             SdkDeletion::KeyUnreadable => BackupDeletion::Changed {
                 now: BackupDeletionPlan::Unreadable { version },
             },
@@ -741,6 +930,32 @@ fn restore_status(
         (Ok(restore), Ok(())) if restore.failed == 0 => RestoreStatus::Idle,
         _ => RestoreStatus::Failed,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_recovery_error_is_cleared_when_its_backup_is_gone_or_replaced() {
+    let restoring = Restoring::default();
+    let backup = SdkBackup {
+        version: "1".into(),
+        public_key: Some("original".into()),
+    };
+    let error = RecoveryErrorNotice {
+        backup: backup.clone(),
+        message: "Could not read the backup secret".into(),
+        recovery_was_complete: false,
+    };
+    restoring.recovery_error.set(Some(error.clone()));
+    restoring.clear_stale_error(&BackupAvailability::Present(backup.clone()));
+    assert_eq!(restoring.recovery_error.get(), Some(error.clone()));
+    restoring.clear_stale_error(&BackupAvailability::Absent);
+    assert_eq!(restoring.recovery_error.get(), None);
+    restoring.recovery_error.set(Some(error));
+    restoring.clear_stale_error(&BackupAvailability::Present(SdkBackup {
+        public_key: Some("replacement".into()),
+        ..backup
+    }));
+    assert_eq!(restoring.recovery_error.get(), None);
 }
 
 #[cfg(test)]
