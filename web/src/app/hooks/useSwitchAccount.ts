@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import type { AccountSummary } from '../../backend/protocol.gen';
 import type { StreamStore } from '../../backend/replica';
 import { useAppBackend } from '../components/BackendLoader';
-import { AppBackend, isLoggedIn, pickActiveAccount } from '../state/backend';
+import { AppBackend, pickActiveAccount, showableAccount } from '../state/backend';
 import {
   AccountDestination,
   AccountView,
@@ -11,12 +11,12 @@ import {
   destinationPath,
   dropPendingSwitch,
   endPendingSwitch,
+  reportSwitchFailure,
   samePath,
   startPendingSwitch,
   switchState,
 } from '../state/accountSwitch';
 import { readNavToActivePath } from '../state/navToActivePath';
-import { setLastActivePath } from '../pages/lastActivePath';
 import { ScreenSize, useScreenSizeContext } from './useScreenSize';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../features/recovery/backupChoice';
 import { AccountDataEvent } from '../../types/matrix/accountData';
@@ -24,9 +24,9 @@ import { AccountDataEvent } from '../../types/matrix/accountData';
 export type { AccountDestination, SwitchOutcome } from '../state/accountSwitch';
 
 /**
- * How long a switch waits for an account to have its rooms on hand before
- * it shows the account anyway, with the loading screen. An account that
- * syncs in the background has them at once.
+ * How long a switch waits for an account to have its rooms on hand. An
+ * account that syncs in the background has them at once; one that is still
+ * restoring after this is not switched to, and the open account stays.
  */
 const READY_WAIT_MS = 8000;
 
@@ -34,113 +34,139 @@ const READY_WAIT_MS = 8000;
 const SHOWN_WAIT_MS = 5000;
 
 // One for the whole app: any switch supersedes one still on its way, from
-// whichever component it came.
+// whichever component it came, and lets go of what it opened at once.
 let latest = 0;
+let abortLatest: (() => void) | undefined;
 
-const whenSettled = (check: () => boolean, stores: StreamStore[], ms: number): Promise<void> =>
-  new Promise((resolve) => {
-    if (check()) {
-      resolve();
-      return;
-    }
-    let timer = 0;
-    const stops: Array<() => void> = [];
-    const done = () => {
-      window.clearTimeout(timer);
-      stops.forEach((stop) => stop());
-      resolve();
-    };
-    stores.forEach((store) =>
-      stops.push(
-        store.subscribe(() => {
-          if (check()) done();
-        })
-      )
-    );
-    timer = window.setTimeout(done, ms);
-  });
+const unavailable = (summary: AccountSummary | undefined, account: string): SwitchOutcome => ({
+  status: 'failed',
+  reason: summary ? 'unavailable' : 'unknown',
+  message: summary
+    ? `${summary.userId ?? account} cannot be opened now.`
+    : `${account} is not on this device.`,
+});
+
+/** The same sign-in of the account, still one that can be shown. */
+const stillShowable = (backend: AppBackend, summary: AccountSummary): boolean => {
+  const now = backend.accounts.get(summary.account);
+  return showableAccount(now) && now?.signIn === summary.signIn;
+};
 
 /**
- * Opens what the client of an account reads before it shows anything, so
- * that it shows the account from its first frame. Returns the stores and
- * how to let them go; they stay open a moment longer by themselves, until
- * the client has them.
+ * What the rail shows of an account that is not on the screen: kept open for
+ * every signed-in account (its session for its mark, its rooms and spaces
+ * for its tiles and counts, its saved space order and folders).
  */
-export const warmAccount = (backend: AppBackend, summary: AccountSummary) => {
+const railStores = (backend: AppBackend, summary: AccountSummary) => {
   const { replica } = backend;
   const { account, signIn } = summary;
   const session = replica.store('session', {}, account, signIn);
   const rooms = replica.store('rooms', {}, account, signIn);
   const spaces = replica.store('spaces', {}, account, signIn);
-  const stores: StreamStore[] = [
-    session,
-    rooms,
-    spaces,
+  const order = replica.store(
+    'accountData',
+    { type: AccountDataEvent.CinnySpaces },
+    account,
+    signIn
+  );
+  const all: StreamStore[] = [session, rooms, spaces, order];
+  return { session, rooms, spaces, all };
+};
+
+/**
+ * What the client of an account reads before it shows anything, beyond what
+ * the rail keeps: opened for the account a switch goes to, and let go as
+ * soon as that switch is over or loses.
+ */
+const clientStores = (backend: AppBackend, summary: AccountSummary): StreamStore[] => {
+  const { replica } = backend;
+  const { account, signIn } = summary;
+  return [
     replica.store('typingRooms', {}, account, signIn),
     replica.store('keyBackup', {}, account, signIn),
     replica.store('accountData', { type: KEY_BACKUP_EVENT }, account, signIn),
     replica.store('accountData', { type: BACKUP_DISABLED_EVENT }, account, signIn),
-    // What the rail shows of the account: its space order and folders, and
-    // what its verification mark reads.
-    replica.store('accountData', { type: AccountDataEvent.CinnySpaces }, account, signIn),
-    replica.store('devices', {}, account, signIn),
   ];
-  stores.forEach((store) => replica.retain(store));
-  const ready = () => {
-    const now = backend.accounts.get(account);
-    const value = session.get();
-    return (
-      now?.phase === 'ready' &&
-      !!now.slot &&
-      !!value?.homeserver &&
-      rooms.status === 'ready' &&
-      spaces.status !== 'loading' &&
-      (value.roomListLoaded || rooms.all().length > 0)
-    );
-  };
-  return {
-    rooms,
-    spaces,
-    stores,
-    ready,
-    release: () => stores.forEach((store) => replica.release(store)),
-  };
 };
+
+type Wait = 'ready' | 'invalid' | 'timeout' | 'aborted';
+
+/**
+ * Waits until `ready`, until the account stops being the one asked for
+ * (signed out, removed, cleared, signed in again), until `ms` pass, or until
+ * `signal` says a newer switch took over.
+ */
+const waitFor = (
+  backend: AppBackend,
+  summary: AccountSummary,
+  ready: () => boolean,
+  stores: StreamStore[],
+  ms: number,
+  signal: { aborted: boolean; onAbort?: () => void }
+): Promise<Wait> =>
+  new Promise((resolve) => {
+    const check = (): Wait | undefined => {
+      if (signal.aborted) return 'aborted';
+      if (!stillShowable(backend, summary)) return 'invalid';
+      return ready() ? 'ready' : undefined;
+    };
+    const first = check();
+    if (first) {
+      resolve(first);
+      return;
+    }
+    const stops: Array<() => void> = [];
+    let timer = 0;
+    const done = (result: Wait) => {
+      window.clearTimeout(timer);
+      stops.forEach((stop) => stop());
+      // eslint-disable-next-line no-param-reassign
+      signal.onAbort = undefined;
+      resolve(result);
+    };
+    const recheck = () => {
+      const result = check();
+      if (result) done(result);
+    };
+    [...stores, backend.accounts].forEach((store) => stops.push(store.subscribe(recheck)));
+    // eslint-disable-next-line no-param-reassign
+    signal.onAbort = () => done('aborted');
+    timer = window.setTimeout(() => done('timeout'), ms);
+  });
 
 const accountView = (
   summary: AccountSummary,
-  rooms: ReturnType<typeof warmAccount>['rooms'],
-  spaces: ReturnType<typeof warmAccount>['spaces'],
+  rail: ReturnType<typeof railStores>,
   mobile: boolean
 ): AccountView => ({
-  rooms: { get: rooms.get, all: rooms.all },
-  spaces: spaces.all(),
+  rooms: { get: rail.rooms.get, all: rail.rooms.all },
+  spaces: rail.spaces.all(),
   savedPath: (navId) => readNavToActivePath(summary.account, navId),
   mobile,
 });
 
 /**
- * Keeps what the client of every other signed-in account reads first open,
- * so that a switch to any of them, also by Back or Forward, shows it from
- * its first frame. Each account syncs anyway; this only listens.
+ * Keeps what the rail shows of every other signed-in account open (see
+ * `railStores`), and only that: a switch opens the rest for its target.
  */
 export const useWarmAccounts = (accounts: readonly AccountSummary[], shown?: string) => {
   const backend = useAppBackend();
   const key = accounts
-    .filter((summary) => summary.account !== shown && isLoggedIn(summary) && !summary.cleaning)
+    .filter((summary) => summary.account !== shown && showableAccount(summary))
     .map((summary) => `${summary.account}\n${summary.signIn ?? ''}`)
     .sort()
     .join('\n\n');
   useEffect(() => {
     if (!key) return undefined;
-    const warm = key.split('\n\n').map((entry) => {
+    const held = key.split('\n\n').flatMap((entry) => {
       const [account, signIn] = entry.split('\n');
       const summary = backend.accounts.get(account);
-      return summary && summary.signIn === (signIn || undefined)
-        ? warmAccount(backend, summary)
-        : undefined;
+      if (!summary || summary.signIn !== (signIn || undefined)) return [];
+      const stores = railStores(backend, summary).all;
+      stores.forEach((store) => backend.replica.retain(store));
+      return stores;
     });
-    return () => warm.forEach((entry) => entry?.release());
+    return () => held.forEach((store) => backend.replica.release(store));
   }, [backend, key]);
 };
 
@@ -155,8 +181,11 @@ export const useWarmAccounts = (accounts: readonly AccountSummary[], shown?: str
  *
  * The account that is open stays on the screen until the other one has its
  * rooms on hand; then both the account and the address change in one
- * render. Several switches in a row: the last one wins, the others resolve
- * as `superseded`. A switch that fails leaves the open account where it was.
+ * render. An account that cannot be shown, or does not get ready in time,
+ * is not switched to: `failed`, and the open account stays as it was.
+ * Several switches in a row, or the user going elsewhere meanwhile: the last
+ * one wins, the others resolve as `superseded` and leave nothing behind.
+ * Which account opens next time is recorded only once it is on the screen.
  * `replace` replaces the current history entry instead of adding one.
  *
  * Works anywhere below the router, also outside the signed-in pages (the
@@ -173,7 +202,7 @@ export const useSwitchAccount = () => {
     key: location.key,
   };
 
-  return useCallback(
+  const attemptSwitch = useCallback(
     async (
       account: string,
       destination: AccountDestination,
@@ -181,62 +210,58 @@ export const useSwitchAccount = () => {
     ): Promise<SwitchOutcome> => {
       latest += 1;
       const attempt = latest;
+      abortLatest?.();
       // A switch still on its way is dropped at once: the open account
       // stays until this one is ready.
       dropPendingSwitch();
+      const signal: { aborted: boolean; onAbort?: () => void } = { aborted: false };
+      abortLatest = () => {
+        signal.aborted = true;
+        signal.onAbort?.();
+      };
+      const startKey = here.current.key;
+
       const summary = backend.accounts.get(account);
-      if (!summary) {
-        return {
-          status: 'failed',
-          reason: 'unknown',
-          message: `${account} is not on this device.`,
-        };
-      }
-      if (!isLoggedIn(summary) || summary.cleaning) {
-        return {
-          status: 'failed',
-          reason: 'unavailable',
-          message: `${summary.userId ?? account} cannot be opened now.`,
-        };
-      }
+      if (!summary || !showableAccount(summary)) return unavailable(summary, account);
       const open = pickActiveAccount(backend.accounts.all(), backend.lastActive)?.account;
       const switching = open !== account;
-      const warm = warmAccount(backend, summary);
+
+      const rail = railStores(backend, summary);
+      const client = switching ? clientStores(backend, summary) : [];
+      const held = [...rail.all, ...client];
+      held.forEach((store) => backend.replica.retain(store));
       try {
-        if (switching) {
-          try {
-            await backend.client.request('accounts.setActive', { account });
-          } catch (error) {
-            if (attempt !== latest) return { status: 'superseded' };
-            return {
-              status: 'failed',
-              reason: 'refused',
-              message: error instanceof Error ? error.message : String(error),
-            };
-          }
-          if (attempt !== latest) return { status: 'superseded' };
-          await whenSettled(warm.ready, warm.stores, READY_WAIT_MS);
-        } else {
-          await whenSettled(
-            () => warm.rooms.status !== 'loading' && warm.spaces.status !== 'loading',
-            warm.stores,
-            READY_WAIT_MS
-          );
+        const { session, rooms, spaces } = rail;
+        const ready = switching
+          ? () => {
+              const value = session.get();
+              return (
+                !!value?.homeserver &&
+                !!backend.accounts.get(account)?.slot &&
+                rooms.status === 'ready' &&
+                spaces.status !== 'loading' &&
+                (value.roomListLoaded || rooms.all().length > 0)
+              );
+            }
+          : () => rooms.status !== 'loading' && spaces.status !== 'loading';
+        const waited = await waitFor(backend, summary, ready, held, READY_WAIT_MS, signal);
+        if (waited === 'aborted' || attempt !== latest) return { status: 'superseded' };
+        if (waited === 'invalid' || (waited === 'timeout' && switching)) {
+          return unavailable(backend.accounts.get(account), account);
         }
-        if (attempt !== latest) return { status: 'superseded' };
-        const path = destinationPath(
-          accountView(summary, warm.rooms, warm.spaces, mobile),
-          destination
-        );
-        // Another account at the same address is a step of its own, which Back
-        // undoes; the same account at the same address is not.
-        const replace = options?.replace || (!switching && samePath(path, here.current.path));
+        // The user went elsewhere while the account got ready.
+        if (here.current.key !== startKey) return { status: 'superseded' };
+        // Checked again right before the address changes.
+        if (!stillShowable(backend, summary)) {
+          return unavailable(backend.accounts.get(account), account);
+        }
+        const path = destinationPath(accountView(summary, rail, mobile), destination);
+        const state = switchState(account, summary.signIn);
         if (!switching) {
-          navigate(path, { replace, state: switchState(account) });
+          const replace = options?.replace || samePath(path, here.current.path);
+          navigate(path, { replace, state, flushSync: true });
           return { status: 'opened', account, path };
         }
-        // Where the account opens next time, also if this tab closes now.
-        setLastActivePath(account, path);
         const shown = await new Promise<boolean>((resolve) => {
           // A navigation that never happens (a page held it back) leaves
           // the open account as it is.
@@ -244,6 +269,7 @@ export const useSwitchAccount = () => {
           startPendingSwitch({
             seq: attempt,
             account,
+            signIn: summary.signIn,
             path,
             fromKey: here.current.key,
             settle: (ok) => {
@@ -251,15 +277,33 @@ export const useSwitchAccount = () => {
               resolve(ok);
             },
           });
-          navigate(path, { replace, state: switchState(account) });
+          // The account and the address change in the same render, which
+          // the router commits before it returns.
+          navigate(path, { replace: options?.replace, state, flushSync: true });
         });
         if (!shown || attempt !== latest) return { status: 'superseded' };
         return { status: 'opened', account, path };
       } finally {
-        warm.release();
+        held.forEach((store) => backend.replica.release(store));
+        if (attempt === latest) abortLatest = undefined;
       }
     },
     [backend, navigate, mobile]
+  );
+
+  return useCallback(
+    async (
+      account: string,
+      destination: AccountDestination,
+      options?: { replace?: boolean }
+    ): Promise<SwitchOutcome> => {
+      const outcome = await attemptSwitch(account, destination, options);
+      // Said where the user clicked: the rail shows the last failure.
+      if (outcome.status === 'failed') reportSwitchFailure(outcome.message);
+      else if (outcome.status === 'opened') reportSwitchFailure(undefined);
+      return outcome;
+    },
+    [attemptSwitch]
   );
 };
 

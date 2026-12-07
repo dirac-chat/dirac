@@ -4,6 +4,7 @@ import {
   getHomePath,
   getInboxInvitesPath,
   getInboxNotificationsPath,
+  getSpaceLobbyPath,
   getSpacePath,
   getSpaceRoomPath,
   getDirectRoomPath,
@@ -22,7 +23,7 @@ import { Rooms, aliasOrRoomId, roomIdForAlias, roomToParentsOf } from './rooms';
  * - `home`: the account's Home, at the room last open there when it is
  *   still there (on a phone, Home's list).
  * - `space`: the space, at the room last open in it when that room is still
- *   in the space; otherwise the space itself (its lobby). A space the account
+ *   in the space; otherwise its lobby. A space the account
  *   is no longer in opens Home. On a phone the space's room list, as today.
  * - `room`: the room, in the space it belongs to (as opening it from a
  *   notification does), or in Home. `eventId` jumps to an event, `threadId`
@@ -150,7 +151,12 @@ export const destinationPath = (view: AccountView, destination: AccountDestinati
       if (!joined(view.rooms.get(spaceId))) return getHomePath();
       const spacePath = getSpacePath(aliasOrRoomId(view.rooms, spaceId));
       if (view.mobile) return spacePath;
-      return lastPathInSpace(view, spaceId, spacePath) ?? spacePath;
+      // On a desktop the space's own page is its lobby: the address is
+      // final, so no redirect of the router can lose whose it is.
+      return (
+        lastPathInSpace(view, spaceId, spacePath) ??
+        getSpaceLobbyPath(aliasOrRoomId(view.rooms, spaceId))
+      );
     }
     case 'room': {
       const { roomId, eventId, threadId } = destination;
@@ -186,6 +192,7 @@ export const destinationPath = (view: AccountView, destination: AccountDestinati
 export type PendingSwitch = {
   seq: number;
   account: string;
+  signIn: string | undefined;
   path: string;
   /** The key of the history entry the switch started on. */
   fromKey: string;
@@ -248,56 +255,79 @@ export const samePath = (a: string, b: string): boolean => {
   return norm(a) === norm(b);
 };
 
-/** The history state of a switch's navigation: the account it opens. */
-export type SwitchState = { diracAccount: string };
+/**
+ * The account a history entry is shown under, as kept in the entry itself:
+ * in the router's state of an entry a switch made (`usr`), and in the
+ * browser's state of every entry once it was shown.
+ */
+export type EntryOwner = { account: string; signIn: string | undefined };
 
-export const switchState = (account: string): SwitchState => ({ diracAccount: account });
+/** The router state of a switch's navigation: the account it opens. */
+export type SwitchState = { diracAccount: string; diracSignIn?: string };
 
-/** The account a history entry made by a switch opens, if it is one. */
-export const switchedAccount = (state: unknown): string | undefined => {
-  const account = (state as Partial<SwitchState> | null | undefined)?.diracAccount;
-  return typeof account === 'string' ? account : undefined;
+export const switchState = (account: string, signIn?: string): SwitchState =>
+  signIn ? { diracAccount: account, diracSignIn: signIn } : { diracAccount: account };
+
+const ownerOf = (state: unknown): EntryOwner | undefined => {
+  const value = state as Partial<SwitchState> | null | undefined;
+  if (!value || typeof value.diracAccount !== 'string') return undefined;
+  return {
+    account: value.diracAccount,
+    signIn: typeof value.diracSignIn === 'string' ? value.diracSignIn : undefined,
+  };
 };
 
-const ENTRY_ACCOUNTS_KEY = 'dirac-history-accounts';
-const ENTRY_ACCOUNTS_MAX = 300;
-
-const readEntryAccounts = (): Array<[string, string]> => {
-  try {
-    const stored = JSON.parse(window.sessionStorage.getItem(ENTRY_ACCOUNTS_KEY) ?? '[]');
-    return Array.isArray(stored) ? stored : [];
-  } catch {
-    return [];
-  }
-};
-
-let entryAccounts: Map<string, string> | undefined;
+/** The account a switch's history entry opens, from the router's state. */
+export const switchedAccount = (state: unknown): string | undefined => ownerOf(state)?.account;
+export const switchedOwner = (state: unknown): EntryOwner | undefined => ownerOf(state);
 
 /**
- * Which account a history entry of this tab was shown under, so that Back
- * and Forward across a switch open each address in its own account. Kept
- * for the tab's session, as the history itself is.
+ * Whether the browser's current history entry is the one the router shows
+ * as `key`. The first entry of a page load has no key of its own
+ * (`default`), and no key in the browser's state.
  */
-export const entryAccount = (key: string): string | undefined => {
-  entryAccounts ??= new Map(readEntryAccounts());
-  return entryAccounts.get(key);
+const isCurrentEntry = (key: string): boolean => {
+  const state = window.history.state as { key?: unknown } | null;
+  return key === 'default' ? !state || state.key === undefined : state?.key === key;
 };
 
-export const rememberEntryAccount = (key: string, account: string): void => {
-  // The first entry of a page load has no key of its own.
-  if (key === 'default') return;
-  entryAccounts ??= new Map(readEntryAccounts());
-  if (entryAccounts.get(key) === account) return;
-  entryAccounts.delete(key);
-  entryAccounts.set(key, account);
-  while (entryAccounts.size > ENTRY_ACCOUNTS_MAX) {
-    const oldest = entryAccounts.keys().next().value;
-    if (oldest === undefined) break;
-    entryAccounts.delete(oldest);
+/** The account the browser's entry for `key` was shown under, if known. */
+export const historyOwner = (key: string): EntryOwner | undefined =>
+  isCurrentEntry(key) ? ownerOf(window.history.state) : undefined;
+
+/**
+ * Writes the account an entry is shown under into the browser's entry, so
+ * that Back and Forward open it in that account, also after a reload and
+ * for the tab's first entry. Entries the router or a dialog write later copy
+ * or replace it; each is stamped again when it is shown.
+ */
+export const stampHistoryOwner = (key: string, owner: EntryOwner): void => {
+  if (!isCurrentEntry(key)) return;
+  const state = (window.history.state ?? {}) as Record<string, unknown>;
+  const now = ownerOf(state);
+  if (now?.account === owner.account && now.signIn === owner.signIn) return;
+  window.history.replaceState({ ...state, ...switchState(owner.account, owner.signIn) }, '');
+};
+
+/** The last switch that failed, for the rail to say why. */
+export type SwitchFailure = { seq: number; message: string };
+let lastFailure: SwitchFailure | undefined;
+let failureSeq = 0;
+const failureListeners = new Set<() => void>();
+export const getSwitchFailure = (): SwitchFailure | undefined => lastFailure;
+export const subscribeSwitchFailure = (listener: () => void): (() => void) => {
+  failureListeners.add(listener);
+  return () => {
+    failureListeners.delete(listener);
+  };
+};
+export const reportSwitchFailure = (message: string | undefined): void => {
+  if (message === undefined) {
+    if (!lastFailure) return;
+    lastFailure = undefined;
+  } else {
+    failureSeq += 1;
+    lastFailure = { seq: failureSeq, message };
   }
-  try {
-    window.sessionStorage.setItem(ENTRY_ACCOUNTS_KEY, JSON.stringify([...entryAccounts]));
-  } catch {
-    // Without session storage, Back keeps the open account.
-  }
+  failureListeners.forEach((listener) => listener());
 };

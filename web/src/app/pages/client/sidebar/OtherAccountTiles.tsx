@@ -168,30 +168,35 @@ export function OtherSpaceTile({ space, picture, unread, rooms, onOpen }: SpaceT
   const { onContextMenu, menu } = useTileMenu((close, mobile) => (
     <OtherTileMenu rooms={rooms} unread={!!unread} space={space} close={close} mobile={mobile} />
   ));
+  // The menu is beside the tile, not in it: a click in it must not reach
+  // the tile, which would open the space (React passes events up through
+  // the menu's portal).
   return (
-    <SidebarItem
-      as="button"
-      type="button"
-      data-id={space.roomId}
-      aria-label={space.name}
-      onClick={onOpen}
-      onContextMenu={onContextMenu}
-    >
-      <SidebarItemTooltip tooltip={space.name}>
-        {(triggerRef) => (
-          <SidebarAvatar ref={triggerRef}>
-            <RoomAvatar
-              roomId={space.roomId}
-              src={picture ? space.avatarUrl : undefined}
-              alt={space.name}
-              renderFallback={() => <Text size="H4">{nameInitials(space.name, 2)}</Text>}
-            />
-          </SidebarAvatar>
-        )}
-      </SidebarItemTooltip>
-      <UnreadMark unread={unread} />
+    <>
+      <SidebarItem
+        as="button"
+        type="button"
+        data-id={space.roomId}
+        aria-label={space.name}
+        onClick={onOpen}
+        onContextMenu={onContextMenu}
+      >
+        <SidebarItemTooltip tooltip={space.name}>
+          {(triggerRef) => (
+            <SidebarAvatar ref={triggerRef}>
+              <RoomAvatar
+                roomId={space.roomId}
+                src={picture ? space.avatarUrl : undefined}
+                alt={space.name}
+                renderFallback={() => <Text size="H4">{nameInitials(space.name, 2)}</Text>}
+              />
+            </SidebarAvatar>
+          )}
+        </SidebarItemTooltip>
+        <UnreadMark unread={unread} />
+      </SidebarItem>
       {menu}
-    </SidebarItem>
+    </>
   );
 }
 

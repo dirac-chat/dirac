@@ -1,6 +1,7 @@
 import React, { useCallback, useMemo, useState } from 'react';
-import { atom } from 'jotai';
+import { SetStateAction, atom } from 'jotai';
 import { Box, Button, color, Icon, Icons, Spinner, Text } from 'folds';
+import { boundAtomsOwnerAtom } from '../../state/hooks/useBindAtoms';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAlive } from '../../hooks/useAlive';
@@ -17,7 +18,34 @@ import {
  * Rooms whose form was closed with a repair left: their space did not take
  * them, or their members could not be let into their calls.
  */
-export const unlistedRoomsAtom = atom<Unresolved[]>([]);
+const unlistedByOwnerAtom = atom<ReadonlyMap<string, Unresolved[]>>(new Map());
+const NONE: Unresolved[] = [];
+
+export const unlistedRoomsAtom = atom(
+  // Each sign-in's own: the repairs a form of the account on the screen
+  // left, never another account's.
+  (get) => get(unlistedByOwnerAtom).get(get(boundAtomsOwnerAtom) ?? '') ?? NONE,
+  (get, set, update: SetStateAction<Unresolved[]>) => {
+    const owner = get(boundAtomsOwnerAtom) ?? '';
+    const all = get(unlistedByOwnerAtom);
+    const now = all.get(owner) ?? NONE;
+    const next = typeof update === 'function' ? update(now) : update;
+    set(unlistedByOwnerAtom, new Map(all).set(owner, next));
+  }
+);
+
+/**
+ * Keeps a repair for the sign-in whose form made it (`owner`, an
+ * `atomsOwnerKey`), whichever account is on the screen when the form's
+ * request comes back.
+ */
+export const keepUnlistedForAtom = atom(
+  null,
+  (get, set, { owner, failure }: { owner: string; failure: Unresolved }) => {
+    const all = get(unlistedByOwnerAtom);
+    set(unlistedByOwnerAtom, new Map(all).set(owner, [...(all.get(owner) ?? NONE), failure]));
+  }
+);
 
 /**
  * Says that a room was created but is not in its space, and lists it there

@@ -266,35 +266,30 @@ export function UnverifiedTab({ variant = 'tile' }: { variant?: UnverifiedTabVar
 }
 
 /**
- * The shield of an account that is not the open one, read from its own
- * streams with the open account's rules: what it needs, that its
- * verification could not be checked or is still being checked, or its other
- * devices that are not verified. Opening the account offers to act on it.
+ * The shield of an account that is not the open one, read from its session
+ * alone with the open account's rules: what this device needs for it, or
+ * that its verification could not be checked or is still being checked.
+ * Its other devices are counted once it is opened (that needs its device
+ * list, which is not kept for an account off the screen).
  */
 export function AccountShieldMark({ account }: { account: string }) {
   const session = useSessionVerification(account);
   const current = recoveryNeed(session);
-  const verified = deviceVerification(session);
-  const checking = verified === undefined;
+  const checking = deviceVerification(session) === undefined;
   const settled = useSettled(account, checking || current === 'unverified');
-  const others = useOtherDevicesState(verified ? account : undefined);
-  let need: RecoveryNeed | 'checking' | 'devices' | undefined =
+  let need: RecoveryNeed | 'checking' | undefined =
     current === 'unverified' && !settled ? undefined : current;
   let label = need ? TOOLTIP[need as RecoveryNeed] : undefined;
   if (!need && checking && settled) {
     need = 'checking';
     label = verificationCheckDescription(session?.verificationError);
-  } else if (!need && verified && (others.count > 0 || others.status)) {
-    need = 'devices';
-    label = others.count > 0 ? `${others.label}: ${others.count}` : others.label;
   }
   if (!need || !label) return null;
-  const dim = need === 'checking' || (need === 'devices' && others.status === 'checking');
   return (
     <span
       className={railCss.Shield}
       data-damaged={need === 'damaged'}
-      data-checking={dim || undefined}
+      data-checking={need === 'checking' || undefined}
       data-testid="account-shield"
       data-need={need}
       title={label}

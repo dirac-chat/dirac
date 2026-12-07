@@ -812,7 +812,8 @@ const DEFAULT_POWER_TAGS: PowerLevelTags = {
   0: { name: 'Member' },
 };
 
-// The place reading stopped that the user was already offered, by room: it
+// The place reading stopped that the user was already offered, by sign-in
+// and room: it
 // is not offered again when the room's timeline is built anew.
 const dismissedUnread = new Map<string, string>();
 
@@ -896,6 +897,8 @@ export function RoomTimeline({
   // A reply picked here goes to the draft of this timeline: the room's main
   // timeline, or this thread, of the sign-in shown.
   const signIn = useSignIn();
+  // The same room of two accounts has an offer of its own in each.
+  const dismissKey = `${account}\n${signIn ?? ''}\n${roomId}`;
   const setReplyDraft = useSetAtom(
     roomIdToReplyDraftAtomFamily(
       draftKey(account, roomId, focus.t === 'thread' ? focus.rootId : undefined, signIn)
@@ -1659,7 +1662,7 @@ export function RoomTimeline({
       unreadLookedRef.current = true;
       setUnreadLooked(true);
       if (!hasUnreadRef.current || !fullyReadEventId) return;
-      if (dismissedUnread.get(roomId) === fullyReadEventId) return;
+      if (dismissedUnread.get(dismissKey) === fullyReadEventId) return;
       if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
@@ -1670,15 +1673,15 @@ export function RoomTimeline({
     items.length,
     loadingBack,
     fullyReadEventId,
-    roomId,
+    dismissKey,
     rowNear,
     provisional,
   ]);
   const dismissUnreadTarget = useCallback(() => {
     if (!paintedRef.current) return;
-    if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
+    if (unreadTargetRef.current) dismissedUnread.set(dismissKey, unreadTargetRef.current);
     setUnreadTarget(undefined);
-  }, [roomId]);
+  }, [dismissKey]);
   // Scrolling up to the place by hand ends the offer as well.
   useEffect(() => {
     const scroll = scrollRef.current;

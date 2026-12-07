@@ -34,12 +34,6 @@ if (!outsiderAccount) {
   console.log(`skipped: ${count + 1} DIRAC_TEST_ACCOUNTS are needed (one writes from outside)`);
   process.exit(0);
 }
-if ((process.env.BACKEND_TEST_BROWSER ?? 'chromium') === 'webkit') {
-  // Its tabs do not offer the login page while another tab is signed in, and
-  // the suite signs the further accounts in from such tabs.
-  console.log('skipped: WebKit, until accounts are added through Add Account');
-  process.exit(0);
-}
 const widths = String(process.env.ACCOUNT_SWITCH_WIDTHS ?? options.widths ?? '1280,390')
   .split(',')
   .map(Number);
@@ -62,6 +56,20 @@ const until = async (check, { timeout } = PATIENCE) => {
       setTimeout(resolve, 250);
     });
   }
+};
+
+/**
+ * Signs a further account in with Add Account, from the rail's tile, over
+ * the open account's page; the new account opens at its Home.
+ */
+const addAccount = async (page, { user, password }) => {
+  await page.getByTestId('add-account-tab').click(PATIENCE);
+  const dialog = page.getByTestId('add-account');
+  await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await dialog.locator('input[name="usernameInput"]').fill(user);
+  await dialog.locator('input[name="passwordInput"]').fill(password);
+  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.waitFor({ state: 'detached', ...PATIENCE });
 };
 
 const errors = [];
@@ -165,6 +173,10 @@ const sampleSwitch = async (page, run, arg) => {
           t: Math.round(performance.now() - began),
           account: document.documentElement.dataset.account ?? null,
           url: document.documentElement.dataset.path ?? null,
+          // What the address bar says (the router keeps the path in the
+          // fragment), and whether the page can be used in this frame.
+          bar: decodeURIComponent(location.hash.replace(/^#/, '')),
+          usable: !document.querySelector('[data-testid="client-layout"]')?.closest('[inert]'),
           loading:
             (document.body.textContent ?? '').includes('Heating up') ||
             !!document.querySelector('[data-testid="client-restarting"]'),
@@ -251,6 +263,17 @@ const checkFrames = (label, frames, { from, to, fromUrl, toUrl, foreign, rail, o
       note(`old account at ${frame.url}`);
     }
     if (frame.account === to && toUrl && frame.url !== toUrl) note(`new account at ${frame.url}`);
+    // The address bar never names the other account's address while the
+    // account on screen can be used.
+    const same = (x, y) =>
+      (x ?? '').replace(/\/+$/, '') === decodeURIComponent(y ?? '').replace(/\/+$/, '');
+    if (frame.usable && frame.url && !same(frame.bar.split('?')[0], frame.url.split('?')[0])) {
+      note(
+        `${frame.account === from ? 'old' : 'new'} account usable at ${
+          frame.url
+        } while the address is ${frame.bar}`
+      );
+    }
     if (frame.title && foreign(frame.account).includes(frame.title)) {
       note(`${frame.account} shows "${frame.title}"`);
     }
@@ -283,25 +306,12 @@ const run = async (context, page) => {
     return own ? allTitles.filter((title) => !titlesOf(own).includes(title)) : [];
   };
 
-  // Sign every account in: the others from tabs that were on the login page
-  // before the first account signed in, as Add Account is not here yet.
+  // The first account signs in on the login page, the others with Add Account.
   await page.goto(`${base}/`);
   await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-  const others = [];
-  for (let index = 1; index < accounts.length; index += 1) {
-    const tab = await context.newPage();
-    tab.on('pageerror', (error) => errors.push(`tab ${index}: ${error.message}`));
-    await tab.goto(`${base}/`);
-    await tab.locator('input[name="usernameInput"]').waitFor(PATIENCE);
-    others.push(tab);
-  }
   await fillLogin(page, accounts[0].user, accounts[0].password);
   await page.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
-  for (const [index, tab] of others.entries()) {
-    await fillLogin(tab, accounts[index + 1].user, accounts[index + 1].password);
-    await tab.waitForFunction(() => document.documentElement.dataset.account, null, PATIENCE);
-    await tab.close();
-  }
+  for (const account of accounts.slice(1)) await addAccount(page, account);
   // Read receipts go out only from the window that has the focus.
   await page.bringToFront();
   await page.waitForFunction(() => document.hasFocus(), null, PATIENCE);

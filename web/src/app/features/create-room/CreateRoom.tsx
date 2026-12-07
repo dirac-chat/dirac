@@ -14,6 +14,7 @@ import {
   TextArea,
 } from 'folds';
 import { useSetAtom } from 'jotai';
+import { atomsOwnerKey } from '../../state/hooks/useBindAtoms';
 import { SettingTile } from '../../components/setting-tile';
 import { SequenceCard } from '../../components/sequence-card';
 import {
@@ -22,7 +23,7 @@ import {
   knockSupported,
   restrictedSupported,
 } from '../../utils/matrix';
-import { useAccount, useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import { millisecondsToMinutes, replaceSpaceWithDash } from '../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
@@ -35,7 +36,7 @@ import {
   NotListedError,
   NotListedNotice,
   Repairs,
-  unlistedRoomsAtom,
+  keepUnlistedForAtom,
   Unresolved,
   AdditionalCreatorInput,
   allowCallsForMembers,
@@ -84,10 +85,13 @@ export function CreateRoomForm({
   const command = useCommand();
   const ownUserId = useAccount();
   const alive = useAlive();
-  const setUnlisted = useSetAtom(unlistedRoomsAtom);
+  // A repair left when the form closes stays the account's that made it,
+  // also when its request comes back after a switch to another account.
+  const keepUnlistedFor = useSetAtom(keepUnlistedForAtom);
+  const owner = atomsOwnerKey(ownUserId, useSignIn());
   const keepForLobby = useCallback(
-    (failure: Unresolved) => setUnlisted((kept) => [...kept, failure]),
-    [setUnlisted]
+    (failure: Unresolved) => keepUnlistedFor({ owner, failure }),
+    [keepUnlistedFor, owner]
   );
 
   const capabilities = useCapabilities();

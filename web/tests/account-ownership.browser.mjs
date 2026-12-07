@@ -1,0 +1,331 @@
+// What is opened under one account never acts as another, against a test
+// homeserver with two accounts signed in in one tab: another account's
+// space that it never visited and Join with Address from its add button open
+// in that account; Back from a switch, from the tab's first page, returns to
+// the first account; a settings dialog open on a phone closes when another
+// account is switched to; a page notification opens its own account; and
+// Back after Add Account returns to the first account. Switches go through
+// the rail, or through the switch action a development build hands the page.
+import assert from 'node:assert/strict';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const allAccounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || allAccounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'chromium';
+const [first, second, third] = allAccounts;
+const PATIENCE = { timeout: 60_000 };
+const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+/**
+ * Signs a further account in with Add Account, from the rail's tile, over
+ * the open account's page; the new account opens at its Home.
+ */
+const addAccount = async (page, { user, password }) => {
+  await page.getByTestId('add-account-tab').click(PATIENCE);
+  const dialog = page.getByTestId('add-account');
+  await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await dialog.locator('input[name="usernameInput"]').fill(user);
+  await dialog.locator('input[name="passwordInput"]').fill(password);
+  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.waitFor({ state: 'detached', ...PATIENCE });
+};
+
+const errors = [];
+const consoleLines = [];
+
+const until = async (check, { timeout } = PATIENCE) => {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    try {
+      return await check();
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, 250);
+    });
+  }
+};
+
+const fillLogin = async (page, user, password) => {
+  await page.waitForURL((url) => `${url.href}/`.startsWith(loginUrl), PATIENCE);
+  await page.locator('input[name="usernameInput"]').fill(user);
+  await page.locator('input[name="passwordInput"]').fill(password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+};
+
+const results = [];
+/** Runs one case; a failure is recorded and the next case still runs. */
+let mainPage;
+const step = async (name, body) => {
+  try {
+    await body();
+    results.push(`${name}: pass`);
+  } catch (error) {
+    const lines = String(error?.message ?? error).split('\n');
+    const waiting = lines.find((line) => line.includes('waiting for')) ?? '';
+    const now = mainPage ? await shown(mainPage).catch(() => ({})) : {};
+    results.push(
+      `${name}: FAIL ${lines[0]} ${waiting.trim()} [page shows ${now.account} at ${now.path}]`
+    );
+  }
+};
+
+function shown(page) {
+  return page.evaluate(() => ({
+    account: document.documentElement.dataset.account,
+    path: document.documentElement.dataset.path,
+  }));
+}
+const showsAccount = (page, userId) =>
+  page.waitForFunction((id) => document.documentElement.dataset.account === id, userId, PATIENCE);
+
+const run = async (context, page) => {
+  mainPage = page;
+  const a = await device(homeserver, first);
+  const b = await device(homeserver, second);
+  const outsider = await device(homeserver, third);
+  const notes = await a.createRoom({ name: 'Avery Notes' });
+  await a.send(notes, 'notes of the first account');
+  const hall = await a.createRoom({ name: 'Shared Hall', preset: 'public_chat' });
+  await b.join(hall);
+  // A space of the second account, never opened there, that the first
+  // account is not in.
+  const yard = await b.createRoom({
+    name: 'Morgan Yard',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  const shed = await b.createRoom({ name: 'Morgan Shed', preset: 'public_chat' });
+  await b.setState(yard, 'm.space.child', shed, { via: [b.server] });
+  // A public space neither account is in, for Join with Address.
+  const square = await outsider.createRoom({
+    name: 'Town Square',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+
+  // Page notifications are recorded, not shown, so that a click can be made.
+  await context.grantPermissions(['notifications'], { origin: base });
+  await context.addInitScript(() => {
+    const made = [];
+    Reflect.set(window, 'madeNotifications', made);
+    class RecordedNotification {
+      static permission = 'granted';
+
+      static requestPermission = async () => 'granted';
+
+      constructor(title, options) {
+        this.title = title;
+        this.options = options;
+        this.onclick = null;
+        made.push(this);
+      }
+
+      close() {
+        this.closed = true;
+      }
+    }
+    Reflect.set(window, 'Notification', RecordedNotification);
+  });
+
+  await page.goto(`${base}/`);
+  await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+  await fillLogin(page, first.user, first.password);
+  await showsAccount(page, a.userId);
+  await addAccount(page, second);
+  await showsAccount(page, b.userId);
+  await page.bringToFront();
+  await page.waitForFunction(() => typeof window.diracSwitchAccount === 'function');
+  const group = (who) => `[data-testid="account-group"][data-account="${who.userId}"]`;
+  await page.locator(group(b)).waitFor(PATIENCE);
+
+  await step('foreign unvisited space', async () => {
+    // 1. Another account's space it never opened, from the rail on a desktop:
+    // it opens in that account, at its lobby, and offers nothing to join.
+    await page.evaluate(
+      (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.notes }),
+      { account: a.userId, notes }
+    );
+    await showsAccount(page, a.userId);
+    await page.getByText('notes of the first account').first().waitFor(PATIENCE);
+    await page.locator(`${group(b)} button[data-id="${yard}"]`).waitFor(PATIENCE);
+    await page.locator(`${group(b)} button[data-id="${yard}"]`).click();
+    await until(async () => {
+      const now = await shown(page);
+      assert.equal(now.account, b.userId, `the space opened as ${now.account} at ${now.path}`);
+      assert.match(decodeURIComponent(now.path), /\/lobby\/?/);
+    });
+    await page.getByText('Morgan Shed').first().waitFor(PATIENCE);
+  });
+
+  await step('join with address', async () => {
+    await page.evaluate(
+      (account) => window.diracSwitchAccount(account, { kind: 'home' }),
+      b.userId
+    );
+    await showsAccount(page, b.userId);
+    // 2. Join with Address from the first account's add button, while the
+    // second is open: the address opens in the first account.
+    await page.locator(`${group(a)} [data-testid="create-tab"]`).click();
+    await page.getByRole('button', { name: /Become a part of existing community/ }).click();
+    await page.locator('input[placeholder="#community:server"]').fill(square);
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await until(async () => {
+      const now = await shown(page);
+      assert.equal(now.account, a.userId, `the address opened as ${now.account} at ${now.path}`);
+      assert.ok(decodeURIComponent(now.path).includes(square), now.path);
+    });
+  });
+
+  await step('back from unkeyed entry', async () => {
+    // 3. Back from a switch made on the tab's first page (an entry the router
+    // gave no key) returns to the first account at its room.
+    const fresh = await context.newPage();
+    fresh.on('pageerror', (error) => errors.push(`fresh: ${error.message}`));
+    await fresh.goto(`${base}/#/home/${encodeURIComponent(notes)}`);
+    await fresh.getByText('notes of the first account').first().waitFor(PATIENCE);
+    await showsAccount(fresh, a.userId);
+    await fresh.locator(`${group(b)} [data-testid="account-home"]`).click();
+    await showsAccount(fresh, b.userId);
+    await fresh.goBack();
+    await until(async () => {
+      const now = await shown(fresh);
+      assert.equal(now.account, a.userId, `Back showed ${now.account} at ${now.path}`);
+    });
+    await fresh.getByText('notes of the first account').first().waitFor(PATIENCE);
+    await fresh.close();
+  });
+
+  await step('phone dialog across switch', async () => {
+    // 4. A settings dialog open on a phone closes with a switch to another
+    // account, instead of reopening as that account.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(
+      (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.hall }),
+      { account: a.userId, hall }
+    );
+    await showsAccount(page, a.userId);
+    await page.getByTestId('room-title').getByText('Shared Hall').first().waitFor(PATIENCE);
+    await page.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
+    // On a phone the settings open full screen, on their list of pages.
+    const settingsShown = page.getByText('Emojis & Stickers', { exact: true });
+    await settingsShown.waitFor(PATIENCE);
+    await page.evaluate(
+      (account) => window.diracSwitchAccount(account, { kind: 'notifications' }),
+      b.userId
+    );
+    await showsAccount(page, b.userId);
+    await page.waitForTimeout(1500);
+    assert.equal(
+      await settingsShown.isVisible(),
+      false,
+      "the first account's room settings opened as the second account"
+    );
+    await page.setViewportSize({ width: 1280, height: 900 });
+  });
+
+  await step('page notification click', async () => {
+    // 5. A page notification of the first account, clicked while the second
+    // is open, opens the first account's invitations.
+    await page.evaluate(
+      (account) => window.diracSwitchAccount(account, { kind: 'home' }),
+      a.userId
+    );
+    await showsAccount(page, a.userId);
+    await page.waitForTimeout(2000);
+    await outsider.createRoom({ name: 'Invitation for Avery', invite: [a.userId] });
+    await page.waitForFunction(
+      () => Reflect.get(window, 'madeNotifications').some((n) => n.title === 'Invitation'),
+      null,
+      PATIENCE
+    );
+    await page.evaluate(
+      (account) => window.diracSwitchAccount(account, { kind: 'home' }),
+      b.userId
+    );
+    await showsAccount(page, b.userId);
+    await page.evaluate(() => {
+      const invitation = Reflect.get(window, 'madeNotifications').find(
+        (n) => n.title === 'Invitation'
+      );
+      invitation.onclick?.();
+    });
+    await until(async () => {
+      const now = await shown(page);
+      assert.equal(now.account, a.userId, `the invitation opened as ${now.account} at ${now.path}`);
+      assert.match(now.path, /invites/);
+    });
+  });
+
+  await step('back after add account', async () => {
+    // A third account signed in from the rail's Add Account, over the first
+    // account's room: it opens at its Home; Back returns to the room as the
+    // first account, with the dialog closed.
+    await page.evaluate(
+      (input) => window.diracSwitchAccount(input.account, { kind: 'room', roomId: input.notes }),
+      { account: a.userId, notes }
+    );
+    await showsAccount(page, a.userId);
+    await page.getByText('notes of the first account').first().waitFor(PATIENCE);
+    await page.getByTestId('add-account-tab').click();
+    const dialog = page.getByTestId('add-account');
+    await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+    await dialog.locator('input[name="usernameInput"]').fill(third.user);
+    await dialog.locator('input[name="passwordInput"]').fill(third.password);
+    await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+    await showsAccount(page, outsider.userId);
+    await dialog.waitFor({ state: 'detached', ...PATIENCE });
+    await page.goBack();
+    await until(async () => {
+      const now = await shown(page);
+      assert.equal(now.account, a.userId, `Back showed ${now.account} at ${now.path}`);
+      assert.ok(decodeURIComponent(now.path).includes(notes), now.path);
+    });
+    await page.waitForTimeout(1000);
+    assert.equal(await dialog.count(), 0, 'Back reopened Add Account');
+  });
+
+  console.log(results.map((line) => `CASE ${line}`).join('\n'));
+  assert.deepEqual(
+    results.filter((line) => !line.endsWith(': pass')),
+    []
+  );
+  assert.deepEqual(errors, []);
+};
+
+const browser = await launchBackendBrowser(browserName);
+try {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const config = {
+    defaultHomeserver: 0,
+    homeserverList: [homeserver],
+    allowCustomHomeservers: false,
+    hashRouter: { enabled: true, basename: '/' },
+  };
+  await context.route('**/config.json', (route) => route.fulfill({ json: config }));
+  const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  try {
+    await run(context, page);
+  } catch (error) {
+    console.error(['URL', page.url()].join(': '));
+    const text = await page.evaluate(() => document.body.innerText).catch(() => '');
+    console.error(['PAGE', text.slice(0, 1200)].join(': '));
+    console.error(['ERRORS', JSON.stringify(errors)].join(': '));
+    console.error(['CONSOLE', ...consoleLines.slice(-12)].join(' | '));
+    throw error;
+  }
+  console.log(JSON.stringify({ browser: browserName, ownership: true }));
+  await context.close();
+} finally {
+  await browser.close();
+}

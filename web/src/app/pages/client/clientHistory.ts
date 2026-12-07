@@ -25,7 +25,7 @@ export const isStaleClientEntry = (): boolean => {
 
 /** Marks a signed-in entry and establishes a router index when it has none. */
 export const markClientEntry = (): void => {
-  const state = window.history.state;
+  const { state } = window.history;
   const previousIndex = state?.idx;
   // A hash entered outside the router can leave its index missing or invalid.
   // A room opened from this entry needs a valid index to go Back to it.

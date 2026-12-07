@@ -8,6 +8,22 @@ import { mDirectAtom } from '../mDirectList';
 import { roomToUnreadAtom } from '../room/roomToUnread';
 import { roomToParentsAtom } from '../room/roomToParents';
 import { roomToParentsOf, roomToUnreadOf, sameRoomToParents, sameRoomToUnread } from '../rooms';
+import { roomSettingsAtom } from '../roomSettings';
+import { spaceSettingsAtom } from '../spaceSettings';
+import { createRoomModalAtom } from '../createRoomModal';
+import { createSpaceModalAtom } from '../createSpaceModal';
+
+/**
+ * The requests that open a dialog for the account on the screen. They are
+ * shared by every account's client, so a client that takes over from
+ * another sign-in's clears them first.
+ */
+const retireAccountRequests = (store: ReturnType<typeof useStore>) => {
+  store.set(roomSettingsAtom, undefined);
+  store.set(spaceSettingsAtom, undefined);
+  store.set(createRoomModalAtom, undefined);
+  store.set(createSpaceModalAtom, undefined);
+};
 
 const sameSet = (a: Set<string>, b: Set<string>): boolean =>
   a.size === b.size && Array.from(a).every((item) => b.has(item));
@@ -84,8 +100,13 @@ export const useBindAtoms = () => {
       }
     };
 
+    // Another sign-in's client was on the screen: what it asked to open (a
+    // settings or creation dialog) is closed, never opened as this one.
+    const previous = store.get(boundAtomsOwnerAtom);
+    const key = atomsOwnerKey(account, signIn);
+    if (previous !== undefined && previous !== key) retireAccountRequests(store);
     update();
-    setOwner(atomsOwnerKey(account, signIn));
+    setOwner(key);
     const stopRooms = rooms.subscribe(update);
     const stopSpaces = spaces.subscribe(update);
     return () => {

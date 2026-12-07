@@ -1937,6 +1937,9 @@ const run = async () => {
     await typeInto(`${dialog} input[name="passwordInput"]`, accounts[1].password);
     await click(`${dialog} button[type="submit"]`);
     await dialogGone();
+    // Each account opens from its picture on the rail.
+    const accountHome = (who) =>
+      `[data-testid="account-group"][data-account="${who.userId}"] [data-testid="account-home"]`;
     await waitFor(`[data-room-id="${otherRoom}"]`);
     assert.equal(await exists(`[data-room-id="${vault}"]`), false, "the first account's room");
     before = daemon.notifications.length;
@@ -1952,7 +1955,7 @@ const run = async () => {
         ),
       { ...PATIENCE, what: "the other account's saved room" }
     );
-    await runAccountCommands([['accounts.setActive', { account: me.userId }]]);
+    await click(accountHome(me));
     await waitFor(`[data-room-id="${talk}"]`);
     const beforeClickIndex = await js('return history.state.idx');
     daemon.click(invitation.id);
@@ -1973,10 +1976,11 @@ const run = async () => {
         what: 'the invitation on the other account',
       }
     );
+    // One step of its own, which Back undoes, straight to the Inbox filter.
     assert.equal(
       await js('return history.state.idx'),
-      beforeClickIndex,
-      'the account switch must replace its address directly with the clicked Inbox filter'
+      beforeClickIndex + 1,
+      'the account switch must go straight to the clicked Inbox filter, as one step'
     );
 
     await js("location.hash = '#/home/'");

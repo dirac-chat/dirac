@@ -304,3 +304,18 @@ export const waitForAccount = (backend: AppBackend, account: string): Promise<vo
     });
     stopLost = backend.onLost((error) => settle(error));
   });
+
+/**
+ * An account that can be shown as it is: signed in, started, and not being
+ * signed out, cleared or asked to sign in again. A switch opens only such an
+ * account; a history entry of another one is not shown under it.
+ */
+export const showableAccount = (account: AccountSummary | undefined): boolean =>
+  !!account &&
+  isLoggedIn(account) &&
+  !account.cleaning &&
+  account.phase === 'ready' &&
+  account.attention !== 'loggedOut' &&
+  account.attention !== 'softLogout' &&
+  account.attention !== 'teardownUnfinished' &&
+  account.attention !== 'clearUnfinished';

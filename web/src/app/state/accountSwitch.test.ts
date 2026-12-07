@@ -80,7 +80,7 @@ test('a space opens at the room last open in it', () => {
   );
 });
 
-test('a space whose last room was left opens the space itself', () => {
+test('a space whose last room was left opens its lobby', () => {
   const saved = getSpaceRoomPath(studio.roomId, art.roomId);
   const v = view(
     [studio, general, { ...art, membership: 'left' } as RoomSummary],
@@ -89,18 +89,18 @@ test('a space whose last room was left opens the space itself', () => {
   );
   assert.equal(
     destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
-    getSpacePath(studio.roomId)
+    getSpaceLobbyPath(studio.roomId)
   );
 });
 
-test('a space whose last room moved out of it opens the space itself', () => {
+test('a space whose last room moved out of it opens its lobby', () => {
   const saved = getSpaceRoomPath(studio.roomId, stray.roomId);
   const v = view([studio, general, stray], [space(studio.roomId, [general.roomId])], {
     [studio.roomId]: path(saved),
   });
   assert.equal(
     destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
-    getSpacePath(studio.roomId)
+    getSpaceLobbyPath(studio.roomId)
   );
 });
 
@@ -179,6 +179,7 @@ test('a pending switch ends once, and a newer one drops the older', () => {
   const make = (seq: number) => ({
     seq,
     account: `@${seq}:example.org`,
+    signIn: undefined,
     path: '/home/',
     fromKey: 'k',
     settle: (shown: boolean) => ended.push([seq, shown]),
@@ -224,5 +225,18 @@ test('Home opens at its last room while that room is there, else at its list', (
   assert.equal(
     destinationPath(view([], [], { home: path('/home/create/') }), { kind: 'home' }),
     '/home/create/'
+  );
+});
+
+test('a space never opened on a desktop opens at its lobby, on a phone at its list', () => {
+  const v = view([studio], [space(studio.roomId, [])]);
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    getSpaceLobbyPath(studio.roomId)
+  );
+  const phone = view([studio], [space(studio.roomId, [])], {}, true);
+  assert.equal(
+    destinationPath(phone, { kind: 'space', spaceId: studio.roomId }),
+    getSpacePath(studio.roomId)
   );
 });

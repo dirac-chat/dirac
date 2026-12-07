@@ -1,6 +1,5 @@
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useRef } from 'react';
-import { useNavigate } from 'react-router-dom';
 import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/cinny.svg';
@@ -17,8 +16,10 @@ import {
 } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
+import { useSwitchAccount } from '../../hooks/useSwitchAccount';
+import { useAlive } from '../../hooks/useAlive';
 import { allInvitesAtom } from '../../state/room-list/inviteList';
-import { getInboxInvitesPath, getInboxNotificationsPath } from '../pathUtils';
+
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { mDirectAtom } from '../../state/mDirectList';
 import { NotificationDeliveryLedger } from '../../notifications/delivery';
@@ -136,7 +137,8 @@ function InviteNotifications() {
   const live = session?.roomListLoaded === true;
   const knownCountRef = useRef<number>(undefined);
 
-  const navigate = useNavigate();
+  const switchTo = useSwitchAccount();
+  const alive = useAlive();
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
 
@@ -156,15 +158,17 @@ function InviteNotifications() {
         tag: `dirac-invites:${account}`,
       });
 
+      // A click opens this account's invitations, whichever account is on
+      // the screen by then.
       noti.onclick = () => {
         if (!window.closed) {
           window.focus();
-          navigate(getInboxInvitesPath());
+          switchTo(account, { kind: 'invites' }).catch(notificationFailed);
         }
         noti.close();
       };
     },
-    [navigate, account]
+    [switchTo, account]
   );
 
   const playSound = useCallback(() => {
@@ -185,11 +189,12 @@ function InviteNotifications() {
 
     const count = invites.length - known;
     claimNotification(`invites:${account}:${invites.length}`).then((mine) => {
-      if (!mine) return;
+      // A client that is gone (another account is on the screen) tells nothing.
+      if (!mine || !alive()) return;
       if (showNotifications && mayNotify()) notify(count);
       if (notificationSound) playSound();
     });
-  }, [account, live, invites, showNotifications, notificationSound, notify, playSound]);
+  }, [account, live, invites, showNotifications, notificationSound, notify, playSound, alive]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
@@ -220,7 +225,8 @@ function MessageNotifications() {
   const directRooms = useAtomValue(mDirectAtom);
   const selectedRoomId = useSelectedRoom();
   const notificationsSelected = useInboxNotificationsSelected();
-  const navigate = useNavigate();
+  const switchTo = useSwitchAccount();
+  const alive = useAlive();
 
   // The effect below runs once per notification; everything else it reads
   // is whatever is current when the notification arrives.
@@ -231,7 +237,7 @@ function MessageNotifications() {
     directRooms,
     selectedRoomId,
     notificationsSelected,
-    navigate,
+    switchTo,
   });
   stateRef.current = {
     rooms,
@@ -240,7 +246,7 @@ function MessageNotifications() {
     directRooms,
     selectedRoomId,
     notificationsSelected,
-    navigate,
+    switchTo,
   };
 
   const notify = useCallback(
@@ -257,17 +263,19 @@ function MessageNotifications() {
         badge: icon?.src,
         body,
         silent: true,
-        // Two tabs that announce the same event show one notification.
-        tag: eventId,
+        // Two tabs that announce the same event to the same account show
+        // one notification; two accounts that got it show one each.
+        tag: `${account}:${eventId}`,
       });
 
       noti.onclose = () => icon?.release();
       noti.onerror = () => icon?.release();
-      // A click opens the inbox's list of notifications.
+      // A click opens this account's list of notifications, whichever
+      // account is on the screen by then.
       noti.onclick = () => {
         if (!window.closed) {
           window.focus();
-          stateRef.current.navigate(getInboxNotificationsPath());
+          stateRef.current.switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
         }
         noti.close();
         notifRef.current = undefined;
@@ -300,8 +308,9 @@ function MessageNotifications() {
     // Of the tabs the app is open in, one deals with the event: the one in
     // front, if there is one. It stays quiet when it already shows the room
     // or the notifications.
-    claimNotification(eventId).then((mine) => {
-      if (!mine) return;
+    claimNotification(`${account}:${eventId}`).then((mine) => {
+      // A client that is gone (another account is on the screen) tells nothing.
+      if (!mine || !alive()) return;
       const now = stateRef.current;
       if (document.hasFocus() && (now.selectedRoomId === roomId || now.notificationsSelected)) {
         return;
@@ -323,7 +332,7 @@ function MessageNotifications() {
         playSound();
       }
     });
-  }, [latest, notify, playSound]);
+  }, [latest, notify, playSound, account, alive]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

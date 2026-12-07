@@ -19,7 +19,7 @@ const historyWith = (t: TestContext, state: Record<string, unknown> | null) => {
 
 test('a signed-in entry with an invalid router index starts at index zero', (t) => {
   const history = historyWith(t, null);
-  for (const idx of [undefined, null, Number.NaN]) {
+  [undefined, null, Number.NaN].forEach((idx) => {
     history.state = { idx, key: 'room-list' };
     markClientEntry();
     assert.deepEqual(history.state, {
@@ -27,7 +27,7 @@ test('a signed-in entry with an invalid router index starts at index zero', (t) 
       key: 'room-list',
       __diracClientGeneration: 0,
     });
-  }
+  });
 });
 
 test('marking the signed-in entry preserves its existing router index', (t) => {

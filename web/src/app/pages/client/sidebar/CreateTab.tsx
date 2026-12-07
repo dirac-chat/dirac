@@ -17,6 +17,7 @@ import {
   getExploreFeaturedPath,
   getExplorePath,
   getExploreServerPath,
+  getSpaceLobbyPath,
   getSpacePath,
   joinPathComponent,
   withSearchParam,
@@ -202,7 +203,13 @@ export function CreateTab({ account }: CreateTabProps = {}) {
                 onCancel={() => setJoinAddress(false)}
                 onOpen={(roomIdOrAlias, viaServers) => {
                   setJoinAddress(false);
-                  const path = getSpacePath(roomIdOrAlias);
+                  // On a desktop the space opens at its lobby, the page its
+                  // own address leads to, so that the servers to reach it
+                  // through are not lost on the way.
+                  const path =
+                    screenSize === ScreenSize.Mobile
+                      ? getSpacePath(roomIdOrAlias)
+                      : getSpaceLobbyPath(roomIdOrAlias);
                   openPage(
                     viaServers
                       ? withSearchParam<_RoomSearchParams>(path, {

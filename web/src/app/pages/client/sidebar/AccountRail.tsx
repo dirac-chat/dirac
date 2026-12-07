@@ -1,5 +1,13 @@
-import React, { ReactNode, RefObject, useCallback, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, {
+  ReactNode,
+  RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { Icon, Icons, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import {
@@ -18,11 +26,16 @@ import {
 import { UserAvatar } from '../../../components/user-avatar';
 import { nameInitials } from '../../../utils/common';
 import { getMxIdLocalPart } from '../../../utils/matrix';
-import { getLoginPath } from '../../pathUtils';
+import { getAddAccountPath } from '../../auth/addAccountPath';
 import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { makeMediaClient } from '../../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../../hooks/useMediaClient';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
+import {
+  getSwitchFailure,
+  reportSwitchFailure,
+  subscribeSwitchFailure,
+} from '../../../state/accountSwitch';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import type { InCinnySpacesContent } from '../../../hooks/useSidebarItems';
 import { HomeTab } from './HomeTab';
@@ -272,8 +285,10 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
               )}
             </SidebarItemTooltip>
             <UnreadMark unread={collapsed ? overview.all : overview.home} />
-            {homeMenu.menu}
           </SidebarItem>
+          {/* Beside the avatar, not in it: a click in the menu must not open
+              the account. */}
+          {homeMenu.menu}
           <AccountShieldMark account={account} />
         </>
       }
@@ -331,15 +346,31 @@ function OtherAccount({ summary, children }: { summary: AccountSummary; children
   );
 }
 
+/** Says why the last switch to an account did not happen, for a moment. */
+function SwitchFailure() {
+  const failure = useSyncExternalStore(subscribeSwitchFailure, getSwitchFailure);
+  useEffect(() => {
+    if (!failure) return undefined;
+    const timer = window.setTimeout(() => reportSwitchFailure(undefined), 6000);
+    return () => window.clearTimeout(timer);
+  }, [failure]);
+  if (!failure) return null;
+  return (
+    <div className={css.Failure} role="status" data-testid="switch-failure">
+      <Text size="T300">{failure.message}</Text>
+    </div>
+  );
+}
+
+/** Opens the Add Account dialog over the page that is open. */
 function AddAccountTab() {
-  const navigate = useNavigate();
+  const location = useLocation();
   return (
     <SidebarItem
-      as="button"
-      type="button"
-      data-testid="add-account"
+      as={Link}
+      to={getAddAccountPath(location)}
+      data-testid="add-account-tab"
       aria-label="Add Account"
-      onClick={() => navigate(getLoginPath())}
     >
       <SidebarItemTooltip tooltip="Add Account">
         {(triggerRef) => (
@@ -401,6 +432,7 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
       <SidebarStack className={css.AddStack}>
         <AddAccountTab />
       </SidebarStack>
+      <SwitchFailure />
     </>
   );
 }

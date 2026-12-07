@@ -251,3 +251,17 @@ globalStyle(`${Head} [data-account-current=true]::after`, {
 globalStyle(`${Head} [data-account-current=true]:hover::after`, {
   display: 'none',
 });
+
+// Why a switch did not happen: beside the rail, for a moment.
+export const Failure = style({
+  position: 'fixed',
+  left: toRem(74),
+  bottom: toRem(16),
+  zIndex: 1000,
+  maxWidth: toRem(320),
+  padding: `${config.space.S200} ${config.space.S300}`,
+  borderRadius: config.radii.R400,
+  backgroundColor: color.Surface.Container,
+  color: color.Surface.OnContainer,
+  boxShadow: `0 0 0 1px ${color.Surface.ContainerLine}, ${config.shadow.E200}`,
+});

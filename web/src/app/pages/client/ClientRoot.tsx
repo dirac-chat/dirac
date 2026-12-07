@@ -47,14 +47,14 @@ import {
   useStreamValue,
   useReplica,
 } from '../../../backend/hooks';
-import { isLoggedIn, pickActiveAccount } from '../../state/backend';
+import { AppBackend, pickActiveAccount, showableAccount } from '../../state/backend';
 import {
   endPendingSwitch,
-  entryAccount,
   getPendingSwitch,
-  rememberEntryAccount,
+  historyOwner,
+  stampHistoryOwner,
   subscribePendingSwitch,
-  switchedAccount,
+  switchedOwner,
 } from '../../state/accountSwitch';
 import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
 import { removeAccount } from '../../utils/accountRemoval';
@@ -374,8 +374,10 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
 function ClientSession({ children }: { children: ReactNode }) {
   const account = useAccount();
   const signIn = useSignIn();
-  // Another account's client remounts this, at the same address or not.
-  useEffect(() => cancelPendingNavigation, []);
+  // Another account's client remounts this, at the same address or not: a
+  // room navigation still looking up its space is dropped before the next
+  // account's client renders.
+  useLayoutEffect(() => cancelPendingNavigation, []);
   // The text of deleted messages is kept again after the last account signed
   // out on this page. An account that is being removed stays so: only a new
   // session of it takes that back (`accountSignedIn`).
@@ -421,6 +423,15 @@ function ClientSession({ children }: { children: ReactNode }) {
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
   if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);
+
+  // A switch to this account is over once its client is on the screen.
+  useLayoutEffect(() => {
+    if (!ran) return;
+    const pending = getPendingSwitch();
+    if (pending && pending.account === account && pending.signIn === signIn) {
+      endPendingSwitch(pending.seq, true);
+    }
+  }, [ran, account, signIn]);
 
   // Which account the page shows, and at which address, for the browser
   // suites: what the screen shows, not the address bar, which the router
@@ -505,6 +516,51 @@ function useSwitchForTests() {
   }, [switchTo]);
 }
 
+// The device remembers the account on the screen for the next start, one
+// write after the other, in the order the accounts were shown.
+let rememberedChain: Promise<unknown> = Promise.resolve();
+const rememberShownAccount = (backend: AppBackend, account: string) => {
+  rememberedChain = rememberedChain
+    .catch(() => undefined)
+    .then(() => backend.client.request('accounts.setActive', { account }))
+    .catch((error: unknown) => {
+      // eslint-disable-next-line no-console
+      console.warn('could not remember the open account:', error);
+    });
+};
+
+const FOREIGN_POP = 'data-account-handoff';
+
+/** Makes the page usable again once the entry's own account is shown. */
+const releaseForeignPop = () => {
+  document.querySelectorAll(`[${FOREIGN_POP}]`).forEach((element) => {
+    element.removeAttribute(FOREIGN_POP);
+    element.removeAttribute('inert');
+  });
+};
+
+/**
+ * Back or Forward to an entry of another account changes the address before
+ * the router renders it: until that account is on the screen, the page of
+ * the account still shown cannot be used, so that nothing is done in it at
+ * an address that is not its own.
+ */
+const useHoldOnForeignPop = (shown: string | undefined) => {
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
+  useEffect(() => {
+    const onPop = () => {
+      const next = switchedOwner(window.history.state) ?? switchedOwner(window.history.state?.usr);
+      if (!next || next.account === shownRef.current) return;
+      const layout = document.querySelector('[data-testid="client-layout"]');
+      layout?.setAttribute('inert', '');
+      layout?.setAttribute(FOREIGN_POP, '');
+    };
+    window.addEventListener('popstate', onPop, true);
+    return () => window.removeEventListener('popstate', onPop, true);
+  }, []);
+};
+
 type ClientRootProps = {
   children: ReactNode;
 };
@@ -559,23 +615,30 @@ export function ClientRoot({ children }: ClientRootProps) {
   const { key: locationKey } = location;
   const current = pickActiveAccount(accounts, backend.lastActive);
 
-  // Which account this address is for. A switch names its account in the
-  // history entry it makes, so that the account shows from the first render
-  // at its own address and never at another's, whatever else happens
-  // meanwhile. Another entry of this tab's history opens in the account it
-  // was shown under (Back or Forward across a switch). An entry of an
-  // account that is gone is not shown under another one.
-  const usable = (account: string | undefined): boolean =>
-    account !== undefined &&
-    accounts.some((summary) => summary.account === account && isLoggedIn(summary));
-  const owner = switchedAccount(location.state) ?? entryAccount(locationKey);
+  // Which account this address is for, as the history entry says: the
+  // router's state of the entry a switch made, else the switch on its way
+  // (whose navigation a redirect of the router can have replaced), else
+  // what the browser's entry was stamped with when it was shown. An entry
+  // opens only in its own account: one whose account cannot be shown now
+  // (signed out, removed, signed in again since) is not shown under another.
+  const owner =
+    switchedOwner(location.state) ??
+    (pending && locationKey !== pending.fromKey
+      ? { account: pending.account, signIn: pending.signIn }
+      : undefined) ??
+    historyOwner(locationKey);
+  const ownerSummary = owner && accounts.find((summary) => summary.account === owner.account);
+  const ownerShowable =
+    showableAccount(ownerSummary) &&
+    (owner?.signIn === undefined || ownerSummary?.signIn === owner.signIn);
   let preferred = backend.lastActive;
   let arrived = false;
-  if (owner !== undefined && owner !== current?.account && usable(owner)) {
-    preferred = owner;
+  if (owner && owner.account !== current?.account && ownerShowable) {
+    preferred = owner.account;
     arrived = true;
   }
-  const ownerGone = owner !== undefined && accountsStatus === 'ready' && !usable(owner);
+  const ownerGone =
+    !!owner && owner.account !== current?.account && !ownerShowable && accountsStatus === 'ready';
   const active = pickActiveAccount(accounts, preferred);
   useWarmAccounts(accounts, active?.account);
   useShellNotifications();
@@ -619,22 +682,22 @@ export function ClientRoot({ children }: ClientRootProps) {
       document.removeEventListener('visibilitychange', show);
     };
   }, [account, backend]);
+  const signIn = active?.signIn;
   // The account on the screen is the one the app opens to next time, and
-  // the one this history entry belongs to.
+  // the one this history entry belongs to. Nothing else records either: a
+  // switch that never reached the screen leaves no trace.
   useLayoutEffect(() => {
-    if (!account) return;
+    if (!account || ownerGone) return;
     if (backend.lastActive !== account) {
       backend.lastActive = account;
-      // A switch made the choice already; Back or Forward did not.
-      if (pending?.account !== account) {
-        backend.client.request('accounts.setActive', { account }).catch(reportNotificationError);
-      }
+      rememberShownAccount(backend, account);
     }
-    if (pending?.account === account && locationKey !== pending.fromKey) {
-      endPendingSwitch(pending.seq, true);
-    }
-    rememberEntryAccount(locationKey, account);
-  }, [backend, account, pending, locationKey]);
+    stampHistoryOwner(locationKey, { account, signIn });
+    // Back or Forward to another account's entry made the page inert until
+    // that account is on the screen (`useHoldOnForeignPop`).
+    releaseForeignPop();
+  }, [backend, account, signIn, locationKey, ownerGone]);
+  useHoldOnForeignPop(account);
 
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
     account,
