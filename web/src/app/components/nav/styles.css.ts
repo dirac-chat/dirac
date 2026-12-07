@@ -71,15 +71,15 @@ const NavItemBase = style({
       backgroundColor: diracColor.Selected,
     },
     [`&:has(.${NavLink}:focus-visible)`]: {
-      outline: `${config.borderWidth.B600} solid ${ContainerLine}`,
-      outlineOffset: `calc(-1 * ${config.borderWidth.B600})`,
+      outline: `${config.borderWidth.B500} solid ${color.Other.FocusRing}`,
+      outlineOffset: `calc(-1 * ${config.borderWidth.B500})`,
     },
   },
   '@supports': {
     [`not selector(:has(.${NavLink}:focus-visible))`]: {
       ':focus-within': {
-        outline: `${config.borderWidth.B600} solid ${ContainerLine}`,
-        outlineOffset: `calc(-1 * ${config.borderWidth.B600})`,
+        outline: `${config.borderWidth.B500} solid ${color.Other.FocusRing}`,
+        outlineOffset: `calc(-1 * ${config.borderWidth.B500})`,
       },
     },
   },
@@ -97,7 +97,9 @@ export const NavItem = recipe({
       Warning: getVariant('Warning'),
       Critical: getVariant('Critical'),
     },
-    radii: RadiiVariant,
+    // Rows take 6 px corners at the default size: softer than a square,
+    // tighter than a card.
+    radii: { ...RadiiVariant, '400': style({ borderRadius: toRem(6) }) },
   },
   defaultVariants: {
     variant: 'Surface',

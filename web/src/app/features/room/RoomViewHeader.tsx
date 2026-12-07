@@ -368,7 +368,17 @@ export function RoomViewHeader({
           </Box>
         )}
         <Box grow="Yes" alignItems="Center" gap="300">
-          {screenSize !== ScreenSize.Mobile && (
+          {/* A room without a picture shows its plain glyph, not a colored tile. */}
+          {screenSize !== ScreenSize.Mobile && !avatarUrl && !direct && (
+            <Box shrink="No" alignItems="Center" style={{ opacity: config.opacity.P400 }}>
+              <RoomIcon
+                size="400"
+                joinRule={room.joinRule ?? 'restricted'}
+                roomType={room.roomType}
+              />
+            </Box>
+          )}
+          {screenSize !== ScreenSize.Mobile && (avatarUrl || direct) && (
             <Avatar size="300">
               <RoomAvatar
                 roomId={room.roomId}

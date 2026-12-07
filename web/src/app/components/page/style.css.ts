@@ -1,6 +1,7 @@
 import { style } from '@vanilla-extract/css';
 import { recipe, RecipeVariants } from '@vanilla-extract/recipes';
 import { DefaultReset, color, config, toRem } from 'folds';
+import { diracColor } from '../../../colors.css';
 
 export const PageNav = recipe({
   variants: {
@@ -42,6 +43,11 @@ export const PageNavHeader = recipe({
   variants: {
     outlined: {
       true: {
+        // A hairline and a soft shadow set the header off from the list under it.
+        position: 'relative',
+        zIndex: 1,
+        borderBottomColor: diracColor.HeaderLine,
+        boxShadow: diracColor.HeaderShadow,
         borderBottomWidth: 1,
       },
     },
@@ -72,6 +78,10 @@ export const PageHeader = recipe({
     },
     outlined: {
       true: {
+        position: 'relative',
+        zIndex: 1,
+        borderBottomColor: diracColor.HeaderLine,
+        boxShadow: diracColor.HeaderShadow,
         borderBottomWidth: config.borderWidth.B300,
       },
     },
