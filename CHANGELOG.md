@@ -109,6 +109,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- Quick attachment sends no longer flash a card above the composer. A pending attachment gets a card after one second, and failures show immediately.
 - Settings > About > Clear Cache returns to the current page with drafts and staged files intact. Other tabs stay open, and Dirac explains if it cannot clear the cache.
 - Hide Typing & Read Receipts also hides typing indicators in the room list.
 - The automatic key backup restore retries after a failure or restart and switches to the new backup if it is replaced during a restore.

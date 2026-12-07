@@ -1,4 +1,4 @@
-import React, { useCallback } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useAtomValue, useStore } from 'jotai';
 import classNames from 'classnames';
 import { Badge, Box, Icon, IconButton, Icons, ProgressBar, Scroll, Spinner, Text } from 'folds';
@@ -15,6 +15,7 @@ import {
 import { TUploadItem } from '../../state/room/roomInputDrafts';
 import { TUploadContent } from '../../utils/matrix';
 import { getFileTypeIcon } from '../../utils/common';
+import { outboxEntryVisibilityDelay } from './outboxVisibility';
 
 const MAX_THUMBS = 4;
 
@@ -224,26 +225,46 @@ type RoomOutboxTrayProps = {
   onRestoreEntry: (entry: MediaOutboxEntry) => void;
 };
 /**
- * The attachment messages of a room that the page is still preparing, or
- * could not hand over, anchored between the timeline and the composer. Once
- * the backend has a file, the timeline shows it, with its upload's progress. Rendered in `RoomInput`'s root div, which the timeline's
- * composer-resize observer already watches — so the timeline re-pins to bottom
- * as cards appear and go without any new scroll plumbing.
+ * Shows sends that are taking a while, have failed, or were recovered.
+ * Once the backend accepts a send, the timeline shows it. The timeline
+ * watches the composer height and re-pins to the bottom as cards come and go.
  */
 export function RoomOutboxTray({ roomId, threadRootId, onRestoreEntry }: RoomOutboxTrayProps) {
   const entries = useAtomValue(roomOutboxAtomFamily(roomId));
+  const [revealTick, setRevealTick] = useState(0);
+  const now = Date.now();
+  const visibleEntries: { entry: OutboxEntry; waiting: boolean }[] = [];
+  let nextRevealAt = Infinity;
 
-  if (entries.length === 0) return null;
+  entries.forEach((entry, index) => {
+    const delay = outboxEntryVisibilityDelay(entry, now);
+    if (delay === 0) {
+      visibleEntries.push({ entry, waiting: index > 0 && entry.status !== 'failed' });
+    } else {
+      nextRevealAt = Math.min(nextRevealAt, now + delay);
+    }
+  });
+
+  useEffect(() => {
+    if (nextRevealAt === Infinity) return undefined;
+    const timer = window.setTimeout(
+      () => setRevealTick(revealTick + 1),
+      Math.max(0, nextRevealAt - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [nextRevealAt, revealTick]);
+
+  if (visibleEntries.length === 0) return null;
 
   return (
     <div className={css.OutboxTray}>
       <Scroll className={css.OutboxTrayScroll} size="300" hideTrack visibility="Hover">
         <div className={css.OutboxTrayContent}>
-          {entries.map((entry, index) => (
+          {visibleEntries.map(({ entry, waiting }) => (
             <OutboxEntryCard
               key={entry.id}
               entry={entry}
-              waiting={index > 0 && entry.status !== 'failed'}
+              waiting={waiting}
               // Badge in both directions: a thread entry seen from main, and a
               // main-timeline entry seen from a thread view.
               threadBadge={threadBadgeFor(entry, threadRootId)}

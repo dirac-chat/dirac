@@ -135,6 +135,7 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
   threadId: record.threadId,
   draftThreadId: record.draftThreadId,
   createdAt: record.createdAt,
+  restored: true,
   status: 'preparing',
   issued: record.issued,
   txnIds: record.txnIds,

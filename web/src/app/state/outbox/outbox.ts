@@ -65,6 +65,8 @@ export type MediaOutboxEntry = {
   /** Composer view at submit time. Null means the room's main timeline. */
   draftThreadId?: string | null;
   createdAt: number;
+  /** Show the tray card immediately when this entry is recovered from the journal. */
+  restored?: true;
   status: OutboxEntryStatus;
   error?: string;
   failure?: OutboxFailure;
