@@ -2,15 +2,38 @@ import classNames from 'classnames';
 import { as, Avatar, Text, Tooltip, TooltipProvider, toRem } from 'folds';
 import React, { ComponentProps, ReactNode, RefCallback } from 'react';
 import * as css from './Sidebar.css';
+import { useMediaQuery } from '../../hooks/useMediaQuery';
+
+/**
+ * On a touch screen a tile takes taps a little beyond its picture: the rail's
+ * whole width and half the gap to its neighbors. A tile whose own element is
+ * not the control passes the tap on to the control inside it.
+ */
+function TouchTarget() {
+  return (
+    <span
+      className={css.SidebarItemTouchTarget}
+      aria-hidden
+      onClick={(evt) => {
+        const item = evt.currentTarget.parentElement;
+        if (!item || item.matches('button, a')) return;
+        item.querySelector<HTMLElement>('button, a')?.click();
+      }}
+    />
+  );
+}
 
 export const SidebarItem = as<'div', css.SidebarItemVariants>(
-  ({ as: AsSidebarAvatarBox = 'div', className, active, ...props }, ref) => (
+  ({ as: AsSidebarAvatarBox = 'div', className, active, children, ...props }, ref) => (
     <AsSidebarAvatarBox
       className={classNames(css.SidebarItem({ active }), className)}
       data-selected={active ? 'true' : undefined}
       {...props}
       ref={ref}
-    />
+    >
+      {children}
+      <TouchTarget />
+    </AsSidebarAvatarBox>
   )
 );
 
@@ -31,7 +54,10 @@ export function SidebarItemTooltip({
   tooltip?: ReactNode | string;
   children: (triggerRef: RefCallback<HTMLElement | SVGElement>) => ReactNode;
 }) {
-  if (!tooltip) {
+  // Nothing hovers on a touch screen: a tap would leave the name standing
+  // over the room list beside the rail.
+  const canHover = !useMediaQuery('(hover: none)');
+  if (!tooltip || !canHover) {
     return children(() => undefined);
   }
 

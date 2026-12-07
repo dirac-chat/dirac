@@ -77,9 +77,6 @@ export const SidebarItem = recipe({
       transition: 'transform 200ms cubic-bezier(0, 0.8, 0.67, 0.97)',
 
       selectors: {
-        '&:hover': {
-          transform: `translateX(${toRem(PUSH_X)})`,
-        },
         '&::before': {
           content: '',
           display: 'none',
@@ -91,9 +88,20 @@ export const SidebarItem = recipe({
           background: 'CurrentColor',
           transition: 'height 200ms linear',
         },
-        '&:hover::before': {
-          display: 'block',
-          width: toRem(3),
+      },
+      // Only where something hovers: a tap on a touch screen leaves the
+      // tile "hovered", pushed aside with a bar beside it.
+      '@media': {
+        '(hover: hover)': {
+          selectors: {
+            '&:hover': {
+              transform: `translateX(${toRem(PUSH_X)})`,
+            },
+            '&:hover::before': {
+              display: 'block',
+              width: toRem(3),
+            },
+          },
         },
       },
     },
@@ -108,8 +116,14 @@ export const SidebarItem = recipe({
             display: 'block',
             height: toRem(24),
           },
-          '&:hover::before': {
-            width: toRem(3 + PUSH_X),
+        },
+        '@media': {
+          '(hover: hover)': {
+            selectors: {
+              '&:hover::before': {
+                width: toRem(3 + PUSH_X),
+              },
+            },
           },
         },
       },
@@ -117,6 +131,19 @@ export const SidebarItem = recipe({
   },
 });
 export type SidebarItemVariants = RecipeVariants<typeof SidebarItem>;
+
+// The rail's width (up to its hairline) and half the gap above and below:
+// 64 x 50 px. Never wider than the rail, which would let it scroll sideways.
+export const SidebarItemTouchTarget = style({
+  display: 'none',
+  position: 'absolute',
+  inset: `${toRem(-4)} ${toRem(-11)}`,
+  '@media': {
+    '(pointer: coarse)': {
+      display: 'block',
+    },
+  },
+});
 
 export const SidebarItemBadge = recipe({
   base: [
