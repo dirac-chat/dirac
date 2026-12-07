@@ -771,6 +771,13 @@ pub struct MarkReadParams {
     /// Send a private read receipt instead of a public one.
     #[serde(default)]
     pub private: bool,
+    /// The newest event the user has seen: the room is read up to it, and
+    /// events after it that the timeline shows stay unread. Events after it
+    /// that the timeline has no row for are read with it. Without it the
+    /// whole timeline is read (Mark as Read, Escape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub up_to: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

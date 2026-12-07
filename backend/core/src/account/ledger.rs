@@ -531,6 +531,77 @@ async fn notification_placement(links: &Links, cache: Option<&RoomEventCache>) -
     Placer::new(&known).place(links)
 }
 
+/// Whether a receipt for the room as a whole on `target` is known to read
+/// nothing in a thread that is not read already, so that it says no more
+/// than a receipt for the room's own timeline there would. Goes by the
+/// events held, from `target` back: every message of someone else's in a
+/// thread must be read by the thread's own receipt or by an answer of the
+/// account after it, down to a receipt of the account for the room as a
+/// whole (or the account's join), before which everything is read. Where
+/// the events held end before that, or `target` is not held, what such a
+/// receipt would read is not known: no.
+pub(super) async fn room_receipt_reads_nothing_new(room: &Room, target: &EventId) -> bool {
+    struct Step {
+        id: OwnedEventId,
+        root: Option<OwnedEventId>,
+        mine: bool,
+        message: bool,
+        join: bool,
+    }
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return false;
+    };
+    let me = room.own_user_id().as_str();
+    // Newest first; `from` is where `target` is.
+    let mut steps: Vec<Step> = Vec::new();
+    let mut from = None;
+    let _ = cache
+        .rfind_map_event_in_memory_by(|event| {
+            let id = event.event_id()?;
+            if id == target {
+                from = Some(steps.len());
+            }
+            let peeked = peek(event);
+            steps.push(Step {
+                id: id.to_owned(),
+                root: peeked.as_ref().and_then(thread_root),
+                mine: peeked.as_ref().is_some_and(|peek| peek.sender == me),
+                message: peeked.as_ref().is_none_or(is_message),
+                join: peeked.as_ref().is_some_and(is_join),
+            });
+            None::<()>
+        })
+        .await;
+    let Some(from) = from else {
+        return false;
+    };
+    let roots = steps.iter().filter_map(|step| step.root.clone()).collect();
+    let reads = Reads::load(room, &roots).await;
+    // The threads read from here back: by their own receipt, or answered.
+    let mut read: HashSet<&OwnedEventId> = HashSet::new();
+    for (at, step) in steps.iter().enumerate() {
+        if reads.unthreaded.contains(&step.id) || (step.mine && step.join) {
+            // Everything from here back is read, `target` included when it
+            // is not newer than this.
+            return true;
+        }
+        let Some(root) = &step.root else {
+            continue;
+        };
+        if step.mine
+            || reads
+                .threads
+                .get(root)
+                .is_some_and(|t| t.contains(&step.id))
+        {
+            read.insert(root);
+        } else if at >= from && step.message && !read.contains(root) {
+            return false;
+        }
+    }
+    false
+}
+
 /// What the device knows of an unread message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Evidence {

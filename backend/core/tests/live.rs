@@ -428,6 +428,7 @@ async fn timeline_commands_use_the_subscribed_variant() {
             focus: Focus::Live,
             show_hidden: true,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -457,14 +458,20 @@ async fn timeline_commands_use_the_subscribed_variant() {
     }
 
     close(&mut ui, streams);
-    let streams = open(&mut ui).await;
+    open(&mut ui).await;
     let reached_start = |ui: &Ui, stream| {
         ui.replica(stream)
             .list
             .iter()
             .any(|row| row["v"]["t"] == "timelineStart")
     };
-    assert!(!reached_start(&ui, streams.1));
+    // The room's start can already be held here: the account warms the
+    // event caches of its rooms in the background (50 events), which in a
+    // room this short reaches the start before the page asks. Either way
+    // the shown timeline must end at its start marker and pagination must
+    // say it reached the end. A timeline built anew shows only part of what
+    // the cache holds, so its first call may only widen it and say no.
+    let mut reached_end = false;
     for _ in 0..3 {
         let page = ui
             .request::<p::TimelinePaginate>(
@@ -478,7 +485,8 @@ async fn timeline_commands_use_the_subscribed_variant() {
                 },
             )
             .await;
-        if page.reached_end {
+        reached_end = page.reached_end;
+        if reached_end {
             break;
         }
         // Every command again starts with the normal timeline as the older one.
@@ -499,6 +507,7 @@ async fn timeline_commands_use_the_subscribed_variant() {
             && redacted.is_ok()
             && retried.is_ok()
             && cancelled.is_ok_and(|answer| answer.cancelled)
+            && reached_end
             // Both variants use the room event cache. Only the displayed
             // variant needs to reach the start for this command to succeed.
             && shown_paged,
@@ -611,6 +620,7 @@ async fn timeline_commands_keep_thread_and_event_focus() {
             focus: thread.clone(),
             show_hidden: true,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -940,6 +950,7 @@ async fn two_accounts_talk_and_survive_a_restart() {
             focus: Focus::Live,
             show_hidden: false,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -14898,6 +14909,7 @@ async fn thread_counts_add_up_to_the_room() {
             focus: thread(&a),
             show_hidden: false,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -14951,6 +14963,7 @@ async fn thread_counts_add_up_to_the_room() {
             focus: thread(&b),
             show_hidden: false,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -15182,6 +15195,7 @@ async fn a_room_lists_its_threads() {
             focus: thread(&first),
             show_hidden: false,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -18770,6 +18784,7 @@ async fn unread_counts_follow_the_rules() {
             focus: Focus::Live,
             show_hidden: false,
             private: false,
+            up_to: None,
         },
     )
     .await;
@@ -27832,4 +27847,455 @@ async fn a_call_ringing_when_its_invitation_is_accepted_rings() {
     drop(ui);
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A read the page makes on its own names the newest event the user has
+/// seen, and the room is read up to there only: a message the timeline
+/// shows after it stays unread, a reaction after it (no row of its own) is
+/// read with it, and an event the timeline does not hold reads nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_what_was_seen_stops_there() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    let friend_backend = start(&data_dir("seen-friend")).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let backend = start(&data_dir("seen")).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Seen so far", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    let raw = async |there: &mut Ui, kind: &str, txn: &str, body: Value| -> String {
+        let sent = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/{kind}/{txn}"),
+                    query: None,
+                    body: Some(body),
+                },
+            )
+            .await;
+        sent["event_id"].as_str().unwrap().to_owned()
+    };
+    let mut ids = Vec::new();
+    for index in 0..3 {
+        ids.push(
+            raw(
+                &mut there,
+                "m.room.message",
+                &format!("test-raw-seen-{index}"),
+                json!({ "msgtype": "m.text", "body": format!("seen {index}") }),
+            )
+            .await,
+        );
+    }
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    // A first sync can bring the newest message only (Continuwuity): the
+    // rest are paged in, as the page does when what it shows is short.
+    ui.request::<p::TimelinePaginate>(
+        Some(&me),
+        PaginateParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            dir: Direction::Back,
+            count: 20,
+        },
+    )
+    .await;
+    ui.wait(timeline, "the three messages", |r| {
+        ids.iter()
+            .all(|id| r.list.iter().any(|item| item["eventId"] == id.as_str()))
+            .then_some(())
+    })
+    .await;
+    ui.wait(rooms, "three unread messages", |r| {
+        (unread_of(r, &room_id)?.0 == 3).then_some(())
+    })
+    .await;
+    let fully_read = async |ui: &mut Ui| -> Value {
+        let marker: Value = ui
+            .request::<p::RawRequest>(
+                Some(&me),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/user/{me}/rooms/{room_id}/account_data/m.fully_read"
+                    ),
+                    query: None,
+                    body: None,
+                },
+            )
+            .await;
+        marker["event_id"].clone()
+    };
+    let read = |up_to: &str| MarkReadParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        private: false,
+        up_to: Some(up_to.to_owned()),
+    };
+
+    // Seen up to the second message: the third stays unread.
+    ui.request::<p::TimelineMarkRead>(Some(&me), read(&ids[1]))
+        .await;
+    assert_eq!(fully_read(&mut ui).await, ids[1].as_str());
+    ui.wait(rooms, "one unread message", |r| {
+        (unread_of(r, &room_id)?.0 == 1).then_some(())
+    })
+    .await;
+
+    // An event the timeline does not hold reads nothing.
+    let unknown = ui
+        .try_request::<p::TimelineMarkRead>(Some(&me), read("$not-here:example.org"))
+        .await
+        .expect_err("an event outside the timeline");
+    assert_eq!(unknown.code, ErrorCode::NotFound, "{unknown:?}");
+    assert_eq!(fully_read(&mut ui).await, ids[1].as_str());
+
+    // A reaction to the newest message has no row: seeing that message
+    // reads the reaction with it.
+    let reaction = raw(
+        &mut there,
+        "m.reaction",
+        "test-raw-seen-reaction",
+        json!({ "m.relates_to": { "rel_type": "m.annotation", "event_id": ids[2], "key": "👍" } }),
+    )
+    .await;
+    ui.wait(timeline, "the reaction", |r| {
+        r.list
+            .iter()
+            .any(|item| item["eventId"] == ids[2].as_str() && item["reactions"][0]["key"] == "👍")
+            .then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(Some(&me), read(&ids[2]))
+        .await;
+    assert_eq!(fully_read(&mut ui).await, reaction.as_str());
+    ui.wait(rooms, "the room read", |r| {
+        (unread_of(r, &room_id)?.0 == 0).then_some(())
+    })
+    .await;
+
+    // A reply in a thread, then a message in the room: the room's own read
+    // up to that message leaves the thread's reply unread (its receipt is
+    // for the main thread); Mark as Read (no event named) reads it too.
+    raw(
+        &mut there,
+        "m.room.message",
+        "test-raw-seen-thread",
+        json!({
+            "msgtype": "m.text",
+            "body": "seen in a thread",
+            "m.relates_to": { "rel_type": "m.thread", "event_id": ids[0] },
+        }),
+    )
+    .await;
+    let main = raw(
+        &mut there,
+        "m.room.message",
+        "test-raw-seen-main",
+        json!({ "msgtype": "m.text", "body": "seen after the thread" }),
+    )
+    .await;
+    ui.wait(timeline, "the message after the thread", |r| {
+        r.list
+            .iter()
+            .any(|item| item["eventId"] == main.as_str())
+            .then_some(())
+    })
+    .await;
+    ui.wait(rooms, "two unread", |r| {
+        (unread_of(r, &room_id)?.0 == 2).then_some(())
+    })
+    .await;
+    ui.request::<p::TimelineMarkRead>(Some(&me), read(&main))
+        .await;
+    assert_eq!(fully_read(&mut ui).await, main.as_str());
+    ui.wait(rooms, "the thread's reply still unread", |r| {
+        (unread_of(r, &room_id)?.0 == 1).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(unread_of(ui.replica(rooms), &room_id).map(|u| u.0), Some(1));
+    ui.request::<p::TimelineMarkRead>(
+        Some(&me),
+        MarkReadParams {
+            up_to: None,
+            ..read(&main)
+        },
+    )
+    .await;
+    ui.wait(rooms, "everything read", |r| {
+        (unread_of(r, &room_id)?.0 == 0).then_some(())
+    })
+    .await;
+}
+
+/// What an automatic read writes: the marker and a receipt for the room as
+/// a whole together where that receipt reads nothing new in a thread (also
+/// on the account's own message, which the SDK's timeline would move the
+/// receipt off), a receipt for the room's own timeline where it would read
+/// an unread thread reply, and nothing that goes behind a receipt another
+/// device of the account wrote (Continuwuity keeps one receipt per account,
+/// so a later one for the room's own timeline would make the messages after
+/// it unread again).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_automatic_read_writes_what_was_seen_and_no_more() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 4, "this test needs four accounts");
+    // The read requests of the device under test: (path, body).
+    let written = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let record = written.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        if request.path.ends_with("/read_markers") || request.path.contains("/receipt/") {
+            record
+                .lock()
+                .unwrap()
+                .push((request.path.to_owned(), request.body.clone()));
+        }
+        Verdict::Forward
+    })
+    .await;
+    let friend_backend = start(&data_dir("seen-writes-friend")).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let backend = start(&data_dir("seen-writes")).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Seen writes", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    ui.wait(rooms, "the room joined", |r| {
+        (r.keyed.get(&room_id)?["membership"] == "joined").then_some(())
+    })
+    .await;
+
+    let raw = async |ui: &mut Ui, who: &str, txn: &str, body: Value| -> String {
+        let sent = ui
+            .request::<p::RawRequest>(
+                Some(who),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(body),
+                },
+            )
+            .await;
+        sent["event_id"].as_str().unwrap().to_owned()
+    };
+    let text = |body: &str| json!({ "msgtype": "m.text", "body": body });
+    let first = raw(&mut there, &friend, "test-raw-seen-writes-0", text("first")).await;
+    raw(
+        &mut there,
+        &friend,
+        "test-raw-seen-writes-1",
+        text("second"),
+    )
+    .await;
+    let mine = raw(&mut ui, &me, "test-raw-seen-writes-mine", text("mine")).await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelinePaginate>(
+        Some(&me),
+        PaginateParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            dir: Direction::Back,
+            count: 20,
+        },
+    )
+    .await;
+    let shown = async |ui: &mut Ui, what: &str, event_id: &str| {
+        ui.wait(timeline, what, |r| {
+            r.list
+                .iter()
+                .any(|item| item["eventId"] == event_id)
+                .then_some(())
+        })
+        .await;
+    };
+    shown(&mut ui, "the own message", &mine).await;
+    shown(&mut ui, "the first message", &first).await;
+    let read = |up_to: &str| MarkReadParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        private: false,
+        up_to: Some(up_to.to_owned()),
+    };
+    let take = |written: &Arc<std::sync::Mutex<Vec<(String, Value)>>>| {
+        std::mem::take(&mut *written.lock().unwrap())
+    };
+    take(&written);
+
+    // The own message last: marker and receipt on it, in one request.
+    ui.request::<p::TimelineMarkRead>(Some(&me), read(&mine))
+        .await;
+    let writes = take(&written);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert!(writes[0].0.ends_with("/read_markers"), "{writes:?}");
+    assert_eq!(writes[0].1["m.fully_read"], mine.as_str(), "{writes:?}");
+    assert_eq!(writes[0].1["m.read"], mine.as_str(), "{writes:?}");
+
+    // An unread reply in a thread before the message seen: the receipt is
+    // for the room's own timeline, and the reply stays unread.
+    raw(
+        &mut there,
+        &friend,
+        "test-raw-seen-writes-reply",
+        json!({
+            "msgtype": "m.text",
+            "body": "in a thread",
+            "m.relates_to": { "rel_type": "m.thread", "event_id": first },
+        }),
+    )
+    .await;
+    let main = raw(
+        &mut there,
+        &friend,
+        "test-raw-seen-writes-main",
+        text("main"),
+    )
+    .await;
+    shown(&mut ui, "the message after the reply", &main).await;
+    ui.wait(rooms, "two unread", |r| {
+        (unread_of(r, &room_id)?.0 == 2).then_some(())
+    })
+    .await;
+    take(&written);
+    ui.request::<p::TimelineMarkRead>(Some(&me), read(&main))
+        .await;
+    let writes = take(&written);
+    let markers: Vec<_> = writes
+        .iter()
+        .filter(|(path, _)| path.ends_with("/read_markers"))
+        .collect();
+    assert_eq!(markers.len(), 1, "{writes:?}");
+    assert_eq!(markers[0].1["m.fully_read"], main.as_str(), "{writes:?}");
+    assert!(markers[0].1.get("m.read").is_none(), "{writes:?}");
+    let receipts: Vec<_> = writes
+        .iter()
+        .filter(|(path, _)| path.contains("/receipt/"))
+        .collect();
+    assert_eq!(receipts.len(), 1, "{writes:?}");
+    assert!(
+        receipts[0].0.ends_with(&format!("/receipt/m.read/{main}")),
+        "{writes:?}"
+    );
+    assert_eq!(receipts[0].1["thread_id"], "main", "{writes:?}");
+    ui.wait(rooms, "the reply still unread", |r| {
+        (unread_of(r, &room_id)?.0 == 1).then_some(())
+    })
+    .await;
+
+    // Another device of the account reads everything, up to a newer
+    // message. A read of an older message seen here writes no receipt.
+    let later = raw(
+        &mut there,
+        &friend,
+        "test-raw-seen-writes-later",
+        text("later"),
+    )
+    .await;
+    let last = raw(
+        &mut there,
+        &friend,
+        "test-raw-seen-writes-last",
+        text("last"),
+    )
+    .await;
+    shown(&mut ui, "the last message", &last).await;
+    let other_backend = start(&data_dir("seen-writes-other")).await;
+    let mut other = Ui::connect(&other_backend);
+    let other_me = login(&mut other, &homeserver, &accounts[2]).await;
+    other
+        .request::<p::RawRequest>(
+            Some(&other_me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/receipt/m.read/{last}"),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
+    ui.wait(rooms, "everything read on the other device", |r| {
+        (unread_of(r, &room_id)?.0 == 0).then_some(())
+    })
+    .await;
+    take(&written);
+    ui.request::<p::TimelineMarkRead>(Some(&me), read(&later))
+        .await;
+    let writes = take(&written);
+    assert!(
+        writes
+            .iter()
+            .all(|(path, body)| !path.contains("/receipt/") && body.get("m.read").is_none()),
+        "{writes:?}"
+    );
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(
+        unread_of(ui.replica(rooms), &room_id).map(|u| u.0),
+        Some(0),
+        "the room reopened as unread"
+    );
 }

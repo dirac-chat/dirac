@@ -11,6 +11,7 @@ export function installReadControls() {
   /** `timeline.markRead` requests waiting while reads are held. */
   let heldReads;
   let failing = 0;
+  let heldMethods = ['timeline.markRead'];
   /** The page's own listener of each transport, to answer it. */
   const listeners = new WeakMap();
   const reads = [];
@@ -60,14 +61,22 @@ export function installReadControls() {
       ),
     heldSnapshots: (roomId) =>
       (heldRooms.get(roomId)?.queue ?? []).filter(({ data }) => data.t === 'snap').length,
-    holdReads: () => {
+    /** Hold the page's reads of these kinds (`timeline.markRead` by default). */
+    holdReads: (methods = ['timeline.markRead']) => {
+      heldMethods = methods;
       heldReads ??= [];
     },
-    releaseReads: () => {
+    /** Send the held reads at once, in one turn: those of `first` first. */
+    releaseReads: (first) => {
       const waiting = heldReads ?? [];
       heldReads = undefined;
-      waiting.forEach((send) => send());
+      const ordered = [
+        ...waiting.filter(({ method }) => method === first),
+        ...waiting.filter(({ method }) => method !== first),
+      ];
+      ordered.forEach(({ send }) => send());
     },
+    heldReadMethods: () => (heldReads ?? []).map(({ method }) => method),
     heldReadCount: () => heldReads?.length ?? 0,
     /** The next `count` page reads of a room fail, as a homeserver refusing them. */
     failReads: (count) => {
@@ -148,8 +157,11 @@ export function installReadControls() {
           );
           return undefined;
         }
-        if (heldReads && message.method === 'timeline.markRead') {
-          heldReads.push(() => send.call(this, message, ...rest));
+        if (heldReads && heldMethods.includes(message.method)) {
+          heldReads.push({
+            method: message.method,
+            send: () => send.call(this, message, ...rest),
+          });
           return undefined;
         }
       }

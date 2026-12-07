@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 42;
+export const PROTOCOL_VERSION = 43;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1129,7 +1129,14 @@ showHidden: boolean,
 /**
  * Send a private read receipt instead of a public one.
  */
-private: boolean, };
+private: boolean,
+/**
+ * The newest event the user has seen: the room is read up to it, and
+ * events after it that the timeline shows stay unread. Events after it
+ * that the timeline has no row for are read with it. Without it the
+ * whole timeline is read (Mark as Read, Escape).
+ */
+upTo?: string, };
 
 export type MarkRoomReadParams = { roomId: string,
 /**

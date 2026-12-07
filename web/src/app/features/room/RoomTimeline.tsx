@@ -1826,6 +1826,9 @@ export function RoomTimeline({
   // is seen (`lookAtNewest`), and still is a frame later: it was painted.
   const markSeen = useCallback(() => {
     if (!latestEventId) return;
+    // The event seen is named: the backend reads up to it, not up to
+    // whatever came in since.
+    const read = { ...params, private: hideActivity, upTo: latestEventId };
     if (inThread) {
       // A thread is read as soon as it shows, and again with every reply
       // that comes while it is followed: its own receipt, whatever the
@@ -1836,7 +1839,7 @@ export function RoomTimeline({
       // the receipt is for: the newest that is not the root or removed.
       if (markedRef.current === latestEventId) return;
       markedRef.current = latestEventId;
-      command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
+      command('timeline.markRead', read).catch((error) => {
         if (markedRef.current === latestEventId) markedRef.current = undefined;
         console.error('[RoomTimeline] Failed to mark the thread as read:', error);
       });
@@ -1870,7 +1873,7 @@ export function RoomTimeline({
     if (readingRef.current === latestEventId) return;
     const reading = latestEventId;
     readingRef.current = reading;
-    command('timeline.markRead', { ...params, private: hideActivity })
+    command('timeline.markRead', read)
       .then(() => {
         markedRef.current = reading;
         failedDelayRef.current = FAILED_READ_MS;

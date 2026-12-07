@@ -3841,3 +3841,55 @@ async fn a_notification_not_held_is_placed_by_the_homeserver_s_order() {
     // Not held, nothing asks the homeserver for a live event.
     assert!(!super::held_notification_was_read(&room, &timeline_event(old)).await);
 }
+
+/// A receipt for the room as a whole reads nothing new on a message when
+/// every reply of someone else's in a thread before it is read already, by
+/// the thread's own receipt or by an answer of the account's; replies after
+/// it do not matter. What the events held do not reach is not known.
+#[tokio::test]
+async fn a_room_receipt_reads_nothing_new_only_with_every_thread_read() {
+    let mut lab = Lab::new().await;
+    let root = lab.message("$root");
+    let first = lab.message("$first");
+    lab.sync(vec![root, first], (0, 0)).await;
+    let reads_nothing_new = async |lab: &Lab, at: &str| {
+        super::room_receipt_reads_nothing_new(&lab.room(), &id(at)).await
+    };
+    // Down to the account's join, nothing in a thread.
+    assert!(reads_nothing_new(&lab, "$first").await);
+    let reply = lab.reply("$reply", "$root");
+    let main = lab.message("$main");
+    lab.sync(vec![reply, main], (0, 0)).await;
+    // An unread reply before the message: the room's receipt would read it.
+    assert!(!reads_nothing_new(&lab, "$main").await);
+    // Before the reply, it is not read with the message.
+    assert!(reads_nothing_new(&lab, "$first").await);
+    // Not held: not known.
+    assert!(!reads_nothing_new(&lab, "$elsewhere").await);
+    // The thread read by its own receipt.
+    let thread_receipt = lab.receipt("$reply", Some("$root"));
+    lab.sync_with(vec![], (0, 0), None, Some(thread_receipt))
+        .await;
+    assert!(reads_nothing_new(&lab, "$main").await);
+    // A newer reply, after the message, changes nothing for it.
+    let later = lab.reply("$later", "$root");
+    let last = lab.message("$last");
+    lab.sync(vec![later, last], (0, 0)).await;
+    assert!(reads_nothing_new(&lab, "$main").await);
+    assert!(!reads_nothing_new(&lab, "$last").await);
+    // A receipt of the room as a whole after the reply reads it.
+    let room_receipt = lab.receipt("$last", None);
+    lab.sync_with(vec![], (0, 0), None, Some(room_receipt))
+        .await;
+    assert!(reads_nothing_new(&lab, "$last").await);
+}
+
+/// Without the account's join held, the history before what the syncs
+/// brought is not known: a room's receipt could read a reply there.
+#[tokio::test]
+async fn a_room_receipt_reads_what_is_not_held() {
+    let mut lab = Lab::with_join(false).await;
+    let main = lab.message("$main");
+    lab.sync(vec![main], (0, 0)).await;
+    assert!(!super::room_receipt_reads_nothing_new(&lab.room(), &id("$main")).await);
+}

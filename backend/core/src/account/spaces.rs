@@ -19,7 +19,11 @@ use matrix_sdk::{
     ruma::{
         OwnedEventId, OwnedRoomId,
         api::client::{config::set_room_account_data, read_marker::set_read_marker},
-        events::{StateEventType, marked_unread::MarkedUnreadEventContent},
+        events::{
+            StateEventType,
+            marked_unread::MarkedUnreadEventContent,
+            receipt::{ReceiptThread, ReceiptType},
+        },
         time::Instant,
     },
     sleep::sleep,
@@ -235,20 +239,48 @@ impl Active {
             true => None,
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
-        if let Some(target) = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await {
-            write_markers(
-                &room,
-                target,
-                params.private,
-                params.keep_marked_unread,
-                batch,
-            )
-            .await?;
+        if let Some(mut target) = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await
+        {
+            let mut turn = self.read_turn(room.room_id()).await;
+            if batch.is_none() {
+                target = self.keep_room_read_position(&room, target).await;
+            }
+            if !self.read_goes_back(&room, &turn, &target).await {
+                write_markers(
+                    &room,
+                    target.clone(),
+                    params.private,
+                    params.keep_marked_unread,
+                    batch,
+                )
+                .await?;
+                *turn = Some(target);
+            }
         }
         if !params.keep_marked_unread {
             clear_unread_mark(&room, batch).await?;
         }
         Ok(())
+    }
+
+    async fn keep_room_read_position(&self, room: &Room, mut target: OwnedEventId) -> OwnedEventId {
+        // A receipt from another device can be ahead of the events the
+        // room currently shows, including on a reply in a hidden thread.
+        if let Some(marker) = ledger::fully_read(room).await
+            && self.read_precedes(room, &target, &marker).await
+        {
+            target = marker;
+        }
+        for kind in [ReceiptType::Read, ReceiptType::ReadPrivate] {
+            if let Ok(Some((receipt, _))) = room
+                .load_user_receipt(kind, &ReceiptThread::Unthreaded, room.own_user_id())
+                .await
+                && self.read_precedes(room, &target, &receipt).await
+            {
+                target = receipt;
+            }
+        }
+        target
     }
 }
 

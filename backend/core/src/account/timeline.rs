@@ -16,7 +16,7 @@ use std::{
 use dirac_protocol::{
     BackendError, ErrorCode, Json, ListOp, UserRef,
     notifications::Matched,
-    rooms::EventIdResult,
+    rooms::{EventIdResult, MarkRoomReadParams},
     timeline::{
         Cancelled, Change, Direction, EditParams, Edited, Embedded, EncryptionHold, EventBody,
         EventItem, EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams,
@@ -115,7 +115,13 @@ pub(crate) struct Timelines {
     poll_ends: Mutex<HashMap<OwnedEventId, bool>>,
     /// The events that replies answer, as the timelines do not hold them.
     pub(super) replies: super::replies::Replies,
+    /// Reads of each room, one at a time: see [`Active::read_turn`].
+    reads: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Option<OwnedEventId>>>>>,
 }
+
+/// A room's turn to write its read marker, holding the marker this run
+/// wrote last for it.
+pub(super) type ReadTurn = tokio::sync::OwnedMutexGuard<Option<OwnedEventId>>;
 
 type Admitting =
     Arc<Mutex<HashMap<(OwnedRoomId, OwnedTransactionId), Arc<tokio::sync::Mutex<()>>>>>;
@@ -348,6 +354,35 @@ fn shown_order(groups: Vec<ReactionGroup>) -> Vec<ReactionGroup> {
 
 pub(super) fn event_id(event_id: &str) -> Result<OwnedEventId> {
     EventId::parse(event_id).map_err(|e| BackendError::bad_request(format!("event ID: {e}")))
+}
+
+/// The events the timeline has an item for, oldest first.
+async fn shown_event_ids(timeline: &SdkTimeline) -> Vec<OwnedEventId> {
+    timeline
+        .items()
+        .await
+        .iter()
+        .filter_map(|item| Some(item.as_event()?.event_id()?.to_owned()))
+        .collect()
+}
+
+/// Where a read the page makes on its own stops, `shown` being the events
+/// the timeline has an item for, oldest first, and `latest` the newest event
+/// of the timeline, with or without an item: at the event the user has
+/// `seen`, or, when no item comes after it, at `latest`, since what comes
+/// after it then has no item the user could look at (a reaction, an edit, an
+/// event the timeline leaves out). `None` when `seen` has no item.
+fn read_target(
+    shown: &[OwnedEventId],
+    latest: Option<OwnedEventId>,
+    seen: &EventId,
+) -> Option<OwnedEventId> {
+    let index = shown.iter().position(|id| id == seen)?;
+    if index + 1 == shown.len() {
+        Some(latest.unwrap_or_else(|| seen.to_owned()))
+    } else {
+        Some(seen.to_owned())
+    }
 }
 
 fn lower_first(s: &str) -> String {
@@ -2513,6 +2548,163 @@ impl Active {
         Ok(Cancelled { cancelled })
     }
 
+    /// The room's turn to write its read marker. Reads of a room go one at
+    /// a time, in the order asked (the page's own read and Escape or Mark as
+    /// Read can be asked in the same moment), and the turn holds the marker
+    /// written last in this run: one written later never goes before it
+    /// (see [`Active::read_goes_back`]), since the homeserver keeps whichever
+    /// marker it was given last.
+    pub(super) async fn read_turn(&self, room_id: &RoomId) -> ReadTurn {
+        let slot = self
+            .timelines
+            .reads
+            .lock()
+            .unwrap()
+            .entry(room_id.to_owned())
+            .or_default()
+            .clone();
+        slot.lock_owned().await
+    }
+
+    /// Whether writing `target` would move the marker this run wrote back.
+    pub(super) async fn read_goes_back(
+        &self,
+        room: &matrix_sdk::Room,
+        turn: &ReadTurn,
+        target: &EventId,
+    ) -> bool {
+        let Some(last) = turn.as_ref() else {
+            return false;
+        };
+        self.read_precedes(room, target, last).await
+    }
+
+    /// Compare positions in the live timeline or room cache before falling
+    /// back to timestamps, including receipts on hidden thread replies.
+    pub(super) async fn read_precedes(
+        &self,
+        room: &matrix_sdk::Room,
+        target: &EventId,
+        last: &EventId,
+    ) -> bool {
+        if last == target {
+            return false;
+        }
+        if let Some(timeline) = self
+            .timelines
+            .built(room.room_id().as_str(), &Focus::Live)
+            .await
+        {
+            let shown = shown_event_ids(&timeline).await;
+            let latest = timeline.latest_event_id().await;
+            let place = |id: &EventId| {
+                shown
+                    .iter()
+                    .position(|shown| shown == id)
+                    .or_else(|| (latest.as_deref() == Some(id)).then_some(shown.len()))
+            };
+            if let (Some(target), Some(last)) = (place(target), place(last)) {
+                return target < last;
+            }
+        }
+        if let Some((cache, _handles)) = crate::util::room_event_cache(room).await {
+            let mut newest_is_last = None;
+            let ordered = cache
+                .rfind_map_event_in_memory_by(|event| {
+                    let id = event.event_id()?;
+                    if id == last {
+                        newest_is_last.replace(true)
+                    } else if id == target {
+                        newest_is_last.replace(false)
+                    } else {
+                        None
+                    }
+                })
+                .await;
+            if let Ok(Some(precedes)) = ordered {
+                return precedes;
+            }
+        }
+        let time = async |id: &EventId| {
+            let event = room.load_or_fetch_event(id, None).await.ok()?;
+            event
+                .raw()
+                .get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts")
+                .ok()
+                .flatten()
+        };
+        match (time(target).await, time(last).await) {
+            (Some(target), Some(last)) => target < last,
+            _ => false,
+        }
+    }
+
+    /// Writes the read of what the user has seen, up to `target`: the
+    /// fully-read marker, and a receipt that reads nothing in a thread the
+    /// user has not opened. Where a receipt for the room as a whole on
+    /// `target` would read no unread reply of a thread
+    /// (`ledger::room_receipt_reads_nothing_new`), both go in one request,
+    /// as v1.9.3 wrote them; otherwise the receipt is for the room's own
+    /// timeline. Neither goes on its own event in place of `target` when
+    /// `target` is the user's own message (the SDK's timeline would move the
+    /// receipt back to someone else's message, or leave it out), and neither
+    /// goes back: a marker or a receipt of the account's at or after
+    /// `target` (written by another device) is left as it is.
+    async fn write_seen_read(
+        &self,
+        room: &matrix_sdk::Room,
+        target: &EventId,
+        private: bool,
+    ) -> Result<()> {
+        use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType as Kind};
+        let ahead = async |stored: Option<OwnedEventId>| match stored {
+            Some(stored) => stored == target || self.read_precedes(room, target, &stored).await,
+            None => false,
+        };
+        let marker = !ahead(super::ledger::fully_read(room).await).await;
+        let mut receipt = true;
+        for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
+            for kind in [Kind::Read, Kind::ReadPrivate] {
+                let stored = room
+                    .load_user_receipt(kind, &thread, room.own_user_id())
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|(event_id, _)| event_id);
+                if ahead(stored).await {
+                    receipt = false;
+                }
+            }
+        }
+        let whole_room =
+            receipt && super::ledger::room_receipt_reads_nothing_new(room, target).await;
+        let mut receipts = Receipts::new();
+        if marker {
+            receipts = receipts.fully_read_marker(target.to_owned());
+        }
+        if whole_room {
+            receipts = if private {
+                receipts.private_read_receipt(target.to_owned())
+            } else {
+                receipts.public_read_receipt(target.to_owned())
+            };
+        }
+        room.send_multiple_receipts(receipts)
+            .await
+            .context("marking as read")?;
+        if receipt && !whole_room {
+            let kind = if private {
+                matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::ReadPrivate
+            } else {
+                matrix_sdk::ruma::api::client::receipt::create_receipt::v3::ReceiptType::Read
+            };
+            room.send_single_receipt(kind, ReceiptThread::Main, target.to_owned())
+                .await
+                .context("marking as read")?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn mark_read(&self, params: MarkReadParams) -> Result<()> {
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
@@ -2522,31 +2714,61 @@ impl Active {
         } else {
             ReceiptType::Read
         };
-        match (&params.focus, timeline.latest_event_id().await) {
-            (Focus::Live, Some(latest)) => {
-                let receipts = Receipts::new().fully_read_marker(latest.clone());
-                let receipts = if params.private {
-                    receipts.private_read_receipt(latest)
-                } else {
-                    receipts.public_read_receipt(latest)
+        // The event the user has seen, for a read the page makes on its own:
+        // nothing after it that the timeline shows is read with it.
+        let seen = params.up_to.as_deref().map(event_id).transpose()?;
+        match &params.focus {
+            Focus::Live => {
+                let Some(seen) = &seen else {
+                    // The explicit action reads the whole room, including
+                    // threads, and preserves a newer room-wide receipt.
+                    return self
+                        .mark_room_read(MarkRoomReadParams {
+                            room_id: params.room_id,
+                            private: params.private,
+                            main_only: false,
+                            keep_marked_unread: false,
+                        })
+                        .await;
                 };
-                timeline
-                    .send_multiple_receipts(receipts)
-                    .await
-                    .context("marking as read")?;
+                let latest = timeline.latest_event_id().await;
+                let shown = shown_event_ids(&timeline).await;
+                let target = read_target(&shown, latest, seen).ok_or_else(|| {
+                    BackendError::not_found("the seen event is not in the timeline")
+                })?;
+                let mut turn = self.read_turn(timeline.room().room_id()).await;
+                if self.read_goes_back(timeline.room(), &turn, &target).await {
+                    // A read that covered more was written meanwhile.
+                    return Ok(());
+                }
+                self.write_seen_read(timeline.room(), &target, params.private)
+                    .await?;
+                *turn = Some(target);
             }
-            (Focus::Thread { root_id }, _) => {
+            Focus::Thread { root_id } => {
                 // A thread is read up to its newest reply that still says it
                 // is one: the homeserver refuses a thread's receipt on the
                 // message the thread starts at, which is in the room's own
                 // timeline, and on a removed reply, which no longer says
-                // where it belongs.
-                let newest = timeline
-                    .items()
-                    .await
+                // where it belongs. A read the page makes on its own stops
+                // at the reply the user has seen.
+                let items = timeline.items().await;
+                let events: Vec<_> = items.iter().filter_map(|item| item.as_event()).collect();
+                let end = match &seen {
+                    Some(seen) => {
+                        events
+                            .iter()
+                            .position(|event| event.event_id() == Some(seen.as_ref()))
+                            .ok_or_else(|| {
+                                BackendError::not_found("the seen event is not in the thread")
+                            })?
+                            + 1
+                    }
+                    None => events.len(),
+                };
+                let newest = events[..end]
                     .iter()
                     .rev()
-                    .filter_map(|item| item.as_event())
                     .filter(|event| !event.content().is_redacted())
                     .filter_map(|event| event.event_id().map(ToOwned::to_owned))
                     .find(|event_id| event_id.as_str() != root_id);
@@ -2560,12 +2782,26 @@ impl Active {
                 // mark is about the room.
                 return Ok(());
             }
-            _ => {
-                timeline
-                    .mark_as_read(receipt_type)
-                    .await
-                    .context("marking as read")?;
-            }
+            Focus::Event { .. } | Focus::Pinned => match &seen {
+                Some(seen) => {
+                    let shown = shown_event_ids(&timeline).await;
+                    if !shown.contains(seen) {
+                        return Err(BackendError::not_found(
+                            "the seen event is not in the timeline",
+                        ));
+                    }
+                    timeline
+                        .send_single_receipt(receipt_type, seen.clone())
+                        .await
+                        .context("marking as read")?;
+                }
+                None => {
+                    timeline
+                        .mark_as_read(receipt_type)
+                        .await
+                        .context("marking as read")?;
+                }
+            },
         }
         let room = timeline.room();
         if room.is_marked_unread() {
@@ -3204,6 +3440,31 @@ pub(super) fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_stops_at_the_seen_event() {
+        let id = |s: &str| OwnedEventId::try_from(s).unwrap();
+        let shown = [id("$a:x.test"), id("$b:x.test"), id("$c:x.test")];
+        // An event shown after the seen one stays unread.
+        assert_eq!(
+            read_target(&shown, Some(id("$c:x.test")), &id("$b:x.test")),
+            Some(id("$b:x.test"))
+        );
+        // Events without an item after the newest shown one are read with it.
+        assert_eq!(
+            read_target(&shown, Some(id("$reaction:x.test")), &id("$c:x.test")),
+            Some(id("$reaction:x.test"))
+        );
+        assert_eq!(
+            read_target(&shown, None, &id("$c:x.test")),
+            Some(id("$c:x.test"))
+        );
+        // An event the timeline does not have is not read.
+        assert_eq!(
+            read_target(&shown, Some(id("$c:x.test")), &id("$z:x.test")),
+            None
+        );
+    }
 
     fn group(key: &str, times: &[u64]) -> ReactionGroup {
         ReactionGroup {
