@@ -70,3 +70,13 @@ export const makeNavToActivePathAtom = (userId: string): NavToActivePathAtom => 
 export const clearNavToActivePathStore = (userId: string) => {
   localStorage.removeItem(getStoreKey(userId));
 };
+
+/**
+ * The address an account last had open under a space or nav section, read
+ * from what its own client stored: for an account that is not the open one.
+ */
+export const readNavToActivePath = (userId: string, navId: string): Path | undefined => {
+  const obj: Record<string, Path> = getLocalStorageItem(getStoreKey(userId), {});
+  const path = obj?.[navId];
+  return path && typeof path.pathname === 'string' ? path : undefined;
+};

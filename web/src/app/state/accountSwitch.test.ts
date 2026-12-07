@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { Path } from 'react-router-dom';
+import type { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
+import { AccountView, destinationPath } from './accountSwitch';
+import {
+  getDirectRoomPath,
+  getHomeRoomPath,
+  getSpaceLobbyPath,
+  getSpacePath,
+  getSpaceRoomPath,
+} from '../pages/pathUtils';
+
+const room = (roomId: string, extra: Partial<RoomSummary> = {}): RoomSummary =>
+  ({
+    roomId,
+    name: roomId,
+    membership: 'joined',
+    isDirect: false,
+    directTargets: [],
+    isSpace: false,
+    ...extra,
+  } as RoomSummary);
+
+const space = (roomId: string, children: string[]): SpaceNode => ({
+  roomId,
+  children: children.map((child) => ({ roomId: child, via: ['example.org'] })) as never,
+});
+
+const view = (
+  rooms: RoomSummary[],
+  spaces: SpaceNode[],
+  saved: Record<string, Path> = {},
+  mobile = false
+): AccountView => {
+  const byId = new Map(rooms.map((r) => [r.roomId, r]));
+  return {
+    rooms: { get: (id) => byId.get(id), all: () => rooms },
+    spaces,
+    savedPath: (navId) => saved[navId],
+    mobile,
+  };
+};
+
+const path = (pathname: string, search = ''): Path => ({ pathname, search, hash: '' });
+
+const studio = room('!studio:example.org', { isSpace: true });
+const general = room('!general:example.org');
+const art = room('!art:example.org');
+const dm = room('!dm:example.org', { isDirect: true });
+const stray = room('!stray:example.org');
+
+test('home, notifications and invites have fixed addresses', () => {
+  const v = view([], []);
+  assert.equal(destinationPath(v, { kind: 'home' }), '/home/');
+  assert.equal(destinationPath(v, { kind: 'notifications' }), '/inbox/notifications/');
+  assert.equal(destinationPath(v, { kind: 'invites' }), '/inbox/invites/');
+  assert.equal(destinationPath(v, { kind: 'path', path: '/create/' }), '/create/');
+});
+
+test('a space opens at the room last open in it', () => {
+  const saved = getSpaceRoomPath(studio.roomId, art.roomId);
+  const v = view([studio, general, art], [space(studio.roomId, [general.roomId, art.roomId])], {
+    [studio.roomId]: path(saved, '?thread=%24t'),
+  });
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    `${saved}?thread=%24t`
+  );
+});
+
+test('a space whose last room was left opens the space itself', () => {
+  const saved = getSpaceRoomPath(studio.roomId, art.roomId);
+  const v = view(
+    [studio, general, { ...art, membership: 'left' } as RoomSummary],
+    [space(studio.roomId, [general.roomId, art.roomId])],
+    { [studio.roomId]: path(saved) }
+  );
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    getSpacePath(studio.roomId)
+  );
+});
+
+test('a space whose last room moved out of it opens the space itself', () => {
+  const saved = getSpaceRoomPath(studio.roomId, stray.roomId);
+  const v = view([studio, general, stray], [space(studio.roomId, [general.roomId])], {
+    [studio.roomId]: path(saved),
+  });
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    getSpacePath(studio.roomId)
+  );
+});
+
+test("a space's lobby stays its lobby", () => {
+  const saved = getSpaceLobbyPath(studio.roomId);
+  const v = view([studio], [space(studio.roomId, [])], { [studio.roomId]: path(saved) });
+  assert.equal(destinationPath(v, { kind: 'space', spaceId: studio.roomId }), saved);
+});
+
+test('a space the account left opens Home', () => {
+  const v = view([], [], {});
+  assert.equal(destinationPath(v, { kind: 'space', spaceId: studio.roomId }), '/home/');
+});
+
+test('a space on a phone opens its room list', () => {
+  const saved = getSpaceRoomPath(studio.roomId, art.roomId);
+  const v = view(
+    [studio, art],
+    [space(studio.roomId, [art.roomId])],
+    { [studio.roomId]: path(saved) },
+    true
+  );
+  assert.equal(
+    destinationPath(v, { kind: 'space', spaceId: studio.roomId }),
+    getSpacePath(studio.roomId)
+  );
+});
+
+test('a saved address by alias is checked against the room of that alias', () => {
+  const aliased = { ...art, canonicalAlias: '#art:example.org' };
+  const saved = getSpaceRoomPath(studio.roomId, '#art:example.org');
+  const v = view([studio, aliased], [space(studio.roomId, [art.roomId])], {
+    [studio.roomId]: path(saved),
+  });
+  assert.equal(destinationPath(v, { kind: 'space', spaceId: studio.roomId }), saved);
+});
+
+test('a room opens in its space, a direct chat in Direct, another room in Home', () => {
+  const v = view([studio, art, dm, stray], [space(studio.roomId, [art.roomId])]);
+  assert.equal(
+    destinationPath(v, { kind: 'room', roomId: art.roomId, eventId: '$e' }),
+    getSpaceRoomPath(studio.roomId, art.roomId, '$e')
+  );
+  assert.equal(
+    destinationPath(v, { kind: 'room', roomId: dm.roomId }),
+    getDirectRoomPath(dm.roomId)
+  );
+  assert.equal(
+    destinationPath(v, { kind: 'room', roomId: stray.roomId, threadId: '$t' }),
+    `${getHomeRoomPath(stray.roomId)}?thread=%24t`
+  );
+});
+
+test('a room the account is not in opens Home', () => {
+  const v = view([], []);
+  assert.equal(destinationPath(v, { kind: 'room', roomId: art.roomId }), '/home/');
+});
+
+test('a room in a space the account left opens in Home', () => {
+  const v = view([art], [space(studio.roomId, [art.roomId])]);
+  assert.equal(
+    destinationPath(v, { kind: 'room', roomId: art.roomId }),
+    getHomeRoomPath(art.roomId)
+  );
+});
