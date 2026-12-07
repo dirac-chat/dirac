@@ -2,6 +2,16 @@
 
 Dirac for Android is the web client in `web/` running inside the Tauri shell in `src-tauri/`, with the backend (`backend/host-tauri`) running natively in the app. This document covers what is specific to Android: how the generated project is prepared, the pinned toolchain, the developer workflow on Windows, keyboard and composer behavior, debugging, and the two local plugins.
 
+## Firebase Cloud Messaging
+
+Android builds can use Firebase Cloud Messaging for notifications. Place the
+Firebase Android configuration at `src-tauri/google-services.json` before
+preparing the Android project. Dirac and Dirac Dev are separate Android apps
+(`chat.dirac` and `chat.dirac.dev`) in the same Firebase project. The JSON can
+contain both Android app registrations. You can also supply the config in the
+generated project's `app/google-services.json` for local builds. Without the
+config, the build leaves out Firebase and its messaging service.
+
 ## App identities
 
 | | Production | Development |
