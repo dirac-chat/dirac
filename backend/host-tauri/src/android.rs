@@ -1,48 +1,206 @@
 //! The backend's way in from Kotlin on Android: the native methods of
 //! `chat.dirac.backend.DiracBackend` (`scripts/prepare-android-backend.mjs`),
 //! which a push service, a receiver or a worker calls with or without an
-//! activity.
+//! activity, and the Java VM and application context that native code
+//! needs in either case.
+//!
+//! A process Android starts for a push has no activity, so tao never runs:
+//! nothing registers the VM with `ndk-context`, and Tauri never resolves
+//! paths. The headless start does what the backend needs of that itself,
+//! and leaves `ndk-context` alone, which tao registers once and only once
+//! when an activity is created later.
+
+use std::{path::PathBuf, sync::OnceLock};
 
 use jni::{
-    EnvUnowned,
+    Env, EnvUnowned, JavaVM,
     errors::ThrowRuntimeExAndDefault,
-    objects::{JClass, JObject, JString},
-    sys::{jboolean, jint},
+    objects::{Global, JClass, JObject, JString},
+    refs::Reference as _,
+    sys::{jboolean, jint, jobject},
 };
 
-/// `DiracBackend.nativeStart(context, dataDir, identifier)`: makes sure the
-/// backend runs in this process. False when it cannot run here.
+use crate::process::{self, Process};
+
+/// The Java VM and the application's context.
+struct Java {
+    vm: JavaVM,
+    context: Global<JObject<'static>>,
+}
+
+static JAVA: OnceLock<Java> = OnceLock::new();
+
+/// The process's Java VM, once the activity or the headless start has
+/// been seen. Code that may run without an activity takes it from here,
+/// never from `ndk-context`.
+pub fn vm() -> Option<JavaVM> {
+    JAVA.get().map(|java| java.vm.clone())
+}
+
+/// The application's context (a global reference that lives as long as the
+/// process), once the activity or the headless start has been seen.
+pub fn context() -> Option<&'static Global<JObject<'static>>> {
+    JAVA.get().map(|java| &java.context)
+}
+
+/// Keeps the VM and the application context a native method was given.
+fn remember(env: &mut Env, context: &JObject) -> jni::errors::Result<()> {
+    if JAVA.get().is_some() {
+        return Ok(());
+    }
+    let vm = env.get_java_vm()?;
+    let context = env.new_global_ref(context)?;
+    let _ = JAVA.set(Java { vm, context });
+    Ok(())
+}
+
+/// Keeps the VM and the application context tao registered with
+/// `ndk-context` when the activity was created, before Tauri runs any
+/// plugin's setup.
+pub(crate) fn remember_from_activity() -> Result<(), String> {
+    if JAVA.get().is_some() {
+        return Ok(());
+    }
+    let android = ndk_context::android_context();
+    // SAFETY: the pointer tao registered for this process's Java VM, which
+    // lives as long as the process.
+    let vm = unsafe { JavaVM::from_raw(android.vm().cast()) };
+    let context = vm
+        .attach_current_thread(|env| -> jni::errors::Result<_> {
+            let raw: jobject = android.context().cast();
+            // SAFETY: a global reference to the application context that tao
+            // owns and never deletes while the process runs. It is borrowed
+            // as such, not taken over: `as_cast_raw` is the API for a
+            // reference this code does not own, local or global.
+            let borrowed = unsafe { env.as_cast_raw::<Global<JObject<'static>>>(&raw)? };
+            env.new_global_ref(&*borrowed)
+        })
+        .map_err(|error| error.to_string())?;
+    let _ = JAVA.set(Java { vm, context });
+    Ok(())
+}
+
+/// Sets up the process's backend without a window, and starts it with
+/// every account's sync paused, unless the activity set it up already.
+/// False when the backend cannot run in this process.
+fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
+    if let Err(error) = remember(env, context) {
+        tracing::error!(%error, "the app's context could not be kept");
+        return false;
+    }
+    crate::install_runtime();
+    let root = process::android_root(&PathBuf::from(data_dir));
+    let made = process::get_or_make(|| {
+        let tls = crate::tls::init();
+        if let Err(error) = &tls {
+            tracing::error!(%error, "certificate checks could not be set up");
+        }
+        let process = Process::new(root, crate::default_device_name(), None)?;
+        // No window shows the app: presence says so, and no account syncs
+        // until one does.
+        dirac_core::set_in_background(true);
+        process.pause_now();
+        Ok::<_, std::io::Error>(match tls {
+            Ok(()) => process,
+            Err(_) => process.unusable(crate::NO_SECURE_CONNECTIONS),
+        })
+    });
+    let (process, made) = match made {
+        Ok(made) => made,
+        Err(error) => {
+            tracing::error!(%error, "the backend's folder could not be made");
+            return false;
+        }
+    };
+    if let Some(why) = process.why_unusable() {
+        tracing::error!(%why, "the backend cannot run in this process");
+        return false;
+    }
+    if made {
+        tracing::info!("the backend starts without a window");
+        tauri::async_runtime::spawn(async move {
+            let started = std::time::Instant::now();
+            let locking = process.clone();
+            // Another copy of the app may still let go of the folder (an
+            // update replacing it): wait as the app's own start does, off
+            // the runtime's threads.
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                locking.take_root_lock(crate::ROOT_LOCK_PATIENCE)
+            })
+            .await;
+            match process.backend().await {
+                Ok(backend) => {
+                    tracing::info!(
+                        took = ?started.elapsed(),
+                        "the backend started without a window"
+                    );
+                    let (accounts, ready) = backend.restored().await;
+                    tracing::info!(
+                        took = ?started.elapsed(),
+                        accounts,
+                        ready,
+                        "the accounts were restored without a window"
+                    );
+                }
+                Err(error) => tracing::error!(%error, "the backend did not start"),
+            }
+        });
+    }
+    true
+}
+
+/// A Java string, or `None` for null.
+fn string(env: &Env, text: &JString) -> jni::errors::Result<Option<String>> {
+    if text.is_null() {
+        return Ok(None);
+    }
+    text.try_to_string(env).map(Some)
+}
+
+/// `DiracBackend.nativeStart(context, dataDir)`: makes sure the backend runs
+/// in this process. False when it cannot run here.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeStart<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    _context: JObject<'local>,
-    _data_dir: JString<'local>,
-    _identifier: JString<'local>,
+    context: JObject<'local>,
+    data_dir: JString<'local>,
 ) -> jboolean {
-    env.with_env(|_env| -> Result<bool, jni::errors::Error> {
-        tracing::warn!("the backend does not start without a window yet");
-        Ok(false)
+    env.with_env(|env| -> Result<bool, jni::errors::Error> {
+        let data_dir = data_dir.try_to_string(env)?;
+        Ok(start_headless(env, &context, data_dir))
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
 /// `DiracBackend.nativePush(tag, roomId, eventId, unread, highPriority,
 /// done)`: one push for one account. `unread` is -1 when the push gave no
-/// count; `event_id` and `done` may be null.
+/// count; `room_id`, `event_id` and `done` may be null.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    _tag: JString<'local>,
-    _room_id: JString<'local>,
-    _event_id: JString<'local>,
-    _unread: jint,
-    _high_priority: jboolean,
-    _done: JObject<'local>,
+    tag: JString<'local>,
+    room_id: JString<'local>,
+    event_id: JString<'local>,
+    unread: jint,
+    high_priority: jboolean,
+    done: JObject<'local>,
 ) {
-    env.with_env(|_env| -> Result<(), jni::errors::Error> {
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let _tag = tag.try_to_string(env)?;
+        let _room_id = string(env, &room_id)?;
+        let _event_id = string(env, &event_id)?;
+        let _ = (unread, high_priority);
         tracing::warn!("pushes are not handled yet");
+        if !done.is_null() {
+            env.call_method(
+                &done,
+                jni::jni_str!("done"),
+                jni::jni_sig!("(Z)V"),
+                &[jni::JValue::Bool(false)],
+            )?;
+        }
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
@@ -54,10 +212,12 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    _platform: JString<'local>,
-    _token: JString<'local>,
+    platform: JString<'local>,
+    token: JString<'local>,
 ) {
-    env.with_env(|_env| -> Result<(), jni::errors::Error> {
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let _platform = platform.try_to_string(env)?;
+        let _token = string(env, &token)?;
         tracing::warn!("push tokens are not handled yet");
         Ok(())
     })

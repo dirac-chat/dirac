@@ -6625,6 +6625,70 @@ async fn a_logout_does_not_wait_for_a_sync_that_hangs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A backend started in the background, as Android starts one for a push
+/// without a window, restores its accounts without a single sync request,
+/// and syncs as soon as the host says the app is back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backend_started_in_the_background_syncs_only_once_back() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let proxy = {
+        let syncs = syncs.clone();
+        Proxy::start(&homeserver, move |seen| {
+            if seen.path.ends_with("/sync") {
+                syncs.fetch_add(1, Ordering::SeqCst);
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let dir = data_dir("started-in-background");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[14]).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the first sync", |r| {
+        (r.value["roomListLoaded"] == true).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+
+    let host = Arc::new(DirHost::new(&dir, "Dirac test"));
+    let backend = Backend::start_with_background(host, true)
+        .await
+        .expect("backend starts");
+    let before = syncs.load(Ordering::SeqCst);
+    // The host learns when the account is ready for a push.
+    assert_eq!(backend.restored().await, (1, 1));
+    let ui = Ui::connect(&backend);
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(
+        syncs.load(Ordering::SeqCst),
+        before,
+        "a sync request went out while in the background"
+    );
+
+    backend.set_background(false);
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while syncs.load(Ordering::SeqCst) == before {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no sync once the app was back"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A room's queue stopped by a failure it tries again by itself starts at
 /// once on a retry, though sync has not answered since it lost the
 /// homeserver; without a retry, it tries again after its pause and one long

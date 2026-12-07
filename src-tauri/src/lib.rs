@@ -3,19 +3,32 @@ pub mod navigation;
 #[cfg(mobile)]
 mod media_permission;
 
+#[cfg(target_os = "android")]
+mod android_log;
+
+/// What the backend and the Matrix SDK log goes to stderr, filtered by
+/// RUST_LOG (warnings and errors by default, and how the backend started in
+/// this process). Once per process: on Android loading the library already
+/// did (`android_log`).
+#[cfg(mobile)]
+fn init_logging() {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                tracing_subscriber::EnvFilter::new("warn,dirac_host_tauri=info")
+            }),
+        )
+        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
+        .try_init();
+}
+
 #[cfg(mobile)]
 #[tauri::mobile_entry_point]
 pub fn run() {
     // Before anything of Tauri's (see main.rs).
     dirac_host_tauri::install_runtime();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
-        )
-        .with_ansi(std::io::IsTerminal::is_terminal(&std::io::stderr()))
-        .init();
+    init_logging();
 
     // Production builds load the UI from Tauri's own protocol, as on
     // desktop; the backend runs in this process (see main.rs).

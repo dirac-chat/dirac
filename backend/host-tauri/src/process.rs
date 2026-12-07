@@ -1,0 +1,365 @@
+//! The process's one backend.
+//!
+//! The backend belongs to the process, not to Tauri: on Android the process
+//! may be started for a push without any window, and an activity opened
+//! later must find that same backend rather than start a second one on the
+//! same stores. There are two ways in, and whichever comes first makes it:
+//! the plugin's setup (every desktop start, and an Android start through the
+//! activity) and the headless start Kotlin asks for (`android.rs`). One
+//! folder, one lock on it, one [`Backend`].
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use dirac_core::{
+    Backend,
+    host::native::{DirHost, Opener},
+};
+use tokio::sync::OnceCell;
+
+/// The backend of this process, once either way in has made it.
+static PROCESS: Mutex<Option<Arc<Process>>> = Mutex::new(None);
+
+/// The backend of this process, if it has been set up.
+pub(crate) fn current() -> Option<Arc<Process>> {
+    PROCESS.lock().unwrap().clone()
+}
+
+/// The backend of this process: the one already set up, or the one `make`
+/// sets up now. Tells which of the two it is.
+pub(crate) fn get_or_make<E>(
+    make: impl FnOnce() -> Result<Process, E>,
+) -> Result<(Arc<Process>, bool), E> {
+    let mut process = PROCESS.lock().unwrap();
+    if let Some(process) = &*process {
+        return Ok((process.clone(), false));
+    }
+    let made = Arc::new(make()?);
+    *process = Some(made.clone());
+    Ok((made, true))
+}
+
+/// The backend's folder in the app's data directory on Android
+/// (`Context.getDataDir()`), where the app's own start puts it too: Tauri's
+/// `app_data_dir` is that directory itself there, with nothing below it for
+/// the app's identifier as on a desktop.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn android_root(data_dir: &Path) -> PathBuf {
+    data_dir.join("backend")
+}
+
+/// The backend and what it runs on.
+pub(crate) struct Process {
+    pub(crate) host: Arc<DirHost>,
+    root: PathBuf,
+    backend: OnceCell<Backend>,
+    /// Why the backend must not start in this process, when it must not:
+    /// what the page says instead of starting.
+    unusable: Option<String>,
+    /// Where the host's opener sends an address: the app's, once a Tauri
+    /// app exists in the process. A headless backend has nothing to open
+    /// one in.
+    opener: Arc<Mutex<Option<Opener>>>,
+    #[cfg(any(target_os = "android", test))]
+    pub(crate) background: Mutex<Background>,
+}
+
+impl Process {
+    /// The backend for the folder `root`, made ready for its data, not yet
+    /// started. Only a folder that cannot be made stops it; one the backend
+    /// cannot use leaves it unusable, which the page says.
+    pub(crate) fn new(
+        root: PathBuf,
+        device_name: String,
+        proxy: Option<String>,
+    ) -> std::io::Result<Self> {
+        let unusable = dirac_core::host::native::check_root(&root).err();
+        crate::prepare_root(&root)?;
+        tracing::info!(root = %root.display(), "the backend keeps its data here");
+        let opener: Arc<Mutex<Option<Opener>>> = Arc::default();
+        let host = DirHost::new(&root, device_name)
+            .with_proxy(proxy)
+            .with_opener({
+                let opener = opener.clone();
+                Arc::new(move |url: &str| match opener.lock().unwrap().clone() {
+                    Some(open) => open(url),
+                    None => Err("there is no window to open it from".to_owned()),
+                })
+            });
+        let mut process = Self::with_host(host, root);
+        process.opener = opener;
+        process.unusable = unusable;
+        Ok(process)
+    }
+
+    /// The backend on a host made elsewhere.
+    pub(crate) fn with_host(host: DirHost, root: PathBuf) -> Self {
+        Self {
+            host: Arc::new(host),
+            root,
+            backend: OnceCell::new(),
+            unusable: None,
+            opener: Arc::default(),
+            #[cfg(any(target_os = "android", test))]
+            background: Mutex::default(),
+        }
+    }
+
+    /// Keeps the backend from starting, for the reason given: nothing that
+    /// needs it, the page's connection, media or the accounts' sync, gets
+    /// it.
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub(crate) fn unusable(mut self, why: impl Into<String>) -> Self {
+        self.unusable = Some(why.into());
+        self
+    }
+
+    /// Why the backend cannot start in this process, if it cannot.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    pub(crate) fn why_unusable(&self) -> Option<&str> {
+        self.unusable.as_deref()
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Opens addresses for single sign-on this way from now on.
+    pub(crate) fn set_opener(&self, opener: Opener) {
+        *self.opener.lock().unwrap() = Some(opener);
+    }
+
+    /// Takes the lock on the backend's folder, waiting up to `patience` for
+    /// another copy of the app to let go of it. This process alone then
+    /// opens and deletes the stores there while it runs, which lets the
+    /// accounts' clients skip reads that only another process's writes
+    /// would need (`opens_stores_alone`). While it stays held elsewhere,
+    /// the backend does not start, and the page says why: it never shares
+    /// the stores ([`Process::backend`]).
+    pub(crate) fn take_root_lock(&self, patience: std::time::Duration) {
+        if let Err(why) = self.host.take_root_lock(patience) {
+            tracing::error!(%why, "the backend's folder is in use");
+        }
+    }
+
+    /// The backend if it has started.
+    pub(crate) fn started(&self) -> Option<&Backend> {
+        self.backend.get()
+    }
+
+    /// The backend, started on first use. A start that failed is tried
+    /// again by the next caller.
+    pub(crate) async fn backend(&self) -> Result<Backend, String> {
+        if let Some(why) = &self.unusable {
+            return Err(why.clone());
+        }
+        // Only the process that holds the data folder's lock starts the
+        // backend there. The first start waited for it; while another copy
+        // of the app still holds it, every start (Retry on the page) tries
+        // again at once, and succeeds once that copy has closed.
+        if self.backend.get().is_none() {
+            self.host.take_root_lock(std::time::Duration::ZERO)?;
+        }
+        let backend = self
+            .backend
+            .get_or_try_init(|| async {
+                Backend::start_with_background(self.host.clone(), self.paused())
+                    .await
+                    .map_err(|error| error.message)
+            })
+            .await
+            .cloned()?;
+        #[cfg(any(target_os = "android", test))]
+        Background::apply(&self.background, |paused| backend.set_background(paused));
+        Ok(backend)
+    }
+
+    /// Whether the accounts are kept from syncing now.
+    fn paused(&self) -> bool {
+        #[cfg(any(target_os = "android", test))]
+        return self.background.lock().unwrap().paused;
+        #[cfg(not(any(target_os = "android", test)))]
+        false
+    }
+}
+
+/// Whether the app is away, on Android: the accounts sync only while it is
+/// on screen, or for a short while after it left.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+pub(crate) struct Background {
+    #[cfg(target_os = "android")]
+    generation: u64,
+    #[cfg(target_os = "android")]
+    timer: Option<tauri::async_runtime::JoinHandle<()>>,
+    pub(crate) paused: bool,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Background {
+    /// Gives a backend that has just started the state of now, which may
+    /// have changed while it started. Under the lock, so that a change made
+    /// meanwhile cannot be overtaken by this one.
+    pub(crate) fn apply(state: &Mutex<Self>, set_background: impl FnOnce(bool)) {
+        let background = state.lock().unwrap();
+        set_background(background.paused);
+    }
+}
+
+/// How long the app may be in the background before its accounts stop
+/// syncing: long enough for a look at another app, a file picker or a
+/// permission prompt.
+#[cfg(target_os = "android")]
+const BACKGROUND_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
+
+#[cfg(target_os = "android")]
+impl Process {
+    /// No window shows the app: the accounts do not sync until one does.
+    pub(crate) fn pause_now(&self) {
+        let mut background = self.background.lock().unwrap();
+        background.generation += 1;
+        if let Some(timer) = background.timer.take() {
+            timer.abort();
+        }
+        background.paused = true;
+        if let Some(backend) = self.backend.get() {
+            backend.set_background(true);
+        }
+    }
+
+    /// The activity paused: allow a short visit to a picker or another app.
+    pub(crate) fn went_away(self: &Arc<Self>) {
+        let mut background = self.background.lock().unwrap();
+        if background.timer.is_some() || background.paused {
+            return;
+        }
+        let process = self.clone();
+        let generation = background.generation;
+        background.timer = Some(tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(BACKGROUND_GRACE).await;
+            let mut background = process.background.lock().unwrap();
+            if background.generation != generation {
+                return;
+            }
+            background.timer = None;
+            background.paused = true;
+            if let Some(backend) = process.backend.get() {
+                backend.set_background(true);
+            }
+        }));
+    }
+
+    /// The activity is on screen: cancel the grace period and sync now.
+    pub(crate) fn came_back(&self) {
+        let mut background = self.background.lock().unwrap();
+        background.generation += 1;
+        if let Some(timer) = background.timer.take() {
+            timer.abort();
+        }
+        if std::mem::take(&mut background.paused)
+            && let Some(backend) = self.backend.get()
+        {
+            backend.set_background(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dirac_core::host::Host;
+
+    use super::*;
+
+    fn test_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dirac-host-process-{}",
+            dirac_core::util::random_id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The only test that sets up the process's own backend: whichever way
+    /// in comes second gets the first one's, started once, under one lock.
+    #[tokio::test]
+    async fn the_process_has_one_backend_whichever_way_in_comes_first() {
+        let dir = test_dir();
+        let root = dir.join("backend");
+        let (first, made) = get_or_make(|| {
+            Process::new(root.clone(), "Dirac test".to_owned(), None)
+                .inspect(|process| process.take_root_lock(std::time::Duration::ZERO))
+        })
+        .unwrap();
+        assert!(made);
+        assert!(root.is_dir(), "the folder is made with the backend");
+        let (second, made) = get_or_make(|| -> Result<Process, ()> {
+            panic!("a second backend was made in this process")
+        })
+        .unwrap();
+        assert!(!made);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert!(Arc::ptr_eq(&current().unwrap(), &first));
+
+        // Both ask at once: one start, one backend.
+        assert!(first.started().is_none());
+        let (a, b) = tokio::join!(first.backend(), second.backend());
+        a.unwrap();
+        b.unwrap();
+        assert!(first.started().is_some());
+        assert!(first.host.opens_stores_alone());
+        // Native code that runs without a window reaches the same backend.
+        drop(crate::connect_process(|_| {}).await.unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_backend_started_without_a_window_uses_the_app_s_folder() {
+        // As the app resolves it: `app_data_dir()` is `getDataDir()` on
+        // Android, and the backend's folder is inside.
+        assert_eq!(
+            android_root(Path::new("/data/user/0/chat.dirac")),
+            Path::new("/data/user/0/chat.dirac/backend")
+        );
+    }
+
+    /// A backend started without a window has nothing to open single
+    /// sign-on in until the app gives it a way.
+    #[test]
+    fn the_opener_is_the_app_s_once_it_has_one() {
+        let dir = test_dir();
+        let process = Process::new(dir.join("backend"), "Dirac test".to_owned(), None).unwrap();
+        assert!(process.host.open_url("https://example.org").is_err());
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        process.set_opener({
+            let opened = opened.clone();
+            Arc::new(move |url: &str| {
+                opened.lock().unwrap().push(url.to_owned());
+                Ok(())
+            })
+        });
+        process.host.open_url("https://example.org/sso").unwrap();
+        assert_eq!(*opened.lock().unwrap(), ["https://example.org/sso"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The backend starts with the accounts' sync paused when the process
+    /// is away from the first moment, and is told of any change made while
+    /// it started.
+    #[tokio::test]
+    async fn a_backend_starts_in_the_state_of_the_moment() {
+        let dir = test_dir();
+        let process = Process::with_host(DirHost::new(&dir, "Dirac test"), dir.clone());
+        process.background.lock().unwrap().paused = true;
+        assert!(process.paused());
+        let mut told = None;
+        Background::apply(&process.background, |paused| told = Some(paused));
+        assert_eq!(told, Some(true));
+        process.backend().await.unwrap();
+        process.background.lock().unwrap().paused = false;
+        Background::apply(&process.background, |paused| told = Some(paused));
+        assert_eq!(told, Some(false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -382,6 +382,36 @@ impl Backend {
         self.inner.push(push, deadline).await
     }
 
+    /// Waits until no account is restoring its stored session any more, and
+    /// tells how many accounts there are and how many of them are signed in.
+    /// A host that started the backend for one job (a push, without a
+    /// window) learns when it can be done.
+    pub async fn restored(&self) -> (usize, usize) {
+        let accounts: Vec<_> = self
+            .inner
+            .accounts
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        let mut ready = 0;
+        for account in &accounts {
+            let mut summaries = account.summary();
+            let mut phase = account.current_summary().phase;
+            while phase == dirac_protocol::accounts::AccountPhase::Restoring {
+                match summaries.next().await {
+                    Some(summary) => phase = summary.phase,
+                    None => break,
+                }
+            }
+            if phase == dirac_protocol::accounts::AccountPhase::Ready {
+                ready += 1;
+            }
+        }
+        (accounts.len(), ready)
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         let accounts: Vec<_> = self

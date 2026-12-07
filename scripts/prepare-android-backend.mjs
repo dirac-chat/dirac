@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 // The backend in the app's process without a window
@@ -58,20 +58,21 @@ object DiracBackend {
   fun start(context: Context): Boolean {
     if (!load()) return false
     val app = context.applicationContext ?: context
-    return nativeStart(app, app.dataDir.absolutePath, app.packageName)
+    return nativeStart(app, app.dataDir.absolutePath)
   }
 
-  // One push for one account: the tag of the account's pusher, the room,
-  // the event (null when the push only says the room was read), the room's
-  // unread count (-1 when the push gave none; 0 clears the room's
-  // notification) and whether it came at high priority. \`done\`, when
-  // given, hears once how it went.
+  // One push for one account: the tag of the account's pusher, the room
+  // (null in a push that only carries the account's unread count), the
+  // event (null when the push only says what was read), the unread count
+  // (-1 when the push gave none; 0 clears the room's notifications, or the
+  // account's when there is no room) and whether it came at high priority.
+  // \`done\`, when given, hears once how it went.
   @JvmStatic
   @JvmOverloads
   fun push(
     context: Context,
     tag: String,
-    roomId: String,
+    roomId: String?,
     eventId: String?,
     unread: Int,
     highPriority: Boolean,
@@ -92,11 +93,11 @@ object DiracBackend {
     nativeSetPushToken(platform, token)
   }
 
-  @JvmStatic private external fun nativeStart(context: Context, dataDir: String, identifier: String): Boolean
+  @JvmStatic private external fun nativeStart(context: Context, dataDir: String): Boolean
 
   @JvmStatic private external fun nativePush(
     tag: String,
-    roomId: String,
+    roomId: String?,
     eventId: String?,
     unread: Int,
     highPriority: Boolean,
@@ -114,9 +115,39 @@ export const DIRAC_BACKEND_RULES = `# DiracBackend (scripts/prepare-android-back
 -keep interface chat.dirac.backend.PushDone { *; }
 `;
 
+/**
+ * Starts the backend without a window when the shell asks: the Android
+ * suite and the rig start the process this way, as a push would, without
+ * Firebase. Only the shell and the system hold DUMP.
+ */
+export const START_RECEIVER = `package chat.dirac.backend
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+
+// \`adb shell am broadcast -n <app>/chat.dirac.backend.StartReceiver\`
+// starts the process and its backend without a window, as a push does.
+class StartReceiver : BroadcastReceiver() {
+  override fun onReceive(context: Context, intent: Intent) {
+    resultCode = if (DiracBackend.start(context)) 1 else 0
+  }
+}
+`;
+
+const startReceiver = `        <receiver android:name="chat.dirac.backend.StartReceiver" android:exported="true" android:permission="android.permission.DUMP" />`;
+
 export function prepareAndroidBackend(genDir) {
   const dir = join(genDir, 'app/src/main/java/chat/dirac/backend');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'DiracBackend.kt'), DIRAC_BACKEND);
+  writeFileSync(join(dir, 'StartReceiver.kt'), START_RECEIVER);
   writeFileSync(join(genDir, 'app/proguard-dirac-backend.pro'), DIRAC_BACKEND_RULES);
+  const manifestPath = join(genDir, 'app/src/main/AndroidManifest.xml');
+  let manifest = readFileSync(manifestPath, 'utf8');
+  if (!manifest.includes('chat.dirac.backend.StartReceiver')) {
+    if (!manifest.includes('</application>')) throw new Error('Android application element missing');
+    manifest = manifest.replace('</application>', `${startReceiver}\n    </application>`);
+  }
+  writeFileSync(manifestPath, manifest);
 }

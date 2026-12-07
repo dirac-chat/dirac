@@ -29,10 +29,11 @@
 //! never holds it.
 
 #[cfg(target_os = "android")]
-mod android;
+pub mod android;
 #[cfg(target_os = "android")]
 mod documents;
 mod media;
+mod process;
 mod save;
 #[cfg(target_os = "android")]
 mod tls;
@@ -54,16 +55,10 @@ use tauri::{
     ipc::{Channel, InvokeBody, Request},
     plugin::{Builder, TauriPlugin},
 };
-use tokio::sync::{OnceCell, mpsc};
+use tokio::sync::mpsc;
 
 /// The plugin's name: commands are `plugin:dirac-host-tauri|<command>`.
 pub const NAME: &str = "dirac-host-tauri";
-
-/// How long the app may be in the background before its accounts stop
-/// syncing: long enough for a look at another app, a file picker or a
-/// permission prompt.
-#[cfg(target_os = "android")]
-const BACKGROUND_GRACE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The URI scheme media loads from.
 pub const MEDIA_SCHEME: &str = "dirac-media";
@@ -100,7 +95,24 @@ pub async fn connect_native<R: Runtime>(
     let state = app
         .try_state::<HostState>()
         .ok_or_else(|| "the backend is not part of this app".to_owned())?;
-    let backend = state.backend().await?;
+    connect_to(&state.process, sink).await
+}
+
+/// Connects to this process's backend whether or not a Tauri app runs in
+/// it, as code that also runs without a window does (on Android, for a
+/// push); what the backend sends goes to `sink`.
+pub async fn connect_process(
+    sink: impl Fn(Down) + Send + Sync + 'static,
+) -> Result<NativeConnection, String> {
+    let process = process::current().ok_or_else(|| "the backend has not been set up".to_owned())?;
+    connect_to(&process, sink).await
+}
+
+async fn connect_to(
+    process: &process::Process,
+    sink: impl Fn(Down) + Send + Sync + 'static,
+) -> Result<NativeConnection, String> {
+    let backend = process.backend().await?;
     let connection = backend.connect(Arc::new(sink));
     Ok(NativeConnection {
         backend,
@@ -142,8 +154,10 @@ struct Partial {
 }
 
 struct HostState {
+    /// The process's backend, which this app uses and does not own.
+    process: Arc<process::Process>,
+    /// Its host, which holds the files windows stage.
     host: Arc<DirHost>,
-    backend: OnceCell<Backend>,
     /// The connection of each window, by the label of its webview.
     connections: Mutex<HashMap<String, Attached>>,
     next_connection: AtomicU64,
@@ -161,97 +175,13 @@ struct HostState {
     /// Where the share target leaves its copies of shared files, if the app
     /// takes shares.
     shares: Option<PathBuf>,
-    /// Why the backend must not start in this process, when it must not:
-    /// what the page says instead of starting.
-    unusable: Option<String>,
-    #[cfg(target_os = "android")]
-    background: Mutex<Background>,
-}
-
-#[cfg(any(target_os = "android", test))]
-#[derive(Default)]
-struct Background {
-    #[cfg(target_os = "android")]
-    generation: u64,
-    #[cfg(target_os = "android")]
-    timer: Option<tauri::async_runtime::JoinHandle<()>>,
-    paused: bool,
-}
-
-#[cfg(any(target_os = "android", test))]
-impl Background {
-    fn apply_paused(state: &Mutex<Self>, pause: impl FnOnce()) {
-        let background = state.lock().unwrap();
-        if background.paused {
-            pause();
-        }
-    }
 }
 
 impl HostState {
     /// The backend, started on first use. A start that failed is tried
     /// again by the next caller.
     async fn backend(&self) -> Result<Backend, String> {
-        if let Some(why) = &self.unusable {
-            return Err(why.clone());
-        }
-        // Only the process that holds the data folder's lock starts the
-        // backend there. Setup waited for it; while another copy of the app
-        // still holds it, every start (Retry on the page) tries again at
-        // once, and succeeds once that copy has closed.
-        if self.backend.get().is_none() {
-            self.host.take_root_lock(std::time::Duration::ZERO)?;
-        }
-        let backend = self
-            .backend
-            .get_or_try_init(|| async {
-                Backend::start(self.host.clone())
-                    .await
-                    .map_err(|error| error.message)
-            })
-            .await
-            .cloned()?;
-        #[cfg(target_os = "android")]
-        Background::apply_paused(&self.background, || backend.set_background(true));
-        Ok(backend)
-    }
-
-    /// The activity paused: allow a short visit to a picker or another app.
-    #[cfg(target_os = "android")]
-    fn went_away<R: Runtime>(&self, app: &tauri::AppHandle<R>) {
-        let mut background = self.background.lock().unwrap();
-        if background.timer.is_some() {
-            return;
-        }
-        let app = app.clone();
-        let generation = background.generation;
-        background.timer = Some(tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(BACKGROUND_GRACE).await;
-            let state = app.state::<HostState>();
-            let mut background = state.background.lock().unwrap();
-            if background.generation != generation {
-                return;
-            }
-            background.paused = true;
-            if let Some(backend) = state.backend.get() {
-                backend.set_background(true);
-            }
-        }));
-    }
-
-    /// The activity resumed: cancel the grace period and restart sync now.
-    #[cfg(target_os = "android")]
-    fn came_back(&self) {
-        let mut background = self.background.lock().unwrap();
-        background.generation += 1;
-        if let Some(timer) = background.timer.take() {
-            timer.abort();
-        }
-        if std::mem::take(&mut background.paused)
-            && let Some(backend) = self.backend.get()
-        {
-            backend.set_background(false);
-        }
+        self.process.backend().await
     }
 
     /// The window's connection, if it is still the one numbered `number`.
@@ -457,10 +387,10 @@ impl HostState {
         Ok(FileRef { id })
     }
 
-    fn new(host: DirHost, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
+    fn new(process: Arc<process::Process>, downloads: PathBuf, shares: Option<PathBuf>) -> Self {
         Self {
-            host: Arc::new(host),
-            backend: OnceCell::new(),
+            host: process.host.clone(),
+            process,
             connections: Mutex::new(HashMap::new()),
             next_connection: AtomicU64::new(1),
             developer_tools: Mutex::new(HashMap::new()),
@@ -469,18 +399,7 @@ impl HostState {
             media: media::Cache::default(),
             saves: save::Saves::new(downloads),
             shares,
-            unusable: None,
-            #[cfg(target_os = "android")]
-            background: Mutex::default(),
         }
-    }
-
-    /// Keeps the backend from starting, for the reason given: nothing that
-    /// needs it, the page's connection, media or the accounts' sync, gets
-    /// it.
-    fn unusable(mut self, why: impl Into<String>) -> Self {
-        self.unusable = Some(why.into());
-        self
     }
 
     /// An ID for a staged file that no other page can guess.
@@ -744,12 +663,12 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
 /// How long a starting app waits for the lock on its data folder: an app
 /// that restarts (an update, the Restart command) starts its successor just
 /// before it exits.
-const ROOT_LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const ROOT_LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Makes the backend's folder, readable by the user alone on a desktop's
 /// Unix: it holds the accounts' sessions and keys. Only a folder that cannot
 /// be made stops the app; one that cannot be made private is logged and used.
-fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn prepare_root(root: &std::path::Path) -> std::io::Result<()> {
     #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
     {
         use std::os::unix::fs::DirBuilderExt;
@@ -825,7 +744,7 @@ fn keep_private(root: &std::path::Path) -> std::io::Result<Privacy> {
     Ok(Privacy::Private)
 }
 
-fn default_device_name() -> String {
+pub(crate) fn default_device_name() -> String {
     let os = match std::env::consts::OS {
         "windows" => "Windows",
         "macos" => "macOS",
@@ -927,48 +846,63 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             });
         })
         .setup(move |app, _api| {
-            // Before any client exists: every https connection needs it.
-            // Without it the verifier would panic at the first one, the
-            // automatic sync of a saved account included, so the backend
-            // does not start and the page says why.
-            #[cfg(target_os = "android")]
-            let tls = tls::init().inspect_err(|error| {
-                tracing::error!(%error, "certificate checks could not be set up");
-            });
             let root = match options.data_dir.clone() {
                 Some(dir) => dir,
                 None => app.path().app_data_dir()?.join("backend"),
             };
-            // The page says why the backend cannot start there.
-            let unusable_root = dirac_core::host::native::check_root(&root).err();
-            prepare_root(&root)?;
-            tracing::info!(root = %root.display(), "the backend keeps its data here");
-            let device_name = options
-                .device_name
-                .clone()
-                .unwrap_or_else(default_device_name);
+            // On Android the process may have started for a push, with the
+            // backend already set up there (`android.rs`): the app then uses
+            // that one, and the window shows it is on screen.
+            let (process, made) = process::get_or_make(|| {
+                // Before any client exists: every https connection needs it.
+                // Without it the verifier would panic at the first one, the
+                // automatic sync of a saved account included, so the backend
+                // does not start and the page says why.
+                #[cfg(target_os = "android")]
+                let tls = android::remember_from_activity().and_then(|()| tls::init());
+                #[cfg(target_os = "android")]
+                if let Err(error) = &tls {
+                    tracing::error!(%error, "certificate checks could not be set up");
+                }
+                let device_name = options
+                    .device_name
+                    .clone()
+                    .unwrap_or_else(default_device_name);
+                let process =
+                    process::Process::new(root.clone(), device_name, options.proxy.clone())?;
+                #[cfg(target_os = "android")]
+                let process = match tls {
+                    Ok(()) => process,
+                    Err(_) => process.unusable(NO_SECURE_CONNECTIONS),
+                };
+                // Whatever else opens the stores takes the same lock first.
+                process.take_root_lock(ROOT_LOCK_PATIENCE);
+                Ok::<_, std::io::Error>(process)
+            })?;
+            if !made {
+                if process.root() != root {
+                    tracing::error!(
+                        running = %process.root().display(),
+                        app = %root.display(),
+                        "the backend started without a window keeps its data elsewhere than the app would"
+                    );
+                }
+                #[cfg(target_os = "android")]
+                {
+                    dirac_core::set_in_background(false);
+                    process.came_back();
+                }
+            }
             // Single sign-on opens the system's browser, which comes back
             // to the backend on a loopback address.
             let opener = app.clone();
-            let host = DirHost::new(root, device_name)
-                .with_proxy(options.proxy.clone())
-                .with_opener(Arc::new(move |url: &str| {
-                    use tauri_plugin_opener::OpenerExt;
-                    opener
-                        .opener()
-                        .open_url(url, None::<&str>)
-                        .map_err(|error| error.to_string())
-                }));
-            // This process alone opens and deletes the stores there while it
-            // runs, which lets the accounts' clients skip reads that only
-            // another process's writes would need (`opens_stores_alone`).
-            // Whatever else opens them takes the same lock first. While it
-            // stays held (a second copy of the app on the same folder), the
-            // backend does not start, and the page says why: it never shares
-            // the stores (`HostState::backend`).
-            if let Err(why) = host.take_root_lock(ROOT_LOCK_PATIENCE) {
-                tracing::error!(%why, "the backend's folder is in use");
-            }
+            process.set_opener(Arc::new(move |url: &str| {
+                use tauri_plugin_opener::OpenerExt;
+                opener
+                    .opener()
+                    .open_url(url, None::<&str>)
+                    .map_err(|error| error.to_string())
+            }));
             // Downloads wait in the cache until they are saved.
             let downloads = app.path().app_cache_dir()?.join("downloads");
             // Android's share target copies what is shared to the app here
@@ -976,16 +910,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             let shares = cfg!(target_os = "android")
                 .then(|| app.path().app_cache_dir().map(|dir| dir.join("shares")))
                 .transpose()?;
-            let state = HostState::new(host, downloads, shares);
-            let state = match unusable_root {
-                Some(why) => state.unusable(why),
-                None => state,
-            };
-            #[cfg(target_os = "android")]
-            let state = match tls {
-                Ok(()) => state,
-                Err(_) => state.unusable(NO_SECURE_CONNECTIONS),
-            };
+            let state = HostState::new(process, downloads, shares);
             state.saves.clean();
             app.manage(state);
             // Writes a document the Save dialog picked (`save.rs`).
@@ -1055,23 +980,23 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 ..
             } => {
                 let background = matches!(event, WindowEvent::Suspended);
-                match app.state::<HostState>().backend.get() {
+                match app.state::<HostState>().process.started() {
                     Some(backend) => backend.set_in_background(background),
                     None => dirac_core::set_in_background(background),
                 }
                 #[cfg(target_os = "android")]
                 {
-                    let state = app.state::<HostState>();
+                    let process = &app.state::<HostState>().process;
                     if background {
-                        state.went_away(app);
+                        process.went_away();
                     } else {
-                        state.came_back();
+                        process.came_back();
                     }
                 }
             }
             RunEvent::Exit => {
                 let state = app.state::<HostState>();
-                if let Some(backend) = state.backend.get().cloned() {
+                if let Some(backend) = state.process.started().cloned() {
                     // The stores survive a hard stop; this only lets the
                     // syncs end their requests cleanly. On a worker, whose
                     // stack the backend's work fits, not on the thread
@@ -1097,7 +1022,8 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
 /// What the page says when the backend cannot check certificates in this
 /// process (`tls.rs`); the log has the detail.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
-const NO_SECURE_CONNECTIONS: &str = "Dirac could not set up secure connections on this device.";
+pub(crate) const NO_SECURE_CONNECTIONS: &str =
+    "Dirac could not set up secure connections on this device.";
 
 #[cfg(test)]
 mod tests {
@@ -1107,32 +1033,39 @@ mod tests {
 
     #[test]
     fn attaching_to_a_paused_backend_orders_the_pause_before_resume() {
-        let state = Mutex::new(Background::default());
+        let state = Mutex::new(process::Background::default());
         state.lock().unwrap().paused = true;
-        let mut applied = false;
-        Background::apply_paused(&state, || {
+        let mut applied = None;
+        process::Background::apply(&state, |paused| {
             // Resume needs this lock to publish foreground. It cannot get
             // ahead of a pause that has already read the background state.
             assert!(state.try_lock().is_err());
-            applied = true;
+            applied = Some(paused);
         });
-        assert!(applied);
+        assert_eq!(applied, Some(true));
     }
 
-    fn state() -> (HostState, PathBuf) {
+    fn test_dir() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "dirac-host-tauri-{}",
             dirac_core::util::random_id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        (
-            HostState::new(
-                DirHost::new(&dir, "Dirac test"),
-                dir.join("downloads"),
-                Some(dir.join("shares")),
-            ),
-            dir,
+        dir
+    }
+
+    fn state_of(process: process::Process, dir: &std::path::Path) -> HostState {
+        HostState::new(
+            Arc::new(process),
+            dir.join("downloads"),
+            Some(dir.join("shares")),
         )
+    }
+
+    fn state() -> (HostState, PathBuf) {
+        let dir = test_dir();
+        let process = process::Process::with_host(DirHost::new(&dir, "Dirac test"), dir.clone());
+        (state_of(process, &dir), dir)
     }
 
     #[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
@@ -1218,15 +1151,17 @@ mod tests {
 
     #[tokio::test]
     async fn an_unusable_backend_never_starts_and_says_why() {
-        let (state, dir) = state();
-        let state = state.unusable(NO_SECURE_CONNECTIONS);
+        let dir = test_dir();
+        let process = process::Process::with_host(DirHost::new(&dir, "Dirac test"), dir.clone())
+            .unusable(NO_SECURE_CONNECTIONS);
+        let state = state_of(process, &dir);
         for _ in 0..2 {
             assert_eq!(
                 state.backend().await.err().as_deref(),
                 Some(NO_SECURE_CONNECTIONS)
             );
         }
-        assert!(state.backend.get().is_none(), "nothing was started");
+        assert!(state.process.started().is_none(), "nothing was started");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1241,7 +1176,7 @@ mod tests {
             let error = state.backend().await.err().expect("not started");
             assert!(error.starts_with("Another copy of Dirac"), "{error}");
         }
-        assert!(state.backend.get().is_none(), "nothing was started");
+        assert!(state.process.started().is_none(), "nothing was started");
         assert!(!state.host.opens_stores_alone());
 
         // The other copy closes: Retry starts the backend, as the only user
@@ -1329,7 +1264,10 @@ mod tests {
         assert!(state.stage_share("4f0c-shared").is_err());
         // An app that takes no shares has none to stage.
         let none = HostState::new(
-            DirHost::new(&dir, "Dirac test"),
+            Arc::new(process::Process::with_host(
+                DirHost::new(&dir, "Dirac test"),
+                dir.clone(),
+            )),
             dir.join("downloads"),
             None,
         );

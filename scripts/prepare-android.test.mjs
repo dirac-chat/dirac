@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
-import { DIRAC_BACKEND, DIRAC_BACKEND_RULES } from './prepare-android-backend.mjs';
+import { DIRAC_BACKEND, DIRAC_BACKEND_RULES, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -439,7 +439,16 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   ]) {
     assert.ok(kotlin.includes(signature), signature);
   }
-  assert.match(kotlin, /fun push\(\s*context: Context,\s*tag: String,\s*roomId: String,\s*eventId: String\?,\s*unread: Int,\s*highPriority: Boolean,\s*done: PushDone\? = null\s*\)/);
+  assert.match(kotlin, /fun push\(\s*context: Context,\s*tag: String,\s*roomId: String\?,\s*eventId: String\?,\s*unread: Int,\s*highPriority: Boolean,\s*done: PushDone\? = null\s*\)/);
+  // The shell, and only the shell, can start the backend without a window.
+  const manifest = readFileSync(f.manifest, 'utf8');
+  assert.equal(
+    manifest.split('<receiver android:name="chat.dirac.backend.StartReceiver" android:exported="true" android:permission="android.permission.DUMP" />').length,
+    2
+  );
+  assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/StartReceiver.kt'), 'utf8'), START_RECEIVER);
+  prepareAndroid(f.root);
+  assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
   // R8 keeps what Rust calls by name.
   assert.match(DIRAC_BACKEND_RULES, /^-keep interface chat\.dirac\.backend\.PushDone \{ \*; \}$/m);
 });

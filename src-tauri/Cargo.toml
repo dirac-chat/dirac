@@ -93,6 +93,9 @@ tauri-plugin-connectivity = { path = "plugins/tauri-plugin-connectivity" }
 # The activity's capture gate calls into the app (see media_permission); the
 # version Wry uses.
 jni = "0.21.1"
+# Sends what a process without an activity logs to the system log
+# (src/android_log.rs).
+libc = "0.2"
 
 [dev-dependencies]
 # The http plugin's scope matching, to test what the capabilities let the page fetch.
