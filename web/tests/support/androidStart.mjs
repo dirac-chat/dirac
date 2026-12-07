@@ -299,3 +299,101 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
     rmSync(work, { recursive: true, force: true });
   }
 };
+
+/**
+ * Records the screen from the launcher while `launch` opens the app over an
+ * activity it still has (android.lifecycle.mjs): from the first frame that
+ * is no longer the launcher, every frame must be in the theme `expected`,
+ * as in a cold start, and the new window's system bars drawn for it.
+ * Without ffmpeg it says so and returns.
+ */
+export const checkRecreatedActivity = async ({
+  adb,
+  serial,
+  pkg,
+  expected,
+  name,
+  shots,
+  launch,
+}) => {
+  if (!hasFfmpeg()) {
+    console.log(`${name}: frames not checked, ffmpeg is not on the PATH`);
+    return;
+  }
+  const scales = [
+    'window_animation_scale',
+    'transition_animation_scale',
+    'animator_duration_scale',
+  ];
+  const kept = scales.map((setting) => adb('shell', 'settings', 'get', 'global', setting).trim());
+  const work = mkdtempSync(join(tmpdir(), 'dirac-recreate-'));
+  scales.forEach((setting) => adb('shell', 'settings', 'put', 'global', setting, '0'));
+  try {
+    const recorder = spawn('adb', [
+      ...(serial ? ['-s', serial] : []),
+      'shell',
+      'screenrecord',
+      '--time-limit',
+      '8',
+      '--bit-rate',
+      '8000000',
+      RECORDED,
+    ]);
+    const recorded = new Promise((resolve) => {
+      recorder.on('exit', resolve);
+    });
+    await new Promise((resolve) => {
+      setTimeout(resolve, 700);
+    });
+    await launch();
+    await recorded;
+    const file = join(work, `${name}.mp4`);
+    adb('pull', RECORDED, file);
+    const frames = decode(file);
+    assert.ok(frames.length > 2, `${name}: nothing recorded`);
+    const launcher = frames[0];
+    const judged = frames.map((frame) => ({ ...frame, ...judge(frame, launcher) }));
+    const first = judged.findIndex((f) => f.undrawn < (f.light + f.dark + f.undrawn) * 0.3);
+    if (first <= 0 && shots) copyFileSync(file, join(shots, `${name}.mp4`));
+    assert.ok(first > 0, `${name}: the app never covered the launcher`);
+    const from = judged[first].t;
+    const recording = {
+      mappedAfter: from - launcher.t,
+      frames: judged.slice(first).map((f) => ({ ...f, t: f.t - from, undrawn: 0 })),
+    };
+    const bars = barsForLight(adb, pkg);
+    console.log(
+      `${name}: ${describeRecording(recording, expected)}; system bars ${
+        bars ? bars.raw || 'for dark' : 'not found'
+      }`
+    );
+    if (shots) {
+      const { png, times } = frameStrip(recording);
+      writeFileSync(join(shots, `${name}.png`), png);
+      writeFileSync(join(shots, `${name}.json`), JSON.stringify({ expected, times }));
+    }
+    const wrong = wrongFrames(recording, expected);
+    if (wrong.length && shots) copyFileSync(file, join(shots, `${name}.mp4`));
+    assert.equal(
+      wrong.length,
+      0,
+      wrong.length &&
+        `${name}: ${wrong.length} frames not in the ${expected} theme, ${wrong[0].t} to ${
+          wrong.at(-1).t
+        } ms after the app's first frame`
+    );
+    assert.ok(bars, `${name}: the app's window is not in the window list`);
+    assert.equal(bars.status, expected === 'light', `${name}: status bar icons for ${expected}`);
+    assert.equal(
+      bars.navigation,
+      expected === 'light',
+      `${name}: navigation bar icons for ${expected}`
+    );
+  } finally {
+    scales.forEach((setting, i) =>
+      adb('shell', 'settings', 'put', 'global', setting, kept[i] === 'null' ? '1' : kept[i])
+    );
+    adb('shell', 'rm', '-f', RECORDED);
+    rmSync(work, { recursive: true, force: true });
+  }
+};

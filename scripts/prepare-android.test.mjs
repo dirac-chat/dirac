@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
-import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, START_RECEIVER } from './prepare-android-backend.mjs';
+import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -428,7 +428,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeActivities', 'nativePush', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativePush', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -439,7 +439,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   ]) {
     assert.ok(kotlin.includes(signature), signature);
   }
-  assert.match(kotlin, /fun push\(\s*context: Context,\s*tag: String,\s*roomId: String\?,\s*eventId: String\?,\s*unread: Int,\s*highPriority: Boolean,\s*done: PushDone\? = null\s*\)/);
+  assert.match(kotlin, /fun push\(\s*context: Context,\s*tag: String,\s*roomId: String\?,\s*eventId: String\?,\s*unread: Int,\s*highPriority: Boolean,\s*done: PushDone\? = null,\s*budgetMs: Long = PUSH_BUDGET_MS\s*\)/);
   // The shell, and only the shell, can start the backend without a window.
   const manifest = readFileSync(f.manifest, 'utf8');
   assert.equal(
@@ -453,8 +453,21 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.match(manifest.match(/<application[^>]*>/)[0], /android:name="chat\.dirac\.backend\.DiracApplication"/);
   assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/DiracApplication.kt'), 'utf8'), DIRAC_APPLICATION);
   assert.match(DIRAC_APPLICATION, /registerActivityLifecycleCallbacks\(Activities\)/);
+  // A second activity in a process that had one starts over in a new one,
+  // through an activity in a process of its own that shows nothing.
+  assert.equal(readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/Restart.kt'), 'utf8'), RESTART);
+  const restart = manifest.match(/<activity android:name="chat\.dirac\.backend\.Restart"[^>]*\/>/)?.[0];
+  assert.ok(restart, 'the restart activity');
+  assert.match(restart, /android:process=":restart"/);
+  assert.match(restart, /android:exported="false"/);
+  // In the app's theme: its window covers the restart in the app's colors.
+  assert.doesNotMatch(restart, /android:theme=/);
+  assert.match(DIRAC_APPLICATION, /override fun onActivityPreCreated[\s\S]*Restart\.over\(activity\)/);
+  // A push's completion is called once, whatever goes wrong.
+  assert.match(DIRAC_BACKEND, /val once = done\?\.let \{ OncePushDone\(it\) \}/);
   // R8 keeps what Rust calls by name.
   assert.match(DIRAC_BACKEND_RULES, /^-keep interface chat\.dirac\.backend\.PushDone \{ \*; \}$/m);
+  assert.match(DIRAC_BACKEND_RULES, /^-keepclassmembers class \* implements chat\.dirac\.backend\.PushDone \{ void done\(boolean\); \}$/m);
 });
 
 test('DiracBackend: an application class named elsewhere stops the preparation', (t) => {

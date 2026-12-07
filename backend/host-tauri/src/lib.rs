@@ -763,17 +763,16 @@ static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLo
 /// Gives Tauri the backend's runtime, whose threads have the stack the
 /// backend needs, instead of the default one Tauri would make. The app
 /// calls it first thing, before it builds anything of Tauri's: once Tauri
-/// has made its own runtime, it cannot be given another. A second call does
-/// nothing.
+/// has made its own runtime, it cannot be given another. Any thread may
+/// call it, several at once (the activity's start and a push's): the first
+/// makes the runtime and gives it to Tauri before any call returns; the
+/// others wait for that, then do nothing.
 pub fn install_runtime() {
-    let mut made = false;
-    let runtime = RUNTIME.get_or_init(|| {
-        made = true;
-        dirac_core::runtime::runtime().expect("the backend's runtime starts")
-    });
-    if made {
+    RUNTIME.get_or_init(|| {
+        let runtime = dirac_core::runtime::runtime().expect("the backend's runtime starts");
         tauri::async_runtime::set(runtime.handle().clone());
-    }
+        runtime
+    });
 }
 
 /// The plugin. The backend starts with the app and runs until it exits.
@@ -879,28 +878,15 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 process.take_root_lock(ROOT_LOCK_PATIENCE);
                 Ok::<_, std::io::Error>(process)
             })?;
-            if !made {
-                if process.root() != root {
-                    tracing::error!(
-                        running = %process.root().display(),
-                        app = %root.display(),
-                        "the backend started without a window keeps its data elsewhere than the app would"
-                    );
-                }
-                #[cfg(target_os = "android")]
-                {
-                    dirac_core::set_in_background(false);
-                    process.came_back();
-                }
-            }
-            // An activity Android creates after the one before was
-            // destroyed, in this same process, gets the window back.
-            #[cfg(target_os = "android")]
-            {
-                let app = app.clone();
-                android::set_window_opener(Box::new(move |after_destroyed| {
-                    open_window_again(&app, after_destroyed)
-                }));
+            // The activity of a process started for a push uses its
+            // backend. On Android the activity's own resume says when the
+            // app is on screen (`process::set_on_screen`), here as anywhere.
+            if !made && process.root() != root {
+                tracing::error!(
+                    running = %process.root().display(),
+                    app = %root.display(),
+                    "the backend started without a window keeps its data elsewhere than the app would"
+                );
             }
             // Single sign-on opens the system's browser, which comes back
             // to the backend on a loopback address.
@@ -981,8 +967,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             } => {
                 app.state::<HostState>().disconnect(label);
             }
-            #[cfg(target_os = "android")]
-            RunEvent::Ready => android::app_ready(),
             // On Android the process outlives its last window: a push may be
             // handled in it, and the next activity opens the window again.
             // Only an exit the app asks for (a restart) ends it.
@@ -993,9 +977,11 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 tracing::info!("the last window closed; the app keeps running");
                 api.prevent_exit();
             }
-            // Android pauses the activity on its way to the background, and
-            // freezes the page before it can say it is hidden.
-            #[cfg(any(target_os = "android", target_os = "ios"))]
+            // iOS suspends the app on its way to the background, and freezes
+            // the page before it can say it is hidden. On Android the
+            // activity's own resume and pause say it, also for an activity
+            // Tauri has no window for (`process::set_on_screen`).
+            #[cfg(target_os = "ios")]
             RunEvent::WindowEvent {
                 event: event @ (WindowEvent::Suspended | WindowEvent::Resumed),
                 ..
@@ -1004,15 +990,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                 match app.state::<HostState>().process.started() {
                     Some(backend) => backend.set_in_background(background),
                     None => dirac_core::set_in_background(background),
-                }
-                #[cfg(target_os = "android")]
-                {
-                    let process = &app.state::<HostState>().process;
-                    if background {
-                        process.went_away();
-                    } else {
-                        process.came_back();
-                    }
                 }
             }
             RunEvent::Exit => {
@@ -1038,47 +1015,6 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
             _ => {}
         })
         .build()
-}
-
-/// Opens the app's window from its configuration, as at start, when no
-/// window is open: its activity was destroyed and the process kept, and
-/// Android has created another. Right after an activity was destroyed
-/// (`after_destroyed`), its window is forgotten a moment later; otherwise a
-/// window still open means the activity has one, or gets one once the one
-/// before it is destroyed.
-#[cfg(target_os = "android")]
-fn open_window_again<R: Runtime>(app: &tauri::AppHandle<R>, after_destroyed: bool) {
-    let patience = if after_destroyed { 2000 } else { 0 };
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(patience);
-    while !app.webview_windows().is_empty() {
-        if std::time::Instant::now() >= deadline {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    let Some(config) = app
-        .config()
-        .app
-        .windows
-        .iter()
-        .find(|window| window.label == media::MAIN_WEBVIEW)
-        .cloned()
-    else {
-        return;
-    };
-    match tauri::WebviewWindowBuilder::from_config(app, &config).and_then(|window| window.build()) {
-        Ok(_) => {
-            tracing::info!("the window is open again");
-            // Android does not report the new activity's first resume.
-            let process = &app.state::<HostState>().process;
-            match process.started() {
-                Some(backend) => backend.set_in_background(false),
-                None => dirac_core::set_in_background(false),
-            }
-            process.came_back();
-        }
-        Err(error) => tracing::error!(%error, "the window could not be opened again"),
-    }
 }
 
 /// What the page says when the backend cannot check certificates in this
@@ -1183,31 +1119,47 @@ mod tests {
     fn tauri_tasks_run_with_the_backends_stack() {
         const ALONE: &str = "DIRAC_HOST_TAURI_RUNTIME_TEST";
         if std::env::var_os(ALONE).is_none() {
-            let run = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "tests::tauri_tasks_run_with_the_backends_stack",
-                    "--exact",
-                    "--nocapture",
-                ])
-                .env(ALONE, "1")
-                .output()
-                .unwrap();
-            let out = String::from_utf8_lossy(&run.stdout);
-            assert!(
-                run.status.success() && out.contains("1 passed"),
-                "{out}{}",
-                String::from_utf8_lossy(&run.stderr)
-            );
+            // Each in a process of its own, where nothing has started a
+            // runtime yet: the first calls race each other every time.
+            for _ in 0..20 {
+                let run = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "tests::tauri_tasks_run_with_the_backends_stack",
+                        "--exact",
+                        "--nocapture",
+                    ])
+                    .env(ALONE, "1")
+                    .output()
+                    .unwrap();
+                let out = String::from_utf8_lossy(&run.stdout);
+                assert!(
+                    run.status.success() && out.contains("1 passed"),
+                    "{out}{}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+            }
             return;
         }
-        install_runtime();
-        install_runtime();
-        let worker = tauri::async_runtime::block_on(tauri::async_runtime::spawn(async {
-            dirac_core::runtime::thread_stack()
-        }))
-        .unwrap();
-        if let Some((low, high)) = worker {
-            assert!(high - low >= dirac_core::runtime::THREAD_STACK);
+        // The activity's start and pushes, at the same moment: each goes on
+        // to use Tauri's runtime at once, which must be the backend's.
+        let ready = Arc::new(std::sync::Barrier::new(16));
+        let callers: Vec<_> = (0..16)
+            .map(|_| {
+                let ready = ready.clone();
+                std::thread::spawn(move || {
+                    ready.wait();
+                    install_runtime();
+                    tauri::async_runtime::block_on(tauri::async_runtime::spawn(async {
+                        dirac_core::runtime::thread_stack()
+                    }))
+                    .unwrap()
+                })
+            })
+            .collect();
+        for caller in callers {
+            if let Some((low, high)) = caller.join().expect("no caller panicked") {
+                assert!(high - low >= dirac_core::runtime::THREAD_STACK);
+            }
         }
     }
 

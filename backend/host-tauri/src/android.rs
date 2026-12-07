@@ -10,20 +10,14 @@
 //! and leaves `ndk-context` alone, which tao registers once and only once
 //! when an activity is created later.
 
-use std::{
-    path::PathBuf,
-    sync::{
-        Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-};
+use std::{path::PathBuf, sync::OnceLock};
 
 use jni::{
     Env, EnvUnowned, JavaVM,
     errors::ThrowRuntimeExAndDefault,
     objects::{Global, JClass, JObject, JString},
     refs::Reference as _,
-    sys::{jboolean, jint, jobject},
+    sys::{jboolean, jint, jlong, jobject},
 };
 
 use crate::process::{self, Process};
@@ -102,10 +96,12 @@ fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
             tracing::error!(%error, "certificate checks could not be set up");
         }
         let process = Process::new(root, crate::default_device_name(), None)?;
-        // No window shows the app: presence says so, and no account syncs
-        // until one does.
-        dirac_core::set_in_background(true);
-        process.pause_now();
+        // No window shows the app (unless one came while this started):
+        // presence says so, and no account syncs until one does.
+        if !process::on_screen() {
+            dirac_core::set_in_background(true);
+            process.pause_now();
+        }
         Ok::<_, std::io::Error>(match tls {
             Ok(()) => process,
             Err(_) => process.unusable(crate::NO_SECURE_CONNECTIONS),
@@ -155,47 +151,6 @@ fn start_headless(env: &mut Env, context: &JObject, data_dir: String) -> bool {
     true
 }
 
-/// How many of the app's activities are alive now, as the app's
-/// `Application` counts them (`DiracApplication`).
-static ACTIVITIES: AtomicUsize = AtomicUsize::new(0);
-
-/// Whether Tauri has opened the windows it opens at start: before that, an
-/// activity is the first one, which Tauri gives its window itself.
-static READY: AtomicBool = AtomicBool::new(false);
-
-/// Opens the app's window again, in an activity created after the one
-/// before was destroyed (set by the plugin's setup).
-static OPEN_WINDOW: OnceLock<Box<dyn Fn(bool) + Send + Sync>> = OnceLock::new();
-
-/// Serializes the openings, so that two reasons at once open one window.
-static OPENING: Mutex<()> = Mutex::new(());
-
-/// Says how the app's window is opened again.
-pub(crate) fn set_window_opener(open: Box<dyn Fn(bool) + Send + Sync>) {
-    let _ = OPEN_WINDOW.set(open);
-}
-
-/// Tauri has opened its first window.
-pub(crate) fn app_ready() {
-    READY.store(true, Ordering::SeqCst);
-}
-
-/// Opens the app's window again when an activity is alive and no window
-/// shows it, on a thread of its own: Tauri's event loop creates it. After
-/// an activity was destroyed, `after_destroyed`: its window may take a
-/// moment to be forgotten.
-fn open_window_if_needed(after_destroyed: bool) {
-    if !READY.load(Ordering::SeqCst) || ACTIVITIES.load(Ordering::SeqCst) == 0 {
-        return;
-    }
-    std::thread::spawn(move || {
-        let _opening = OPENING.lock().unwrap();
-        if let Some(open) = OPEN_WINDOW.get() {
-            open(after_destroyed);
-        }
-    });
-}
-
 /// A Java string, or `None` for null.
 fn string(env: &Env, text: &JString) -> jni::errors::Result<Option<String>> {
     if text.is_null() {
@@ -220,11 +175,49 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeStart<'local>(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// The Java `PushDone` of one push, told exactly once: what the work comes
+/// to, or false when the work ends without saying (a panic, a task dropped
+/// with the runtime). Kotlin's wrapper also lets one call through only.
+struct Done(Option<Global<JObject<'static>>>);
+
+impl Done {
+    fn tell(mut self, handled: bool) {
+        self.say(handled);
+    }
+
+    fn say(&mut self, handled: bool) {
+        let (Some(done), Some(vm)) = (self.0.take(), vm()) else {
+            return;
+        };
+        let told = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            env.call_method(
+                &done,
+                jni::jni_str!("done"),
+                jni::jni_sig!("(Z)V"),
+                &[jni::JValue::Bool(handled)],
+            )?;
+            Ok(())
+        });
+        if let Err(error) = told {
+            tracing::error!(%error, "could not say how a push went");
+        }
+    }
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.say(false);
+    }
+}
+
 /// `DiracBackend.nativePush(tag, roomId, eventId, unread, highPriority,
 /// done)`: one push for one account, handed to the backend
 /// (`Backend::push`) on its own threads. `unread` is -1 when the push gave
-/// no count; `room_id`, `event_id` and `done` may be null. `done` hears once
-/// whether the push was handled.
+/// no count; `room_id`, `event_id` and `done` may be null. `budget_ms` is
+/// the time the push may take from now, the backend's start included.
+/// `done` hears exactly once whether the push is done with
+/// (`process::handled`). What fails before the work is queued throws to
+/// Kotlin, which says false.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
     mut env: EnvUnowned<'local>,
@@ -235,7 +228,10 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
     unread: jint,
     high_priority: jboolean,
     done: JObject<'local>,
+    budget_ms: jlong,
 ) {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
     env.with_env(|env| -> Result<(), jni::errors::Error> {
         let push = dirac_core::push::Push {
             tag: tag.try_to_string(env)?,
@@ -244,14 +240,17 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
             unread: u64::try_from(unread).ok(),
             high_priority,
         };
-        let done = (!done.is_null())
-            .then(|| env.new_global_ref(&done))
-            .transpose()?;
+        let done = Done(
+            (!done.is_null())
+                .then(|| env.new_global_ref(&done))
+                .transpose()?,
+        );
         tauri::async_runtime::spawn(async move {
             let handled = match process::current() {
                 Some(process) => match process.backend().await {
                     Ok(backend) => {
-                        let outcome = backend.push(push).await;
+                        let budget = deadline.saturating_duration_since(std::time::Instant::now());
+                        let outcome = backend.push_within(push, budget).await;
                         tracing::info!(?outcome, "a push was handled");
                         process::handled(&outcome)
                     }
@@ -262,29 +261,22 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
                 },
                 None => false,
             };
-            if let (Some(done), Some(vm)) = (done, vm()) {
-                let told = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
-                    env.call_method(
-                        &done,
-                        jni::jni_str!("done"),
-                        jni::jni_sig!("(Z)V"),
-                        &[jni::JValue::Bool(handled)],
-                    )?;
-                    Ok(())
-                });
-                if let Err(error) = told {
-                    tracing::error!(%error, "could not say how a push went");
-                }
-            }
+            done.tell(handled);
         });
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// `DiracBackend.nativeSetPushToken(platform, appId, token)`: this
+/// The order of the last token change the backend was given: one handed
+/// over earlier but arriving later is dropped.
+static TOKEN_ORDER: tokio::sync::Mutex<i64> = tokio::sync::Mutex::const_new(0);
+
+/// `DiracBackend.nativeSetPushToken(platform, appId, token, order)`: this
 /// install's push token for every account's pusher, or null when the
-/// platform took it back (`Backend::set_push_token`).
+/// platform took it back (`Backend::set_push_token`). `order` rises with
+/// each change as Kotlin received it; the changes take effect in that order,
+/// one at a time, and one older than what took effect is dropped.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'local>(
     mut env: EnvUnowned<'local>,
@@ -292,6 +284,7 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'
     platform: JString<'local>,
     app_id: JString<'local>,
     token: JString<'local>,
+    order: jlong,
 ) {
     env.with_env(|env| -> Result<(), jni::errors::Error> {
         let platform = platform.try_to_string(env)?;
@@ -309,6 +302,11 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'
             let Some(process) = process::current() else {
                 return;
             };
+            let mut last = TOKEN_ORDER.lock().await;
+            if !process::newer_token(&mut last, order) {
+                tracing::info!("an older push token change came late, and was dropped");
+                return;
+            }
             let set = match process.backend().await {
                 Ok(backend) => backend
                     .set_push_token(params)
@@ -325,21 +323,16 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// `DiracBackend.nativeActivities(alive, created)`: the app's activities
-/// alive now, after one was created, or after one was destroyed and its
-/// webview taken down. An activity alive without a window gets it back: one
-/// created after the process lost its window at once, one created while the
-/// window before it still showed once that one is gone.
+/// `DiracBackend.nativeOnScreen(on)`: whether an activity of the app is on
+/// screen now, as the activity's own resume and pause say.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeActivities<'local>(
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeOnScreen<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    alive: jint,
-    created: jboolean,
+    on: jboolean,
 ) {
     env.with_env(|_env| -> Result<(), jni::errors::Error> {
-        ACTIVITIES.store(alive.max(0) as usize, Ordering::SeqCst);
-        open_window_if_needed(!created);
+        process::set_on_screen(on);
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()

@@ -15,13 +15,24 @@ export const DIRAC_BACKEND = `package chat.dirac.backend
 
 import android.content.Context
 import android.util.Log
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
-// What a push hands back once the backend has dealt with it: true when it
-// was handled (shown, cleared or found to need nothing), false when it could
-// not be (no backend in this process, no such account, a failure the log
-// names). Called once, on one of the backend's threads.
+// What a push hands back once the backend is done with it: true when it is
+// handled for good (as "N2 exports" in the lane contract define the
+// outcomes), false when it should be handed over again. Called exactly
+// once, on any thread.
 fun interface PushDone {
   fun done(handled: Boolean)
+}
+
+// Calls the PushDone it wraps once, whatever calls it how often.
+private class OncePushDone(private val inner: PushDone) : PushDone {
+  private val called = AtomicBoolean(false)
+
+  override fun done(handled: Boolean) {
+    if (called.compareAndSet(false, true)) inner.done(handled)
+  }
 }
 
 // The one way into the app's backend from Kotlin. A push service, a
@@ -33,10 +44,18 @@ fun interface PushDone {
 object DiracBackend {
   private const val TAG = "DiracBackend"
 
+  // How long a push may take when its caller does not say: the backend's
+  // own budget (dirac_core::push::PUSH_BUDGET), within a 45 s handoff.
+  const val PUSH_BUDGET_MS = 40_000L
+
   // The app's native library, which the activity loads as well.
   private const val LIBRARY = "dirac_lib"
 
   @Volatile private var loaded = false
+
+  // Orders the token changes as they arrived here: a late write of an older
+  // token never undoes a newer one, or its removal.
+  private val tokens = AtomicLong(0)
 
   private fun load(): Boolean {
     if (loaded) return true
@@ -55,10 +74,12 @@ object DiracBackend {
   // Makes sure the backend runs in this process. False when it cannot run
   // here; the log says why.
   @JvmStatic
-  fun start(context: Context): Boolean {
-    if (!load()) return false
+  fun start(context: Context): Boolean = try {
     val app = context.applicationContext ?: context
-    return nativeStart(app, app.dataDir.absolutePath)
+    load() && nativeStart(app, app.dataDir.absolutePath)
+  } catch (error: Throwable) {
+    Log.e(TAG, "the backend did not start", error)
+    false
   }
 
   // One push for one account: the tag of the account's pusher, the room
@@ -66,7 +87,10 @@ object DiracBackend {
   // event (null when the push only says what was read), the unread count
   // (-1 when the push gave none; 0 clears the room's notifications, or the
   // account's when there is no room) and whether it came at high priority.
-  // \`done\`, when given, hears once how it went.
+  // \`done\`, when given, hears exactly once how it went, false at once
+  // when the push cannot even be handed over. \`budgetMs\` is how long the
+  // push may take from this call, the backend's start included: past it the
+  // push is false, to be handed over again.
   @JvmStatic
   @JvmOverloads
   fun push(
@@ -76,34 +100,49 @@ object DiracBackend {
     eventId: String?,
     unread: Int,
     highPriority: Boolean,
-    done: PushDone? = null
+    done: PushDone? = null,
+    budgetMs: Long = PUSH_BUDGET_MS
   ) {
-    if (!start(context)) {
-      done?.done(false)
-      return
+    val once = done?.let { OncePushDone(it) }
+    try {
+      if (!start(context)) {
+        once?.done(false)
+        return
+      }
+      nativePush(tag, roomId, eventId, unread, highPriority, once, budgetMs)
+    } catch (error: Throwable) {
+      Log.e(TAG, "a push could not be handed to the backend", error)
+      once?.done(false)
     }
-    nativePush(tag, roomId, eventId, unread, highPriority, done)
   }
 
   // This install's push token for \`platform\` ("fcm"), or null when the
   // platform took it back. Every signed-in account's pusher follows it.
   @JvmStatic
   fun setPushToken(context: Context, platform: String, token: String?) {
-    if (!start(context)) return
-    nativeSetPushToken(platform, (context.applicationContext ?: context).packageName, token)
+    val order = tokens.incrementAndGet()
+    try {
+      if (!start(context)) return
+      nativeSetPushToken(platform, (context.applicationContext ?: context).packageName, token, order)
+    } catch (error: Throwable) {
+      Log.e(TAG, "the push token could not be handed to the backend", error)
+    }
   }
 
-  // How many of the app's activities are alive, after one was created or
-  // destroyed (DiracApplication). The process outlives its window, and an
-  // activity created after that gets the window back.
+  // Whether one of the app's activities is on screen (DiracApplication):
+  // the accounts sync while one is, and for a short while after.
   @JvmStatic
-  internal fun activities(alive: Int, created: Boolean) {
-    if (load()) nativeActivities(alive, created)
+  internal fun onScreen(on: Boolean) {
+    try {
+      if (load()) nativeOnScreen(on)
+    } catch (error: Throwable) {
+      Log.e(TAG, "the backend did not hear that the app is on screen or not", error)
+    }
   }
 
   @JvmStatic private external fun nativeStart(context: Context, dataDir: String): Boolean
 
-  @JvmStatic private external fun nativeActivities(alive: Int, created: Boolean)
+  @JvmStatic private external fun nativeOnScreen(on: Boolean)
 
   @JvmStatic private external fun nativePush(
     tag: String,
@@ -111,10 +150,11 @@ object DiracBackend {
     eventId: String?,
     unread: Int,
     highPriority: Boolean,
-    done: PushDone?
+    done: PushDone?,
+    budgetMs: Long
   )
 
-  @JvmStatic private external fun nativeSetPushToken(platform: String, appId: String, token: String?)
+  @JvmStatic private external fun nativeSetPushToken(platform: String, appId: String, token: String?, order: Long)
 }
 `;
 
@@ -124,16 +164,12 @@ export const DIRAC_APPLICATION = `package chat.dirac.backend
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.view.View
-import android.view.ViewGroup
-import android.webkit.WebView
 
-// The app's process may outlive its activity: Android starts it for a push
-// without one, and keeps it when the activity is destroyed while something
-// still runs in it. The backend follows how many of the app's activities are
-// alive, so that one created after the window was lost gets it back.
+// The app's process may outlive its window: Android starts it for a push
+// without one, and keeps it when its activity is destroyed while something
+// still runs in it. The backend hears whether an activity of the app is on
+// screen from here, and an activity created in a process that has had one
+// starts over in a new process (Restart).
 class DiracApplication : Application() {
   override fun onCreate() {
     super.onCreate()
@@ -142,64 +178,162 @@ class DiracApplication : Application() {
 }
 
 private object Activities : Application.ActivityLifecycleCallbacks {
-  private var alive = 0
+  private var created = 0
+  private var resumed = 0
 
   // The app's own activity, whatever its package (chat.dirac, chat.dirac.dev).
   private fun ours(activity: Activity) = activity.javaClass.name.endsWith(".MainActivity")
 
-  // After onCreate, when the activity is known to Rust.
-  override fun onActivityPostCreated(activity: Activity, state: Bundle?) {
+  // Before the activity's own onCreate, so before anything of Tauri's runs
+  // for it. Tauri gives its window, its page and its plugins to the first
+  // activity of the process alone: a second one (the first was destroyed,
+  // or is being replaced) would get no page, no shared file and no tapped
+  // notification. It starts over in a new process instead, with its intent.
+  // So does one Android recreates for a change of configuration the
+  // manifest does not take itself (the font's size, say): wry would put a
+  // new webview under the old window's name, which the old page's messages
+  // could still reach.
+  override fun onActivityPreCreated(activity: Activity, state: Bundle?) {
     if (!ours(activity)) return
-    alive += 1
-    DiracBackend.activities(alive, true)
+    created += 1
+    if (created > 1) Restart.over(activity)
   }
 
-  // Once the activity's webview has been taken down: wry does that from a
-  // message this thread handles before the next one posted here, and a
-  // window opened before it would lose its page with it.
-  override fun onActivityPostDestroyed(activity: Activity) {
+  override fun onActivityResumed(activity: Activity) {
     if (!ours(activity)) return
-    // Its page goes with it: the webview would otherwise live on with the
-    // page running in it, under the same name as the next window's.
-    if (!activity.isChangingConfigurations) {
-      webViews(activity.window?.decorView).forEach { view ->
-        (view.parent as? ViewGroup)?.removeView(view)
-        view.destroy()
-      }
-    }
-    alive = (alive - 1).coerceAtLeast(0)
-    main.post { DiracBackend.activities(alive, false) }
+    resumed += 1
+    if (resumed == 1) DiracBackend.onScreen(true)
   }
 
-  private val main = Handler(Looper.getMainLooper())
-
-  private fun webViews(view: View?): List<WebView> = when (view) {
-    is WebView -> listOf(view)
-    is ViewGroup -> (0 until view.childCount).flatMap { webViews(view.getChildAt(it)) }
-    else -> emptyList()
+  override fun onActivityPaused(activity: Activity) {
+    if (!ours(activity)) return
+    resumed = (resumed - 1).coerceAtLeast(0)
+    if (resumed == 0) DiracBackend.onScreen(false)
   }
-
-  override fun onActivityDestroyed(activity: Activity) {}
 
   override fun onActivityCreated(activity: Activity, state: Bundle?) {}
 
   override fun onActivityStarted(activity: Activity) {}
 
-  override fun onActivityResumed(activity: Activity) {}
-
-  override fun onActivityPaused(activity: Activity) {}
-
   override fun onActivityStopped(activity: Activity) {}
 
   override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) {}
+
+  override fun onActivityDestroyed(activity: Activity) {}
+}
+`;
+
+/** The activity that starts the app over, `chat.dirac.backend.Restart`. */
+export const RESTART = `package chat.dirac.backend
+
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.ClipData
+import android.content.Intent
+import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.view.ViewTreeObserver
+import androidx.activity.ComponentActivity
+import chat.dirac.appearance.Appearance
+import java.io.File
+
+// Starts the app over in a new process with the intent an activity of the
+// old one was created for. It runs in a process of its own (":restart") and
+// touches nothing of the app's data. Its window, in the app's theme, covers
+// the screen from before the old process ends until the new one's start is
+// shown: no frame goes without the app's colors. Once drawn, it ends the
+// old process, waits for it to be gone so that the intent cannot land in
+// it, starts the intent, and ends once the new start has covered it. What
+// the intent grants (a shared file) passes through it.
+class Restart : ComponentActivity() {
+  companion object {
+    private const val NEXT = "chat.dirac.restart.NEXT"
+    private const val PID = "chat.dirac.restart.PID"
+
+    // Called in the old process before \`activity\` runs anything; it waits
+    // there for Restart to end it, and ends itself if that takes too long.
+    fun over(activity: Activity) {
+      val next = Intent(activity.intent)
+        .setComponent(activity.componentName)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+      val restart = Intent(activity, Restart::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
+        .putExtra(NEXT, next)
+        .putExtra(PID, Process.myPid())
+      granting(next, restart)
+      activity.startActivity(restart)
+      SystemClock.sleep(4000)
+      Process.killProcess(Process.myPid())
+    }
+
+    // Gives \`to\` the read and write grants \`from\` carries, on the same
+    // addresses: a grant follows the activity it went to, which goes.
+    private fun granting(from: Intent, to: Intent) {
+      val grants = from.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+      if (grants == 0) return
+      val clip = from.clipData ?: from.data?.let { ClipData.newRawUri("", it) } ?: return
+      to.clipData = clip
+      to.addFlags(grants)
+    }
+  }
+
+  override fun onCreate(state: Bundle?) {
+    // The window's background and system bars in the theme the app shows
+    // (scripts/prepare-android-appearance.mjs), as MainActivity's.
+    Appearance.start(this)
+    super.onCreate(state)
+    val view = window.decorView
+    view.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+      private var done = false
+
+      override fun onDraw() {
+        if (done) return
+        done = true
+        // After this frame is on screen, not while it is drawn.
+        view.post { restart() }
+      }
+    })
+  }
+
+  private fun restart() {
+    val old = intent.getIntExtra(PID, 0)
+    if (old > 0) {
+      Process.killProcess(old)
+      // Gone, and known to be gone: an activity started while Android still
+      // counts the old process would be given to it, and lost with it.
+      val activities = getSystemService(ActivityManager::class.java)
+      val until = SystemClock.uptimeMillis() + 5000
+      while (SystemClock.uptimeMillis() < until &&
+        (File("/proc/" + old).exists() || activities.runningAppProcesses.orEmpty().any { it.pid == old })
+      ) {
+        SystemClock.sleep(10)
+      }
+    }
+    @Suppress("DEPRECATION")
+    val next = intent.getParcelableExtra<Intent>(NEXT)
+    if (next == null) {
+      finish()
+      return
+    }
+    // It stays on screen until the new start's window covers it; then, no
+    // longer seen, it finishes (noHistory) and its process ends.
+    startActivity(next)
+  }
+
+  override fun onDestroy() {
+    super.onDestroy()
+    Process.killProcess(Process.myPid())
+  }
 }
 `;
 
 // R8 renames what only native code calls: PushDone.done is called from
-// Rust by name.
+// Rust by name, on whatever implements it.
 export const DIRAC_BACKEND_RULES = `# DiracBackend (scripts/prepare-android-backend.mjs): Rust calls these by name.
 -keep class chat.dirac.backend.DiracBackend { native <methods>; }
 -keep interface chat.dirac.backend.PushDone { *; }
+-keepclassmembers class * implements chat.dirac.backend.PushDone { void done(boolean); }
 `;
 
 /**
@@ -224,18 +358,26 @@ class StartReceiver : BroadcastReceiver() {
 
 const startReceiver = `        <receiver android:name="chat.dirac.backend.StartReceiver" android:exported="true" android:permission="android.permission.DUMP" />`;
 
+const restartActivity = `        <activity android:name="chat.dirac.backend.Restart" android:process=":restart" android:exported="false" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="" />`;
+
 export function prepareAndroidBackend(genDir) {
   const dir = join(genDir, 'app/src/main/java/chat/dirac/backend');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'DiracBackend.kt'), DIRAC_BACKEND);
   writeFileSync(join(dir, 'StartReceiver.kt'), START_RECEIVER);
   writeFileSync(join(dir, 'DiracApplication.kt'), DIRAC_APPLICATION);
+  writeFileSync(join(dir, 'Restart.kt'), RESTART);
   writeFileSync(join(genDir, 'app/proguard-dirac-backend.pro'), DIRAC_BACKEND_RULES);
   const manifestPath = join(genDir, 'app/src/main/AndroidManifest.xml');
   let manifest = readFileSync(manifestPath, 'utf8');
-  if (!manifest.includes('chat.dirac.backend.StartReceiver')) {
-    if (!manifest.includes('</application>')) throw new Error('Android application element missing');
-    manifest = manifest.replace('</application>', `${startReceiver}\n    </application>`);
+  if (!manifest.includes('</application>')) throw new Error('Android application element missing');
+  for (const [name, entry] of [
+    ['chat.dirac.backend.StartReceiver', startReceiver],
+    ['chat.dirac.backend.Restart', restartActivity],
+  ]) {
+    if (!manifest.includes(`"${name}"`)) {
+      manifest = manifest.replace('</application>', `${entry}\n    </application>`);
+    }
   }
   // The application class: the template names none, and another would be
   // replaced without anyone noticing.

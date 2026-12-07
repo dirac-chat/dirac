@@ -50,18 +50,68 @@ pub(crate) fn android_root(data_dir: &Path) -> PathBuf {
     data_dir.join("backend")
 }
 
-/// Whether the backend dealt with a push, as the platform's push service
-/// hears it: shown, cleared, left to the running sync, or found to need
-/// nothing; not when the account is unknown or the push could not be read.
+/// Whether a push is done with, as the platform's push service hears it
+/// (`PushDone.done`): true drops it from the queue of pushes to hand over,
+/// false keeps it for the next batch. One line per outcome, as "N2 exports"
+/// in the lane contract defines them.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn handled(outcome: &dirac_core::push::PushOutcome) -> bool {
     use dirac_core::push::PushOutcome;
     match outcome {
-        PushOutcome::Notified
-        | PushOutcome::Cleared
-        | PushOutcome::Syncing
-        | PushOutcome::Nothing => true,
-        PushOutcome::UnknownAccount | PushOutcome::Failed(_) => false,
+        // Shown, and the notifier acknowledged it.
+        PushOutcome::Notified => true,
+        // Read elsewhere, and the notifier acknowledged the clear.
+        PushOutcome::Cleared => true,
+        // Nothing is to be shown, for good.
+        PushOutcome::Nothing => true,
+        // No account here has the tag: nothing will ever handle it.
+        PushOutcome::UnknownAccount => true,
+        // Not handled (also a timeout): handed over again.
+        PushOutcome::Failed(_) => false,
+    }
+}
+
+/// Whether a token change numbered `order` is newer than the last one that
+/// took effect, `last`, which it then becomes.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn newer_token(last: &mut i64, order: i64) -> bool {
+    if order <= *last {
+        return false;
+    }
+    *last = order;
+    true
+}
+
+/// Whether an activity of the app is on screen now, as its resume and pause
+/// say (`DiracApplication` on Android).
+#[cfg(target_os = "android")]
+static ON_SCREEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+pub(crate) fn on_screen() -> bool {
+    ON_SCREEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// An activity of the app came on screen, or none is any more: presence
+/// follows at once, the accounts' sync at once or after a short grace. Set
+/// before the process's backend is looked up, so that a backend being set up
+/// meanwhile (`android.rs`) is either made with it or told it.
+#[cfg(target_os = "android")]
+pub(crate) fn set_on_screen(on: bool) {
+    ON_SCREEN.store(on, std::sync::atomic::Ordering::SeqCst);
+    match current() {
+        Some(process) => {
+            match process.started() {
+                Some(backend) => backend.set_in_background(!on),
+                None => dirac_core::set_in_background(!on),
+            }
+            if on {
+                process.came_back();
+            } else {
+                process.went_away();
+            }
+        }
+        None => dirac_core::set_in_background(!on),
     }
 }
 
@@ -346,20 +396,26 @@ mod tests {
     }
 
     #[test]
-    fn a_push_is_handled_unless_its_account_is_unknown_or_it_failed() {
+    fn a_push_is_done_with_unless_it_failed() {
         use dirac_core::push::PushOutcome;
         for outcome in [
             PushOutcome::Notified,
             PushOutcome::Cleared,
-            PushOutcome::Syncing,
             PushOutcome::Nothing,
+            PushOutcome::UnknownAccount,
         ] {
             assert!(handled(&outcome), "{outcome:?}");
         }
-        assert!(!handled(&PushOutcome::UnknownAccount));
         assert!(!handled(&PushOutcome::Failed(
             dirac_protocol::BackendError::internal("lost")
         )));
+        // Token changes take effect in the order Kotlin received them.
+        let mut last = 0;
+        assert!(newer_token(&mut last, 2));
+        assert!(!newer_token(&mut last, 1), "an older change, late");
+        assert!(!newer_token(&mut last, 2), "the same change again");
+        assert!(newer_token(&mut last, 3));
+        assert_eq!(last, 3);
         assert_eq!(
             push_platform("fcm"),
             Some(dirac_protocol::push::PushPlatform::Fcm)

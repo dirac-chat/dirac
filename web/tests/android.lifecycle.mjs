@@ -3,9 +3,15 @@
 // activity started it or not:
 //
 // - Back at the root keeps the process and the page;
-// - an activity that replaces the one before in the same process (as after
-//   the activity was destroyed while something else kept the process) gets
-//   the window and the page back, on the same backend;
+// - an activity created in a process that already had one (it replaces the
+//   one before, as after Android destroyed the activity while something
+//   kept the process) starts over in a new process with its intent: a
+//   picture shared to it arrives, the sessions are intact, and from the
+//   launcher on no frame leaves the theme the page shows (system dark and
+//   light, a theme chosen against the system's); a change of the font's
+//   size, which recreates the activity, does the same;
+// - the activity's cold start and a push's start at the same moment, five
+//   times: one backend, set up once;
 // - the shell starts the process without any activity, as a push does: the
 //   backend starts with its accounts' sync paused and restores them; the
 //   activity opened afterwards uses that backend (no second one, the
@@ -16,14 +22,21 @@
 // It prints how long a start without a window took, for the number of
 // accounts in DIRAC_TEST_ACCOUNTS, all of which it signs in.
 //
+// With ANDROID_TEST_PREVIOUS_APK and ANDROID_TEST_APK it first signs the
+// accounts in on that earlier build, installs this one over it and starts
+// it without a window: every session the earlier build kept is restored.
+//
 // Same needs as android.app.mjs: the test build installed on the device adb
 // sees (ANDROID_SERIAL), its webview open to the suite, the homeserver
-// reachable from the device, and the accounts. It clears the app's data
-// first.
+// reachable from the device, and the accounts; ffmpeg for the frames. It
+// clears the app's data first. ANDROID_TEST_SCREENSHOTS keeps the frame
+// strips.
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { _android as android } from 'playwright-core';
+import { checkRecreatedActivity } from './support/androidStart.mjs';
+import { png } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -74,8 +87,26 @@ const activities = () =>
     .split('\n')
     .filter((line) => line.includes(`${pkg}/.MainActivity`) && line.includes('Hist'));
 
-const [phone] = await android.devices();
+const devices = async () => {
+  const phones = await android.devices();
+  return serial ? phones.find((one) => one.serial() === serial) : phones[0];
+};
+let phone = await devices();
 assert.ok(phone, 'no Android device');
+const shots = process.env.ANDROID_TEST_SCREENSHOTS;
+
+/**
+ * Lets go of the device's pages: Playwright shows the pages it is attached
+ * to a light system, which a recording of the app's own colors must not
+ * see.
+ */
+const detach = () =>
+  Promise.race([
+    phone?.close().catch(() => undefined),
+    new Promise((resolve) => {
+      setTimeout(resolve, 5000);
+    }),
+  ]);
 
 /**
  * The app's page in the process running now, once it has loaded: the
@@ -103,6 +134,7 @@ const attach = async () => {
   await page.waitForFunction(() => document.readyState === 'complete', null, {
     timeout: PATIENCE,
   });
+  await page.emulateMedia({ colorScheme: null });
   return page;
 };
 
@@ -222,7 +254,15 @@ const sessionsIntact = async (page, users) => {
   await page.reload();
 };
 
+// With both, the accounts are signed in on an earlier build of the app
+// (ANDROID_TEST_PREVIOUS_APK), and this build (ANDROID_TEST_APK) is
+// installed over it: its start without a window finds them where the
+// earlier build kept them.
+const previousApk = process.env.ANDROID_TEST_PREVIOUS_APK;
+const currentApk = process.env.ANDROID_TEST_APK;
+
 const run = async () => {
+  if (previousApk && currentApk) adb('install', '-r', '-d', previousApk);
   shell(`pm clear ${pkg}`);
   shell(`am start -n ${pkg}/.MainActivity`);
   let page = await attach();
@@ -233,6 +273,27 @@ const run = async () => {
   await page.reload();
   await sessionsIntact(page, users);
   console.log(`signed in ${users.length} account(s)`);
+
+  if (previousApk && currentApk) {
+    shell(`am force-stop ${pkg}`);
+    adb('install', '-r', '-d', currentApk);
+    await until('the app stopped', () => !pid());
+    adb('logcat', '-c');
+    assert.match(shell(`am broadcast -n ${pkg}/chat.dirac.backend.StartReceiver`), /result=1/);
+    const restored = await until('the accounts restored without a window', () =>
+      log().find((line) => line.includes('the accounts were restored without a window'))
+    );
+    assert.match(
+      restored,
+      new RegExp(`accounts=${users.length} ready=${users.length}`),
+      `the earlier build's sessions: ${restored}`
+    );
+    assert.ok(!log().some((line) => line.includes('elsewhere than the app')), 'two folders');
+    shell(`am start -n ${pkg}/.MainActivity`);
+    page = await attach();
+    await sessionsIntact(page, users);
+    console.log("the earlier build's accounts: restored without a window, then shown");
+  }
 
   // Back at the root: the task goes to the background, the process and the
   // page stay.
@@ -245,20 +306,127 @@ const run = async () => {
   await sessionsIntact(page, users);
   console.log('Back, then open: same process, same page');
 
-  // An activity that replaces the one before, in the same process: the
-  // window comes back, on the same backend.
-  adb('logcat', '-c');
-  shell(`am start -n ${pkg}/.MainActivity -f 0x10008000`);
-  await until('the window again', () =>
-    log().some((line) => line.includes('the window is open again'))
-  );
-  assert.equal(pid(), first, 'replacing the activity ended the process');
-  page = await attach();
-  // The page of the activity that went is gone with it.
-  await until('one page in the process', () => page.context().pages().length === 1, 15_000);
+  // An activity created in a process that already had one (here it replaces
+  // the one before; Android does the same when it destroyed the activity
+  // while something kept the process) starts over in a new process with its
+  // own intent: Tauri gives its window, its page and its plugins to the
+  // first activity of a process alone. A picture shared to it arrives.
+  const sharedName = `dirac-lifecycle-${Date.now()}.png`;
+  const sharedPath = `/sdcard/Pictures/${sharedName}`;
+  await phone.push(png(80, [30, 90, 160]), sharedPath);
+  try {
+    shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`);
+    const sharedId = await until(
+      'the shared picture in the media store',
+      () =>
+        /_id=(\d+)/.exec(
+          shell(
+            `content query --uri content://media/external/images/media --projection _id --where "_display_name='${sharedName}'"`
+          )
+        )?.[1]
+    );
+    const sharedUri = `content://media/external/images/media/${sharedId}`;
+    adb('logcat', '-c');
+    // New task, clear task, read grant: as an app that shares does, into the
+    // running app.
+    shell(
+      `am start -n ${pkg}/.MainActivity -f 0x10008001 -a android.intent.action.SEND -d ${sharedUri} -t image/png --eu android.intent.extra.STREAM ${sharedUri}`
+    );
+    const second = await until('a new process', () => {
+      const now = pid();
+      return now && now !== first && now;
+    });
+    page = await attach();
+    await page.getByText('Share', { exact: true }).first().waitFor({ timeout: PATIENCE });
+    assert.match(adb('logcat', '-d', '-s', 'ShareTarget:*'), /copyShare: copied/);
+    await sessionsIntact(page, users);
+    assert.equal(pid(), second, 'the new process ended');
+    console.log('activity replaced: a new process, the share and the sessions there');
+  } finally {
+    shell(`rm -f ${sharedPath}`);
+    shell(`am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${sharedPath}`);
+  }
+
+  // A change of configuration the manifest does not take itself (the
+  // font's size) recreates the activity: the app starts over the same way.
+  const fontScale = shell('settings get system font_scale');
+  const fontSize = async (scale) => {
+    const before = pid();
+    shell(`settings put system font_scale ${scale}`);
+    await until('a new process', () => pid() && pid() !== before);
+    page = await attach();
+    await sessionsIntact(page, users);
+  };
+  try {
+    await fontSize('1.3');
+  } finally {
+    // Back to the usual size: the same again.
+    await fontSize(fontScale === 'null' ? '1.0' : fontScale);
+  }
+  console.log('font size changed: a new process, the sessions there');
+
+  // The new activity comes in the theme the page shows, from its first
+  // frame: the system's, or the one chosen in the app.
+  const night = /: (yes|no|auto|custom)/.exec(shell('cmd uimode night'))?.[1];
+  try {
+    // eslint-disable-next-line no-restricted-syntax
+    for (const theme of [
+      { name: 'recreated-system-dark', system: 'dark', chosen: undefined },
+      { name: 'recreated-chosen-dark-system-light', system: 'light', chosen: 'dark' },
+      { name: 'recreated-chosen-light-system-dark', system: 'dark', chosen: 'light' },
+      { name: 'recreated-system-light', system: 'light', chosen: undefined },
+    ]) {
+      const expected = theme.chosen ?? theme.system;
+      shell(`cmd uimode night ${theme.system === 'dark' ? 'yes' : 'no'}`);
+      // The choice, made as the settings page makes it.
+      /* eslint-disable no-await-in-loop */
+      await page.evaluate((chosen) => {
+        const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+        if (chosen) {
+          settings.useSystemTheme = false;
+          settings.themeId = `${chosen}-theme`;
+        } else {
+          settings.useSystemTheme = true;
+          delete settings.themeId;
+        }
+        localStorage.setItem('settings', JSON.stringify(settings));
+        window.location.reload();
+      }, theme.chosen ?? null);
+      page = await attach();
+      await page.waitForFunction(
+        (name) => document.documentElement.classList.contains(name),
+        `${expected}-theme`,
+        { timeout: PATIENCE }
+      );
+      // From the launcher, the activity still alive behind it.
+      shell('input keyevent KEYCODE_HOME');
+      await sleep(1500);
+      const before = pid();
+      await detach();
+      await checkRecreatedActivity({
+        adb,
+        serial,
+        pkg,
+        expected,
+        name: theme.name,
+        shots,
+        launch: () => shell(`am start -n ${pkg}/.MainActivity -f 0x10008000`),
+      });
+      await until('a new process', () => pid() && pid() !== before);
+      phone = await devices();
+      page = await attach();
+      await page.waitForFunction(
+        (name) => document.documentElement.classList.contains(name),
+        `${expected}-theme`,
+        { timeout: PATIENCE }
+      );
+      /* eslint-enable no-await-in-loop */
+    }
+  } finally {
+    if (night) shell(`cmd uimode night ${night}`);
+  }
   await sessionsIntact(page, users);
-  assert.ok(!log().some((line) => line.includes('in use')), 'a second opener of the folder');
-  console.log('activity replaced: same process, window and sessions back');
+  console.log('activity replaced in each theme: no frame out of it');
 
   // Started without any activity, as for a push: then opened.
   shell(`am force-stop ${pkg}`);
@@ -293,6 +461,36 @@ const run = async () => {
   assert.ok(!lines.some((line) => line.includes('in use')), 'a second opener of the folder');
   console.log('opened after the start without a window: one backend, sessions intact');
 
+  // The activity's cold start and a push's start at the same moment, five
+  // times: one backend, set up once, Tauri's runtime given once (a second
+  // would panic), and the sessions there.
+  const shellAsync = (command) =>
+    new Promise((resolve) => {
+      execFile('adb', [...(serial ? ['-s', serial] : []), 'shell', command], () => resolve());
+    });
+  // eslint-disable-next-line no-restricted-syntax
+  for (const round of [1, 2, 3, 4, 5]) {
+    /* eslint-disable no-await-in-loop */
+    shell(`am force-stop ${pkg}`);
+    await until('the app stopped', () => !pid() && activities().length === 0);
+    adb('logcat', '-c');
+    await Promise.all([
+      shellAsync(`am start -n ${pkg}/.MainActivity`),
+      shellAsync(`am broadcast -n ${pkg}/chat.dirac.backend.StartReceiver`),
+    ]);
+    page = await attach();
+    await sessionsIntact(page, users);
+    const all = adb('logcat', '-d', '-v', 'brief');
+    assert.equal(
+      log().filter((line) => line.includes('the backend keeps its data here')).length,
+      1,
+      `round ${round}: the backend was set up more than once`
+    );
+    assert.ok(!/panicked|runtime already initialized/.test(all), `round ${round}: a panic`);
+    /* eslint-enable no-await-in-loop */
+  }
+  console.log('cold start and a push at the same moment, five times: one backend');
+
   // Killed in the background, then a cold start.
   shell('input keyevent KEYCODE_HOME');
   await sleep(2000);
@@ -322,6 +520,21 @@ try {
 } catch (error) {
   const failure = error instanceof Error ? error : new Error(String(error));
   console.error(scrub(failure.stack ?? failure.message));
+  // What Android and the app said about the app's activities and processes.
+  try {
+    const said = adb('logcat', '-d', '-v', 'brief')
+      .split('\n')
+      .filter((line) =>
+        /ActivityTaskManager|ActivityManager|AndroidRuntime|DiracBackend|dirac_host_tauri|FATAL/.test(
+          line
+        )
+      )
+      .filter((line) => line.includes('dirac') || /AndroidRuntime|FATAL/.test(line))
+      .slice(-40);
+    console.error(scrub(said.join('\n')));
+  } catch {
+    // The device is gone.
+  }
   process.exitCode = 1;
 } finally {
   await Promise.race([
