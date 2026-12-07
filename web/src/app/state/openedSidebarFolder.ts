@@ -64,3 +64,12 @@ export const makeOpenedSidebarFolderAtom = (userId: string): OpenedSidebarFolder
 
   return openedSidebarFolderAtom;
 };
+
+/** The folders an account has open on the rail, as its own client stored them. */
+export const readOpenedSidebarFolders = (userId: string): Set<string> =>
+  new Set(getLocalStorageItem<string[]>(`${OPENED_SIDEBAR_FOLDER}${userId}`, []));
+
+/** Stores the open folders of an account that is not the open one. */
+export const writeOpenedSidebarFolders = (userId: string, opened: ReadonlySet<string>): void => {
+  setLocalStorageItem(`${OPENED_SIDEBAR_FOLDER}${userId}`, Array.from(opened));
+};

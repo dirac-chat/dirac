@@ -12,13 +12,10 @@ import { loggedInAccounts } from '../../../state/backend';
 import {
   SidebarAvatar,
   SidebarItem,
-  SidebarItemBadge,
   SidebarItemTooltip,
   SidebarStack,
 } from '../../../components/sidebar';
-import { UnreadBadge } from '../../../components/unread-badge';
 import { UserAvatar } from '../../../components/user-avatar';
-import { RoomAvatar } from '../../../components/room-avatar';
 import { nameInitials } from '../../../utils/common';
 import { getMxIdLocalPart } from '../../../utils/matrix';
 import { getLoginPath } from '../../pathUtils';
@@ -27,7 +24,6 @@ import { makeMediaClient } from '../../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../../hooks/useMediaClient';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
-import type { Unread } from '../../../../types/matrix/room';
 import type { InCinnySpacesContent } from '../../../hooks/useSidebarItems';
 import { HomeTab } from './HomeTab';
 import { DirectTab } from './DirectTab';
@@ -35,7 +31,18 @@ import { InboxTab } from './InboxTab';
 import { SpaceTabs } from './SpaceTabs';
 import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
-import { accountOverview, spacesOf } from './accountOverview';
+import { accountOverview } from './accountOverview';
+import {
+  OtherFolder,
+  OtherSpaceTile,
+  OtherTileMenu,
+  UnreadMark,
+  useTileMenu,
+} from './OtherAccountTiles';
+import {
+  readOpenedSidebarFolders,
+  writeOpenedSidebarFolders,
+} from '../../../state/openedSidebarFolder';
 import * as css from './AccountRail.css';
 
 const COLLAPSED_KEY = 'dirac-rail-collapsed';
@@ -51,15 +58,6 @@ const readCollapsed = (): Set<string> => {
 
 const nameOf = (summary: AccountSummary): string =>
   summary.displayName ?? getMxIdLocalPart(summary.account) ?? summary.account;
-
-function UnreadMark({ unread }: { unread: Unread | undefined }) {
-  if (!unread) return null;
-  return (
-    <SidebarItemBadge hasCount={unread.total > 0}>
-      <UnreadBadge highlight={unread.highlight > 0} count={unread.total} />
-    </SidebarItemBadge>
-  );
-}
 
 /**
  * Whether an account's pictures can load through its own media client.
@@ -209,12 +207,48 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
   );
   const byId = useMemo(() => new Map(rooms.map((room) => [room.roomId, room])), [rooms]);
   const name = nameOf(summary);
+  const picture = hasOwnMedia(summary);
   const open = useCallback(
     (destination: Parameters<typeof switchTo>[1]) => {
       switchTo(account, destination).catch(() => undefined);
     },
     [switchTo, account]
   );
+  const [openedFolders, setOpenedFolders] = useState(() => readOpenedSidebarFolders(account));
+  const toggleFolder = useCallback(
+    (folderId: string) => {
+      setOpenedFolders((current) => {
+        const next = new Set(current);
+        if (next.has(folderId)) next.delete(folderId);
+        else next.add(folderId);
+        writeOpenedSidebarFolders(account, next);
+        return next;
+      });
+    },
+    [account]
+  );
+  const homeMenu = useTileMenu((close, mobile) => (
+    <OtherTileMenu
+      rooms={overview.homeRooms}
+      unread={!!overview.home}
+      close={close}
+      mobile={mobile}
+    />
+  ));
+  const spaceTile = (spaceId: string) => {
+    const space = byId.get(spaceId);
+    if (!space) return null;
+    return (
+      <OtherSpaceTile
+        key={spaceId}
+        space={space}
+        picture={picture}
+        unread={overview.unreadOf(spaceId)}
+        rooms={overview.roomsIn(spaceId)}
+        onOpen={() => open({ kind: 'space', spaceId })}
+      />
+    );
+  };
 
   return (
     <AccountGroup
@@ -226,6 +260,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
             as="button"
             type="button"
             onClick={() => open({ kind: 'home' })}
+            onContextMenu={homeMenu.onContextMenu}
             data-testid="account-home"
             aria-label={`${name}: Home`}
           >
@@ -237,6 +272,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
               )}
             </SidebarItemTooltip>
             <UnreadMark unread={collapsed ? overview.all : overview.home} />
+            {homeMenu.menu}
           </SidebarItem>
           <AccountShieldMark account={account} />
         </>
@@ -244,32 +280,23 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
     >
       {overview.items.length > 0 && (
         <SidebarStack className={css.SpacesStack}>
-          {spacesOf(overview.items).map((spaceId) => {
-            const space = byId.get(spaceId);
-            if (!space) return null;
+          {overview.items.map((item) => {
+            if (typeof item === 'string') return spaceTile(item);
+            const folderSpaces = item.content
+              .map((spaceId) => byId.get(spaceId))
+              .filter((space): space is NonNullable<typeof space> => !!space);
             return (
-              <SidebarItem
-                key={spaceId}
-                as="button"
-                type="button"
-                data-id={spaceId}
-                aria-label={space.name}
-                onClick={() => open({ kind: 'space', spaceId })}
+              <OtherFolder
+                key={item.id}
+                folder={item}
+                spaces={folderSpaces}
+                picture={picture}
+                unread={overview.unreadOfAll(item.content)}
+                opened={openedFolders.has(item.id)}
+                onToggle={toggleFolder}
               >
-                <SidebarItemTooltip tooltip={space.name}>
-                  {(triggerRef) => (
-                    <SidebarAvatar ref={triggerRef}>
-                      <RoomAvatar
-                        roomId={spaceId}
-                        src={hasOwnMedia(summary) ? space.avatarUrl : undefined}
-                        alt={space.name}
-                        renderFallback={() => <Text size="H4">{nameInitials(space.name, 2)}</Text>}
-                      />
-                    </SidebarAvatar>
-                  )}
-                </SidebarItemTooltip>
-                <UnreadMark unread={overview.unreadOf(spaceId)} />
-              </SidebarItem>
+                {item.content.map(spaceTile)}
+              </OtherFolder>
             );
           })}
         </SidebarStack>

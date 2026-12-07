@@ -7,6 +7,7 @@ import {
 } from '../../../hooks/useSidebarItems';
 import {
   Rooms,
+  allParents,
   isChatRoom,
   isSpaceRoom,
   roomToParentsOf,
@@ -29,6 +30,12 @@ export type AccountOverview = {
   home: Unread | undefined;
   /** Everything of the account: what a collapsed group shows. */
   all: Unread | undefined;
+  /** The rooms Home holds, for marking them read. */
+  homeRooms: string[];
+  /** The rooms in a space and its subspaces, for marking them read. */
+  roomsIn: (spaceId: string) => string[];
+  /** The unread of several spaces together (a closed folder). */
+  unreadOfAll: (spaceIds: string[]) => Unread | undefined;
 };
 
 const joined = (room: RoomSummary | undefined): boolean => room?.membership === 'joined';
@@ -42,6 +49,13 @@ const withInvites = (unread: Unread | undefined, invites: number): Unread | unde
     from: unread?.from ?? null,
   };
 };
+
+/** The rooms among `roomIds` that are below `spaceId` in the space graph. */
+const allParentsOfEach = (
+  roomToParents: ReturnType<typeof roomToParentsOf>,
+  roomIds: string[],
+  spaceId: string
+): Set<string> => new Set(roomIds.filter((id) => allParents(roomToParents, id).has(spaceId)));
 
 export const accountOverview = (
   rooms: readonly RoomSummary[],
@@ -63,7 +77,22 @@ export const accountOverview = (
   const chatRooms = joinedRooms.filter(isChatRoom).map((room) => room.roomId);
   const invites = rooms.filter((room) => room.membership === 'invited').length;
 
+  const chatIds = new Set(chatRooms);
   return {
+    homeRooms,
+    roomsIn: (spaceId) =>
+      [...allParentsOfEach(roomToParents, chatRooms, spaceId)].filter((id) => chatIds.has(id)),
+    unreadOfAll: (spaceIds) => {
+      const parts = spaceIds
+        .map((id) => roomToUnread.get(id))
+        .filter((unread): unread is Unread => !!unread);
+      if (parts.length === 0) return undefined;
+      return {
+        total: parts.reduce((sum, unread) => sum + unread.total, 0),
+        highlight: parts.reduce((sum, unread) => sum + unread.highlight, 0),
+        from: null,
+      };
+    },
     items: parseSidebarItems(lookup, orphanSpaces, content),
     unreadOf: (roomId) => roomToUnread.get(roomId),
     home: withInvites(aggregateNotificationUnread(homeRooms, roomToUnread), invites),

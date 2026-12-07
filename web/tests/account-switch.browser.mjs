@@ -91,19 +91,26 @@ const seed = async () => {
       await me.setState(child, 'm.space.parent', space, { via: [me.server], canonical: true });
     }
     // The second account has many spaces, so that the rail scrolls.
+    const clubs = [];
     if (index === 1) {
       for (let extra = 1; extra <= 5; extra += 1) {
-        await me.createRoom({
-          name: `${who}'s Club ${extra}`,
-          creation_content: { type: 'm.space' },
-        });
+        clubs.push(
+          await me.createRoom({
+            name: `${who}'s Club ${extra}`,
+            creation_content: { type: 'm.space' },
+          })
+        );
       }
+      // Two of them in a folder, in the order the account saved.
+      await me.setAccountData('in.cinny.spaces', {
+        sidebar: [space, { id: 'folder-clubs', name: 'Clubs', content: clubs.slice(0, 2) }],
+      });
     }
     const notes = await me.createRoom({ name: `${who}'s Notes` });
     await me.send(lounge, `${who} says hello in the lounge`);
     await me.send(garden, `${who} waters the garden`);
     await me.send(notes, `${who} keeps notes`);
-    devices.push({ me, who, space, lounge, garden, notes });
+    devices.push({ me, who, space, lounge, garden, notes, clubs });
   }
   // One room every account is in, at the same address in each.
   const [first, ...others] = devices;
@@ -326,6 +333,55 @@ const run = async (context, page) => {
     await open(entry, { kind: 'room', roomId: entry.garden });
     await titleShows(`${entry.who}'s Garden`);
     await page.getByText(`${entry.who} waters the garden`).first().waitFor(PATIENCE);
+  }
+
+  // Another account on the rail, as the first account is open: its picture
+  // counts its direct chats, Home rooms and invites; its folder opens and
+  // closes in place; Mark as Read from its menu reads as that account only.
+  {
+    const [a, b] = devices;
+    await page.setViewportSize({ width: widths[0], height: 900 });
+    await open(a, { kind: 'room', roomId: a.lounge });
+    const other = `[data-testid="account-group"][data-account="${b.me.userId}"]`;
+    const picture = page.locator(`${other} [data-testid="account-home"]`);
+    const badge = picture.getByTestId('unread-badge');
+    const count = async () =>
+      (await badge.count()) === 0 ? 0 : Number(await badge.getAttribute('data-count'));
+    // What Home already counts: the shared room's first message.
+    await page.waitForTimeout(2000);
+    const base = await count();
+    const chat = await outsider.createRoom({
+      is_direct: true,
+      invite: [b.me.userId],
+      preset: 'trusted_private_chat',
+    });
+    await b.me.join(chat);
+    const direct = (await b.me.getAccountData('m.direct').catch(() => ({}))) ?? {};
+    await b.me.setAccountData('m.direct', { ...direct, [outsider.userId]: [chat] });
+    await outsider.send(chat, 'one for the second account');
+    await outsider.send(chat, 'and another');
+    await until(async () => assert.equal(await count(), base + 2));
+    const invite = await outsider.createRoom({ name: 'Invitation', invite: [b.me.userId] });
+    await until(async () => assert.equal(await count(), base + 3));
+    assert.equal(await badge.getAttribute('data-highlight'), 'true');
+
+    const folder = page.locator(`${other} [data-folder-id="folder-clubs"]`);
+    const club = page.locator(`${other} button[data-id="${b.clubs[0]}"]`);
+    await folder.first().waitFor(PATIENCE);
+    assert.equal(await club.count(), 0, 'a closed folder shows its spaces in small');
+    await folder.first().click();
+    await club.waitFor(PATIENCE);
+    await page.locator(`${other} [aria-label="Close folder"]`).click();
+    await club.waitFor({ state: 'detached', ...PATIENCE });
+
+    await picture.click({ button: 'right' });
+    const markRead = page.getByRole('button', { name: 'Mark as Read', exact: true });
+    await markRead.click();
+    await markRead.waitFor({ state: 'detached', ...PATIENCE });
+    // Home is read for the second account; the invite still counts.
+    await until(async () => assert.equal(await count(), 1));
+    assert.equal(await shownAccount(page), a.me.userId);
+    await outsider.post(`/rooms/${encodeURIComponent(invite)}/leave`, {}).catch(() => undefined);
   }
 
   for (const width of widths) {

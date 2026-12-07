@@ -196,10 +196,7 @@ export const Shield = style({
     '&[data-damaged=true]': {
       color: color.Critical.Main,
     },
-    // Not known yet, or could not be checked: the shield, dimmed.
-    '&[data-checking=true] > svg': {
-      opacity: 0.55,
-    },
+
     '[data-active-group=true] > &': {
       backgroundColor: diracColor.RailGroup,
       boxShadow: `0 0 0 ${toRem(2)} ${diracColor.RailGroup}`,
@@ -211,6 +208,11 @@ export const Shield = style({
       outline: `${toRem(2)} solid ${color.Other.FocusRing}`,
     },
   },
+});
+
+// Not known yet, or could not be checked: the shield, dimmed.
+globalStyle(`${Shield}[data-checking=true] > svg`, {
+  opacity: 0.55,
 });
 
 // The account's own avatar, "framed": squarer corners than a space and a
