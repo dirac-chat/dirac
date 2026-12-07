@@ -1,0 +1,69 @@
+name: Push gateway
+
+on:
+  pull_request:
+    paths: [gateway/**, .github/workflows/gateway.yml]
+  push:
+    branches: [master]
+    paths: [gateway/**, .github/workflows/gateway.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: push-gateway-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - run: node --test gateway/push.dirac.chat/*.test.mjs
+      - name: Dry-run the Worker with a fixture secret
+        working-directory: gateway/push.dirac.chat
+        run: |
+          set -o pipefail
+          printf '%s\n' '{"FCM_SERVICE_ACCOUNT_JSON":"{}"}' > "$RUNNER_TEMP/dirac-push-fixture.json"
+          npx --yes wrangler@4.146.0 deploy --dry-run --secrets-file "$RUNNER_TEMP/dirac-push-fixture.json" | tee "$RUNNER_TEMP/dirac-push-dry-run.log"
+          grep -F 'env.FCM_SERVICE_ACCOUNT_JSON' "$RUNNER_TEMP/dirac-push-dry-run.log"
+
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version-file: .nvmrc
+      - name: Prepare Worker secret
+        env:
+          FCM_SERVICE_ACCOUNT_JSON: ${{ secrets.FCM_SERVICE_ACCOUNT_JSON }}
+        run: |
+          test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty, so the push gateway was not deployed. gateway/README.md says how to create it."; exit 1; }
+          umask 077
+          jq -cn '{FCM_SERVICE_ACCOUNT_JSON: env.FCM_SERVICE_ACCOUNT_JSON}' > "$RUNNER_TEMP/dirac-push-secrets.json"
+      - name: Apply the push gateway edge rules
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node gateway/push.dirac.chat/edge-rules.mjs
+      - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: 4.146.0
+          workingDirectory: gateway/push.dirac.chat
+          command: deploy --secrets-file ${{ runner.temp }}/dirac-push-secrets.json
+      - name: Remove temporary Worker secret
+        if: always()
+        run: rm -f "$RUNNER_TEMP/dirac-push-secrets.json"

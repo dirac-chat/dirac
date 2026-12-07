@@ -1,0 +1,16 @@
+{
+  "name": "dirac-push",
+  "main": "./worker.mjs",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "secrets": { "required": ["FCM_SERVICE_ACCOUNT_JSON"] },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  },
+  "routes": [
+    { "pattern": "push.dirac.chat", "custom_domain": true }
+  ]
+}

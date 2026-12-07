@@ -1,0 +1,132 @@
+import { createFcmClient } from './fcm.mjs';
+
+const path = '/_matrix/push/v1/notify';
+const appIds = new Set(['chat.dirac', 'chat.dirac.dev']);
+const maxRequestBytes = 64 * 1024;
+// Up to two FCM sends per device and one OAuth request fit Workers Free's
+// 50-subrequest limit even when every device needs a retry.
+const maxDevices = 24;
+const retryDelayMs = 1000;
+const concurrentSends = 5;
+const utf8 = new TextEncoder();
+
+function reply(status, body, headers = {}) {
+  return Response.json(body, { status, headers: { 'cache-control': 'no-store', ...headers } });
+}
+
+async function readJson(request) {
+  let size = 0;
+  let json = '';
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  for await (const chunk of request.body ?? []) {
+    size += chunk.length;
+    if (size > maxRequestBytes) return { status: 413 };
+    json += decoder.decode(chunk, { stream: true });
+  }
+  return { body: JSON.parse(json + decoder.decode()) };
+}
+
+function isText(value, maxLength) {
+  return typeof value === 'string' && value.trim().length > 0 && value.length <= maxLength;
+}
+
+function prepareMessages(notification) {
+  const { devices, event_id, room_id, counts, prio } = notification ?? {};
+  if (!Array.isArray(devices) || devices.length > maxDevices) return null;
+  if (counts !== undefined && (!counts || typeof counts !== 'object' || Array.isArray(counts))) {
+    return null;
+  }
+  // Matrix permits omission of zero-valued count fields.
+  const unread = counts === undefined ? undefined : (counts.unread === undefined ? 0 : counts.unread);
+  if (unread !== undefined && (!Number.isInteger(unread) || unread < 0 || unread > 2_147_483_647)) {
+    return null;
+  }
+  if (room_id !== undefined && !isText(room_id, 1024)) return null;
+  if (event_id !== undefined && (!room_id || !isText(event_id, 1024))) return null;
+  // A positive badge count alone cannot wake a room; a zero clears the account.
+  if (!event_id && unread !== 0) return [];
+
+  const messages = [];
+  for (const device of devices) {
+    if (!appIds.has(device?.app_id) || !isText(device.pushkey, 512) || !isText(device.data?.tag, 256)) {
+      continue;
+    }
+    // A future version can carry ciphertext under the same payload key.
+    const payload = JSON.stringify({ tag: device.data.tag, room_id, event_id, unread });
+    const data = { v: '1', payload };
+    if (utf8.encode(payload).byteLength > 4_000) continue;
+    messages.push({
+      token: device.pushkey,
+      data,
+      android: {
+        priority: prio === 'low' ? 'normal' : 'high',
+        restricted_package_name: device.app_id,
+        ttl: event_id ? '86400s' : '600s',
+      },
+    });
+  }
+  return messages;
+}
+
+export function createWorker({
+  fetcher = (...args) => fetch(...args),
+  now = Date.now,
+  pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  log = (event) => console.warn(event),
+} = {}) {
+  const fcm = createFcmClient(fetcher, now);
+  return {
+    async fetch(request, env) {
+      if (new URL(request.url).pathname !== path) return reply(404, {});
+      if (request.method !== 'POST') return reply(405, {}, { allow: 'POST' });
+      if (Number(request.headers.get('content-length')) > maxRequestBytes) return reply(413, {});
+
+      let messages;
+      try {
+        const { body, status } = await readJson(request);
+        if (status) return reply(status, {});
+        messages = prepareMessages(body?.notification);
+      } catch {
+        return reply(400, {});
+      }
+      if (!messages) return reply(400, {});
+      if (!messages.length) return reply(200, { rejected: [] });
+
+      let access;
+      try {
+        access = await fcm.getAccess(env.FCM_SERVICE_ACCOUNT_JSON);
+      } catch {
+        // There have been no sends, so a homeserver retry is safe.
+        return reply(502, {});
+      }
+
+      const rejected = new Set();
+      let delivered = 0;
+      let transientFailures = 0;
+      for (let offset = 0; offset < messages.length; offset += concurrentSends) {
+        const batch = messages.slice(offset, offset + concurrentSends);
+        const outcomes = await Promise.all(batch.map(async (message) => {
+          const outcome = await fcm.send(access, message);
+          if (outcome !== 'transient') return outcome;
+          await pause(retryDelayMs);
+          return fcm.send(access, message);
+        }));
+        for (const [index, outcome] of outcomes.entries()) {
+          if (outcome === 'delivered') delivered += 1;
+          if (outcome === 'transient') transientFailures += 1;
+          if (outcome === 'unregistered') rejected.add(batch[index].token);
+        }
+      }
+
+      if (transientFailures) {
+        if (!delivered) return reply(502, {});
+        // Matrix retries the whole request. Report partial delivery without
+        // asking the homeserver to replay sends that FCM already accepted.
+        log({ event: 'matrix_push_partial_delivery', delivered, transientFailures });
+      }
+      return reply(200, { rejected: [...rejected] });
+    },
+  };
+}
+
+export default createWorker();
