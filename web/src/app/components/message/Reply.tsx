@@ -17,7 +17,7 @@ export const ReplyLayout = as<'div', ReplyLayoutProps>(
       ref={ref}
     >
       <Box style={{ color: userColor, maxWidth: toRem(200) }} alignItems="Center" shrink="No">
-        <Icon size="100" src={Icons.ReplyArrow} />
+        <Icon className={css.ReplyArrow} size="100" src={Icons.ReplyArrow} />
         {username}
       </Box>
       <Box grow="Yes" className={css.ReplyContent}>

@@ -5,6 +5,12 @@ export const ReplyBend = style({
   flexShrink: 0,
 });
 
+// The reply arrow's tail reaches the right edge of its box, beside the name's
+// capitals: a little room keeps the two apart.
+export const ReplyArrow = style({
+  marginRight: toRem(2),
+});
+
 export const ThreadIndicator = style({
   opacity: config.opacity.P300,
 
