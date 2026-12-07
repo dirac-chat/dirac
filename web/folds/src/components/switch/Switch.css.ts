@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule, createVar, style } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -23,20 +24,21 @@ const SwitchBase = style({
   alignItems: "center",
   width: toRem(44),
   height: toRem(24),
-  boxShadow: `inset 0 0 0 ${config.borderWidth.B400} CurrentColor`,
-  color: "CurrentColor",
-  backgroundColor: "transparent",
+  // Off: a filled gray track mixed from the text color, so it reads on
+  // every surface of both themes. On: the variant's color.
+  backgroundColor: `color-mix(in srgb, ${color.Secondary.Main} 32%, transparent)`,
   borderRadius: config.radii.Pill,
   cursor: "pointer",
+  transition: "background-color 150ms ease-out",
 
   selectors: {
-    "&[aria-checked=false]": {
-      opacity: config.opacity.P300,
-    },
     "&[aria-checked=true]": {
       backgroundColor: Main,
-      color: OnMain,
-      boxShadow: "none",
+    },
+  },
+  "@media": {
+    "(prefers-reduced-motion: reduce)": {
+      transition: "none",
     },
   },
 });
@@ -62,23 +64,30 @@ export type SwitchVariants = RecipeVariants<typeof Switch>;
 export const SwitchThumb = style([
   DefaultReset,
   {
-    width: toRem(14),
-    height: toRem(14),
+    width: toRem(18),
+    height: toRem(18),
     display: "inline-flex",
     justifyContent: "center",
     alignItems: "center",
 
-    transform: `translateX(${toRem(5)})`,
-    backgroundColor: "CurrentColor",
+    // A white knob in both states and both themes; its icon (if any) takes
+    // the track's color.
+    transform: `translateX(${toRem(3)})`,
+    backgroundColor: "#FFFFFF",
+    color: "transparent",
     borderRadius: config.radii.Pill,
+    boxShadow: "0 1px 2px rgba(0, 0, 0, 0.24)",
+    transition: "transform 150ms ease-out",
 
     selectors: {
       [`${SwitchBase}[aria-checked=true] &`]: {
-        width: toRem(18),
-        height: toRem(18),
         transform: `translateX(${toRem(23)})`,
-        backgroundColor: OnMain,
         color: Main,
+      },
+    },
+    "@media": {
+      "(prefers-reduced-motion: reduce)": {
+        transition: "none",
       },
     },
   },

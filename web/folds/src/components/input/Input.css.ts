@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule, createVar, style } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -40,13 +41,13 @@ export const Input = recipe({
 
       selectors: {
         "&:has(input:focus)": {
-          boxShadow: `inset 0 0 0 ${config.borderWidth.B600} ${ContainerLine}`,
+          boxShadow: `inset 0 0 0 ${config.borderWidth.B500} ${color.Other.FocusRing}`,
         },
       },
       "@supports": {
         "not selector(:has(input:focus))": {
           ":focus-within": {
-            boxShadow: `inset 0 0 0 ${config.borderWidth.B600} ${ContainerLine}`,
+            boxShadow: `inset 0 0 0 ${config.borderWidth.B500} ${color.Other.FocusRing}`,
           },
         },
       },
@@ -97,7 +98,7 @@ export const Input = recipe({
     },
     outlined: {
       true: {
-        boxShadow: `inset 0 0 0 ${config.borderWidth.B400} ${ContainerLine}`,
+        boxShadow: `inset 0 0 0 ${config.borderWidth.B300} ${ContainerLine}`,
       },
     },
     radii: RadiiVariant,

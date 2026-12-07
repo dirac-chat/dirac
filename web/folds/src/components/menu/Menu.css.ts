@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -16,7 +17,7 @@ export const Menu = recipe({
     DefaultReset,
     {
       borderRadius: config.radii.R400,
-      boxShadow: config.shadow.E200,
+      boxShadow: config.shadow.E300,
       overflow: "hidden",
     },
   ],

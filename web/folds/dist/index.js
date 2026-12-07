@@ -286,9 +286,9 @@ var createRuntimeFn = (config2) => (options) => {
   }
   return className;
 };
-var Avatar$1 = createRuntimeFn({ defaultClassName: "_1684mq51 _1mqalmd1 _1mqalmd0 _1bugis90 _1bugis91", variantClassNames: { size: { "200": "_1684mq52", "300": "_1684mq53", "400": "_1684mq54", "500": "_1684mq55" }, radii: { "0": "cpipac1", "300": "cpipac2", "400": "cpipac3", "500": "cpipac4", Inherit: "cpipac0", Pill: "cpipac5" } }, defaultVariants: { size: "400", radii: "400" }, compoundVariants: [] });
-var AvatarFallback$1 = "_1684mq5d _1mqalmd1 _1mqalmd0";
-var AvatarImage$1 = "_1684mq5c _1mqalmd1 _1mqalmd0";
+var Avatar$1 = createRuntimeFn({ defaultClassName: "_1684mq52 _1mqalmd1 _1mqalmd0 _1bugis90 _1bugis91", variantClassNames: { size: { "200": "_1684mq53", "300": "_1684mq54", "400": "_1684mq55", "500": "_1684mq56" }, radii: { "0": "cpipac1", "300": "cpipac2", "400": "_1684mq51", "500": "cpipac4", Inherit: "cpipac0", Pill: "cpipac5" } }, defaultVariants: { size: "400", radii: "400" }, compoundVariants: [] });
+var AvatarFallback$1 = "_1684mq5e _1mqalmd1 _1mqalmd0";
+var AvatarImage$1 = "_1684mq5d _1mqalmd1 _1mqalmd0";
 const Avatar = as(
   ({ as: AsAvatar = "span", size, radii, className, ...props }, ref) => /* @__PURE__ */ jsx(AsAvatar, { className: classNames(Avatar$1({ size, radii }), className), ...props, ref })
 );

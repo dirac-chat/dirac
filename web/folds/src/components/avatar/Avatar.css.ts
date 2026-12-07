@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { style, createVar } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { toRem } from "../../theme/util";
@@ -49,7 +50,9 @@ export const Avatar = recipe({
         },
       },
     },
-    radii: RadiiVariant,
+    // The default corner is a quarter of the size, so every avatar is the
+    // same square-ish shape whatever its size.
+    radii: { ...RadiiVariant, "400": style({ borderRadius: "25%" }) },
   },
   defaultVariants: {
     size: "400",

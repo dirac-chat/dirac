@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule, createVar } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -58,9 +59,9 @@ export const TextArea = recipe({
         "not selector(:has)": {
           ":focus": {
             vars: {
-              [BorderWidth]: config.borderWidth.B600,
+              [BorderWidth]: config.borderWidth.B500,
             },
-            boxShadow: `inset 0 0 0 ${BorderWidth} ${ContainerLine}`,
+            boxShadow: `inset 0 0 0 ${BorderWidth} ${color.Other.FocusRing}`,
           },
         },
       },
@@ -74,9 +75,9 @@ export const TextArea = recipe({
         },
         "&:has(textarea:focus)": {
           vars: {
-            [BorderWidth]: config.borderWidth.B600,
+            [BorderWidth]: config.borderWidth.B500,
           },
-          boxShadow: `inset 0 0 0 ${BorderWidth} ${ContainerLine}`,
+          boxShadow: `inset 0 0 0 ${BorderWidth} ${color.Other.FocusRing}`,
         },
 
         "&::-webkit-scrollbar": {
