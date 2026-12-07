@@ -986,14 +986,15 @@ const run = async (page) => {
   // It blinks once to say which it is, for two seconds as in v1.9.3, and
   // stays still after that: also when the window changes size or something
   // new arrives.
-  const highlighted = () =>
-    message('entry 3')
+  const highlightedRow = (text) =>
+    message(text)
       .first()
       .evaluate((row) =>
         [row, ...row.querySelectorAll('*')].some((element) =>
           getComputedStyle(element).animationName.includes('highlight')
         )
       );
+  const highlighted = () => highlightedRow('entry 3');
   const jumped = Date.now();
   assert.equal(await highlighted(), true, 'the message jumped to is not highlighted');
   await eventually(async () => !(await highlighted()), { timeout: 4_000 }).catch(() => {
@@ -1016,6 +1017,27 @@ const run = async (page) => {
   // takes it in.
   await me.send(archive, 'meanwhile, on another device');
   await stillAfter('a new message', 20);
+  // A link to a message, followed from another room, ends its highlight the
+  // same way.
+  const sixth = `https://matrix.to/#/${archive}/${entryIds[5]}?via=${me.server}`;
+  await me.sendEvent(talk, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `the sixth entry: ${sixth}`,
+    format: 'org.matrix.custom.html',
+    formatted_body: `the sixth entry: <a href="${sixth}">${sixth}</a>`,
+  });
+  await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click();
+  await message('the sixth entry')
+    .locator(`[data-mention-event-id="${entryIds[5]}"]`)
+    .click(PATIENCE);
+  await onScreen('entry 6');
+  await eventually(() => highlightedRow('entry 6'), { timeout: 10_000 }).catch(() => {
+    throw new Error('the message a link went to is not highlighted');
+  });
+  const linkedAt = Date.now();
+  await eventually(async () => !(await highlightedRow('entry 6')), { timeout: 4_000 }).catch(() => {
+    throw new Error(`a linked message still highlighted ${Date.now() - linkedAt} ms on`);
+  });
   // Writing something returns to today, where it shows.
   await composer.click();
   await page.keyboard.type('back in the present');

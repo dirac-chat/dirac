@@ -371,6 +371,27 @@ const run = async () => {
 
   const timeline = page.getByTestId('timeline');
   const message = (text) => timeline.locator('[data-item-id]').filter({ hasText: text });
+  /**
+   * The message a jump went to is highlighted, and the highlight ends within
+   * the two seconds v1.9.3 kept it.
+   */
+  const highlightEnds = async (text, what) => {
+    const lit = () =>
+      message(text)
+        .first()
+        .evaluate((row) =>
+          [row, ...row.querySelectorAll('*')].some((element) =>
+            getComputedStyle(element).animationName.includes('highlight')
+          )
+        );
+    await eventually(lit, { timeout: 15_000 }).catch(() => {
+      throw new Error(`${what}: the message is not highlighted`);
+    });
+    const since = Date.now();
+    await eventually(async () => !(await lit()), { timeout: 4_000 }).catch(() => {
+      throw new Error(`${what}: still highlighted ${Date.now() - since} ms on`);
+    });
+  };
   const deletedRows = timeline
     .locator('[data-item-id]')
     .filter({ hasText: 'This message has been deleted' });
@@ -518,6 +539,10 @@ const run = async () => {
       first >= 0 && !frames.slice(first).includes(false),
       `the row went and came back: ${frames.map((shown) => (shown ? 1 : 0)).join('')}`
     );
+    // Its Open goes to the message in its room, highlighted for a moment.
+    await listedIn(inboxList, called).getByText('Open', { exact: true }).click();
+    await highlightEnds(called, 'from Notifications');
+    done.notificationJump = true;
   }
   await page.getByTestId('search-tab').click();
   const searchBox = page.locator('input[name="searchInput"]');
@@ -530,6 +555,10 @@ const run = async () => {
   }, PATIENCE);
   await markedIn(page, tonight);
   done.listedMarks = true;
+  // A result's Open goes to the message the same way.
+  await listedIn(page, tonight).getByText('Open', { exact: true }).click();
+  await highlightEnds(tonight, 'from search');
+  done.searchJump = true;
   await openRoom(page, details, 'Details');
 
   // A room picked by its ID from the composer's suggestions links to it
