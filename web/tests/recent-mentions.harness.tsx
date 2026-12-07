@@ -102,6 +102,7 @@ const indexedEvents: IndexedEvent[] = indexed
 let withheldNow = false;
 let stamp = { revision: 1, session: 'harness' };
 const indexState = (): IndexState => ({
+  roomsKnown: true,
   enabled: true,
   settled: true,
   stamp,
@@ -131,7 +132,7 @@ const indexState = (): IndexState => ({
 const searchIndex = backend.value(
   'searchIndex',
   {},
-  opening ? { ...indexState(), unavailable: 'opening' } : indexState()
+  opening ? { ...indexState(), roomsKnown: false, rooms: [], unavailable: 'opening' } : indexState()
 );
 if (opening) setTimeout(() => searchIndex.set(indexState()), 500);
 /** What the index finds: by `m.mentions`, or by a whole word, newest first. */

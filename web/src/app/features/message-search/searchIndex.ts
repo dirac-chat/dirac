@@ -254,16 +254,16 @@ export const useStampedState = <T>(empty: T) => {
 /** Whether messages are indexed on this device; yes until the backend says. */
 export const useSearchIndexEnabled = (): boolean => useSearchIndexState()?.enabled ?? true;
 
-/** What the index knows of one room; `undefined` for a room it does not list. */
+/** The room's entry in the latest list, once the backend has read a list. */
 export const useRoomIndexStatus = (
   roomId: string
-): { status: IndexedRoom | undefined; loading: boolean } => {
+): { status: IndexedRoom | undefined; roomsKnown: boolean } => {
   const state = useSearchIndexState();
   const status = useMemo(
     () => state?.rooms.find((room) => room.roomId === roomId),
     [state, roomId]
   );
-  return { status, loading: state === undefined };
+  return { status, roomsKnown: state?.roomsKnown === true };
 };
 
 export type EncryptedSearchAvailability = {
@@ -276,11 +276,13 @@ export type EncryptedSearchAvailability = {
 
 export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   const state = useSearchIndexState();
-  // Opening, or behind on its requests: either passes by itself.
-  const loading =
-    state === undefined || state.unavailable === 'opening' || state.unavailable === 'busy';
+  const unavailable = state?.unavailable;
+  const pending = unavailable === 'opening' || unavailable === 'busy';
+  // Keep the search surface available after the first successful read.
+  // Search replies are still checked against the live stream's stamp.
+  const loading = state === undefined || (pending && !state.roomsKnown);
   const encryptedSearchEnabled = state?.enabled ?? true;
-  const persistentStorageAvailable = !loading && state?.unavailable === undefined;
+  const persistentStorageAvailable = !loading && (unavailable === undefined || pending);
   let unavailableReason: string | undefined;
   if (encryptedSearchEnabled && state?.unavailable === 'noStorage') {
     unavailableReason = ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON;

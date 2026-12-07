@@ -341,8 +341,13 @@ pub struct IndexState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unavailable: Option<IndexUnavailable>,
-    /// The rooms with indexed messages or picked, by room ID: those the
-    /// account is in and that no redaction waiting withholds.
+    /// Whether a list of rooms has been read. It can still be shown while
+    /// the index is temporarily unavailable.
+    #[serde(default)]
+    pub rooms_known: bool,
+    /// The index status of joined rooms with indexed messages or picked,
+    /// by room ID. Withholding search results does not remove a room's
+    /// status from this list.
     pub rooms: Vec<IndexedRoom>,
     /// The revision and session reads are shown under (`SearchStamp`).
     #[serde(default)]

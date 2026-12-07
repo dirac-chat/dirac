@@ -244,6 +244,10 @@ try {
       const { context, page, errors } = await open('newer');
       await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
       await page.getByText(/made by a newer version of Dirac/).waitFor();
+      assert.equal(
+        await page.getByText('No rooms have been indexed on this device yet.').count(),
+        0
+      );
       const remake = page.getByRole('button', { name: 'Delete and Make Again', exact: true });
       await activate(remake);
       await page.getByText('the index files could not be deleted').waitFor();

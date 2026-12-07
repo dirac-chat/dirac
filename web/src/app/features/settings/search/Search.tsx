@@ -32,12 +32,13 @@ import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { IndexRoomPick, IndexRoomPicker } from './IndexRoomPicker';
 
 type IndexedRoomsSectionProps = {
-  rooms: IndexedRoom[];
+  rooms: IndexedRoom[] | undefined;
   totalRooms: number;
   page: number;
   pageSize: number;
   loading: boolean;
   canIndex: boolean;
+  canDeleteRoom: boolean;
   developerTools: boolean;
   databaseAction: 'delete' | 'reset' | null;
   deletingRoomId: string | null;
@@ -53,9 +54,10 @@ type IndexedRoomsSectionProps = {
 };
 
 type IndexedRoomRowProps = {
-  status: IndexedRoomsSectionProps['rooms'][number];
+  status: IndexedRoom;
   toggling: boolean;
   deleting: boolean;
+  canDelete: boolean;
   toggleError?: string;
   onToggleBackfetch: (roomId: string, enabled: boolean) => Promise<void>;
   onDeleteRoom: (roomId: string) => Promise<void>;
@@ -99,6 +101,7 @@ function IndexedRoomRow({
   status,
   toggling,
   deleting,
+  canDelete,
   toggleError,
   onToggleBackfetch,
   onDeleteRoom,
@@ -184,7 +187,7 @@ function IndexedRoomRow({
                 fill="Soft"
                 outlined
                 radii="300"
-                disabled={deleting}
+                disabled={deleting || !canDelete}
                 onClick={() => onDeleteRoom(status.roomId)}
               >
                 <Text size="T200">{buttonText}</Text>
@@ -245,6 +248,7 @@ function IndexedRoomsSection({
   pageSize,
   loading,
   canIndex,
+  canDeleteRoom,
   developerTools,
   databaseAction,
   deletingRoomId,
@@ -262,7 +266,7 @@ function IndexedRoomsSection({
   const pageEnd = Math.min((page + 1) * pageSize, totalRooms);
   const hasPrevPage = page > 0;
   const hasNextPage = pageEnd < totalRooms;
-  const placeholderCount = Math.max(0, pageSize - rooms.length);
+  const placeholderCount = Math.max(0, pageSize - (rooms?.length ?? 0));
   const placeholderSlots = Array.from(
     { length: placeholderCount },
     (_value, offset) => `slot-${offset + 1}`
@@ -292,7 +296,7 @@ function IndexedRoomsSection({
         <Spinner size="200" variant="Secondary" />
       </Box>
     );
-  } else if (rooms.length === 0) {
+  } else if (rooms?.length === 0) {
     content = (
       <Box
         direction="Column"
@@ -307,7 +311,7 @@ function IndexedRoomsSection({
         {indexRoomButton}
       </Box>
     );
-  } else {
+  } else if (rooms) {
     content = (
       <Box direction="Column" gap="200">
         {rooms.map((status) => (
@@ -316,6 +320,7 @@ function IndexedRoomsSection({
             status={status}
             toggling={togglingRoomId === status.roomId || !canIndex}
             deleting={deletingRoomId === status.roomId}
+            canDelete={canDeleteRoom}
             toggleError={roomToggleErrors[status.roomId]}
             onToggleBackfetch={onToggleBackfetch}
             onDeleteRoom={onDeleteRoom}
@@ -451,7 +456,8 @@ export function Search({ requestClose }: SearchProps) {
   const roomStore = useRooms();
   const indexState = useSearchIndexState();
   const encryptedSearchIndex = indexState?.enabled ?? true;
-  const opfsSupported = indexState?.unavailable === 'noStorage' ? false : indexState && true;
+  const roomsKnown = indexState?.roomsKnown === true;
+  const storageUnavailable = indexState?.unavailable === 'noStorage';
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const [page, setPage] = useState(0);
   const [deletingRoomId, setDeletingRoomId] = useState<string | null>(null);
@@ -605,10 +611,9 @@ export function Search({ requestClose }: SearchProps) {
   if (indexState?.unavailable === 'failed') unopenableReason = ENCRYPTED_SEARCH_FAILED_REASON;
   if (indexState?.unavailable === 'newer') unopenableReason = ENCRYPTED_SEARCH_NEWER_REASON;
 
-  const description =
-    opfsSupported === false
-      ? ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON
-      : 'Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data.';
+  const description = storageUnavailable
+    ? ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON
+    : 'Index messages from encrypted rooms locally to enable search. Disabling this stops all indexing but does not delete existing data.';
 
   return (
     <Page>
@@ -640,9 +645,9 @@ export function Search({ requestClose }: SearchProps) {
                     after={
                       <Switch
                         variant="Primary"
-                        value={opfsSupported === false ? false : encryptedSearchIndex}
+                        value={storageUnavailable ? false : encryptedSearchIndex}
                         onChange={setEncryptedSearchIndex}
-                        disabled={opfsSupported === false}
+                        disabled={!roomsKnown || storageUnavailable || !!unopenableReason}
                       />
                     }
                   />
@@ -691,14 +696,15 @@ export function Search({ requestClose }: SearchProps) {
 
               {/* Shown while indexing is off too, as in v1.9.3 it kept what was
                   indexed: what is kept can still be deleted. */}
-              {opfsSupported !== false && (
+              {!storageUnavailable && (
                 <IndexedRoomsSection
-                  rooms={indexedRooms}
+                  rooms={roomsKnown ? indexedRooms : undefined}
                   totalRooms={indexedRoomTotal}
                   page={currentPage}
                   pageSize={PAGE_SIZE}
-                  loading={indexState === undefined}
-                  canIndex={opfsSupported === true && encryptedSearchIndex}
+                  loading={!roomsKnown && !unopenableReason}
+                  canIndex={roomsKnown && encryptedSearchIndex && !unopenableReason}
+                  canDeleteRoom={!unopenableReason}
                   developerTools={developerTools}
                   databaseAction={databaseAction}
                   deletingRoomId={deletingRoomId}

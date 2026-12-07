@@ -133,6 +133,7 @@ if (!empty) {
 }
 
 const indexState = (): IndexState => ({
+  roomsKnown: !unopenable,
   enabled,
   settled: true,
   rooms: unopenable ? [] : [...index.values()],

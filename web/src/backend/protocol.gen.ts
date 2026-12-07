@@ -814,8 +814,14 @@ settled: boolean,
  */
 unavailable?: IndexUnavailable,
 /**
- * The rooms with indexed messages or picked, by room ID: those the
- * account is in and that no redaction waiting withholds.
+ * Whether a list of rooms has been read. It can still be shown while
+ * the index is temporarily unavailable.
+ */
+roomsKnown: boolean,
+/**
+ * The index status of joined rooms with indexed messages or picked,
+ * by room ID. Withholding search results does not remove a room's
+ * status from this list.
  */
 rooms: Array<IndexedRoom>,
 /**

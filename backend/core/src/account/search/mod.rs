@@ -1851,17 +1851,20 @@ impl Active {
 
     #[cfg(test)]
     pub(crate) async fn search_index_state_for_tests(&self) -> IndexState {
-        self.index_state().await
+        self.index_state(None).await
     }
 
-    /// The state the stream shows: the rooms a read may show, under the
-    /// stamp of now.
-    async fn index_state(&self) -> IndexState {
+    /// The state the stream shows: room status and the stamp of what a
+    /// search may show.
+    async fn index_state(&self, last: Option<&IndexState>) -> IndexState {
         let revision = self.search.revision();
         let state = self.search.state().await;
-        let mut state = shown_state(state, self.search.targets.pending_rooms(), |room_id| {
-            self.is_joined(room_id)
-        });
+        let mut state = shown_state(
+            state,
+            last,
+            self.search.targets.pending_rooms(),
+            |room_id| self.is_joined(room_id),
+        );
         state.stamp = self.search.stamp(revision);
         state
     }
@@ -1877,7 +1880,7 @@ impl Active {
         };
         let mut last: Option<IndexState> = None;
         loop {
-            let state = self.index_state().await;
+            let state = self.index_state(last.as_ref()).await;
             // An index opening or busy says nothing when it is done: it is
             // asked again.
             let opening = matches!(
@@ -1912,25 +1915,32 @@ impl Active {
     }
 }
 
-/// What the state may name of `state`: the rooms joined and not withheld
-/// (`pending`). Until the redactions waiting are known (`None`), no room is
-/// known to be one a read may show: none is named, and the index is
-/// opening.
+/// The room status list is independent of whether search results may be
+/// shown. Redactions can withhold the latter while the room's index and
+/// history fetcher continue running.
 fn shown_state(
     mut state: IndexState,
+    last: Option<&IndexState>,
     pending: Option<Pending>,
     is_joined: impl Fn(&str) -> bool,
 ) -> IndexState {
-    let Some(pending) = pending else {
-        state.rooms.clear();
-        state.withheld = 0;
+    if let Some(pending) = pending {
+        state.withheld = pending.len() as u64;
+    } else {
         state.unavailable.get_or_insert(IndexUnavailable::Opening);
-        return state;
-    };
-    state.withheld = pending.len() as u64;
-    state
-        .rooms
-        .retain(|room| !pending.contains(&room.room_id) && is_joined(&room.room_id));
+    }
+
+    // An unavailable snapshot did not read the rooms. Keep the last list
+    // until a read succeeds, while still dropping rooms the account left.
+    state.rooms_known = state.unavailable.is_none();
+    if !state.rooms_known {
+        state.rooms.clear();
+        if let Some(last) = last.filter(|last| last.rooms_known) {
+            state.rooms.clone_from(&last.rooms);
+            state.rooms_known = true;
+        }
+    }
+    state.rooms.retain(|room| is_joined(&room.room_id));
     state
 }
 
@@ -5476,16 +5486,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Until the redactions waiting are known, the index's state names no
-    /// room, and says it is opening; then it names the rooms joined and not
-    /// withheld.
+    /// The status list can be shown during a history page's redaction check.
+    /// The count of withheld rooms still tells consumers about search reads.
     #[test]
-    fn the_state_names_no_room_before_the_redactions_waiting_are_known() {
+    fn index_status_keeps_withheld_rooms_and_survives_an_unavailable_read() {
         let room = |room_id: &str| dirac_protocol::search::IndexedRoom {
             room_id: room_id.to_owned(),
             messages: 1,
-            picked: false,
-            history: dirac_protocol::search::HistoryState::NotPicked,
+            picked: true,
+            history: dirac_protocol::search::HistoryState::Fetching,
             oldest: None,
             newest: None,
             waiting_for_keys: 0,
@@ -5496,33 +5505,53 @@ mod tests {
         let state = || IndexState {
             enabled: true,
             settled: true,
-            unavailable: None,
             rooms: vec![room("!a:x"), room("!b:x"), room("!left:x")],
-            stamp: SearchStamp::default(),
-            withheld: 0,
+            ..IndexState::default()
         };
         let joined = |room_id: &str| room_id != "!left:x";
-        let unknown = shown_state(state(), None, joined);
+        let unknown = shown_state(state(), None, None, joined);
         assert!(unknown.rooms.is_empty());
+        assert!(!unknown.rooms_known);
         assert_eq!(unknown.unavailable, Some(IndexUnavailable::Opening));
         let known = shown_state(
             state(),
+            Some(&unknown),
             Some(Pending {
                 rooms: HashSet::from(["!b:x".to_owned()]),
                 everything: false,
             }),
             joined,
         );
+        assert!(known.rooms_known);
         assert_eq!(known.unavailable, None);
         assert_eq!(known.withheld, 1);
-        assert_eq!(
-            known
-                .rooms
-                .iter()
-                .map(|r| r.room_id.as_str())
-                .collect::<Vec<_>>(),
-            ["!a:x"]
+        assert_eq!(known.rooms, vec![room("!a:x"), room("!b:x")]);
+
+        let busy = shown_state(
+            IndexState {
+                unavailable: Some(IndexUnavailable::Busy),
+                ..IndexState::default()
+            },
+            Some(&known),
+            Some(Pending::default()),
+            |room_id| room_id == "!b:x",
         );
+        assert!(busy.rooms_known);
+        assert_eq!(busy.unavailable, Some(IndexUnavailable::Busy));
+        assert_eq!(busy.rooms, vec![room("!b:x")]);
+
+        let removed = shown_state(
+            IndexState::default(),
+            Some(&busy),
+            Some(Pending::default()),
+            joined,
+        );
+        assert!(removed.rooms_known);
+        assert!(removed.rooms.is_empty());
+        let opening = shown_state(state(), Some(&removed), None, joined);
+        assert!(opening.rooms_known);
+        assert!(opening.rooms.is_empty());
+        assert_eq!(opening.unavailable, Some(IndexUnavailable::Opening));
     }
 
     /// Removals an earlier version kept and the index had not taken: the

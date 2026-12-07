@@ -7,6 +7,7 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { syncGate } from './support/syncGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -19,15 +20,33 @@ if (!homeserver || accounts.length < 1) {
 const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
 const browser = await launchBackendBrowser(browserName);
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
 const PATIENCE = { timeout: 60_000 };
 
 const errors = [];
 const consoleLines = [];
 const pages = [];
 
+const pauseRequest = () => {
+  /** @type {() => void} */
+  let release = () => {};
+  /** @type {Promise<void>} */
+  const wait = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  return { wait, release };
+};
+
+const trackedPage = async (context) => {
+  const page = await context.newPage();
+  await keepLinkPreviewsOff(page);
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
+  pages.push(page);
+  return page;
+};
+
 /** A browser of its own: to the homeserver, another device of the account. */
-const newDevice = async () => {
+const newDevice = async (server = homeserver) => {
   const context = await browser.newContext();
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
@@ -35,19 +54,14 @@ const newDevice = async () => {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [server],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
     })
   );
-  const page = await context.newPage();
-  await keepLinkPreviewsOff(page);
-  page.on('pageerror', (error) => errors.push(error.message));
-  page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
-  pages.push(page);
-
-  await page.goto(loginUrl);
+  const page = await trackedPage(context);
+  await page.goto(`${base}/#/login/${encodeURIComponent(server)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -55,6 +69,8 @@ const newDevice = async () => {
 };
 
 let indexState = 'available';
+/** @type {Awaited<ReturnType<typeof syncGate>> | undefined} */
+let gate;
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
@@ -65,6 +81,12 @@ const run = async () => {
       { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
     ],
   });
+  // Give the encrypted room several pages of history before either device signs in.
+  const archivedMessages = 220;
+  for (let i = 0; i < archivedMessages; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await outside.send(vault, `Archived note ${i + 1}`);
+  }
   const openVault = async (page) => {
     // The room's row in the list: a search result names the room too.
     await page
@@ -94,9 +116,35 @@ const run = async () => {
       return (await results(page).count()) === count;
     }, PATIENCE);
 
+  let holdBackfetch = false;
+  let backfetchRequested = false;
+  let redactionRequested = false;
+  const history = pauseRequest();
+  const redaction = pauseRequest();
+  const roomPath = `/rooms/${vault}/`;
+  gate = await syncGate(homeserver, {
+    waitForRequest: (method, url) => {
+      const path = decodeURIComponent(url.pathname);
+      if (
+        holdBackfetch &&
+        method === 'GET' &&
+        path.endsWith(`${roomPath}messages`) &&
+        url.searchParams.get('limit') === '100'
+      ) {
+        backfetchRequested = true;
+        return history.wait;
+      }
+      if (method === 'PUT' && path.includes(`${roomPath}redact/`)) {
+        redactionRequested = true;
+        return redaction.wait;
+      }
+      return undefined;
+    },
+  });
+
   // The first device gives the account its recovery, and writes in an
   // encrypted room.
-  const first = await newDevice();
+  const first = await newDevice(gate.url);
   await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
   await first.getByTestId('recovery-tab').click();
   const setup = first.getByTestId('recovery-dialog');
@@ -153,6 +201,85 @@ const run = async () => {
   await eventuallyFinds(first, 2);
   await results(first).first().getByText('lantern', { exact: true }).waitFor();
   assert.match(await results(first).nth(0).innerText(), /lantern/);
+
+  // Open the index in a second tab of the same sign-in. Hold a real
+  // redaction in flight so that search withholds the room while several
+  // history pages update its index.
+  await openVault(first);
+  const settings = await trackedPage(first.context());
+  await settings.goto(first.url());
+  await settings.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
+  const button = (name) => settings.getByRole('button', { name, exact: true });
+  await button('More options').click();
+  await button('Room Settings').click();
+  await button('Search Index').click();
+  const backfetch = settings.getByRole('switch');
+  await settings.getByText(/^3 messages indexed$/).waitFor(PATIENCE);
+  const samples = await settings
+    .getByText('Index Status', { exact: true })
+    .evaluateHandle((label) => {
+      const section = label.parentElement;
+      const page = section.parentElement;
+      const readings = [];
+      let enabled = false;
+      const sample = () => {
+        const checked = page.querySelector('[role="switch"]')?.getAttribute('aria-checked');
+        if (checked === 'true') enabled = true;
+        if (!enabled) return;
+        const status = section.children[1]?.textContent?.trim() ?? '';
+        const previous = readings.at(-1);
+        if (previous?.status !== status || previous?.checked !== checked) {
+          readings.push({ status, checked });
+        }
+      };
+      const observer = new MutationObserver(sample);
+      observer.observe(page, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: ['aria-checked'],
+      });
+      return { readings, observer };
+    });
+  holdBackfetch = true;
+  await backfetch.click();
+  await eventually(() => backfetchRequested, PATIENCE);
+  await settings.getByText(/^3 messages indexed \(fetching history\)$/).waitFor(PATIENCE);
+  const rope = timeline.locator('[data-item-id]').filter({ hasText: 'A rope for the mast' });
+  await rope.hover({ position: { x: 40, y: 4 } });
+  await rope.getByRole('button', { name: 'Message options' }).click();
+  await first.getByRole('button', { name: 'Delete', exact: true }).click();
+  await first.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
+  await eventually(() => redactionRequested, PATIENCE);
+  history.release();
+  // Keep the redaction in flight through the history updates, or until a
+  // faulty snapshot already made the room disappear.
+  await settings
+    .getByText(/^(Not indexed yet|\d+ messages indexed \(history complete\))$/)
+    .waitFor(PATIENCE);
+  redaction.release();
+  await settings
+    .getByText(`${archivedMessages + 2} messages indexed (history complete)`, { exact: true })
+    .waitFor(PATIENCE);
+  const readings = await samples.evaluate(({ observer, readings: values }) => {
+    observer.disconnect();
+    return values;
+  });
+  await samples.dispose();
+  assert.ok(
+    readings.some(({ status }) => /fetching history/.test(status)),
+    JSON.stringify(readings)
+  );
+  assert.deepEqual(
+    readings.filter(
+      ({ status, checked }) => !/^[1-9]\d* messages indexed/.test(status) || checked !== 'true'
+    ),
+    [],
+    JSON.stringify(readings)
+  );
+  console.log(`Sampled ${readings.length} room index states during backfetch`);
+  await settings.close();
 
   // A second device opens the account's recovery. Its index starts empty:
   // the messages were sent before it existed. Its first sync brings them
@@ -256,4 +383,5 @@ try {
   );
 } finally {
   await browser.close();
+  gate?.close();
 }

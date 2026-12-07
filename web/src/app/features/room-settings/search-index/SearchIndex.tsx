@@ -47,9 +47,12 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
   const { roomId, summary } = useSettingsRoom();
   const room = useMemo(() => ({ roomId, name: summary.name }), [roomId, summary.name]);
   const command = useCommand();
-  const { encryptedSearchEnabled, unavailableReason: encryptedSearchUnavailableReason } =
-    useEncryptedSearchAvailability();
-  const { status, loading } = useRoomIndexStatus(room.roomId);
+  const {
+    encryptedSearchEnabled,
+    loading,
+    unavailableReason: encryptedSearchUnavailableReason,
+  } = useEncryptedSearchAvailability();
+  const { status, roomsKnown } = useRoomIndexStatus(room.roomId);
   const [developerTools] = useSetting(settingsAtom, 'developerTools');
   const progress = status?.progress;
   const gap = progress?.nextGap;
@@ -155,9 +158,8 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                 <Text size="T300" priority="300">
                   Index Status
                 </Text>
-                {loading ? (
-                  <Spinner size="200" variant="Secondary" />
-                ) : (
+                {loading && <Spinner size="200" variant="Secondary" />}
+                {roomsKnown && (
                   <Box direction="Column" gap="100">
                     <Text size="T400">{statusText}</Text>
                     {jobStatusText && (
@@ -175,15 +177,17 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
               </Box>
 
               <Box direction="Column" gap="300">
-                <Box alignItems="Center" justifyContent="SpaceBetween">
-                  <Text size="T300">Enable continuous backfetching</Text>
-                  <Switch
-                    variant="Primary"
-                    value={status?.picked ?? false}
-                    onChange={handleToggleBackfetch}
-                    disabled={searchIndexUnavailable}
-                  />
-                </Box>
+                {roomsKnown && (
+                  <Box alignItems="Center" justifyContent="SpaceBetween">
+                    <Text size="T300">Enable continuous backfetching</Text>
+                    <Switch
+                      variant="Primary"
+                      value={status?.picked ?? false}
+                      onChange={handleToggleBackfetch}
+                      disabled={searchIndexUnavailable}
+                    />
+                  </Box>
+                )}
                 {toggleError && (
                   <Text size="T200" priority="300">
                     {toggleError}
@@ -207,7 +211,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                 </Box>
               </Box>
 
-              {developerTools && (
+              {developerTools && roomsKnown && (
                 <Box direction="Column" gap="200">
                   <Box alignItems="Center" justifyContent="SpaceBetween" gap="200" wrap="Wrap">
                     <Text size="T300" priority="300">

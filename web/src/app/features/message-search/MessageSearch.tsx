@@ -460,10 +460,10 @@ export function MessageSearch({
   const effectiveRooms = searchParamRooms ?? roomList;
   const encryptedSearchDisabled = searchMode === 'encrypted' && !encryptedSearchIndex;
   const encryptedSearchUnavailable =
-    searchMode === 'encrypted' &&
-    encryptedSearchIndex &&
-    !encryptedSearchAvailabilityLoading &&
-    !!encryptedSearchUnavailableReason;
+    searchMode === 'encrypted' && !!encryptedSearchUnavailableReason;
+  const encryptedSearchStarting = searchMode === 'encrypted' && encryptedSearchAvailabilityLoading;
+  const showSearch =
+    !encryptedSearchDisabled && !encryptedSearchUnavailable && !encryptedSearchStarting;
   const noRoomsInScope = effectiveRooms.length === 0;
   const hasEncryptedFilters =
     searchPathSearchParams.mentionedUser === 'true' ||
@@ -537,6 +537,7 @@ export function MessageSearch({
   const slot = useStreamItem('accounts', {}, undefined, account)?.slot;
   const indexState = useSearchIndexState();
   const stamp = searchMode === 'encrypted' ? stampKey(indexState) : '0';
+  const roomsWithheld = searchMode === 'encrypted' && (indexState?.withheld ?? 0) > 0;
   // A room released again does not move the stamp: what was read while it
   // was withheld left it out, so the search runs again when fewer rooms
   // are withheld.
@@ -920,7 +921,7 @@ export function MessageSearch({
           onChange={handleSearchModeChange}
           encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
         />
-        {!encryptedSearchDisabled && !encryptedSearchUnavailable && !noRoomsInScope && (
+        {showSearch && !noRoomsInScope && (
           <>
             <SearchInput
               active={!!msgSearchParams.term}
@@ -1051,7 +1052,14 @@ export function MessageSearch({
         </Box>
       )}
 
-      {!encryptedSearchDisabled && noRoomsInScope && (
+      {encryptedSearchStarting && !encryptedSearchDisabled && (
+        <Box alignItems="Center" gap="200">
+          <Spinner size="200" variant="Secondary" />
+          <Text size="T300">Waiting for the search index…</Text>
+        </Box>
+      )}
+
+      {showSearch && noRoomsInScope && (
         <Box
           className={ContainerColor({ variant: 'Warning' })}
           style={{ padding: config.space.S300, borderRadius: config.radii.R400 }}
@@ -1068,8 +1076,7 @@ export function MessageSearch({
       )}
 
       {searchMode === 'encrypted' &&
-        encryptedSearchIndex &&
-        !encryptedSearchUnavailable &&
+        showSearch &&
         (msgSearchParams.term || hasEncryptedFilters) &&
         !noRoomsInScope && (
           <Box
@@ -1105,8 +1112,7 @@ export function MessageSearch({
           </Box>
         )}
 
-      {!encryptedSearchDisabled &&
-        !encryptedSearchUnavailable &&
+      {showSearch &&
         !noRoomsInScope &&
         !msgSearchParams.term &&
         !hasEncryptedFilters &&
@@ -1122,49 +1128,44 @@ export function MessageSearch({
           </PageHeroEmpty>
         )}
 
-      {!encryptedSearchDisabled &&
-        !encryptedSearchUnavailable &&
-        !noRoomsInScope &&
-        (msgSearchParams.term || hasEncryptedFilters) && (
-          <Box direction="Column" gap="200">
-            <Box alignItems="Center" justifyContent="SpaceBetween" gap="300" wrap="Wrap">
-              <Box direction="Column" gap="100">
-                <Text size="H5">
-                  {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
-                </Text>
-                {searchMode === 'encrypted' &&
-                  showResultCount &&
-                  totalCountStatus === 'pending' && (
-                    <Box alignItems="Center" gap="100">
-                      <Spinner size="100" variant="Secondary" />
-                      <Text size="T200" priority="300">
-                        Counting results...
-                      </Text>
-                    </Box>
-                  )}
-                {typeof displayedTotalCount === 'number' && (
+      {showSearch && !noRoomsInScope && (msgSearchParams.term || hasEncryptedFilters) && (
+        <Box direction="Column" gap="200">
+          <Box alignItems="Center" justifyContent="SpaceBetween" gap="300" wrap="Wrap">
+            <Box direction="Column" gap="100">
+              <Text size="H5">
+                {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
+              </Text>
+              {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'pending' && (
+                <Box alignItems="Center" gap="100">
+                  <Spinner size="100" variant="Secondary" />
                   <Text size="T200" priority="300">
-                    {`${displayedTotalCount} total result${displayedTotalCount === 1 ? '' : 's'}`}
+                    Counting results...
                   </Text>
-                )}
-                {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'error' && (
-                  <Text size="T200" priority="300">
-                    {(totalCountError as Error)?.message ?? 'Unable to count results.'}
-                  </Text>
-                )}
-              </Box>
-              {searchMode === 'encrypted' && (
-                <Box alignItems="Center" gap="200">
-                  <Text size="T200">Show total count</Text>
-                  <Switch variant="Primary" value={showResultCount} onChange={setShowResultCount} />
                 </Box>
               )}
+              {typeof displayedTotalCount === 'number' && (
+                <Text size="T200" priority="300">
+                  {`${displayedTotalCount} total result${displayedTotalCount === 1 ? '' : 's'}`}
+                </Text>
+              )}
+              {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'error' && (
+                <Text size="T200" priority="300">
+                  {(totalCountError as Error)?.message ?? 'Unable to count results.'}
+                </Text>
+              )}
             </Box>
-            <Line size="300" variant="Surface" />
+            {searchMode === 'encrypted' && (
+              <Box alignItems="Center" gap="200">
+                <Text size="T200">Show total count</Text>
+                <Switch variant="Primary" value={showResultCount} onChange={setShowResultCount} />
+              </Box>
+            )}
           </Box>
-        )}
+          <Line size="300" variant="Surface" />
+        </Box>
+      )}
 
-      {!encryptedSearchDisabled &&
+      {showSearch &&
         !noRoomsInScope &&
         (msgSearchParams.term || hasEncryptedFilters) &&
         groups.length === 0 &&
@@ -1177,7 +1178,9 @@ export function MessageSearch({
           >
             <Icon size="200" src={Icons.Info} />
             <Text>
-              {msgSearchParams.term ? (
+              {roomsWithheld ? (
+                'The search index is still updating.'
+              ) : msgSearchParams.term ? (
                 <>
                   No results found for <b>{`"${msgSearchParams.term}"`}</b>
                 </>
@@ -1188,7 +1191,7 @@ export function MessageSearch({
           </Box>
         )}
 
-      {!encryptedSearchDisabled &&
+      {showSearch &&
         !noRoomsInScope &&
         (((msgSearchParams.term || hasEncryptedFilters) && status === 'pending') ||
           (groups.length > 0 && vItems.length === 0)) && (
@@ -1199,7 +1202,7 @@ export function MessageSearch({
           </Box>
         )}
 
-      {!encryptedSearchDisabled && !noRoomsInScope && vItems.length > 0 && (
+      {showSearch && !noRoomsInScope && vItems.length > 0 && (
         <Box direction="Column" gap="300">
           <div
             style={{
@@ -1249,7 +1252,7 @@ export function MessageSearch({
         </Box>
       )}
 
-      {!encryptedSearchDisabled && !noRoomsInScope && error && (
+      {showSearch && !noRoomsInScope && error && (
         <Box
           className={ContainerColor({ variant: 'Critical' })}
           style={{

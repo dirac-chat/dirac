@@ -13,11 +13,15 @@ const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
  * address. It serves no well-known file, so that accounts signed in through
  * it stay on it. Meant for one account. An optional `refuseRequest` can
  * answer a particular request with a 503 and the message it returns.
+ * `waitForRequest` can hold a selected request before it reaches the server.
  *
  * @param {string} upstream
- * @param {{ refuseRequest?: (method: string | undefined, url: URL) => string | undefined }} [options]
+ * @param {{
+ *   refuseRequest?: (method: string | undefined, url: URL) => string | undefined,
+ *   waitForRequest?: (method: string | undefined, url: URL) => Promise<void> | undefined,
+ * }} [options]
  */
-export const syncGate = async (upstream, { refuseRequest } = {}) => {
+export const syncGate = async (upstream, { refuseRequest, waitForRequest } = {}) => {
   /** Encryption sync requests on their way, with their position. */
   const inFlight = new Set();
   const gate = {
@@ -55,7 +59,7 @@ export const syncGate = async (upstream, { refuseRequest } = {}) => {
     outgoing.end(JSON.stringify({ errcode: 'M_UNKNOWN', error: 'Internal server error' }));
   };
 
-  const server = http.createServer((incoming, outgoing) => {
+  const server = http.createServer(async (incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
     if (target.pathname.startsWith('/.well-known/')) {
       outgoing.writeHead(404, { 'access-control-allow-origin': '*' });
@@ -73,6 +77,9 @@ export const syncGate = async (upstream, { refuseRequest } = {}) => {
       incoming.resume();
       return;
     }
+    const wait = waitForRequest?.(incoming.method, target);
+    if (wait) await wait;
+    if (outgoing.destroyed) return;
     // Everything but the sliding sync passes as it comes, uploads and their
     // abandonment included.
     if (!(incoming.method === 'POST' && SYNC.test(target.pathname))) {

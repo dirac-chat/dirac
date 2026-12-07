@@ -6,6 +6,7 @@ import { debugCopy, heldHit, stampHolds, stampKey } from './searchIndex';
 const state = (revision: number, session = 'a', extra: Partial<IndexState> = {}): IndexState =>
   ({
     enabled: true,
+    roomsKnown: true,
     rooms: [],
     withheld: 0,
     stamp: { revision, session },
