@@ -7,6 +7,10 @@
 // keys last. The second device verifies with the Recovery Key and, once the
 // restore is over, opens each room written in for the first time: every room
 // must be readable on that first visit, without a reload or a second visit.
+// The gate fails three of the restore's checks of the backup's version once
+// each (the first, one in the middle and the last): the restore asks again
+// and goes on, the backup is downloaded once, the status ends by itself, and
+// a reload afterwards starts no second restore.
 // It needs what the `app` suite needs, and an account that has never used
 // encryption; see the README.
 
@@ -116,6 +120,9 @@ const extraKeys = (publicKey, rooms, count) => {
  */
 let added = {};
 const downloads = [];
+/** The restore's checks of the backup's version, and those failed once. */
+const REFUSED_CHECKS = [1, 3, 6];
+let checks = 0;
 const upstreamAgent = new http.Agent();
 const gate = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
@@ -134,6 +141,17 @@ const gate = http.createServer((request, response) => {
   if (request.method === 'GET' && url.pathname.includes('/room_keys/keys/')) {
     answer(404, { errcode: 'M_NOT_FOUND', error: 'refused by the suite' });
     return;
+  }
+  if (
+    request.method === 'GET' &&
+    /\/room_keys\/version\/[^/]+$/.test(url.pathname) &&
+    downloads.length > 0
+  ) {
+    checks += 1;
+    if (REFUSED_CHECKS.includes(checks)) {
+      answer(503, { errcode: 'M_UNKNOWN', error: 'refused once by the suite' });
+      return;
+    }
   }
   const upstream = new URL(homeserver);
   const forwarded = http.request(
@@ -300,7 +318,29 @@ const run = async () => {
   await completed.getByRole('button', { name: 'Done', exact: true }).click();
   await eventually(async () => downloads.length > 0, PATIENCE);
   const loading = second.locator('[data-testid="recovery-tab"][data-need="keys"]');
-  await eventually(async () => (await loading.count()) === 0, { timeout: 300_000, every: 500 });
+  // The status ends by itself. If it does not, what it says is printed, so
+  // that a run that meets it leaves its state behind.
+  await eventually(async () => (await loading.count()) === 0, {
+    timeout: 300_000,
+    every: 500,
+  }).catch(async () => {
+    const tab = second.getByTestId('recovery-tab');
+    const state = {
+      need: await tab.getAttribute('data-need', { timeout: 1000 }).catch(() => null),
+      keys: await tab.getAttribute('data-keys', { timeout: 1000 }).catch(() => null),
+    };
+    await tab.click({ timeout: 2000 }).catch(() => undefined);
+    const dialog = await second
+      .getByTestId('message-keys-dialog')
+      .innerText({ timeout: 2000 })
+      .catch(() => '');
+    assert.fail(
+      `the message keys status stayed after the restore: ${JSON.stringify(state)} ${dialog.replace(
+        /\s+/g,
+        ' '
+      )}`
+    );
+  });
   console.log('Large backup: restore over after the download (ms)', Date.now() - downloads[0]);
 
   // Each room, opened for the first time, is readable on that visit.
@@ -324,6 +364,17 @@ const run = async () => {
     console.log('Large backup: first visit readable (ms)', name, Date.now() - start);
   }
   assert.equal(downloads.length, 1, 'the backup is restored once');
+  assert.ok(
+    checks >= 6 + REFUSED_CHECKS.length,
+    `every refused check was asked again (${checks} checks)`
+  );
+
+  // Restored, it is not restored again after a reload.
+  await second.reload();
+  await second.getByTestId('account-tab').waitFor(PATIENCE);
+  await second.waitForTimeout(15_000);
+  assert.equal(downloads.length, 1, 'no second restore after a reload');
+  assert.equal(await loading.count(), 0, 'no message keys status after a reload');
   assert.deepEqual(errors, []);
 };
 
