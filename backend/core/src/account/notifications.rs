@@ -1068,8 +1068,11 @@ impl Active {
                 || removed.contains(&(room_id.to_owned(), event_id.to_owned()))
             {
                 // Redacted: never its text, and a row read, so that the page
-                // shows no copy of it this device holds either.
-                self.search_saw(room_id, &item["event"]).await;
+                // shows no copy of it this device holds either. Written down
+                // for the search index first, also where the list stripped
+                // it without a mark.
+                self.search_deleted_seen(room_id, [event_id.to_owned()])
+                    .await;
                 notifications.push(removed_row(room_id, event_id, ts));
                 continue;
             }

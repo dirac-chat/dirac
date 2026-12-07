@@ -1721,6 +1721,56 @@ impl Active {
         }
     }
 
+    /// This device learned that `event_ids` of `room_id` were redacted, from
+    /// what said so without the mark an event's own copy carries (a list
+    /// that strips what it removed, a notification client's verdict):
+    /// written down as the index's targets before it is shown.
+    pub(crate) async fn search_deleted_seen(
+        &self,
+        room_id: &str,
+        event_ids: impl IntoIterator<Item = String>,
+    ) {
+        let changes: Vec<Change> = event_ids
+            .into_iter()
+            .map(|event_id| Change::Redaction {
+                room_id: room_id.to_owned(),
+                event_id,
+            })
+            .collect();
+        if !changes.is_empty() {
+            self.search.record_targets(&changes).await;
+        }
+    }
+
+    /// What an answer of the homeserver about `room` says was redacted, in
+    /// any event it holds, bundled ones included, written down as the
+    /// index's targets before the answer is shown.
+    pub(crate) async fn search_saw_answer(&self, room: &matrix_sdk::Room, answer: &Value) {
+        let rules = room.clone_info().room_version_rules_or_default().redaction;
+        let mut found = std::collections::BTreeSet::new();
+        let mut stack = vec![answer];
+        while let Some(value) = stack.pop() {
+            match value {
+                Value::Object(object) => {
+                    if object.get("event_id").is_some_and(Value::is_string)
+                        && object.get("type").is_some_and(Value::is_string)
+                        && let Ok(raw) = serde_json::value::to_raw_value(value)
+                    {
+                        targets_of_json(&raw, &rules, &mut found);
+                    }
+                    stack.extend(object.values());
+                }
+                Value::Array(items) => stack.extend(items),
+                _ => {}
+            }
+        }
+        self.search_deleted_seen(
+            room.room_id().as_str(),
+            found.into_iter().map(|id| id.to_string()),
+        )
+        .await;
+    }
+
     /// This client queued a redaction of `event_id` as `key`, or is about
     /// to send it: its room is withheld while it waits, and that it waits
     /// is written down before this returns.
@@ -5067,6 +5117,112 @@ mod tests {
                 "{when}: the deleted message is an item: {item:?}"
             );
         }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Readers of the homeserver's answers that learn a message was deleted
+    /// write it down for the search index before they show anything: the
+    /// list of notifications, which strips a deleted message's content
+    /// without the mark its own copy would carry, and a raw read of a room.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_other_readers_learn_was_deleted_leaves_the_index() {
+        use dirac_protocol::{RawRequestParams, notifications::ListNotificationsParams};
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "GET" && path.ends_with("/notifications") {
+                Some((
+                    200,
+                    json!({ "notifications": [{
+                        "room_id": HALL, "read": false, "ts": 5, "actions": ["notify"],
+                        "event": {
+                            "type": "m.room.message", "event_id": "$listed", "room_id": HALL,
+                            "sender": "@other:example.org", "origin_server_ts": 1,
+                            "content": {},
+                        },
+                    }] }),
+                ))
+            } else if received.method == "GET" && path.contains("/context/") {
+                Some((
+                    200,
+                    json!({
+                        "event": {
+                            "type": "m.room.message", "event_id": "$center", "room_id": HALL,
+                            "sender": "@other:example.org", "origin_server_ts": 2,
+                            "content": { "msgtype": "m.text", "body": "center" },
+                        },
+                        "events_before": [{
+                            "type": "m.room.redaction", "event_id": "$r", "room_id": HALL,
+                            "sender": "@other:example.org", "origin_server_ts": 3,
+                            "redacts": "$raw", "content": { "redacts": "$raw" },
+                        }],
+                        "events_after": [],
+                        "state": [],
+                    }),
+                ))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        said("$listed", HALL, "zqxlisted"),
+                        said("$raw", HALL, "zqxraw"),
+                        said("$keep", HALL, "zqxkept"),
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    active.search.seen(),
+                    None,
+                )
+                .await
+        );
+        active
+            .list_notifications(ListNotificationsParams {
+                from: None,
+                limit: 10,
+                only_highlights: false,
+            })
+            .await
+            .unwrap();
+        active
+            .raw_request(RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{HALL}/context/$center"),
+                query: None,
+                body: None,
+            })
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        for gone in ["zqxlisted", "zqxraw"] {
+            while count_of(&active.search, &[HALL], gone).await != 0 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{gone}: a deleted message stayed in the index"
+                );
+                sleep(Duration::from_millis(25)).await;
+            }
+        }
+        assert_eq!(count_of(&active.search, &[HALL], "zqxkept").await, 1);
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

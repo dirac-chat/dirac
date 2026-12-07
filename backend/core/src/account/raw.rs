@@ -288,6 +288,13 @@ impl Active {
         if let Some(old) = &upgraded {
             bind_upgrade_replacement(&self.client, old, upgraded_protected, &answer).await?;
         }
+        // What an answer about a room says was redacted is written down for
+        // the search index before the page sees it.
+        if let Some((room_id, _)) = &read_room
+            && let Some(room) = self.client.get_room(room_id)
+        {
+            self.search_saw_answer(&room, &answer).await;
+        }
         // A room's encryption event read here, in any answer about the
         // room, counts as one sync brought.
         if let Some((room_id, encryption_state)) = read_room

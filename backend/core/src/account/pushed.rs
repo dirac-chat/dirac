@@ -509,8 +509,15 @@ impl Active {
                 // An invitation is told by the invitations themselves.
                 RawNotificationEvent::Invite(_) => return Fetched::Nothing,
             },
-            // Redacted, or from someone ignored.
-            Ok(NotificationStatus::EventRedacted | NotificationStatus::EventFilteredOut) => {
+            // Redacted: written down for the search index, as nothing else
+            // of this device may have heard of it.
+            Ok(NotificationStatus::EventRedacted) => {
+                self.search_deleted_seen(room_id.as_str(), [event_id.to_string()])
+                    .await;
+                return Fetched::Nothing;
+            }
+            // From someone ignored.
+            Ok(NotificationStatus::EventFilteredOut) => {
                 return Fetched::Nothing;
             }
             Ok(NotificationStatus::EventNotFound) => None,
