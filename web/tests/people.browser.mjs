@@ -210,9 +210,15 @@ const run = async (page, restore) => {
   await page.getByRole('button', { name: 'More options' }).click();
   await page.getByText('Room Settings', { exact: true }).click(PATIENCE);
   await page.getByRole('button', { name: 'Upgrade', exact: true }).click(PATIENCE);
-  await page.getByRole('button', { name: 'Upgrade Room', exact: true }).click(PATIENCE);
+  const upgradeButton = page.getByRole('button', { name: 'Upgrade Room', exact: true });
+  await upgradeButton.click(PATIENCE);
   await page.getByRole('button', { name: 'Open New Room' }).first().waitFor(PATIENCE);
+  // The upgrade dialog closes once the homeserver has answered, which can be
+  // after the replacement already shows (Synapse sends the tombstone before
+  // it finishes): until then Escape would close the dialog, not the settings.
+  await upgradeButton.waitFor({ state: 'detached', ...PATIENCE });
   await page.keyboard.press('Escape');
+  await page.getByText('Advanced Options', { exact: true }).waitFor({ state: 'detached' });
   await tombstoneBar.getByRole('button', { name: 'Open New Room' }).click(PATIENCE);
   await page.getByRole('button', { name: 'Open Old Room' }).click(PATIENCE);
   await timeline.getByText('tools go here').waitFor(PATIENCE);
