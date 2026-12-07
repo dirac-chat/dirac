@@ -22,10 +22,13 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The room header shows a plain room icon for rooms without a picture, and headers have a soft shadow.
 - Settings group the rows of each section into one card with dividers.
 - The message composer has no border.
+- Events such as joins and name changes show their time right after the text, as messages show it beside the sender's name.
 - Emoji are always shown as Twemoji, avatars are always rounded squares, the people following the conversation always show as small avatars under the composer, names always take their role's color (each person has a color of their own in direct chats), and messages use the Modern or Compact layout: the Twitter Emoji, Round Avatars, Avatar Following Indicator and Legacy Username Color settings and the Bubble layout are gone.
 
 ### Fixed
 
+- Red buttons such as Delete and Logout are easier to read in the dark theme.
+- A mention shows the person's name as soon as Dirac knows it, also when the room's members load after the message is shown.
 - Debian package managers recognize Dirac prereleases as older than the stable release.
 - Dirac takes up less disk space on Linux and macOS.
 - Settings > Devices keeps your selection and the device dashboard during refreshes, and shows an error when it cannot check device verification.

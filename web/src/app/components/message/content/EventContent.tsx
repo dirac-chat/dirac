@@ -23,10 +23,12 @@ export function EventContent({ messageLayout, time, iconSrc, content }: EventCon
     </Box>
   );
 
+  // As a message's time sits beside its sender's name, an event's time
+  // follows its text (Compact keeps it in the leading column).
   const msgContentJSX = (
-    <Box justifyContent="SpaceBetween" alignItems="Baseline" gap="200">
+    <Box alignItems="Baseline" gap="200">
       {content}
-      {messageLayout !== MessageLayout.Compact && time}
+      {messageLayout !== MessageLayout.Compact && <Box shrink="No">{time}</Box>}
     </Box>
   );
 
