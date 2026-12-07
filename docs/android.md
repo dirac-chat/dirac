@@ -12,6 +12,13 @@ contain both Android app registrations. You can also supply the config in the
 generated project's `app/google-services.json` for local builds. Without the
 config, the build leaves out Firebase and its messaging service.
 
+The `android.app.mjs` suite enables its closed-app push case when both
+`DIRAC_TEST_PUSH_URL` (the fake gateway's Matrix notify URL) and
+`DIRAC_TEST_PUSH_CAPTURE` (its capture endpoint) are set. The case uses a
+debug APK and works without a Firebase configuration. Android's adb shell
+hands the captured event to the debug receiver. The suite then checks Android's
+active notifications.
+
 ## App identities
 
 | | Production | Development |

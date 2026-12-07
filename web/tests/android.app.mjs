@@ -22,7 +22,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -52,9 +52,18 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const origin = process.env.ANDROID_TEST_ORIGIN ?? 'http://tauri.localhost';
 const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+const pushGateway = process.env.DIRAC_TEST_PUSH_URL;
+const pushCapture = process.env.DIRAC_TEST_PUSH_CAPTURE;
+if (Boolean(pushGateway) !== Boolean(pushCapture)) {
+  throw new Error(
+    'Set both DIRAC_TEST_PUSH_URL and DIRAC_TEST_PUSH_CAPTURE for the Android push step'
+  );
+}
 // Failure output names no homeserver, call transport, account, room or token.
 const { scrub, learn } = scrubber(homeserver);
 if (focus) learn(focus);
+if (pushGateway) learn(pushGateway);
+if (pushCapture) learn(pushCapture);
 const proxy = await startRtcProxy({
   homeserver,
   focus,
@@ -452,6 +461,152 @@ const openLogin = (address) =>
   page.evaluate((hash) => {
     window.location.hash = hash;
   }, `#/login/${encodeURIComponent(address)}/`);
+
+/**
+ * Switches the Android debug build to a throwaway token and the rig gateway.
+ * This replaces the page's connection, so call it after the UI checks.
+ */
+const setTestPushToken = (webPage, token, gateway) =>
+  webPage.evaluate(
+    async ({ appId, pushToken, url }) => {
+      const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('push.setToken timed out')), 30_000);
+        const id = transformCallback((batch) => {
+          const responses = Array.isArray(batch) ? batch : batch?.message ?? [];
+          const response = responses.find((message) => message.t === 'res' && message.id === 1);
+          if (!response) return;
+          clearTimeout(timer);
+          if (response.ok) resolve(undefined);
+          else reject(new Error('push.setToken failed in the Android backend'));
+        });
+        invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
+          .then((connection) =>
+            invoke('plugin:dirac-host-tauri|send', {
+              connection,
+              messages: [
+                {
+                  t: 'req',
+                  id: 1,
+                  method: 'push.setToken',
+                  params: { platform: 'fcm', appId, token: pushToken, gateway: url },
+                },
+              ],
+            })
+          )
+          .catch((error) => {
+            clearTimeout(timer);
+            reject(error);
+          });
+      });
+    },
+    { appId: pkg, pushToken: token, url: gateway }
+  );
+
+const shellArg = (value) => `'${value.replaceAll("'", "'\\''")}'`;
+
+const checkClosedAppPush = async (webPage) => {
+  const roomName = `Push room ${randomUUID().slice(0, 8)}`;
+  const room = await friend.createRoom({
+    name: roomName,
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [me.userId],
+  });
+  await me.join(room);
+  learn(room);
+
+  const token = randomUUID();
+  await setTestPushToken(webPage, token, pushGateway);
+  try {
+    const registered = await eventually(async () => {
+      const { pushers } = await me.get('/pushers');
+      return pushers.find(
+        (pusher) =>
+          pusher.pushkey === token &&
+          pusher.data?.url === pushGateway &&
+          pusher.data?.format === 'event_id_only' &&
+          pusher.data?.tag
+      );
+    });
+    const sdk = Number(adb('shell', 'getprop', 'ro.build.version.sdk').trim());
+    if (sdk >= 33) adb('shell', 'pm', 'grant', pkg, 'android.permission.POST_NOTIFICATIONS');
+
+    // End the process while preserving the launch state that lets Android
+    // deliver a push. Force Stop would put the package in the stopped state.
+    await phone.shell('input keyevent KEYCODE_HOME');
+    await eventually(async () => {
+      await phone.shell(`am kill ${pkg}`);
+      return !(await phone.shell(`pidof ${pkg}`)).toString().trim();
+    }, PATIENCE);
+
+    const body = `Message after closing Dirac ${randomUUID().slice(0, 8)}`;
+    const event = await friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+    learn(event);
+    const captures = new URL(pushCapture);
+    captures.search = new URLSearchParams({ room_id: room, event_id: event }).toString();
+    const captured = await eventually(async () => {
+      const response = await fetch(captures, { signal: AbortSignal.timeout(5_000) });
+      assert.equal(response.status, 200, 'the push gateway capture endpoint failed');
+      const records = await response.json();
+      return records
+        .map(({ notification }) => ({
+          notification,
+          device: notification.devices.find((entry) => entry.pushkey === token),
+        }))
+        .find(({ device }) => device);
+    }, PATIENCE);
+    const { notification, device: target } = captured;
+    assert.equal(
+      notification.room_id === room && notification.event_id === event,
+      true,
+      'the gateway received the sent room and event'
+    );
+    assert.equal(
+      target.data.tag === registered.data.tag,
+      true,
+      'the gateway received the registered account tag'
+    );
+    const unread = notification.counts ? notification.counts.unread ?? 0 : undefined;
+    const unreadArg = Number.isInteger(unread) ? ` --ei unread ${unread}` : '';
+    assert.equal(
+      (await phone.shell(`pidof ${pkg}`)).toString().trim(),
+      '',
+      'Dirac is still closed'
+    );
+    const result = await phone.shell(
+      `am broadcast -n ${pkg}/chat.dirac.DiracDebugPushReceiver -a chat.dirac.DEBUG_PUSH` +
+        ` --es tag ${shellArg(target.data.tag)} --es room_id ${shellArg(notification.room_id)}` +
+        ` --es event_id ${shellArg(notification.event_id)}${unreadArg}` +
+        ` --ez high_priority ${notification.prio !== 'low'}`
+    );
+    assert.match(
+      result.toString().match(/Broadcast completed: result=-?\d+/)?.[0] ?? '',
+      /result=-1$/,
+      'the debug receiver handed the push to the backend'
+    );
+    await eventually(async () => {
+      const dump = (await phone.shell('dumpsys notification --noredact')).toString();
+      const active =
+        dump.split('Notification List:')[1]?.split('Enqueued Notification List:')[0] ?? '';
+      return active
+        .split('NotificationRecord(')
+        .some(
+          (record) =>
+            record.includes(`pkg=${pkg} `) && (record.includes(body) || record.includes(roomName))
+        );
+    }, PATIENCE);
+    console.log('app closed, message arrives, notification shown');
+  } finally {
+    await me.post('/pushers/set', { app_id: pkg, pushkey: token, kind: null }).catch(() => {
+      console.warn('the throwaway test pusher could not be removed');
+    });
+  }
+};
 
 const run = async () => {
   // The UI comes from Tauri's own origin, with no service worker.
@@ -2307,6 +2462,7 @@ const run = async () => {
   const cold = await (await phone.webView({ pkg })).page();
   await refuseShare(ownStreams[1], cold);
   console.log('refused share on a cold start: told');
+  if (pushGateway && pushCapture) await checkClosedAppPush(cold);
 };
 
 try {
