@@ -1,9 +1,16 @@
-import React, { ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
+import React, { DragEventHandler, ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
 import { Box, config } from 'folds';
 import { DefaultPlaceholder, MessageBase } from '../../components/message';
 import * as css from './RoomTimeline.css';
 
 const HOLD_MS = 150;
+
+// The room page listens for file drops outside the editor too. Intercept
+// drags before they can reach that listener while the outgoing room is shown.
+const blockDrag: DragEventHandler<HTMLDivElement> = (event) => {
+  event.preventDefault();
+  event.stopPropagation();
+};
 
 /** Same palette and spacing as the timeline while the room's details arrive. */
 export function RoomTimelinePlaceholder() {
@@ -84,6 +91,9 @@ export function RoomTimelineHandoff({ children }: HandoffProps) {
         className={css.TimelineHandoff}
         aria-hidden
         data-testid="timeline-handoff"
+        onDragEnterCapture={blockDrag}
+        onDragOverCapture={blockDrag}
+        onDropCapture={blockDrag}
       />
     </Box>
   );
