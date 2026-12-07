@@ -1,0 +1,217 @@
+// Home on a phone (390 px), against a real homeserver: its sections, the
+// notifications and invites opened from it and Back from each, a room and a
+// direct chat opened from it and Back to the list, and the old Direct and
+// Inbox addresses opened cold, which lead into Home and leave no entry that
+// Back would return to. It needs what the `app` suite needs; see the README.
+import assert from 'node:assert/strict';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const PATIENCE = { timeout: 60_000 };
+const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'chromium');
+const errors = [];
+
+/**
+ * Whether an element is what the user sees at its place: inside the screen
+ * and not covered, as the list is while a page has slid over it.
+ */
+const onScreen = (locator) =>
+  locator.first().evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    if (rect.width === 0 || rect.left < -1 || rect.right > window.innerWidth + 1) return false;
+    const top = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return !!top && (element === top || element.contains(top));
+  });
+const eventuallyOnScreen = async (locator, expected = true) => {
+  const until = Date.now() + PATIENCE.timeout;
+  // eslint-disable-next-line no-restricted-syntax
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    const now = (await locator.count()) > 0 && (await onScreen(locator));
+    if (now === expected) return;
+    assert.ok(Date.now() < until, `${locator} on screen: ${now}, expected ${expected}`);
+    // eslint-disable-next-line no-await-in-loop
+    await new Promise((resolve) => {
+      setTimeout(resolve, 200);
+    });
+  }
+};
+
+try {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  const lounge = await me.createRoom({ name: 'Phone Lounge', preset: 'public_chat' });
+  await friend.join(lounge);
+  await friend.send(lounge, 'Lounge on the phone');
+  const chat = await me.createRoom({
+    name: 'Phone Chat',
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [friend.userId],
+  });
+  await friend.join(chat);
+  const direct = (await me.getAccountData('m.direct').catch(() => null)) ?? {};
+  await me.setAccountData('m.direct', {
+    ...direct,
+    [friend.userId]: [...(direct[friend.userId] ?? []), chat],
+  });
+  await friend.send(chat, 'Chat on the phone');
+  const invite = await friend.createRoom({ name: 'Phone Invite', preset: 'private_chat' });
+  await friend.invite(invite, me.userId);
+
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+  });
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const watch = (page) => page.on('pageerror', (error) => errors.push(error.message));
+  let page = await context.newPage();
+  watch(page);
+  await keepLinkPreviewsOff(page);
+  await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+
+  const list = () => page.getByTestId('home-room-list');
+  const row = (roomId) => list().locator(`[data-room-id="${roomId}"]`);
+  const notificationsPage = () => page.getByText('Notification Messages', { exact: true });
+  const invitesTitle = () => page.locator('header').getByText('Invites', { exact: true });
+  const back = async (target) => {
+    await page.goBack({ waitUntil: 'commit' });
+    await page.waitForURL(target, PATIENCE);
+  };
+  const home = /#\/home\/$/;
+
+  // Home is the page: its sections and its rows, on the screen.
+  await page.waitForURL(home, PATIENCE);
+  await eventuallyOnScreen(row(lounge));
+  await eventuallyOnScreen(row(chat));
+  // eslint-disable-next-line no-restricted-syntax
+  for (const section of ['People', 'Rooms']) {
+    // eslint-disable-next-line no-await-in-loop
+    await eventuallyOnScreen(list().getByText(section, { exact: true }));
+  }
+  const notificationsRow = list().getByRole('link', { name: 'Notifications', exact: true });
+  const invitesRow = list().getByRole('link', { name: /^Invites/ });
+  await eventuallyOnScreen(notificationsRow);
+  await eventuallyOnScreen(invitesRow);
+  assert.match(await invitesRow.innerText(), /1/);
+
+  // Notifications from Home; the header's arrow shows the list again, and
+  // Back returns to Home.
+  await notificationsRow.click();
+  await page.waitForURL(/#\/home\/notifications\/$/, PATIENCE);
+  await eventuallyOnScreen(notificationsPage());
+  await eventuallyOnScreen(row(lounge), false);
+  await page
+    .locator('header')
+    .filter({ hasText: 'Notification Messages' })
+    .getByRole('button')
+    .first()
+    .click();
+  await eventuallyOnScreen(row(lounge));
+  await notificationsRow.click();
+  await eventuallyOnScreen(notificationsPage());
+  await back(home);
+  await eventuallyOnScreen(row(lounge));
+  await eventuallyOnScreen(notificationsPage(), false);
+
+  // Invites from Home, with the invite; Back returns to Home.
+  await invitesRow.click();
+  await page.waitForURL(/#\/home\/invites\/$/, PATIENCE);
+  await eventuallyOnScreen(invitesTitle());
+  await eventuallyOnScreen(page.getByText('Phone Invite', { exact: true }));
+  await back(home);
+  await eventuallyOnScreen(row(lounge));
+  await eventuallyOnScreen(invitesTitle(), false);
+
+  // A room, then a direct chat, opened from Home; Back returns to the list.
+  const timeline = () => page.getByTestId('timeline');
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [roomId, text] of [
+    [lounge, 'Lounge on the phone'],
+    [chat, 'Chat on the phone'],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await row(roomId).click();
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL(new RegExp(`#/home/${encodeURIComponent(roomId)}`), PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await eventuallyOnScreen(timeline().getByText(text));
+    // eslint-disable-next-line no-await-in-loop
+    await back(home);
+    // eslint-disable-next-line no-await-in-loop
+    await eventuallyOnScreen(row(roomId));
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await timeline().count(), 0);
+  }
+
+  // Old addresses opened cold, as a bookmark or a link from elsewhere: each
+  // leads to its place in Home, and Back leaves the app instead of coming
+  // back to the old address.
+  const cold = [
+    { address: '#/direct/', target: home, shown: () => row(lounge) },
+    {
+      address: `#/direct/${encodeURIComponent(chat)}/`,
+      target: new RegExp(`#/home/${encodeURIComponent(chat)}/?$`),
+      shown: () => timeline().getByText('Chat on the phone'),
+    },
+    { address: '#/inbox/', target: /#\/home\/notifications\/$/, shown: () => notificationsPage() },
+    {
+      address: '#/inbox/invites/',
+      target: /#\/home\/invites\/$/,
+      shown: () => page.getByText('Phone Invite', { exact: true }),
+    },
+  ];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const { address, target, shown } of cold) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.close();
+    // eslint-disable-next-line no-await-in-loop
+    page = await context.newPage();
+    watch(page);
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto('about:blank');
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto(`${base}/${address}`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL(target, PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await eventuallyOnScreen(shown());
+    // eslint-disable-next-line no-await-in-loop
+    await page.goBack({ waitUntil: 'commit' });
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL('about:blank', PATIENCE);
+  }
+
+  assert.deepEqual(errors, []);
+  console.log(
+    JSON.stringify({
+      sections: true,
+      notifications: true,
+      invites: true,
+      rooms: true,
+      cold: cold.length,
+    })
+  );
+  await context.close();
+} finally {
+  await browser.close();
+}
