@@ -1,9 +1,8 @@
 import { style } from '@vanilla-extract/css';
-import { color, toRem } from 'folds';
+import { color } from 'folds';
 
+// The sign-in pages and the splash screen sit on the plain page color. (The
+// name is kept from the dot pattern it once drew, so its users need no change.)
 export const BackgroundDotPattern = style({
-  backgroundImage: `radial-gradient(${color.Background.ContainerActive} ${toRem(2)}, ${
-    color.Background.Container
-  } ${toRem(2)})`,
-  backgroundSize: `${toRem(40)} ${toRem(40)}`,
+  backgroundColor: color.Background.Container,
 });
