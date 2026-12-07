@@ -10,7 +10,7 @@ import {
   getHomeRoomPath,
   joinPathComponent,
 } from '../pages/pathUtils';
-import { SPACE_ROOM_PATH } from '../pages/paths';
+import { HOME_PATH, HOME_ROOM_PATH, SPACE_ROOM_PATH } from '../pages/paths';
 import { getOrphanParents } from '../utils/room';
 import { Rooms, aliasOrRoomId, roomIdForAlias, roomToParentsOf } from './rooms';
 
@@ -19,7 +19,8 @@ import { Rooms, aliasOrRoomId, roomIdForAlias, roomToParentsOf } from './rooms';
  * an address: the address is worked out from the target account's own rooms
  * and spaces, so it is right for that account whatever the open one has.
  *
- * - `home`: the account's Home.
+ * - `home`: the account's Home, at the room last open there when it is
+ *   still there (on a phone, Home's list).
  * - `space`: the space, at the room last open in it when that room is still
  *   in the space; otherwise the space itself (its lobby). A space the account
  *   is no longer in opens Home. On a phone the space's room list, as today.
@@ -115,13 +116,29 @@ const lastPathInSpace = (view: AccountView, spaceId: string, spacePath: string) 
 };
 
 /**
+ * The address Home had last in the account, when what it names is still
+ * there: a room the account is in, or a page of Home that names no room.
+ */
+const lastPathInHome = (view: AccountView): string | undefined => {
+  const saved = view.savedPath('home');
+  if (!saved || !saved.pathname.startsWith(HOME_PATH)) return undefined;
+  const roomIdOrAlias = matchPath(HOME_ROOM_PATH, saved.pathname)?.params.roomIdOrAlias;
+  if (!roomIdOrAlias || ['create', 'join', 'search'].includes(roomIdOrAlias)) {
+    return joinPathComponent(saved);
+  }
+  const roomId = roomOfIdOrAlias(view.rooms, decodeURIComponent(roomIdOrAlias));
+  return roomId && joined(view.rooms.get(roomId)) ? joinPathComponent(saved) : undefined;
+};
+
+/**
  * The address of a destination in an account, from that account's own data.
  * Pure: the caller makes sure `view` belongs to the account switched to.
  */
 export const destinationPath = (view: AccountView, destination: AccountDestination): string => {
   switch (destination.kind) {
     case 'home':
-      return getHomePath();
+      // As Home's own tile: at the room last open there, on a phone its list.
+      return (!view.mobile && lastPathInHome(view)) || getHomePath();
     case 'notifications':
       return getInboxNotificationsPath();
     case 'invites':

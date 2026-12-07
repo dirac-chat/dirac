@@ -95,6 +95,7 @@ import { PopOut } from '../../../components/popout';
 import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
 import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
 import { InviteUserPrompt } from '../../../components/invite-user-prompt';
+import * as railCss from './AccountRail.css';
 
 type SpaceMenuProps = {
   room: RoomSummary;
@@ -655,8 +656,10 @@ function ClosedSpaceFolder({
 
 type SpaceTabsProps = {
   scrollRef: RefObject<HTMLDivElement | null>;
+  /** Inside an account's group on the rail: no separator above. */
+  embedded?: boolean;
 };
-export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
+export function SpaceTabs({ scrollRef, embedded }: SpaceTabsProps) {
   const navigate = useNavigate();
   const rooms = useRooms();
   const command = useCommand();
@@ -856,8 +859,8 @@ export function SpaceTabs({ scrollRef }: SpaceTabsProps) {
   if (sidebarItems.length === 0) return null;
   return (
     <>
-      <SidebarStackSeparator />
-      <SidebarStack>
+      {!embedded && <SidebarStackSeparator />}
+      <SidebarStack className={embedded ? railCss.SpacesStack : undefined}>
         {sidebarItems.map((item) => {
           if (typeof item === 'object') {
             if (openedFolder.has(item.id)) {

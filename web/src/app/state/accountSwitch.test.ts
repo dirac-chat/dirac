@@ -212,3 +212,17 @@ test("a switch's history entry names its account, other entries none", () => {
   assert.equal(switchedAccount({ other: 1 }), undefined);
   assert.equal(switchedAccount({ diracAccount: 3 }), undefined);
 });
+
+test('Home opens at its last room while that room is there, else at its list', () => {
+  const saved = { home: path(getHomeRoomPath(stray.roomId)) };
+  assert.equal(
+    destinationPath(view([stray], [], saved), { kind: 'home' }),
+    getHomeRoomPath(stray.roomId)
+  );
+  assert.equal(destinationPath(view([], [], saved), { kind: 'home' }), '/home/');
+  assert.equal(destinationPath(view([stray], [], saved, true), { kind: 'home' }), '/home/');
+  assert.equal(
+    destinationPath(view([], [], { home: path('/home/create/') }), { kind: 'home' }),
+    '/home/create/'
+  );
+});

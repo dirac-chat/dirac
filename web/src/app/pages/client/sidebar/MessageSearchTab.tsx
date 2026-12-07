@@ -39,7 +39,7 @@ export function MessageSearchTab() {
       <SidebarItemTooltip tooltip="Search Messages">
         {(triggerRef) => (
           <SidebarAvatar ref={triggerRef} outlined>
-            <Icon src={Icons.Search} filled={active} />
+            <Icon src={Icons.MessageSearch} />
           </SidebarAvatar>
         )}
       </SidebarItemTooltip>

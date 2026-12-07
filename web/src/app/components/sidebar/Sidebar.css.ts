@@ -130,13 +130,14 @@ export const SidebarItemBadge = recipe({
   ],
   variants: {
     hasCount: {
+      // At the tile's upper right.
       true: {
         top: toRem(-6),
-        left: toRem(-6),
+        right: toRem(-6),
       },
       false: {
         top: toRem(-2),
-        left: toRem(-2),
+        right: toRem(-2),
       },
     },
   },
@@ -178,6 +179,16 @@ export const SidebarAvatar = recipe({
       true: {
         border: `${config.borderWidth.B300} solid transparent`,
         backgroundColor: diracColor.RailTile,
+        selectors: {
+          // A tile's own glyph does not change when it is selected: the tile
+          // does.
+          '*:hover > &': {
+            backgroundColor: diracColor.RailTileHover,
+          },
+          '[data-selected=true] > &': {
+            backgroundColor: diracColor.RailTileSelected,
+          },
+        },
       },
     },
   },

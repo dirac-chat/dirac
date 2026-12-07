@@ -90,6 +90,15 @@ const seed = async () => {
       await me.setState(space, 'm.space.child', child, { via: [me.server] });
       await me.setState(child, 'm.space.parent', space, { via: [me.server], canonical: true });
     }
+    // The second account has many spaces, so that the rail scrolls.
+    if (index === 1) {
+      for (let extra = 1; extra <= 5; extra += 1) {
+        await me.createRoom({
+          name: `${who}'s Club ${extra}`,
+          creation_content: { type: 'm.space' },
+        });
+      }
+    }
     const notes = await me.createRoom({ name: `${who}'s Notes` });
     await me.send(lounge, `${who} says hello in the lounge`);
     await me.send(garden, `${who} waters the garden`);
@@ -160,6 +169,17 @@ const sampleSwitch = async (page, run, arg) => {
           timeline: visible(
             '[data-message-id], [data-item-id], [data-room-intro], [data-timeline-loading], [data-testid="timeline-handoff"]:not(:empty)'
           ),
+          groups: document.querySelectorAll('[data-testid="account-group"]').length,
+          ...(() => {
+            const box = document.querySelector('[data-testid="rail-scroll"]');
+            return box
+              ? {
+                  railTop: Math.round(box.scrollTop),
+                  keptTop: box.dataset.keptTop ?? null,
+                  railMax: Math.round(box.scrollHeight - box.clientHeight),
+                }
+              : { railTop: null, railMax: null };
+          })(),
         });
       };
       let settledAt;
@@ -227,6 +247,11 @@ const checkFrames = (label, frames, { from, to, fromUrl, toUrl, foreign, rail, o
     if (frame.title && foreign(frame.account).includes(frame.title)) {
       note(`${frame.account} shows "${frame.title}"`);
     }
+    if (frame.groups !== frames[0].groups) note(`${frame.groups} account groups`);
+    // The rail stays where it was, unless its content leaves no room to.
+    const kept =
+      frames[0].railTop === null ? null : Math.min(frames[0].railTop, frame.railMax ?? 0);
+    if (frame.railTop !== kept) note(`rail scrolled to ${frame.railTop} of ${frame.railMax}`);
     if (ownTitle && frame.account === to && index > toSeen && frame.title !== ownTitle) {
       if (frame.title !== null || !frame.timeline) note(`title ${frame.title}`);
     }
@@ -502,6 +527,89 @@ const run = async (context, page) => {
       });
       assert.equal(await shownAccount(page), c.me.userId);
     }
+
+    // The rail itself: another account's space and another account's
+    // avatar switch in one click each, the rail scrolled to its end stays
+    // there, and a group collapses to its avatar and opens again.
+    const group = (entry) => `[data-testid="account-group"][data-account="${entry.me.userId}"]`;
+    const railClick = (selector) =>
+      sampleSwitch(
+        page,
+        (target) =>
+          new Promise((resolve) => {
+            const before = document.documentElement.dataset.account;
+            const element = document.querySelector(target);
+            if (!element) {
+              resolve({ status: 'missing' });
+              return;
+            }
+            element.click();
+            const began = performance.now();
+            const wait = () => {
+              const now = document.documentElement.dataset.account;
+              if (now !== before)
+                setTimeout(() => resolve({ status: 'opened', account: now }), 400);
+              else if (performance.now() - began > 10_000) resolve({ status: 'timeout' });
+              else requestAnimationFrame(wait);
+            };
+            wait();
+          }),
+        selector
+      );
+    await open(a, phone ? { kind: 'home' } : { kind: 'room', roomId: a.lounge });
+    await page.locator(group(b)).waitFor(PATIENCE);
+    // As far down as the rail scrolls, as a turn of the user's wheel does.
+    await page.evaluate(() => {
+      const rail = document.querySelector('[data-testid="rail-scroll"]');
+      if (!rail) return;
+      rail.dispatchEvent(new WheelEvent('wheel', { deltaY: 2000 }));
+      rail.scrollTop = rail.scrollHeight;
+    });
+    await page.waitForFunction(() => {
+      const rail = document.querySelector('[data-testid="rail-scroll"]');
+      return !rail || rail.scrollHeight - rail.clientHeight < 1 || rail.scrollTop > 0;
+    });
+    fromUrl = await page.evaluate(() => document.documentElement.dataset.path);
+    sampled = await railClick(`${group(b)} button[data-id="${b.space}"]`);
+    assert.equal(sampled.outcome.status, 'opened', JSON.stringify(sampled.outcome));
+    toUrl = await page.evaluate(() => document.documentElement.dataset.path);
+    if (!phone) await titleShows(`${b.who}'s Garden`);
+    checkFrames(label("rail: another account's space"), sampled.frames, {
+      from: a.me.userId,
+      to: b.me.userId,
+      fromUrl,
+      toUrl,
+      foreign,
+      rail: true,
+      ownTitle: phone ? undefined : `${b.who}'s Garden`,
+    });
+    fromUrl = toUrl;
+    sampled = await railClick(`${group(a)} [data-testid="account-home"]`);
+    assert.equal(sampled.outcome.status, 'opened', JSON.stringify(sampled.outcome));
+    toUrl = await page.evaluate(() => document.documentElement.dataset.path);
+    assert.match(toUrl, /^\/home\//);
+    checkFrames(label("rail: another account's avatar"), sampled.frames, {
+      from: b.me.userId,
+      to: a.me.userId,
+      fromUrl,
+      toUrl,
+      foreign,
+      rail: !phone || toUrl === '/home/',
+    });
+    const toggle = page.locator(`${group(b)} [data-testid="account-toggle"]`);
+    await toggle.click();
+    await page.locator(`${group(b)} [aria-expanded="false"]`).waitFor(PATIENCE);
+    // Its spaces slide shut and can no longer be reached.
+    await page.waitForFunction(
+      (selector) => {
+        const shut = document.querySelector(`${selector} [inert]`);
+        return !!shut && shut.getBoundingClientRect().height < 1;
+      },
+      group(b),
+      PATIENCE
+    );
+    await toggle.click();
+    await page.locator(`${group(b)} button[data-id="${b.space}"]`).waitFor(PATIENCE);
 
     // A space the account is not in opens its Home; an account not on this
     // device is refused and nothing changes.

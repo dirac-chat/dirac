@@ -211,6 +211,8 @@ const run = async (page) => {
   const listed =
     (await friend.get(`/directory/list/room/${encodeURIComponent(square)}`)).visibility ===
     'public';
+  // Explore Community is in the rail's add menu.
+  await page.getByTestId('create-tab').click();
   await page.getByTestId('explore-tab').click();
   await page.waitForURL(/#\/explore\//, PATIENCE);
   const search = page.locator('input[name="searchInput"]');
@@ -232,6 +234,7 @@ const run = async (page) => {
     await page.getByText('No communities found!').waitFor(PATIENCE);
   }
 
+  await page.getByTestId('create-tab').click();
   await page.getByTestId('explore-tab').click();
   await page.getByRole('link', { name: 'Featured', exact: true }).click();
   await card(page, 'Featured harbor').getByText('Sail from here').waitFor(PATIENCE);

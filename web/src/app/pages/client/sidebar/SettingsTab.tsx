@@ -1,20 +1,13 @@
 import React, { useState } from 'react';
-import { Text } from 'folds';
+import { Icon, Icons } from 'folds';
 import { SidebarItem, SidebarItemTooltip, SidebarAvatar } from '../../../components/sidebar';
-import { UserAvatar } from '../../../components/user-avatar';
-import { getMxIdLocalPart } from '../../../utils/matrix';
-import { nameInitials } from '../../../utils/common';
-import { useAccount, useStreamItem } from '../../../../backend/hooks';
 import { Settings } from '../../../features/settings';
 import { SettingsModal } from '../../../components/SettingsModal';
 
-/** The account at the bottom of the sidebar; it opens the settings. */
+/** The gear at the bottom of the rail; it opens the open account's settings. */
 export function SettingsTab() {
-  const account = useAccount();
-  const summary = useStreamItem('accounts', {}, undefined, account);
   const [settings, setSettings] = useState(false);
 
-  const displayName = summary?.displayName ?? getMxIdLocalPart(account) ?? account;
   const closeSettings = () => setSettings(false);
 
   return (
@@ -24,16 +17,13 @@ export function SettingsTab() {
         as="button"
         type="button"
         data-testid="account-tab"
+        aria-label="Settings"
         onClick={() => setSettings(true)}
       >
-        <SidebarItemTooltip tooltip="User Settings">
+        <SidebarItemTooltip tooltip="Settings">
           {(triggerRef) => (
-            <SidebarAvatar ref={triggerRef}>
-              <UserAvatar
-                userId={account}
-                src={summary?.avatarUrl}
-                renderFallback={() => <Text size="H4">{nameInitials(displayName)}</Text>}
-              />
+            <SidebarAvatar ref={triggerRef} outlined>
+              <Icon src={Icons.Setting} />
             </SidebarAvatar>
           )}
         </SidebarItemTooltip>

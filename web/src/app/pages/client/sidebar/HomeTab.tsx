@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, forwardRef, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, forwardRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Box, Icon, Icons, Menu, RectCords, config, toRem } from 'folds';
 import { useAtomValue } from 'jotai';
@@ -24,6 +24,7 @@ import { useHomeRooms } from '../home/useHomeRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { stopPropagation } from '../../../utils/keyboard';
 import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
+import type { Unread } from '../../../../types/matrix/room';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
@@ -55,7 +56,20 @@ const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose, mobi
   );
 });
 
-export function HomeTab() {
+type HomeTabProps = {
+  /** What the tile shows: the account's avatar on the account rail. */
+  avatar?: ReactNode;
+  /** The tile's name, for its tooltip. */
+  label?: string;
+  /** The avatar's own class (the account rail frames it). */
+  avatarClassName?: string;
+  /** What the badge shows instead of Home's own unread (a collapsed group). */
+  unread?: Unread;
+  /** The account is open on one of its spaces: the dim mark beside it. */
+  current?: boolean;
+};
+
+export function HomeTab({ avatar, label, avatarClassName, unread, current }: HomeTabProps = {}) {
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
@@ -63,7 +77,7 @@ export function HomeTab() {
 
   const roomToUnread = useAtomValue(roomToUnreadAtom);
   const orphanRooms = useHomeRooms();
-  const homeUnread = aggregateNotificationUnread(orphanRooms, roomToUnread);
+  const homeUnread = unread ?? aggregateNotificationUnread(orphanRooms, roomToUnread);
   const homeSelected = useHomeSelected();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
 
@@ -96,11 +110,18 @@ export function HomeTab() {
       type="button"
       onClick={handleHomeClick}
       data-testid="home-tab"
+      data-account-current={current ? 'true' : undefined}
+      aria-label={label ? `${label}: Home` : undefined}
     >
-      <SidebarItemTooltip tooltip="Home">
+      <SidebarItemTooltip tooltip={label ?? 'Home'}>
         {(triggerRef) => (
-          <SidebarAvatar ref={triggerRef} outlined onContextMenu={handleContextMenu}>
-            <Icon src={Icons.Home} filled={homeSelected} />
+          <SidebarAvatar
+            ref={triggerRef}
+            className={avatarClassName}
+            outlined={!avatar}
+            onContextMenu={handleContextMenu}
+          >
+            {avatar ?? <Icon src={Icons.Home} filled={homeSelected} />}
           </SidebarAvatar>
         )}
       </SidebarItemTooltip>

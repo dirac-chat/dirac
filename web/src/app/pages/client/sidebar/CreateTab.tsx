@@ -14,7 +14,11 @@ import { ContainerColor } from '../../../styles/ContainerColor.css';
 import {
   encodeSearchParamValueArray,
   getCreatePath,
+  getExploreFeaturedPath,
+  getExplorePath,
+  getExploreServerPath,
   getSpacePath,
+  joinPathComponent,
   withSearchParam,
 } from '../../pathUtils';
 import { useCreateSelected } from '../../../hooks/router/useCreateSelected';
@@ -24,9 +28,24 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { MobileActionMenu } from '../../../components/mobile-action-menu';
 import { PopOut } from '../../../components/popout';
+import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
+import { useAccount } from '../../../../backend/hooks';
+import { useClientConfig } from '../../../hooks/useClientConfig';
+import { readNavToActivePath } from '../../../state/navToActivePath';
+import { getMxIdServer } from '../../../utils/matrix';
 
-export function CreateTab() {
-  const createSelected = useCreateSelected();
+type CreateTabProps = {
+  /**
+   * The account the button adds to, when it is not the open one: each of
+   * its actions opens that account first, at the page it asks for.
+   */
+  account?: string;
+};
+
+export function CreateTab({ account }: CreateTabProps = {}) {
+  const switchTo = useSwitchAccount();
+  const foreign = account !== undefined;
+  const createSelected = useCreateSelected() && !foreign;
   const screenSize = useScreenSizeContext();
   const mobileMenu = screenSize === ScreenSize.Mobile || mobileOrTablet();
 
@@ -38,8 +57,34 @@ export function CreateTab() {
     setMenuCords(menuCords ? undefined : evt.currentTarget.getBoundingClientRect());
   };
 
+  /** Opens a page of the client in the account the button belongs to. */
+  const openPage = (path: string) => {
+    if (account !== undefined) {
+      switchTo(account, { kind: 'path', path }).catch(() => undefined);
+    } else {
+      navigate(path);
+    }
+  };
+
   const handleCreateSpace = () => {
-    navigate(getCreatePath());
+    openPage(getCreatePath());
+    setMenuCords(undefined);
+  };
+
+  const open = useAccount();
+  const clientConfig = useClientConfig();
+  /** Where Explore opens in the account: where it was left, else its server. */
+  const explorePath = (target: string): string => {
+    if (screenSize === ScreenSize.Mobile) return getExplorePath();
+    const saved = readNavToActivePath(target, 'explore');
+    if (saved) return joinPathComponent(saved);
+    if (clientConfig.featuredCommunities?.openAsDefault) return getExploreFeaturedPath();
+    const server = getMxIdServer(target);
+    return server ? getExploreServerPath(server) : getExplorePath();
+  };
+
+  const handleExplore = () => {
+    openPage(explorePath(account ?? open));
     setMenuCords(undefined);
   };
 
@@ -85,13 +130,31 @@ export function CreateTab() {
             </Text>
           </SettingTile>
         </SequenceCard>
+        <SequenceCard
+          style={{ padding: config.space.S300 }}
+          variant="Surface"
+          direction="Column"
+          gap="100"
+          radii="0"
+          as="button"
+          type="button"
+          onClick={handleExplore}
+          data-testid="explore-tab"
+        >
+          <SettingTile before={<Icon size="400" src={Icons.Explore} />}>
+            <Text size="H6">Explore Community</Text>
+            <Text size="T300" priority="300">
+              Find public spaces and rooms to join.
+            </Text>
+          </SettingTile>
+        </SequenceCard>
       </Box>
     </Menu>
   );
 
   return (
     <SidebarItem active={createSelected}>
-      <SidebarItemTooltip tooltip="Add Space">
+      <SidebarItemTooltip tooltip="Add">
         {(triggerRef) => (
           <>
             {menuCords && mobileMenu && (
@@ -140,7 +203,7 @@ export function CreateTab() {
                 onOpen={(roomIdOrAlias, viaServers) => {
                   setJoinAddress(false);
                   const path = getSpacePath(roomIdOrAlias);
-                  navigate(
+                  openPage(
                     viaServers
                       ? withSearchParam<_RoomSearchParams>(path, {
                           viaServers: encodeSearchParamValueArray(viaServers),

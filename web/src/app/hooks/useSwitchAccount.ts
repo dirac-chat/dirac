@@ -19,6 +19,7 @@ import { readNavToActivePath } from '../state/navToActivePath';
 import { setLastActivePath } from '../pages/lastActivePath';
 import { ScreenSize, useScreenSizeContext } from './useScreenSize';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../features/recovery/backupChoice';
+import { AccountDataEvent } from '../../types/matrix/accountData';
 
 export type { AccountDestination, SwitchOutcome } from '../state/accountSwitch';
 
@@ -79,6 +80,10 @@ export const warmAccount = (backend: AppBackend, summary: AccountSummary) => {
     replica.store('keyBackup', {}, account, signIn),
     replica.store('accountData', { type: KEY_BACKUP_EVENT }, account, signIn),
     replica.store('accountData', { type: BACKUP_DISABLED_EVENT }, account, signIn),
+    // What the rail shows of the account: its space order and folders, and
+    // what its verification mark reads.
+    replica.store('accountData', { type: AccountDataEvent.CinnySpaces }, account, signIn),
+    replica.store('devices', {}, account, signIn),
   ];
   stores.forEach((store) => replica.retain(store));
   const ready = () => {
