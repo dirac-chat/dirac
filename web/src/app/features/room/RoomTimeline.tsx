@@ -1551,7 +1551,7 @@ export function RoomTimeline({
   }, [onClosed, onHold]);
 
   const restoreAfterResize = useCallback(() => {
-    if (!positionedRef.current || placeLinked()) return;
+    if (placeLinked() || !positionedRef.current) return;
     restorePosition();
     recordAnchor();
     scheduleMarkRead();
