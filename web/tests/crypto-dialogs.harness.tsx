@@ -5,8 +5,8 @@
 // another window started one, a key kept in another window, and a backup
 // read again after a failed delete; and the Devices page with and without
 // the pages of the account's identity provider. `?view=` picks what is
-// mounted: `verification` (the default), `reset`, `finish`, `delete` or
-// `devices`.
+// mounted: `verification` (the default), `reset`, `finish`, `delete`,
+// `message-keys`, `verify-with-recovery` or `devices`.
 
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -16,8 +16,11 @@ import { DeviceVerification } from '../src/app/features/verification/DeviceVerif
 import {
   DeleteMessageBackup,
   FinishReset,
+  MessageKeysDialog,
   ResetProgressNotice,
+  VerifyWithRecovery,
 } from '../src/app/features/recovery/RecoveryDialogs';
+import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
 import { Devices } from '../src/app/features/settings/devices';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
@@ -76,6 +79,7 @@ backend.handle('verification.scan', () => hold('verification.scan'));
 backend.handle('verification.request', () => hold('verification.request'));
 backend.handle('verification.requestUser', () => hold('verification.requestUser'));
 backend.handle('crypto.requestDeviceVerification', () => hold('crypto.requestDeviceVerification'));
+backend.handle('crypto.recover', () => hold('crypto.recover'));
 backend.handle('crypto.cancelReset', () => hold('crypto.cancelReset'));
 backend.handle('crypto.stagedRecoveryKey', () => hold('crypto.stagedRecoveryKey'));
 backend.handle('crypto.dropRecoveryKey', () => hold('crypto.dropRecoveryKey'));
@@ -214,6 +218,16 @@ function Page() {
   if (view === 'finish') return <Closable>{(close) => <FinishReset onClose={close} />}</Closable>;
   if (view === 'delete') {
     return <Closable>{(close) => <DeleteMessageBackup onClose={close} />}</Closable>;
+  }
+  if (view === 'message-keys') {
+    return (
+      <MessageKeysProvider>
+        <Closable>{(close) => <MessageKeysDialog onClose={close} openDevices={close} />}</Closable>
+      </MessageKeysProvider>
+    );
+  }
+  if (view === 'verify-with-recovery') {
+    return <Closable>{(close) => <VerifyWithRecovery onClose={close} />}</Closable>;
   }
   if (view === 'devices') {
     return (

@@ -192,9 +192,9 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
   const [state, recover] = useAsyncCallback<null, unknown, [string]>(
     useCallback((key) => command('crypto.recover', { key }), [command])
   );
-  const loading =
-    state.status === AsyncStatus.Loading ||
-    (state.status === AsyncStatus.Success && !session?.verified);
+  const recovering = state.status === AsyncStatus.Loading;
+  const waitingForVerification = state.status === AsyncStatus.Success && !session?.verified;
+  const loading = recovering || waitingForVerification;
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -229,7 +229,7 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
   return (
     <RecoveryDialog
       title={recoverKeys ? 'Recover Message Keys' : 'Verify This Device'}
-      onClose={loading ? undefined : onClose}
+      onClose={recovering ? undefined : onClose}
     >
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         {replaced && (
@@ -272,12 +272,17 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
               <b>{recoverFailure(state.error)}</b>
             </Text>
           )}
+          {waitingForVerification && (
+            <Text size="T200" role="status">
+              Waiting for the homeserver to confirm device verification.
+            </Text>
+          )}
         </Box>
         <Button
           type="submit"
           variant="Primary"
           disabled={loading}
-          before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
+          before={recovering && <Spinner size="200" variant="Primary" fill="Solid" />}
         >
           <Text size="B400">{recoverKeys ? 'Recover' : 'Verify'}</Text>
         </Button>
@@ -305,14 +310,16 @@ export function MessageKeysDialog({
   const session = useStreamValue('session', {}, account);
   const { status, progress } = useMessageKeys();
   const [recover, setRecover] = useState(false);
-  if (recover) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
+  if (recover && session?.verified) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
   const needsHelp = status === 'stalled' || status === 'failed';
   return (
     <RecoveryDialog title="Message Keys" testId="message-keys-dialog" onClose={onClose}>
       <Text size="T300" role="status">
-        {messageKeysDescription(status)}
+        {session?.verified
+          ? messageKeysDescription(status)
+          : 'Verify this device to recover your message keys.'}
       </Text>
-      {progress && <BackupProgress {...progress} />}
+      {session?.verified && progress && <BackupProgress {...progress} />}
       {needsHelp && (
         <Button
           variant="Secondary"

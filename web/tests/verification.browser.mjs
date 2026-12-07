@@ -98,7 +98,7 @@ const pages = [];
  * With `seen`, the backend runs in a dedicated worker, whose requests the
  * suite's routes see; a shared worker's they do not.
  */
-const newDevice = async (from = browser, { seen = false, server = homeserver } = {}) => {
+const newDevice = async (from = browser, { seen = false } = {}) => {
   const context = await from.newContext();
   if (from === camera) await context.grantPermissions(['camera'], { origin: base });
   if (seen) {
@@ -106,8 +106,9 @@ const newDevice = async (from = browser, { seen = false, server = homeserver } =
       delete window.SharedWorker;
     });
   }
-  // The test homeserver is the app's only and default one, so that no step
-  // of the suite looks up a public homeserver.
+  // Every device uses the gate. A device verified earlier in the suite
+  // could also answer a later request for secrets.
+  const server = verificationProxy.url;
   await context.route('**/config.json', (route) =>
     route.fulfill({
       json: {
@@ -234,7 +235,7 @@ const run = async () => {
 
   // The first device gives the account its identity and its recovery, and
   // writes in an encrypted room.
-  const first = await newDevice(browser, { server: verificationProxy.url });
+  const first = await newDevice();
   await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
   await first.getByTestId('recovery-tab').click();
   const setup = first.getByTestId('recovery-dialog');

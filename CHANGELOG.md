@@ -27,6 +27,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Changed
 
 - Quick reactions show four choices, with your most-used reactions first and 👍, ❤️, 😂, and 🎉 filling any open spots.
+- The sidebar and Settings > Devices show when this device is verified and its message keys are still loading, and offer recovery if loading stalls or fails.
 - Activity-sorted room lists and recent room suggestions follow the latest message they can preview. Reactions leave the order alone, and encrypted messages can move a room up once they can be read.
 - When you scroll slightly above the latest message, the timeline still follows new messages. If you scroll farther back while keeping the latest message loaded, new arrivals can still join that view until it reaches 160 rows.
 - An automatic read receipt waits for the newest row to be visible. A message arriving at the same moment can also be marked read.
@@ -113,7 +114,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Message dialogs close when you leave their timeline, including a delete confirmation that was about to open.
 - Quick attachment sends no longer flash a card above the composer. A pending attachment gets a card after one second, and failures show immediately.
-- The sidebar and Settings > Devices confirm device verification as soon as it succeeds, show when message keys are still loading, and offer recovery if loading stalls or fails.
 - Settings > About > Clear Cache returns to the current page with drafts and staged files intact. Other tabs stay open, and Dirac explains if it cannot clear the cache.
 - Hide Typing & Read Receipts also hides typing indicators in the room list.
 - The automatic key backup restore retries after a failure or restart and switches to the new backup if it is replaced during a restore.

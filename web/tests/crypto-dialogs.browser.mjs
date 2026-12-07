@@ -377,6 +377,33 @@ try {
   await phone.getByTestId('remove-at-provider').waitFor(PATIENCE);
   assert.equal(await devices.getByTestId('provider-unreachable').count(), 0);
 
+  const keys = await open('message-keys');
+  const keysDialog = keys.getByTestId('message-keys-dialog');
+  await keysDialog.getByText('This device is verified.').waitFor(PATIENCE);
+  await keys.evaluate(() => {
+    window.cryptoDialogs.session({
+      verified: false,
+      recovery: 'incomplete',
+      identityReplaced: true,
+    });
+  });
+  await keysDialog.getByText('Verify this device to recover your message keys.').waitFor(PATIENCE);
+  assert.equal(await keysDialog.getByText('This device is verified.').count(), 0);
+
+  const recover = await open('verify-with-recovery');
+  await recover.evaluate(() => {
+    window.cryptoDialogs.session({ verified: false, recovery: 'incomplete' });
+  });
+  await recover.locator('input[name="keyInput"]').fill('a throwaway recovery key');
+  await recover.getByRole('button', { name: 'Verify', exact: true }).click(PATIENCE);
+  await waitingFor(recover, 'crypto.recover');
+  await answer(recover, 'crypto.recover', null);
+  await recover
+    .getByText('Waiting for the homeserver to confirm device verification.')
+    .waitFor(PATIENCE);
+  await recover.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
+  await recover.getByText('The dialog is closed.').waitFor(PATIENCE);
+
   for (const page of [
     verify,
     relogin,
@@ -387,6 +414,8 @@ try {
     unreadable,
     reread,
     devices,
+    keys,
+    recover,
   ]) {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   }
@@ -403,6 +432,8 @@ try {
       unreadableBackupKept: true,
       staleDeleteHidden: true,
       providerPagesOpened: true,
+      lostVerificationShown: true,
+      unconfirmedRecoveryClosable: true,
     })
   );
 } catch (error) {
