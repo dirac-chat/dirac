@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0] - 2026-12-06
+
 ### Added
 
 - Settings > About shows the build’s short commit hash next to the version and links to the commit on GitHub.
