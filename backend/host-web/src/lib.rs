@@ -837,12 +837,22 @@ impl Worker {
         });
         let host: Arc<dyn Host> = web_host.clone();
         let role = if name == HUB {
-            Role::Hub(
-                Hub::start(host, &build)
-                    .await
-                    .map_err(|e| JsValue::from_str(&e.to_string()))?,
-            )
+            let hub = Hub::start(host, &build)
+                .await
+                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let foreground = hub
+                .app
+                .app_state()
+                .last_active
+                .and_then(|account| hub.app.slot_of(&account));
+            matrix_sdk::sliding_sync::start_browser_poll_scheduler(&build, None, foreground);
+            Role::Hub(hub)
         } else if let Some(slot) = name.strip_prefix(ACCOUNT_PREFIX) {
+            matrix_sdk::sliding_sync::start_browser_poll_scheduler(
+                &build,
+                Some(slot.to_owned()),
+                None,
+            );
             start_account(host, slot, &build)
         } else {
             return Err(JsValue::from_str("not a backend worker name"));
@@ -878,7 +888,18 @@ impl Worker {
                 account.shutdown().await;
             }
         }
+        matrix_sdk::sliding_sync::stop_browser_poll_scheduler();
         self.host.fence().await;
+    }
+
+    /// Gives the account rendered by the focused tab its own sync capacity.
+    #[wasm_bindgen(js_name = showAccount)]
+    pub fn show_account(&self, account: String) {
+        if let Role::Hub(hub) = &self.role
+            && let Some(slot) = hub.app.slot_of(&account)
+        {
+            matrix_sdk::sliding_sync::set_browser_poll_foreground(&slot, true);
+        }
     }
 
     /// Takes in a file from a tab, for a command that follows to name.
@@ -1513,7 +1534,11 @@ impl Hub {
                 reply::<AccountsSetLabel>(self.app.set_label(&p.account, p.label).await?)
             }
             Request::AccountsSetActive(p) => {
-                reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
+                self.app.set_active(&p.account).await?;
+                if let Some(slot) = self.app.slot_of(&p.account) {
+                    matrix_sdk::sliding_sync::set_browser_poll_foreground(&slot, false);
+                }
+                reply::<AccountsSetActive>(())
             }
             Request::PushSetToken(_) => Err(BackendError::unsupported(
                 "pushes do not reach the backend in a browser",

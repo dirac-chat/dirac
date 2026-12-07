@@ -203,6 +203,11 @@ const attach = (port: TabPort) => {
     if (failure !== undefined) return;
     const file = message as { t?: string; id?: string; data?: ArrayBuffer; method?: string };
     try {
+      if (file?.t === 'show-account') {
+        const { account } = message as { account?: unknown };
+        if (typeof account === 'string') backend?.showAccount(account);
+        return;
+      }
       // Lets the browser suites break a worker as a panic would; never in a
       // production build.
       if (import.meta.env.DEV && file?.t === 'req' && file.method === 'dirac.test.break') {

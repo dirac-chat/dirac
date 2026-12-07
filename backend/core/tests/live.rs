@@ -9,6 +9,8 @@
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
 
+#[path = "live/send_encryption.rs"]
+mod send_encryption;
 mod support;
 // Pushers and pushes.
 #[path = "live/push.rs"]

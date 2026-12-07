@@ -563,6 +563,19 @@ export function ClientRoot({ children }: ClientRootProps) {
   }, [active, locationKey, stale]);
 
   const account = active?.account;
+  useLayoutEffect(() => {
+    if (!account) return undefined;
+    const show = () => {
+      if (!document.hidden && document.hasFocus()) backend.client.showAccount(account);
+    };
+    show();
+    window.addEventListener('focus', show);
+    document.addEventListener('visibilitychange', show);
+    return () => {
+      window.removeEventListener('focus', show);
+      document.removeEventListener('visibilitychange', show);
+    };
+  }, [account, backend]);
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
     account,
   });

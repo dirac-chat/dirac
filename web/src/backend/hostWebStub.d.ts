@@ -13,6 +13,7 @@ export class Worker {
   disconnect(id: number): void;
 
   receive(id: number, message: unknown): void;
+  showAccount(account: string): void;
 
   putFile(id: string, data: Uint8Array): void;
 

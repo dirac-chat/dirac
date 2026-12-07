@@ -28,6 +28,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- Messages in public rooms send promptly and rooms are marked read promptly in the browser when several accounts use the same homeserver.
 - Red buttons such as Delete and Logout are easier to read in the dark theme.
 - A mention shows the person's name as soon as Dirac knows it, also when the room's members load after the message is shown.
 - Debian package managers recognize Dirac prereleases as older than the stable release.

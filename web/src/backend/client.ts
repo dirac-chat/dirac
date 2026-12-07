@@ -40,6 +40,7 @@ export interface Transport {
    * to end instead of stopping it.
    */
   hold?(holding: boolean): void;
+  showAccount?(account: string): void;
 }
 
 /** A command the backend refused, or a stream it ended. */
@@ -175,6 +176,11 @@ export class BackendClient {
   /** See `Transport.hold`. */
   hold(holding: boolean): void {
     this.transport.hold?.(holding);
+  }
+
+  /** Tells the browser backend which account the focused tab displays. */
+  showAccount(account: string): void {
+    this.transport.showAccount?.(account);
   }
 
   constructor(transport: Transport) {

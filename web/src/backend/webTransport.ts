@@ -319,6 +319,10 @@ export class WebTransport implements Transport {
     this.ports.forEach((port) => port.postMessage({ t: holding ? 'hold' : 'release' }));
   }
 
+  showAccount(account: string): void {
+    if (!this.closed) this.port(HUB).postMessage({ t: 'show-account', account });
+  }
+
   /**
    * Starts the worker that holds the account's search index, if this tab is
    * the one to: of all the tabs, the one holding the account's index lock.
