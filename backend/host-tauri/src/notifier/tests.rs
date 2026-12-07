@@ -528,6 +528,8 @@ fn on_android_the_notifier_follows_every_account_by_itself() {
             Some(&Shown::Invites {
                 account: ANA.into(),
                 account_name: "Ana Lima".into(),
+                // Bo is signed in too, under the same display name.
+                account_label: Some(ANA.into()),
                 new: vec!["Jazz club".into()],
             })
         );
@@ -1080,4 +1082,27 @@ fn a_count_that_drops_for_a_moment_holds_back_nothing() {
         decide(&state, ANA, &event, false, 1),
         Decision::Show(_)
     ));
+}
+
+#[test]
+fn each_notification_names_its_account_when_several_are_signed_in() {
+    let mut state = state_with(vec![room("!a", "Alpha", 1)]);
+    let event = notification("!a", "$1");
+    let label = |state: &State| match decide(state, ANA, &event, false, 1) {
+        Decision::Show(Shown::Message { account_label, .. }) => account_label,
+        other => panic!("{other:?}"),
+    };
+    // One account: nothing.
+    assert_eq!(label(&state), None);
+    state.accounts.insert(
+        BO.into(),
+        AccountKnown {
+            name: "Bo Park".into(),
+            ..AccountKnown::default()
+        },
+    );
+    assert_eq!(label(&state).as_deref(), Some("Ana Lima"));
+    // Two that share a display name are told apart by their Matrix ID.
+    state.accounts.get_mut(BO).unwrap().name = "Ana Lima".into();
+    assert_eq!(label(&state).as_deref(), Some(ANA));
 }

@@ -11,6 +11,8 @@ import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { shellNotifications } from '../../../utils/desktop';
+import { androidNotifications } from '../../../utils/androidNotifications';
+import { AndroidSystemNotification } from './AndroidSystemNotification';
 
 function EmailNotification() {
   const command = useCommand();
@@ -104,6 +106,23 @@ export function SystemNotification() {
   const requestNotificationPermission = () => {
     window.Notification.requestPermission();
   };
+
+  // The Android app notifies natively, with Android's permission.
+  if (androidNotifications()) {
+    return (
+      <Box direction="Column" gap="100">
+        <AndroidSystemNotification />
+        <SequenceCard
+          className={SequenceCardStyle}
+          variant="SurfaceVariant"
+          direction="Column"
+          gap="400"
+        >
+          <EmailNotification key={JSON.stringify([account, signIn])} />
+        </SequenceCard>
+      </Box>
+    );
+  }
 
   return (
     <Box direction="Column" gap="100">

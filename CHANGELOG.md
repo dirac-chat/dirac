@@ -12,6 +12,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Home holds your direct chats and your inbox in one list: Notifications and Invites at the top, then pinned rooms, People (direct chats, with + to start one), Rooms (with + to create a room or join one by its address) and muted rooms.
 - Home holds your direct chats and your inbox in one list: Notifications and Invites at the top, then pinned rooms, People (direct chats, with + to start one), Rooms (with + to create a room or join one by its address) and muted rooms. Its menu marks the people or the rooms as read.
 - The Android app shows system notifications for messages and invitations, for every signed-in account: one conversation per room with its latest messages, grouped by account, with Dirac's own sounds in channels you can tune in Android's settings. The lock screen shows only the room's name. For now they arrive while Dirac runs, including briefly in the background.
+- On Android, tapping a notification opens its account at the room and the message, also when Dirac was not open. With more than one account signed in, each notification names its account.
+- On Android, Dirac asks once after you sign in whether it may show notifications. Settings > Notifications shows whether Android allows them, with Allow or Open Settings, a Show Message Content switch, a test notification, and whether each account is notified while Dirac is closed.
 
 ### Changed
 

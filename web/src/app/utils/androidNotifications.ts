@@ -1,6 +1,7 @@
 import { addPluginListener, invoke, type PluginListener } from '@tauri-apps/api/core';
 import { isTauriApp } from './desktop';
 import { isAndroid } from './user-agent';
+import type { NotificationTap } from '../state/notificationTap';
 
 // Bridge to the Android app's notifications (`tauri-plugin-notifier`). The
 // backend's notifier shows them by itself, natively, also while the page does
@@ -57,14 +58,6 @@ export const requestAndroidNotificationPermission = async (): Promise<Notificati
 /** Opens the system's settings for the app's notifications. */
 export const openAndroidNotificationSettings = (): Promise<void> =>
   invoke('plugin:notifier|open_settings');
-
-/** A notification the user tapped. */
-export type NotificationTap = {
-  account: string;
-  opens: 'room' | 'invites' | 'account';
-  roomId?: string;
-  eventId?: string;
-};
 
 /** The notification the user tapped last, once; also one that launched the app. */
 export const takeNotificationTap = async (): Promise<NotificationTap | undefined> =>

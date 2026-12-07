@@ -78,6 +78,7 @@ import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clie
 import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
+import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
 
 function ClientRootLoading() {
   return (
@@ -642,6 +643,8 @@ export function ClientRoot({ children }: ClientRootProps) {
   const active = pickActiveAccount(accounts, preferred);
   useWarmAccounts(accounts, active?.account);
   useShellNotifications();
+  // A tap on one of the Android app's notifications opens its account there.
+  useAndroidNotificationTaps(accountsStatus === 'ready' && active !== undefined);
   useSwitchForTests();
   // A session ended elsewhere, as when a lost device is signed out from
   // another one: the texts of deleted messages it kept go at once, not when

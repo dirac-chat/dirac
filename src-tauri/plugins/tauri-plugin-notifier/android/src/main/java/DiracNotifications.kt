@@ -209,6 +209,41 @@ object DiracNotifications {
       .build()
   }
 
+  private var pendingTap: Intent? = null
+  private var tapListener: (() -> Unit)? = null
+
+  /**
+   * Keeps a tap on one of Dirac's notifications for the page, which takes it
+   * when it is ready (`take_tap`). Any activity of the app may hand over the
+   * intent it was started or resumed with: one that was not a tap, or a task
+   * opened again from Recents, is not kept. Whether it was a tap.
+   */
+  @JvmStatic
+  @JvmOverloads
+  fun offerTap(intent: Intent?, launch: Boolean = false): Boolean {
+    if (intent?.action != ACTION_OPEN || intent.getStringExtra(EXTRA_ACCOUNT) == null) return false
+    if (launch && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+    val listener = synchronized(lock) {
+      pendingTap = Intent(intent)
+      tapListener
+    }
+    listener?.invoke()
+    return true
+  }
+
+  /** The tap kept for the page, once. */
+  @JvmStatic
+  fun takeTap(): Intent? = synchronized(lock) { pendingTap.also { pendingTap = null } }
+
+  @JvmStatic
+  fun hasTap(): Boolean = synchronized(lock) { pendingTap != null }
+
+  /** Who is told when a tap is kept: the plugin, which tells the page. */
+  @JvmStatic
+  fun onTap(listener: (() -> Unit)?) {
+    synchronized(lock) { tapListener = listener }
+  }
+
   /** Whether one of the app's activities is on screen now. */
   @JvmStatic
   fun foreground(): Boolean {
@@ -300,6 +335,8 @@ object DiracNotifications {
     val text = request.optString("text").ifBlank { "New message" }
     val channel = request.optString("channel", CHANNEL_ROOMS)
     val unread = request.optInt("unread", 1).coerceAtLeast(1)
+    // Which account, when more than one is signed in.
+    val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
     val replaces = request.optBoolean("replaces")
     val time = System.currentTimeMillis()
     val tag = roomTag(account, room)
@@ -347,6 +384,7 @@ object DiracNotifications {
       .setWhen(time)
       .setShowWhen(true)
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+      .setSubText(label)
       .setPriority(priority(channel))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(public)
@@ -367,6 +405,7 @@ object DiracNotifications {
     val accountName = request.optString("accountName", account)
     val rooms = request.optJSONArray("rooms")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty()
     val channel = request.optString("channel", CHANNEL_INVITATIONS)
+    val label = request.optString("accountLabel").takeIf { request.has("accountLabel") && it.isNotBlank() && it != "null" }
     val tag = invitesTag(account)
     val text = when (rooms.size) {
       0 -> "You have a new invitation"
@@ -387,6 +426,7 @@ object DiracNotifications {
       .setStyle(if (rooms.size > 1) inbox else null)
       .setNumber(rooms.size.coerceAtLeast(1))
       .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+      .setSubText(label)
       .setPriority(priority(channel))
       .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
       .setPublicVersion(public)

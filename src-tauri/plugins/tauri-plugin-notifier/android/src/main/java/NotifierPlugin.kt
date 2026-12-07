@@ -24,11 +24,11 @@ private const val PERMISSION = "postNotification"
  * (Android 13 and later), the state Settings shows, the system's notification
  * settings, and the notification the user tapped.
  *
- * A tap sends the activity an intent ([DiracNotifications.ACTION_OPEN]). The
- * plugin keeps it until the page takes it with `take_tap`, and fires `tap`
- * so a page that is listening takes it at once. A tap that launched the
- * activity is read when the plugin loads, before the page can ask, and kept
- * however long the page takes to load.
+ * A tap sends the activity an intent ([DiracNotifications.ACTION_OPEN]),
+ * which [DiracNotifications.offerTap] keeps for the process until the page
+ * takes it with `take_tap`; `tap` tells a page that is listening to take it
+ * at once. A tap that launched the activity is read when the plugin loads,
+ * before the page can ask, and kept however long the page takes to load.
  */
 @TauriPlugin(
   permissions = [
@@ -36,50 +36,43 @@ private const val PERMISSION = "postNotification"
   ]
 )
 class NotifierPlugin(private val activity: Activity) : Plugin(activity) {
-  private val lock = Any()
-  private var pending: JSObject? = null
-
   override fun load(webView: WebView) {
     super.load(webView)
     DiracNotifications.ensureChannels(activity.applicationContext)
-    // A tap that launched the activity. Android hands a task opened again
-    // from Recents its first intent once more, which is no tap.
-    val launch = activity.intent
-    if (launch != null && (launch.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0 && keep(launch)) {
+    DiracNotifications.onTap { trigger("tap", JSObject()) }
+    // A tap that launched the activity. An activity created later in the
+    // same process hands over its own intent (N1's activity bookkeeping
+    // calls `DiracNotifications.offerTap`).
+    if (DiracNotifications.offerTap(activity.intent, launch = true)) {
       activity.intent = Intent(Intent.ACTION_MAIN)
     }
   }
 
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
-    if (keep(intent)) trigger("tap", JSObject())
+    DiracNotifications.offerTap(intent)
   }
 
   // The nudge can be lost on its way to a page that was frozen in the
   // background: a tap always brings the activity forward, so it comes again.
   override fun onResume() {
     super.onResume()
-    if (synchronized(lock) { pending != null }) trigger("tap", JSObject())
-  }
-
-  private fun keep(intent: Intent): Boolean {
-    if (intent.action != DiracNotifications.ACTION_OPEN) return false
-    val account = intent.getStringExtra(DiracNotifications.EXTRA_ACCOUNT) ?: return false
-    val tap = JSObject()
-    tap.put("account", account)
-    tap.put("opens", intent.getStringExtra(DiracNotifications.EXTRA_OPENS) ?: "room")
-    intent.getStringExtra(DiracNotifications.EXTRA_ROOM_ID)?.let { tap.put("roomId", it) }
-    intent.getStringExtra(DiracNotifications.EXTRA_EVENT_ID)?.let { tap.put("eventId", it) }
-    synchronized(lock) { pending = tap }
-    return true
+    if (DiracNotifications.hasTap()) trigger("tap", JSObject())
   }
 
   /** The notification the user tapped last, once. */
   @Command
   fun takeTap(invoke: Invoke) {
-    val tap = synchronized(lock) { pending.also { pending = null } }
+    val intent = DiracNotifications.takeTap()
     val result = JSObject()
-    if (tap != null) result.put("tap", tap)
+    if (intent != null) {
+      val tap = JSObject()
+      tap.put("account", intent.getStringExtra(DiracNotifications.EXTRA_ACCOUNT))
+      tap.put("opens", intent.getStringExtra(DiracNotifications.EXTRA_OPENS) ?: "room")
+      intent.getStringExtra(DiracNotifications.EXTRA_ROOM_ID)?.let { tap.put("roomId", it) }
+      intent.getStringExtra(DiracNotifications.EXTRA_EVENT_ID)?.let { tap.put("eventId", it) }
+      result.put("tap", tap)
+    }
     invoke.resolve(result)
   }
 

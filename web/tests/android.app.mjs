@@ -767,6 +767,16 @@ const run = async () => {
     await row.waitFor(PATIENCE);
   };
   await row.waitFor(PATIENCE);
+  // Android 13 and later ask once after sign-in whether Dirac may notify; the
+  // page does not draw while Android's dialog covers it.
+  await pressSystemButton(/^Allow$/i, { timeout: 30_000 });
+  await eventually(
+    async () =>
+      /android\.permission\.POST_NOTIFICATIONS: granted=true/.test(
+        (await phone.shell(`dumpsys package ${pkg}`)).toString()
+      ),
+    { timeout: 10_000 }
+  );
   await shot('1-room-list');
   // A fresh install on Android asks once whether media loads on mobile data,
   // whatever the network. "Always" keeps what media did before the question.
@@ -1579,9 +1589,7 @@ const run = async () => {
   await timeline.getByText('sent from the phone').waitFor(PATIENCE);
 
   // Notifications: the app shows them itself, natively, also while its page
-  // is frozen in the background. Android 13 and later ask the user first;
-  // the suite answers for the user.
-  await phone.shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  // is frozen in the background (the permission was given at sign-in).
   const notificationRecords = async () =>
     (await phone.shell('dumpsys notification --noredact'))
       .toString()
@@ -1639,8 +1647,44 @@ const run = async () => {
   await row.waitFor(PATIENCE);
   await me.post(`/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`, {});
   await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
-  await row.click();
-  await page.getByTestId('timeline').getByText('or at one?').waitFor(PATIENCE);
+  // A tap in the shade opens the app at the room, at the message.
+  await back();
+  await eventually(async () => !(await inFront()), { timeout: 5_000 });
+  const tapped = await mentionMe('tap to open');
+  await eventually(
+    async () => /tap to open/.test((await roomNotification()) ?? ''),
+    { timeout: 25_000 }
+  );
+  await phone.shell('cmd statusbar expand-notifications');
+  await eventually(
+    async () => {
+      await phone.shell('uiautomator dump /sdcard/dirac-ui.xml');
+      const node = (await phone.shell('cat /sdcard/dirac-ui.xml'))
+        .toString()
+        .split('<node ')
+        .find((n) => / text="[^"]*tap to open[^"]*"/.test(n));
+      const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+      if (!bounds) return false;
+      const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
+      await phone.shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
+      return true;
+    },
+    { timeout: 20_000, every: 1_000 }
+  );
+  await eventually(inFront, { timeout: 15_000 });
+  await eventually(
+    () =>
+      page.evaluate(
+        ([room, event]) => {
+          const at = decodeURIComponent(window.location.hash);
+          return at.includes(room) && at.includes(event);
+        },
+        [talk, tapped]
+      ),
+    { timeout: 30_000 }
+  );
+  await page.getByTestId('timeline').getByText('tap to open').waitFor(PATIENCE);
+  console.log('notification tap: opened the room at the message');
 
   // A picture, through the backend's media scheme, which answers ranges.
   const sunsetPng = png(64, [200, 80, 40]);
@@ -2077,6 +2121,21 @@ const run = async () => {
   await pressSystemButton(/^save$/i, PATIENCE);
   const keysSaved = await savedOnDevice('dirac-keys', null, keysBefore, PATIENCE);
   assert.match(await readOnDevice(keysSaved.path), /^-----BEGIN MEGOLM SESSION DATA-----/);
+  await toRoomList();
+
+  // Settings > Notifications on Android: what Android allows, the switches,
+  // and a test notification, which Android shows.
+  await page.getByTestId('account-tab').click(PATIENCE);
+  await page.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
+  await page.getByText('Show notifications for new messages and invitations.').waitFor(PATIENCE);
+  await page.getByText('Show Message Content', { exact: true }).waitFor(PATIENCE);
+  await shot('5-settings-notifications');
+  await page.getByRole('button', { name: 'Send a test notification' }).click(PATIENCE);
+  await page.getByText('Sent. It shows as a direct message would.').waitFor(PATIENCE);
+  await eventually(
+    async () => (await notificationRecords()).some((record) => record.includes('tag=test')),
+    { timeout: 15_000 }
+  );
   await toRoomList();
 
   // Clear Cache & Reload on the About page: the backend drops its caches in

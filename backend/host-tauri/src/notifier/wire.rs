@@ -47,6 +47,7 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
         Shown::Message {
             account,
             account_name,
+            account_label,
             room_name,
             direct,
             unread,
@@ -67,6 +68,7 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
                 "kind": "message",
                 "account": account,
                 "accountName": account_name,
+                "accountLabel": account_label,
                 "roomId": notification.room_id,
                 "roomName": room_name,
                 "direct": direct,
@@ -82,11 +84,13 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
         Shown::Invites {
             account,
             account_name,
+            account_label,
             new,
         } => json!({
             "kind": "invites",
             "account": account,
             "accountName": account_name,
+            "accountLabel": account_label,
             "rooms": new,
             "channel": channel,
         }),
@@ -132,6 +136,7 @@ mod tests {
         Shown::Message {
             account: "@ana:example.org".into(),
             account_name: "Ana Lima".into(),
+            account_label: None,
             room_name: Some("Weekend hike".into()),
             direct,
             unread: 2,
@@ -175,6 +180,7 @@ mod tests {
         let loud_room = Shown::Message {
             account: "@ana:example.org".into(),
             account_name: "Ana".into(),
+            account_label: None,
             room_name: None,
             direct: false,
             unread: 1,
@@ -189,6 +195,7 @@ mod tests {
         let invites = Shown::Invites {
             account: "@ana:example.org".into(),
             account_name: "Ana".into(),
+            account_label: None,
             new: vec!["Book club".into()],
         };
         assert_eq!(channel(&invites, on), CHANNEL_INVITATIONS);

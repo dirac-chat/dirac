@@ -154,6 +154,9 @@ pub enum Shown {
         account: String,
         /// The account's display name or user ID.
         account_name: String,
+        /// What names the account beside each of its notifications, when
+        /// more than one account is signed in.
+        account_label: Option<String>,
         /// The room's name, when the room is known.
         room_name: Option<String>,
         direct: bool,
@@ -167,6 +170,7 @@ pub enum Shown {
     Invites {
         account: String,
         account_name: String,
+        account_label: Option<String>,
         /// The names of the rooms that invited the account since the last
         /// such notification.
         new: Vec<String>,
@@ -560,10 +564,30 @@ fn decide(
     {
         return Decision::Seen;
     }
-    Decision::Show(message(account, known, notification, replaces))
+    Decision::Show(message(state, account, known, notification, replaces))
+}
+
+/// What names `account` beside its notifications: nothing while it is the
+/// only account followed; its display name otherwise, or its Matrix ID
+/// where another account has the same display name.
+fn account_label(state: &State, account: &str) -> Option<String> {
+    if state.accounts.len() < 2 {
+        return None;
+    }
+    let name = &state.accounts.get(account)?.name;
+    let shared = state
+        .accounts
+        .iter()
+        .any(|(other, known)| other != account && known.name == *name);
+    Some(if shared || name.trim().is_empty() {
+        account.to_owned()
+    } else {
+        name.clone()
+    })
 }
 
 fn message(
+    state: &State,
     account: &str,
     known: &AccountKnown,
     notification: &Notification,
@@ -573,6 +597,7 @@ fn message(
     Shown::Message {
         account: account.to_owned(),
         account_name: known.name.clone(),
+        account_label: account_label(state, account),
         room_name: room
             .map(|room| room.name.clone())
             .filter(|name| !name.trim().is_empty()),
@@ -1219,6 +1244,7 @@ impl Notifier {
             Shown::Invites {
                 account: account.to_owned(),
                 account_name: known.name.clone(),
+                account_label: account_label(&state, account),
                 new: new
                     .iter()
                     .map(|id| {
@@ -1259,7 +1285,7 @@ impl Notifier {
                 .iter()
                 .rev()
                 .find(|n| n.event_id == event_id && n.room_id == room_id)?;
-            Some(message(account, known, notification, false))
+            Some(message(&state, account, known, notification, false))
         };
         wait_for_announcement(&self.announced, lookup)
             .await

@@ -17,6 +17,8 @@ export function usePermissionState(name: PermissionName, initialValue: Permissio
 
   useEffect(() => {
     let permissionStatus: PermissionStatus;
+    // Android's WebView has no Permissions API.
+    if (!navigator.permissions) return undefined;
 
     function handlePermissionChange(this: PermissionStatus) {
       setPermissionState(this.state);
