@@ -493,6 +493,10 @@ pub(crate) struct SearchIndex {
     /// known (`Active::search_queue_known`).
     #[cfg(test)]
     queue_told: std::sync::atomic::AtomicUsize,
+    /// For tests: the step of a page of history (`fetch`) where the app
+    /// stops, and what is told once it got there.
+    #[cfg(test)]
+    stop_fetch_at: Mutex<Option<(&'static str, Arc<Notify>)>>,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -561,7 +565,22 @@ impl SearchIndex {
             failing_lookup: Mutex::new(None),
             #[cfg(test)]
             queue_told: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            stop_fetch_at: Mutex::new(None),
         })
+    }
+
+    /// For tests: a page of history (`fetch`) that gets to `step` goes no
+    /// further, as when the app stops there.
+    #[cfg(test)]
+    async fn fetch_step(&self, step: &'static str) {
+        let stop = self.stop_fetch_at.lock().unwrap().clone();
+        if let Some((at, reached)) = stop
+            && at == step
+        {
+            reached.notify_one();
+            std::future::pending::<()>().await;
+        }
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -2718,11 +2737,14 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
     let room = room.expect("checked above");
     // What the page says was redacted, its bundled events' included, as it
     // came and as it decrypts, is recorded before anything decides what of
-    // the page is written: past its stop, or for a job called off. Until
-    // then an intent stands for it, which a later start takes as an
-    // invalidation of the room if this run stops first.
+    // the page is written: past its stop, or for a job called off. A run
+    // that stops before kept nothing of the page, and its job did not
+    // advance: the next start fetches the same page again. Its intent then
+    // stands for nothing, and is dropped.
     let targets = &active.search.targets;
     let intent = targets.begin_fetch(room_id).await?;
+    #[cfg(test)]
+    active.search.fetch_step("asked").await;
     let response = match page_of(&active.client, room.room_id(), token.clone()).await {
         Ok(response) => response,
         Err(failure) => {
@@ -2730,6 +2752,8 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
             return Err(failure);
         }
     };
+    #[cfg(test)]
+    active.search.fetch_step("answered").await;
     let rules = room.clone_info().room_version_rules_or_default().redaction;
     let mut found = std::collections::BTreeSet::new();
     for raw in &response.chunk {
@@ -2746,9 +2770,13 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
         }
     }
     redacted.extend(found.into_iter().map(|id| id.to_string()));
+    #[cfg(test)]
+    active.search.fetch_step("read").await;
     targets
         .finish_fetch(intent, room_id, redacted.into_iter().collect())
         .await?;
+    #[cfg(test)]
+    active.search.fetch_step("kept").await;
     // The first page from a room's newest event says where its head is.
     let head = if token.is_none() {
         page.first().and_then(|(event, _)| head_of(room_id, event))
@@ -4131,48 +4159,70 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A page of history the index fetches itself: while it is under way,
-    /// a start of a later run would find its room invalidated, and once it
-    /// is done, the deletion of an edit it bundles is kept.
+    /// A page of history the index fetches itself, with the app stopped at
+    /// each of its steps: before it is asked for, while the homeserver
+    /// answers, once the answer is in, once it is read, once what it says
+    /// was deleted is kept, and after it was written. The next start keeps
+    /// everything the index held of the room, and a deletion the page
+    /// carries, of a message the index held before and of an edit it
+    /// bundles, is applied: at once where it was kept, else once the page,
+    /// which nothing went past, is fetched again. Nothing of a page whose
+    /// deletions were not kept was written anywhere: the room is not
+    /// invalidated for it.
+    #[cfg(not(target_family = "wasm"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn a_history_page_stands_for_its_deletions_until_they_are_kept() {
+    async fn a_history_page_stopped_at_any_step_loses_nothing_and_keeps_its_deletions() {
+        for step in ["asked", "sent", "answered", "read", "kept", "written"] {
+            history_page_stopped_at(step).await;
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn history_page_stopped_at(step: &'static str) {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         use matrix_sdk::ruma::RoomId;
-        use matrix_sdk_base::store::redaction_targets::{
-            RedactionTargetKind, RedactionTargetsAnswer, RedactionTargetsRequest,
-        };
         use serde_json::json;
 
         const HALL: &str = "!hall:example.org";
         let page = json!({
-            "chunk": [{
-                "type": "m.room.message", "event_id": "$m", "room_id": HALL,
-                "sender": "@other:example.org", "origin_server_ts": 1,
-                "content": { "msgtype": "m.text", "body": "hello" },
-                "unsigned": { "m.relations": { "m.replace": {
-                    "type": "m.room.message", "event_id": "$e", "room_id": HALL,
-                    "sender": "@other:example.org", "origin_server_ts": 2, "content": {},
-                    "unsigned": { "redacted_because": {
-                        "type": "m.room.redaction", "event_id": "$r",
-                        "sender": "@other:example.org", "origin_server_ts": 3,
-                        "redacts": "$e", "content": { "redacts": "$e" },
-                    } },
-                } } },
-            }],
+            "chunk": [
+                {
+                    "type": "m.room.redaction", "event_id": "$r", "room_id": HALL,
+                    "sender": "@other:example.org", "origin_server_ts": 5,
+                    "redacts": "$old", "content": { "redacts": "$old" },
+                },
+                {
+                    "type": "m.room.message", "event_id": "$m", "room_id": HALL,
+                    "sender": "@other:example.org", "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": "zqxpaged" },
+                    "unsigned": { "m.relations": { "m.replace": {
+                        "type": "m.room.message", "event_id": "$e", "room_id": HALL,
+                        "sender": "@other:example.org", "origin_server_ts": 2, "content": {},
+                        "unsigned": { "redacted_because": {
+                            "type": "m.room.redaction", "event_id": "$r2",
+                            "sender": "@other:example.org", "origin_server_ts": 3,
+                            "redacts": "$e", "content": { "redacts": "$e" },
+                        } },
+                    } } },
+                },
+            ],
             "start": "s1",
+            "end": "s2",
         });
+        // The homeserver holds the first answer while the test stops the
+        // app ("sent"), and gives it once released.
         let arrived = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
-        let first = Arc::new(AtomicBool::new(true));
+        let hold = Arc::new(AtomicBool::new(step == "sent"));
         let (account, active, dir, _) = crate::account::auth::tests::signed_in({
-            let (arrived, release) = (arrived.clone(), release.clone());
+            let (arrived, release, hold) = (arrived.clone(), release.clone(), hold.clone());
             move |received| {
                 let path = received.path.as_str();
                 if received.method == "POST" && path.contains("/join") {
                     Some((200, json!({ "room_id": HALL })))
                 } else if received.method == "GET" && path.ends_with("/messages") {
-                    if first.swap(false, Ordering::SeqCst) {
+                    if hold.swap(false, Ordering::SeqCst) {
                         arrived.store(true, Ordering::SeqCst);
                         while !release.load(Ordering::SeqCst) {
                             std::thread::sleep(Duration::from_millis(10));
@@ -4191,67 +4241,102 @@ mod tests {
             .await
             .expect("joined");
         active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        said("$old", HALL, "zqxsecret"),
+                        said("$keep", HALL, "zqxkept"),
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    active.search.seen(),
+                    None,
+                )
+                .await
+        );
+        assert_eq!(count_of(&active.search, &[HALL], "zqxsecret").await, 1);
+        let job = Job::Back {
+            room_id: HALL.to_owned(),
+            token: None,
+            epoch: 0,
+        };
 
+        // The app stops at `step`.
+        let reached = Arc::new(Notify::new());
+        if !matches!(step, "sent" | "written") {
+            *active.search.stop_fetch_at.lock().unwrap() = Some((step, reached.clone()));
+        }
         let fetching = tokio::spawn({
-            let active = active.clone();
+            let (active, job) = (active.clone(), job.clone());
             async move {
-                let job = Job::Back {
-                    room_id: HALL.to_owned(),
-                    token: None,
-                    epoch: 0,
-                };
                 let _ = fetch(&active, &job).await;
             }
         });
-        for _ in 0..400 {
-            if arrived.load(Ordering::SeqCst) {
-                break;
+        match step {
+            "written" => fetching.await.unwrap(),
+            "sent" => {
+                for _ in 0..400 {
+                    if arrived.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    sleep(Duration::from_millis(25)).await;
+                }
+                assert!(arrived.load(Ordering::SeqCst), "the page was not asked for");
+                fetching.abort();
+                let _ = fetching.await;
             }
-            sleep(Duration::from_millis(25)).await;
+            _ => {
+                tokio::time::timeout(Duration::from_secs(20), reached.notified())
+                    .await
+                    .unwrap_or_else(|_| panic!("the page never got to {step}"));
+                fetching.abort();
+                let _ = fetching.await;
+            }
         }
-        if !arrived.load(Ordering::SeqCst) {
-            release.store(true, Ordering::SeqCst);
-            panic!("the page was not asked for");
-        }
-        // As a later run reads the store: the page under way invalidates
-        // its room.
-        let loaded = active
-            .client
-            .state_store()
-            .redaction_targets(RedactionTargetsRequest::Load {
-                incarnation: "a later run".to_owned(),
-            })
-            .await;
-        // The homeserver answers whatever the test finds.
+        // The held answer goes to a connection no one reads any more.
         release.store(true, Ordering::SeqCst);
-        fetching.await.unwrap();
-        let Ok(RedactionTargetsAnswer::Held(held)) = loaded else {
-            panic!("a load answers what is held: {loaded:?}");
-        };
-        assert!(
-            held.rooms.iter().any(|room| room.as_str() == HALL),
-            "nothing stood for the page under way: {held:?}"
-        );
+        drop(active);
 
-        let kept: HashSet<String> = active
-            .client
-            .redaction_targets()
-            .read(1_000)
+        // The next start: everything the index held of the room is there,
+        // and nothing invalidated it.
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        active.search.known_for_tests().await;
+        assert_eq!(
+            count_of(&active.search, &[HALL], "zqxkept").await,
+            1,
+            "the room's index was lost when the app stopped at {step}"
+        );
+        // What was kept is applied; a page that was not kept is fetched
+        // again, as its job did not advance, and then its deletions are.
+        assert!(active.search.drain_targets().await);
+        if matches!(step, "asked" | "sent" | "answered" | "read") {
+            assert_eq!(
+                count_of(&active.search, &[HALL], "zqxsecret").await,
+                1,
+                "the stopped page at {step} took something out"
+            );
+            if let Err(failure) = fetch(&active, &job).await {
+                panic!("not fetched again: {}", failure.message);
+            }
+            assert!(active.search.drain_targets().await);
+        }
+        assert_eq!(
+            count_of(&active.search, &[HALL], "zqxsecret").await,
+            0,
+            "a message the page said was deleted is still found (stopped at {step})"
+        );
+        assert_eq!(count_of(&active.search, &[HALL], "zqxkept").await, 1);
+        let known = active
+            .search_known_redacted(HALL, vec!["$old".to_owned(), "$e".to_owned()])
             .await
-            .unwrap()
-            .into_iter()
-            .filter_map(|target| match target.kind {
-                RedactionTargetKind::Event(id) => Some(id.to_string()),
-                _ => None,
-            })
-            .collect();
-        let applied = active
-            .search_known_redacted(HALL, vec!["$e".to_owned()])
-            .await
-            .is_some_and(|known| known.contains("$e"));
+            .unwrap_or_default();
         assert!(
-            kept.contains("$e") || applied,
-            "the bundled edit's deletion was not kept: {kept:?}"
+            known.contains("$old") && known.contains("$e"),
+            "the index does not know the page's deletions (stopped at {step}): {known:?}"
         );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);

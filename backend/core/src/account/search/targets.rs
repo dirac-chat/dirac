@@ -152,10 +152,11 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// changes nothing.
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String>;
 
-    /// Writes, before a fetch of `room_id`'s history is sent, that it was:
-    /// a run that stops before the targets of its answer were recorded
-    /// leaves the room invalidated at the next start. `None` where nothing
-    /// outlasts the run.
+    /// Writes, before a fetch of `room_id`'s history is sent, that it was.
+    /// A run that stops before the targets of its answer were recorded
+    /// kept nothing of the answer, and its job did not advance: the next
+    /// start drops the intent, and the page is fetched again. `None` where
+    /// nothing outlasts the run.
     async fn begin_fetch(&self, _room_id: &str) -> Result<Option<u64>, String> {
         Ok(None)
     }
@@ -850,8 +851,8 @@ impl TargetStore for SdkTargets {
         room_id: &str,
         event_ids: Vec<String>,
     ) -> Result<(), String> {
-        // Recorded first: a stop in between leaves the intent, which
-        // invalidates the room.
+        // Recorded first: a stop in between leaves the intent, which the
+        // next start drops, and the targets, which it applies.
         self.record_many(&[(room_id.to_owned(), event_ids)]).await?;
         if let Some(intent) = intent {
             let room_id = OwnedRoomId::try_from(room_id).map_err(|e| e.to_string())?;
