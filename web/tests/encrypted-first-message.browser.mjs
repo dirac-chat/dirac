@@ -230,6 +230,7 @@ const run = async (context, page) => {
   /** Opens the form for a new room, named, with encryption on or off. */
   const createForm = async (name, encrypted) => {
     await page.getByTestId('home-tab').click(PATIENCE);
+    await page.getByRole('button', { name: 'Add a room' }).click(PATIENCE);
     await page.getByText('Create Room', { exact: true }).first().click(PATIENCE);
     await page.locator('input[name="nameInput"]').fill(name);
     const encryption = page

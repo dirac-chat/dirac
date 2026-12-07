@@ -65,6 +65,9 @@ const pauseSync = () => {
   return resume;
 };
 
+// A room's row in the Home list; the notifications beside it name the room too.
+const navRow = (page, roomId) =>
+  page.getByTestId('home-room-list').locator(`[data-room-id="${roomId}"]`);
 const roomGroup = (list, roomId) =>
   list.locator(`[data-testid="search-result-group"][data-room-id="${roomId}"]`).first();
 
@@ -134,11 +137,11 @@ const checkGroupActions = async (me, friend) => {
   };
 
   await page.getByTestId('home-tab').click();
-  await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+  await navRow(page, room).waitFor(PATIENCE);
   // Start with an empty query cache so a refresh cannot replay pages from
   // the earlier check of the homeserver's own notifications list.
   await page.reload();
-  await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+  await navRow(page, room).waitFor(PATIENCE);
   await page.getByTestId('inbox-tab').click();
   const list = page.getByTestId('inbox-notifications');
   await list.waitFor(PATIENCE);
@@ -243,7 +246,7 @@ const checkColdQuote = async (me, friend) => {
   }
   await me.join(room);
   await page.getByTestId('home-tab').click();
-  await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+  await navRow(page, room).waitFor(PATIENCE);
 
   const browserDevice = (await me.get('/devices')).devices.find(
     (entry) => entry.device_id !== me.deviceId,
@@ -365,7 +368,7 @@ const checkReadScope = async (me, friend) => {
   });
 
   await page.getByTestId('home-tab').click();
-  await page.locator(`[data-room-id="${room}"]`).waitFor(PATIENCE);
+  await navRow(page, room).waitFor(PATIENCE);
   // Let the device sync the reaction before the group is read.
   await delay(2000);
   await page.getByTestId('inbox-tab').click();
@@ -402,7 +405,7 @@ const checkFreshQuote = async (me, friend) => {
       ...(relation && { 'm.relates_to': relation }),
     });
   await page.getByTestId('home-tab').click();
-  const nav = page.locator(`[data-room-id="${room}"]`);
+  const nav = navRow(page, room);
   await nav.waitFor(PATIENCE);
   const edited = await notify('Departures at nine');
   const deleted = await notify('Departures from pier four');
@@ -469,7 +472,7 @@ const checkLocalReceipts = async (me, friend) => {
   });
   await me.join(room);
   await page.getByTestId('home-tab').click();
-  const nav = page.locator(`[data-room-id="${room}"]`);
+  const nav = navRow(page, room);
   await nav.waitFor(PATIENCE);
   const notify = (body) =>
     friend.sendEvent(room, 'm.room.message', {
@@ -600,7 +603,7 @@ const run = async () => {
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
-  await page.locator(`[data-room-id="${harbor}"]`).waitFor(PATIENCE);
+  await navRow(page, harbor).waitFor(PATIENCE);
 
   // Without invites, the inbox opens on the notifications.
   await page.getByTestId('inbox-tab').click();

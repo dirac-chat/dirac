@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Icon, IconButton, Icons, Scroll } from 'folds';
 import { useRooms } from '../../../hooks/useRooms';
 import { getHomeNewChatSearchParams } from '../../pathSearchParam';
-import { getDirectRoomPath } from '../../pathUtils';
+import { getHomeRoomPath } from '../../pathUtils';
 import { useDirectRooms } from './useDirectRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import {
@@ -33,7 +33,7 @@ export function DirectCreate() {
       // A direct chat with the user that already exists is opened instead.
       const roomId = directs.find((id) => rooms.get(id)?.directTargets.includes(userId));
       if (roomId) {
-        navigate(getDirectRoomPath(roomId), { replace: true });
+        navigate(getHomeRoomPath(roomId), { replace: true });
       }
     }
   }, [rooms, navigate, directs, userId]);

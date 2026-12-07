@@ -64,8 +64,8 @@ const stray = room('!stray:example.org');
 test('home, notifications and invites have fixed addresses', () => {
   const v = view([], []);
   assert.equal(destinationPath(v, { kind: 'home' }), '/home/');
-  assert.equal(destinationPath(v, { kind: 'notifications' }), '/inbox/notifications/');
-  assert.equal(destinationPath(v, { kind: 'invites' }), '/inbox/invites/');
+  assert.equal(destinationPath(v, { kind: 'notifications' }), '/home/notifications/');
+  assert.equal(destinationPath(v, { kind: 'invites' }), '/home/invites/');
   assert.equal(destinationPath(v, { kind: 'path', path: '/create/' }), '/create/');
 });
 

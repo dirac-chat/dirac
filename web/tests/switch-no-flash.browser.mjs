@@ -46,7 +46,9 @@ async function sample(page, label, action, expected = {}) {
         const oldComposer = document.querySelector('[data-testid="room-composer"]');
         const oldMembers = document.querySelector('[data-testid="members-drawer"]');
         const oldHeader = roomTitle()?.closest('header');
-        const oldRoomList = document.querySelector('[data-testid="space-room-list"]');
+        const oldRoomList = document.querySelector(
+          '[data-testid="space-room-list"], [data-testid="home-room-list"]'
+        );
         const take = () => {
           const t = Math.round(performance.now() - began);
           const memberTitle = [...document.querySelectorAll('header')]
@@ -266,6 +268,23 @@ try {
       focus_active: { type: 'livekit', focus_selection: 'oldest_membership' },
       foci_preferred: [],
     });
+  }
+  // A direct chat, listed in Home beside its rooms.
+  let chat;
+  if (!legacy) {
+    chat = await me.createRoom({
+      name: 'Switch Chat',
+      preset: 'trusted_private_chat',
+      is_direct: true,
+      invite: [friend.userId],
+    });
+    await friend.join(chat);
+    const direct = (await me.getAccountData('m.direct').catch(() => null)) ?? {};
+    await me.setAccountData('m.direct', {
+      ...direct,
+      [friend.userId]: [...(direct[friend.userId] ?? []), chat],
+    });
+    await friend.send(chat, 'Chat marker');
   }
   const root = await friend.send(a, 'Alpha marker');
   await friend.sendEvent(a, 'm.room.message', {
@@ -505,6 +524,23 @@ try {
     await sample(page, 'thread to room', () => bRow.click(), expectRoom);
     await message(page, 'Bravo marker').waitFor(wait);
   } else console.log('thread: no thread entry found');
+
+  if (!legacy) {
+    // Home holds the rooms, the direct chats and the notifications in one
+    // list, which stays on screen while its sections change.
+    const inHome = { noMembers: false, roomList: true, ...(measure ? {} : { sameRoomList: true }) };
+    const chatRow = row(page, chat, 'Switch Chat');
+    await sample(page, 'room to direct chat', () => chatRow.click(), { ...expectRoom, ...inHome });
+    await message(page, 'Chat marker').waitFor(wait);
+    const notifications = page
+      .getByTestId('home-room-list')
+      .getByRole('link', { name: 'Notifications', exact: true });
+    await sample(page, 'direct chat to notifications', () => notifications.click(), inHome);
+    await page.getByText('Notification Messages', { exact: true }).waitFor(wait);
+    await sample(page, 'notifications to direct chat', () => chatRow.click(), inHome);
+    await message(page, 'Chat marker').waitFor(wait);
+    await openRoom(bRow, 'Bravo marker');
+  }
 
   const more = legacy
     ? legacyRoomHeader(page).getByRole('button').last()

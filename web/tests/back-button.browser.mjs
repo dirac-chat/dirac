@@ -186,6 +186,7 @@ const run = async (page) => {
   await settingsShown.waitFor({ ...PATIENCE, state: 'hidden' });
 
   // Back closes a dialog.
+  await page.getByRole('button', { name: 'Add a room' }).click(PATIENCE);
   await page.getByText('Join with Address', { exact: true }).click(PATIENCE);
   const prompt = page.getByText('Enter public address to join the community', { exact: false });
   await prompt.waitFor(PATIENCE);

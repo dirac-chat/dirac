@@ -1735,7 +1735,7 @@ const run = async () => {
       what: 'the window to come back',
     });
     await eventually(
-      () => js("return document.hasFocus() && location.hash.includes('/inbox/notifications')"),
+      () => js("return document.hasFocus() && location.hash.includes('/home/notifications')"),
       { ...PATIENCE, what: 'the focused window to show the inbox notifications' }
     );
     await shot('7-notification-clicked');
@@ -1791,7 +1791,7 @@ const run = async () => {
     });
     assert.equal(refused.ok, false, JSON.stringify(refused));
     daemon.click(burstShown[0].id);
-    await eventually(() => js("return location.hash.includes('/inbox/notifications') || null"), {
+    await eventually(() => js("return location.hash.includes('/home/notifications') || null"), {
       ...PATIENCE,
       what: 'the notification to still open the inbox after a refused replacement',
     });
@@ -1959,7 +1959,7 @@ const run = async () => {
     await waitFor(`[data-room-id="${talk}"]`);
     const beforeClickIndex = await js('return history.state.idx');
     daemon.click(invitation.id);
-    await eventually(() => js("return location.hash.includes('/inbox/invites') || null"), {
+    await eventually(() => js("return location.hash.includes('/home/invites') || null"), {
       ...PATIENCE,
       what: "the other account's invitations to open from the notification",
     });
@@ -2097,7 +2097,7 @@ const run = async () => {
     assert.ok(Date.now() - askedAt < 8000, `the request took ${Date.now() - askedAt} ms`);
     daemon.stall(false);
     daemon.click(beforeStall.id);
-    await eventually(() => js("return location.hash.includes('/inbox/notifications') || null"), {
+    await eventually(() => js("return location.hash.includes('/home/notifications') || null"), {
       ...PATIENCE,
       what: 'the original notification to still open the inbox after the daemon recovers',
     });

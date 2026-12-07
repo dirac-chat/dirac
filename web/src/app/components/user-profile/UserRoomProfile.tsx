@@ -15,7 +15,7 @@ import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
 import { CreatorChip } from './CreatorChip';
-import { getDirectCreatePath, withSearchParam } from '../../pages/pathUtils';
+import { getHomeNewChatPath, withSearchParam } from '../../pages/pathUtils';
 import { HomeNewChatSearchParams } from '../../pages/paths';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { useMember } from '../../hooks/useMembers';
@@ -125,7 +125,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
       const directSearchParam: HomeNewChatSearchParams = {
         userId,
       };
-      navigate(withSearchParam(getDirectCreatePath(), directSearchParam));
+      navigate(withSearchParam(getHomeNewChatPath(), directSearchParam));
     }, 100);
   };
 

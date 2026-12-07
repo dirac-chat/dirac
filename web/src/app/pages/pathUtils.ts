@@ -1,8 +1,5 @@
 import { generatePath, Path } from 'react-router-dom';
 import {
-  DIRECT_CREATE_PATH,
-  DIRECT_PATH,
-  DIRECT_ROOM_PATH,
   EXPLORE_FEATURED_PATH,
   EXPLORE_PATH,
   EXPLORE_SERVER_PATH,
@@ -15,9 +12,6 @@ import {
   HOME_ROOM_PATH,
   HOME_SEARCH_PATH,
   LOGIN_PATH,
-  INBOX_INVITES_PATH,
-  INBOX_NOTIFICATIONS_PATH,
-  INBOX_PATH,
   REGISTER_PATH,
   RESET_PASSWORD_PATH,
   ROOT_PATH,
@@ -108,16 +102,13 @@ export const getHomeNotificationsPath = (): string => HOME_NOTIFICATIONS_PATH;
 export const getHomeInvitesPath = (): string => HOME_INVITES_PATH;
 export const getHomeNewChatPath = (): string => HOME_NEW_CHAT_PATH;
 
-export const getDirectPath = (): string => DIRECT_PATH;
-export const getDirectCreatePath = (): string => DIRECT_CREATE_PATH;
-export const getDirectRoomPath = (roomIdOrAlias: string, eventId?: string): string => {
-  const params = {
-    roomIdOrAlias,
-    eventId: eventId || null,
-  };
-
-  return generatePath(DIRECT_ROOM_PATH, params);
-};
+// Direct and Inbox are parts of Home. These lead to their places there, for
+// callers of the old rail until the new rail replaces them.
+/** @deprecated use getHomePath */
+export const getDirectPath = (): string => HOME_PATH;
+/** @deprecated use getHomeRoomPath: direct chats open in Home */
+export const getDirectRoomPath = (roomIdOrAlias: string, eventId?: string): string =>
+  getHomeRoomPath(roomIdOrAlias, eventId);
 
 export const getSpacePath = (spaceIdOrAlias: string): string => {
   const params = {
@@ -163,6 +154,9 @@ export const getExploreServerPath = (server: string): string => {
 
 export const getCreatePath = (): string => CREATE_PATH;
 
-export const getInboxPath = (): string => INBOX_PATH;
-export const getInboxNotificationsPath = (): string => INBOX_NOTIFICATIONS_PATH;
-export const getInboxInvitesPath = (): string => INBOX_INVITES_PATH;
+/** @deprecated use getHomeNotificationsPath */
+export const getInboxPath = (): string => HOME_NOTIFICATIONS_PATH;
+/** @deprecated use getHomeNotificationsPath */
+export const getInboxNotificationsPath = (): string => HOME_NOTIFICATIONS_PATH;
+/** @deprecated use getHomeInvitesPath */
+export const getInboxInvitesPath = (): string => HOME_INVITES_PATH;

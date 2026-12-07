@@ -1,22 +1,8 @@
-import { useMatch } from 'react-router-dom';
-import { getDirectCreatePath, getDirectPath } from '../../pages/pathUtils';
+import { useHomeNewChatSelected } from './useHomeSelected';
 
-export const useDirectSelected = (): boolean => {
-  const directMatch = useMatch({
-    path: getDirectPath(),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!directMatch;
-};
-
-export const useDirectCreateSelected = (): boolean => {
-  const match = useMatch({
-    path: getDirectCreatePath(),
-    caseSensitive: true,
-    end: false,
-  });
-
-  return !!match;
-};
+/**
+ * Whether the old Direct tile of the rail shows as selected. Direct chats are
+ * part of Home, which shows as selected for them; the tile keeps only the page
+ * that starts a chat, until the new rail replaces it.
+ */
+export const useDirectSelected = (): boolean => useHomeNewChatSelected();

@@ -73,5 +73,19 @@ export const toCurrentAppPath = (path: string): string => {
   return `/home/${pathname.slice(alias.prefix.length)}${rest}`;
 };
 
+/**
+ * The router's patterns for the old addresses, whose loader redirects them.
+ * Each names its segments: a splat alone ranks below a space's room route,
+ * which would take `/direct/<room>/<event>/` for a space called "direct".
+ */
+export const LEGACY_ROUTE_PATHS = [
+  '/direct/',
+  '/direct/:roomIdOrAlias/:eventId?/',
+  '/direct/*',
+  '/inbox/',
+  '/inbox/:section/',
+  '/inbox/*',
+];
+
 /** Whether an app path is an old address that `toCurrentAppPath` changes. */
 export const isLegacyAppPath = (path: string): boolean => toCurrentAppPath(path) !== path;

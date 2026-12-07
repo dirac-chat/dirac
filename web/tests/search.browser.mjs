@@ -186,8 +186,8 @@ const run = async () => {
     .click();
   await page.getByTestId('room-title').getByText('Harbor log', { exact: true }).waitFor(PATIENCE);
 
-  // The home list has an entry for the search as well.
-  await page.getByRole('button', { name: 'Message Search' }).click();
+  // The rail's search leaves the room for the search of the home list.
+  await page.getByTestId('search-tab').click();
   await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
 
   // Inside the space, the search covers the space's rooms.

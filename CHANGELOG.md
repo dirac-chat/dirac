@@ -9,6 +9,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
 - After you sign in on a device that is not verified, Dirac asks you to verify it right away, with your Recovery Key or passphrase or with another of your devices. Choose "Continue for now" to skip; the reminder in the sidebar stays. An account without device verification is offered to set it up. Dirac asks once per sign-in, not each time it starts.
 - Add Account signs in another account while you stay signed in to the ones you have, with a password or single sign-on, on any homeserver. It opens over the page you are on: Cancel, Escape or Back returns you there, and the new account opens at its Home. Single sign-on opens in a window of its own, so the page you are on, a call in it and unsent text stay as they are. A sign-in you cancel never signs the account in, even if the homeserver answers later. Signing in to an account that is already signed in goes to it and says so.
+- Home holds your direct chats and your inbox in one list: Notifications and Invites at the top, then pinned rooms, People (direct chats, with + to start one), Rooms (with + to create a room or join one by its address) and muted rooms.
 
 ### Changed
 

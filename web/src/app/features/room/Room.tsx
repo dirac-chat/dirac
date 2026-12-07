@@ -167,7 +167,7 @@ function CanonicalRoom({
   return null;
 }
 
-export function Room({ scope }: { scope: 'home' | 'direct' | 'space' }) {
+export function Room({ scope }: { scope: 'home' | 'space' }) {
   const { roomIdOrAlias, eventId } = useParams();
   const viaServers = useSearchParamsViaServers();
   const roomId = useSelectedRoom();
@@ -201,7 +201,6 @@ export function Room({ scope }: { scope: 'home' | 'direct' | 'space' }) {
   const inSection =
     // Home lists the direct chats beside the rooms that are in no space.
     (scope === 'home' && (room.isDirect || !parents.has(room.roomId))) ||
-    (scope === 'direct' && room.isDirect) ||
     (scope === 'space' &&
       (viewSpaceTimeline || (spaceId && allParents(parents, room.roomId).has(spaceId))));
   if (!inSection) return <CanonicalRoom roomId={room.roomId} eventId={eventId} parents={parents} />;

@@ -85,7 +85,7 @@ const run = async (context, page) => {
   await late.close();
 
   // Rooms made on another device show up without a reload: a room in the
-  // home list, a space in the sidebar, and a direct chat under its tab.
+  // home list, a space in the sidebar, and a direct chat under People.
   const lounge = await me.createRoom({ name: 'Lounge', preset: 'public_chat' });
   await row(page, lounge).getByText('Lounge').waitFor(PATIENCE);
 
@@ -109,7 +109,13 @@ const run = async (context, page) => {
   const chat = await me.createRoom({ is_direct: true, invite: [friend.userId] });
   await friend.join(chat);
   await me.setAccountData('m.direct', { [friend.userId]: [chat] });
-  await row(page, chat).waitFor({ state: 'detached', ...PATIENCE });
+  // A direct chat is listed in Home under People, not among the rooms.
+  await page
+    .getByTestId('home-room-list')
+    .locator('[data-category-id="direct|direct"]')
+    .locator('xpath=ancestor::header/following-sibling::div[1]')
+    .locator(`[data-room-id="${chat}"]`)
+    .waitFor(PATIENCE);
 
   // A message from someone else marks the room unread; reading it from the
   // row's menu clears that again.
@@ -130,10 +136,12 @@ const run = async (context, page) => {
   await page.getByTestId('room-title').getByText('Lounge, renamed').waitFor();
   assert.match(page.url(), /#\/home\//);
 
-  // The space lists its room, and the direct tab the direct chat.
+  // The space lists its room. The old Direct address leads to Home, which
+  // lists the direct chat.
   await spaceTab.click();
   await row(page, bench).getByText('Bench').waitFor(PATIENCE);
   await page.goto(`${base}/#/direct/`);
+  await page.waitForURL(`${base}/#/home/`, PATIENCE);
   await row(page, chat).waitFor(PATIENCE);
 
   // Old links can name the wrong section. The event stays selected as the

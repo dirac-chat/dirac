@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { matchPath, matchRoutes } from 'react-router-dom';
-import { isLegacyAppPath, toCurrentAppPath } from './pathCompat';
+import { LEGACY_ROUTE_PATHS, isLegacyAppPath, toCurrentAppPath } from './pathCompat';
 import {
+  EXPLORE_PATH,
   HOME_CREATE_PATH,
   HOME_INVITES_PATH,
   HOME_NEW_CHAT_PATH,
@@ -145,5 +146,38 @@ test('the pages under Home are not taken for a room', () => {
   // A space address is never mistaken for an old section.
   [SPACE_PATH, SPACE_LOBBY_PATH, SPACE_SEARCH_PATH, SPACE_ROOM_PATH].forEach((pattern) => {
     assert.ok(!isLegacyAppPath(pattern.replace(':spaceIdOrAlias', SPACE)), pattern);
+  });
+});
+
+test('the router takes every old address to its redirect, not to a space', () => {
+  // The top-level patterns of the route table, in the router's ranking.
+  const routes = [
+    ...LEGACY_ROUTE_PATHS,
+    HOME_PATH,
+    HOME_CREATE_PATH,
+    HOME_SEARCH_PATH,
+    HOME_NOTIFICATIONS_PATH,
+    HOME_INVITES_PATH,
+    HOME_NEW_CHAT_PATH,
+    HOME_ROOM_PATH,
+    SPACE_PATH,
+    SPACE_LOBBY_PATH,
+    SPACE_SEARCH_PATH,
+    SPACE_ROOM_PATH,
+    EXPLORE_PATH,
+  ].map((path) => ({ path }));
+  const legacy = new Set(LEGACY_ROUTE_PATHS);
+  TABLE.filter(([from, to]) => from !== to && !from.toLowerCase().startsWith('/home/')).forEach(
+    ([from]) => {
+      const matched = matchRoutes(routes, pathnameOf(from));
+      const pattern = matched?.[matched.length - 1]?.route.path ?? '';
+      assert.ok(legacy.has(pattern), `${from} matched ${pattern}`);
+    }
+  );
+  // And nothing current is taken for an old address.
+  TABLE.filter(([from, to]) => from === to).forEach(([path]) => {
+    const matched = matchRoutes(routes, pathnameOf(path));
+    const pattern = matched?.[matched.length - 1]?.route.path ?? '';
+    assert.ok(!legacy.has(pattern), `${path} matched ${pattern}`);
   });
 });

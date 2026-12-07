@@ -455,14 +455,17 @@ const run = async (page) => {
   }, dock);
   await dockLink.click();
   await page.evaluate(() => {
-    window.location.hash = '#/inbox/';
+    window.location.hash = '#/home/notifications/';
   });
   await page.waitForTimeout(4000);
   await page.evaluate((roomId) => {
     // @ts-expect-error: the test's own control, set up above
     window.holdRoomDetails.delete(roomId);
   }, dock);
-  assert.ok(page.url().includes('/inbox/'), `the newer navigation stays: ${page.url()}`);
+  assert.ok(
+    page.url().includes('/home/notifications/'),
+    `the newer navigation stays: ${page.url()}`
+  );
   // The client unmounting and mounting again, as for another account, drops
   // the lookup, even back at the address it started from. A page outside the
   // client (one no route knows) unmounts it.

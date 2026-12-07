@@ -1,12 +1,7 @@
 import { useCallback } from 'react';
 import { NavigateOptions, useNavigate } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import {
-  getDirectRoomPath,
-  getHomeRoomPath,
-  getSpacePath,
-  getSpaceRoomPath,
-} from '../pages/pathUtils';
+import { getHomeRoomPath, getSpacePath, getSpaceRoomPath } from '../pages/pathUtils';
 import { getOrphanParents } from '../utils/room';
 import { guessBestParent } from '../utils/bestParent';
 import { createNavigationGate } from '../utils/navigationGate';
@@ -102,11 +97,7 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
         return;
       }
 
-      if (rooms.get(roomId)?.isDirect) {
-        navigate(withThreadParam(getDirectRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
-        return;
-      }
-
+      // Direct chats and rooms in no space open in Home.
       navigate(withThreadParam(getHomeRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
     },
     [

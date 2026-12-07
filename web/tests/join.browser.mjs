@@ -91,7 +91,7 @@ const run = async (page) => {
 
   // An account without rooms is offered to make one. The new room opens and
   // is listed.
-  await page.getByText('You do not have any rooms yet.').waitFor(PATIENCE);
+  await page.getByText('You do not have any rooms or direct messages yet.').waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Create Room' }).click();
   await page.locator('input[name="nameInput"]').fill('Workshop');
   await page.getByRole('button', { name: 'Create', exact: true }).click();
@@ -109,6 +109,8 @@ const run = async (page) => {
   const previewRoutes = mockSummary(openHouse, openHouse, 'Open house', 'Legacy preview topic', 3);
   const via = [friend.server, 'another.example'];
   const viaQuery = new URLSearchParams(via.map((server) => ['via', server])).toString();
+  // Rooms' "+" in Home creates a room or joins one by its address.
+  await page.getByRole('button', { name: 'Add a room' }).click();
   await page.getByRole('button', { name: 'Join with Address' }).click();
   await page
     .locator('input[name="addressInput"]')
@@ -148,13 +150,15 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Decline', exact: true }).click();
   await page.getByText('Cold call', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
 
-  // A direct chat is started with a user ID. It is listed under the direct
-  // tab, and recorded as a direct chat for the account's other devices.
+  // A direct chat is started with a user ID from People's "+" in Home (the
+  // old Direct address leads there). It opens in Home, and is recorded as a
+  // direct chat for the account's other devices.
   await page.goto(`${base}/#/direct/`);
+  await page.waitForURL(/#\/home\/$/, PATIENCE);
   await page.getByRole('button', { name: 'Direct Message' }).click();
   await page.locator('input[name="userIdInput"]').fill(friend.userId);
   await page.getByRole('button', { name: 'Create', exact: true }).click();
-  await page.waitForURL(/#\/direct\/!/, PATIENCE);
+  await page.waitForURL(/#\/home\/!/, PATIENCE);
   await page.getByTestId('timeline').waitFor(PATIENCE);
   const direct = await eventually(async () => {
     const content = await me.getAccountData('m.direct').catch(() => undefined);

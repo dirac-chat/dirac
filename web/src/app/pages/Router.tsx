@@ -13,10 +13,8 @@ import { ClientConfig } from '../hooks/useClientConfig';
 import { AuthLayout, Login, Register, ResetPassword } from './auth';
 import {
   CREATE_PATH,
-  DIRECT_PATH,
   EXPLORE_PATH,
   HOME_PATH,
-  INBOX_PATH,
   LOGIN_PATH,
   REGISTER_PATH,
   RESET_PASSWORD_PATH,
@@ -24,6 +22,7 @@ import {
   _CREATE_PATH,
   _FEATURED_PATH,
   _INVITES_PATH,
+  _JOIN_PATH,
   _LOBBY_PATH,
   _NEW_CHAT_PATH,
   _NOTIFICATIONS_PATH,
@@ -35,19 +34,19 @@ import {
   getAppPathFromHref,
   getExploreFeaturedPath,
   getHomePath,
-  getInboxNotificationsPath,
   getLoginPath,
   getOriginBaseUrl,
   getSpaceLobbyPath,
 } from './pathUtils';
+import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
 import { HomeCreateRoom } from './client/home/CreateRoom';
 import { HomeSearch } from './client/home/Search';
 import { SpaceSearch } from './client/space/Search';
-import { Direct, DirectCreate } from './client/direct';
+import { DirectCreate } from './client/direct';
 import { Create } from './client/create';
-import { Inbox, Invites, Notifications } from './client/inbox';
+import { Invites, Notifications } from './client/inbox';
 import { Explore, FeaturedRooms, PublicRooms } from './client/explore';
 import { Lobby } from '../features/lobby';
 import { ClientCapabilities } from './client/ClientCapabilities';
@@ -109,6 +108,26 @@ export const createRouter = (
   // the navigation: replacing would erase the entry of the page before it.
   let started = false;
   const leadOn = (path: string) => (started ? pushRedirect(path) : redirect(path));
+  // An old address that now has another one (Direct and Inbox became parts of
+  // Home) takes the place of its own history entry when the browser is
+  // already on it: at the start, and on Back or Forward to an entry saved
+  // before. A link followed inside the app arrives at the new address.
+  let committedHref = window.location.href;
+  const appBase = hashRouter?.enabled ? hashRouter.basename : import.meta.env.BASE_URL;
+  const aliasLoader = ({ request }: { request: Request }) => {
+    const url = new URL(request.url);
+    const base = (appBase ?? '/').replace(/\/+$/, '');
+    const pathname =
+      base && url.pathname.toLowerCase().startsWith(base.toLowerCase())
+        ? url.pathname.slice(base.length)
+        : url.pathname;
+    const arrived = !started || window.location.href !== committedHref;
+    // The fragment never reaches the request; it can only be read where the
+    // browser shows it, and a hash router uses it for the path itself.
+    const hash = arrived && !hashRouter?.enabled ? window.location.hash : '';
+    const path = toCurrentAppPath(`${pathname || '/'}${url.search}${hash}`);
+    return arrived ? redirect(path) : pushRedirect(path);
+  };
 
   const mobile = screenSize === ScreenSize.Mobile;
   // The backend is running and its account list has arrived before the
@@ -287,29 +306,16 @@ export const createRouter = (
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
           <Route path={_SEARCH_PATH} element={<HomeSearch />} />
+          <Route path={_JOIN_PATH} loader={aliasLoader} element={null} />
           <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
           <Route path={_INVITES_PATH} element={<Invites />} />
           <Route path={_NEW_CHAT_PATH} element={<DirectCreate />} />
           <Route path={_ROOM_PATH} element={<Room scope="home" />} />
         </Route>
-        <Route
-          path={DIRECT_PATH}
-          element={
-            <PageRoot
-              nav={
-                <MobileFriendlyPageNav>
-                  <Direct />
-                </MobileFriendlyPageNav>
-              }
-            >
-              <Outlet />
-            </PageRoot>
-          }
-        >
-          {mobile ? null : <Route index element={<WelcomePage />} />}
-          <Route path={_CREATE_PATH} element={<DirectCreate />} />
-          <Route path={_ROOM_PATH} element={<Room scope="direct" />} />
-        </Route>
+        {/* Direct and Inbox are parts of Home; their old addresses lead there. */}
+        {LEGACY_ROUTE_PATHS.map((path) => (
+          <Route key={path} path={path} loader={aliasLoader} element={null} />
+        ))}
         <Route
           path={SPACE_PATH}
           element={
@@ -345,30 +351,6 @@ export const createRouter = (
         </Route>
         <Route path={CREATE_PATH} element={<Create />} />
         <Route
-          path={INBOX_PATH}
-          element={
-            <PageRoot
-              nav={
-                <MobileFriendlyPageNav>
-                  <Inbox />
-                </MobileFriendlyPageNav>
-              }
-            >
-              <Outlet />
-            </PageRoot>
-          }
-        >
-          {mobile ? null : (
-            <Route
-              index
-              loader={() => leadOn(getInboxNotificationsPath())}
-              element={<WelcomePage />}
-            />
-          )}
-          <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
-          <Route path={_INVITES_PATH} element={<Invites />} />
-        </Route>
-        <Route
           path={EXPLORE_PATH}
           element={
             <PageRoot
@@ -403,12 +385,11 @@ export const createRouter = (
         basename: import.meta.env.BASE_URL,
       });
   started = router.state.initialized;
-  if (!started) {
-    const stop = router.subscribe((state) => {
-      if (!state.initialized) return;
-      started = true;
-      stop();
-    });
-  }
+  router.subscribe((state) => {
+    if (state.initialized) started = true;
+    // Only a settled navigation: on Back the browser shows the old entry's
+    // address before the router starts loading it.
+    if (state.navigation.state === 'idle') committedHref = window.location.href;
+  });
   return router;
 };
