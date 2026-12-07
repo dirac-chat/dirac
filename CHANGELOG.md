@@ -47,6 +47,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The desktop app opens in your theme from its first frame, with no white or gray window before Dirac appears, and so does the single sign-on window.
 - On Android, the splash screen, the window before Dirac appears and the status and navigation bar icons follow your theme, also when it differs from the system's and when you change it while Dirac is open.
 - In a browser that colors its toolbar to match the page, the toolbar follows Dirac's theme instead of staying black.
+- Message search results name the people a message mentions, and in encrypted rooms its sender, as Dirac knows them instead of by their user ID.
 ### Changed
 
 - Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.

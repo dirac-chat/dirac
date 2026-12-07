@@ -243,8 +243,9 @@ export function SearchResultGroup({
   const highlightRegex = useMemo(() => makeHighlightRegex(highlights), [highlights]);
   const senderLook = useSenderLook(room.roomId, useRoomDetails(room.roomId), !!legacyUsernameColor);
 
-  // The senders as the homeserver named them with the results. The local
-  // index keeps no names: its results fall back to the user ID.
+  // The senders and mentioned users as the results came named: by the
+  // homeserver, else as this device has them stored (`withStoredProfiles`).
+  // Whoever neither knows falls back to the user ID.
   const profiles = useMemo(() => {
     const known = new Map<string, SearchProfile>();
     items.forEach((item) => {

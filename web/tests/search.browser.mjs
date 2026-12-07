@@ -56,6 +56,20 @@ const run = async () => {
     'm.new_content': { msgtype: 'm.text', body: 'check the beacon buoy' },
     'm.relates_to': { rel_type: 'm.replace', event_id: buoy },
   });
+  // A mention of the friend, who has a name, in a message of mine: the
+  // homeserver names only a result's senders, so the friend's name comes from
+  // what this device has stored of the room.
+  await friend.put(`/profile/${encodeURIComponent(friend.userId)}/displayname`, {
+    displayname: 'Marta Quill',
+  });
+  await me.sendEvent(harbor, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Marta Quill: the rope is in the hold',
+    format: 'org.matrix.custom.html',
+    formatted_body: `<a href="https://matrix.to/#/${friend.userId}">Marta Quill</a>: the rope is in the hold`,
+    'm.mentions': { user_ids: [friend.userId] },
+  });
+  await friend.send(harbor, 'On my way');
   const pier = await me.createRoom({
     name: 'Pier',
     preset: 'public_chat',
@@ -132,6 +146,21 @@ const run = async () => {
   assert.match(await own.innerText(), /Bring the lantern to the ferry/);
   // The match stands in an element of its own.
   await own.getByText('lantern', { exact: true }).waitFor();
+
+  // A mentioned user is named in the result as in the timeline, from the
+  // first frame the result shows: never the user ID first.
+  const pill = groupOf(harbor).locator(`[data-mention-id="${friend.userId}"]`);
+  await page.locator('input[name="searchInput"]').fill('rope');
+  await eventually(async () => {
+    await page.locator('input[name="searchInput"]').press('Enter');
+    return pill.waitFor({ timeout: 4_000 }).then(
+      () => true,
+      () => false
+    );
+  }, PATIENCE);
+  assert.equal(await pill.textContent(), '@Marta Quill');
+  await search('lantern', harbor);
+  await eventually(async () => (await results.count()) === 2);
 
   // Across everything, the room in the space is found too.
   await page.getByText('Global', { exact: true }).click();

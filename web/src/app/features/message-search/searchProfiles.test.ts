@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import type { RunCommand } from '../../../backend/hooks';
+import type { SearchEvent } from './searchIndex';
+import type { ResultGroup } from './useMessageSearch';
+import { mentionedUsers, withStoredProfiles } from './searchProfiles';
+
+const ROOM = '!harbor:example.org';
+
+const message = (sender: string, content: Record<string, unknown>): SearchEvent => ({
+  event_id: `$${sender}-${String(content.body)}`,
+  room_id: ROOM,
+  sender,
+  origin_server_ts: 1,
+  type: 'm.room.message',
+  content,
+});
+
+const mention = (userId: string, name: string, rest: string) =>
+  message('@ines:example.org', {
+    msgtype: 'm.text',
+    body: `${name}: ${rest}`,
+    format: 'org.matrix.custom.html',
+    formatted_body: `<a href="https://matrix.to/#/${userId}">${name}</a>: ${rest}`,
+  });
+
+/** A backend whose stored room state names some members, counting reads. */
+const backend = (names: Record<string, string>) => {
+  const asked: string[] = [];
+  const command = (async (method: string, params: { stateKey?: string }) => {
+    assert.equal(method, 'room.getState');
+    const userId = params.stateKey ?? '';
+    asked.push(userId);
+    const displayname = names[userId];
+    return displayname ? [{ content: { membership: 'join', displayname } }] : [];
+  }) as unknown as RunCommand;
+  return { command, asked };
+};
+
+test('finds the users a message links to, from its latest edit', () => {
+  const edited = message('@ines:example.org', {
+    body: '* x',
+    'm.new_content': {
+      body: 'x',
+      formatted_body: '<a href="https://matrix.to/#/@marta:example.org">Marta</a> x',
+    },
+  });
+  assert.deepEqual(mentionedUsers(edited), ['@marta:example.org']);
+  assert.deepEqual(
+    mentionedUsers(
+      message('@ines:example.org', {
+        body: 'see https://matrix.to/#/@ola:example.org and https://matrix.to/#/!room:example.org',
+      })
+    ),
+    ['@ola:example.org']
+  );
+});
+
+test('names mentioned users and senders the results came without', async () => {
+  const { command, asked } = backend({
+    '@marta:example.org': 'Marta Quill',
+    '@ines:example.org': 'Ines Varga',
+  });
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: mention('@marta:example.org', 'Marta', 'the rope is short'),
+          context: { events_before: [], events_after: [], profile_info: {} },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  assert.deepEqual(group.items[0].context.profile_info, {
+    '@ines:example.org': { displayname: 'Ines Varga' },
+    '@marta:example.org': { displayname: 'Marta Quill' },
+  });
+  assert.deepEqual(asked.sort(), ['@ines:example.org', '@marta:example.org']);
+});
+
+test('keeps the names the homeserver gave and reads nothing for them', async () => {
+  const { command, asked } = backend({ '@ines:example.org': 'Stored' });
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: mention('@ola:example.org', 'Ola', 'hello'),
+          context: {
+            events_before: [],
+            events_after: [],
+            profile_info: { '@ines:example.org': { displayname: 'Ines Varga' } },
+          },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  // Ola is not stored: the pill falls back to the user ID, as before.
+  assert.deepEqual(group.items[0].context.profile_info, {
+    '@ines:example.org': { displayname: 'Ines Varga' },
+  });
+  assert.deepEqual(asked, ['@ola:example.org']);
+});

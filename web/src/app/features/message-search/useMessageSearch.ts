@@ -17,6 +17,7 @@ import {
   stampHolds,
   useSearchIndexStateRef,
 } from './searchIndex';
+import { withStoredProfiles } from './searchProfiles';
 
 /** The orders a search can be asked for. */
 export const SearchOrderBy = { Recent: 'recent', Rank: 'rank' } as const;
@@ -249,7 +250,10 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           query: nextBatch ? [['next_batch', nextBatch]] : undefined,
           body: requestBody as JsonValue,
         });
-        return parseSearchResult((response ?? {}) as ServerResponse);
+        const result = parseSearchResult((response ?? {}) as ServerResponse);
+        result.groups = await withStoredProfiles(command, result.groups);
+        signal?.throwIfAborted();
+        return result;
       }
 
       if (!encryptedSearchIndex) {
@@ -282,10 +286,12 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       // Read in another session of the index: what it may show is not known.
       if (!stampHolds(page.stamp, indexState.current)) throw new StaleSearchReply();
       const highlights = term ? term.split(/\s+/).filter((w) => w.length > 0) : [];
+      const groups = await withStoredProfiles(command, groupLocalResults(page.results));
+      signal?.throwIfAborted();
       return {
         nextToken: page.next,
         highlights,
-        groups: groupLocalResults(page.results),
+        groups,
         totalCount: undefined,
       };
     },

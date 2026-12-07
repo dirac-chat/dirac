@@ -101,6 +101,11 @@ let gate;
 
 const run = async () => {
   const outside = await device(homeserver, accounts[0]);
+  // The account has a name: the device's index keeps none, and a result is
+  // named from the room's stored state.
+  await outside.put(`/profile/${encodeURIComponent(outside.userId)}/displayname`, {
+    displayname: 'Ines Varga',
+  });
   const vault = await outside.createRoom({
     name: 'Vault',
     preset: 'private_chat',
@@ -234,6 +239,7 @@ const run = async () => {
   );
   await results(first).first().getByText('lantern', { exact: true }).waitFor();
   assert.match(await results(first).nth(0).innerText(), /lantern/);
+  assert.match(await results(first).nth(0).innerText(), /Ines Varga/);
 
   // Open the index in a second tab of the same sign-in. Hold a real
   // redaction in flight so that search withholds the room while several
