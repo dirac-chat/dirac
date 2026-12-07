@@ -278,6 +278,16 @@ test('both Android builds cache Gradle and retry only a repository or network fa
   }
 });
 
+test('Linux release bundles use Debian ordering before signing with the updater version', () => {
+  const build = shellStep(jobs(workflow('release')).get('desktop'), 'Build and sign');
+  const packageVersion = build.indexOf('bash scripts/set-deb-version.sh "${debs[0]}" "$version"');
+  const sign = build.indexOf('npm run tauri -- signer sign --app-version "$version" "${debs[0]}"');
+  assert.ok(packageVersion > build.indexOf('npm run tauri build') && sign > packageVersion);
+  assert.ok(build.includes('version="${RELEASE_TAG#v}"'));
+  const testBuild = shellStep(jobs(workflow('test-builds')).get('desktop'), 'Check and collect the test app');
+  assert.ok(testBuild.includes('bash scripts/set-deb-version.sh "$deb" "$TEST_VERSION"'));
+});
+
 test('desktop test builds are the test app with its updater off, on the release runners', async () => {
   const { desktopPlatforms } = await import('./test-build.mjs');
   const release = jobs(workflow('release')).get('desktop');

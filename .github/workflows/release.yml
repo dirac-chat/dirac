@@ -220,7 +220,22 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: npm run tauri build -- ${{ matrix.args }}
+          PLATFORM: ${{ matrix.name }}
+          BUNDLE_ARGS: ${{ matrix.args }}
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+        run: |
+          # shellcheck disable=SC2086 # BUNDLE_ARGS is a list of arguments
+          npm run tauri build -- $BUNDLE_ARGS
+          if [ "$PLATFORM" = linux ]; then
+            shopt -s globstar nullglob
+            debs=(src-tauri/target/**/release/bundle/deb/*.deb)
+            test "${#debs[@]}" -eq 1
+            version="${RELEASE_TAG#v}"
+            bash scripts/set-deb-version.sh "${debs[0]}" "$version"
+            if [[ "$version" = *-* ]]; then
+              npm run tauri -- signer sign --app-version "$version" "${debs[0]}"
+            fi
+          fi
       - name: Collect installers and updater payloads
         shell: bash
         run: |

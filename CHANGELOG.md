@@ -8,6 +8,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
 
+### Fixed
+
+- Debian package managers recognize Dirac prereleases as older than the stable release.
+
 ## [v2.0.0-alpha.1] - 2026-12-06
 
 ### Added

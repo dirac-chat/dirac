@@ -390,7 +390,7 @@ jobs:
           if [ "$PLATFORM" = linux ]; then
             deb="$(find out -name '*.deb')"
             test "$(dpkg-deb -f "$deb" Package)" = dirac-dev || fail "The deb is not the dirac-dev package"
-            test "$(dpkg-deb -f "$deb" Version)" = "$TEST_VERSION" || fail "The deb is not version $TEST_VERSION"
+            bash scripts/set-deb-version.sh "$deb" "$TEST_VERSION"
             # rpm keeps - between version and release, so Tauri writes the prerelease after a ~.
             rpm_version="$(printf '%s' "$TEST_VERSION" | sed 's/-/~/')"
             test "$(rpm -qp --qf '%{VERSION}' "$(find out -name '*.rpm')")" = "$rpm_version" ||
