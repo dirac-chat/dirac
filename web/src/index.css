@@ -7,7 +7,7 @@
 
 :root {
   --font-emoji: 'Twemoji_DISABLED';
-  --font-secondary: 'InterVariable', var(--font-emoji), sans-serif;
+  --font-secondary: 'Onest Variable', var(--font-emoji), sans-serif;
 }
 
 html {
@@ -22,9 +22,6 @@ body {
   font-family: var(--font-secondary);
   font-size: 16px;
   font-weight: 400;
-
-  /*Why font-variant-ligatures => https://github.com/rsms/inter/issues/222 */
-  font-variant-ligatures: no-contextual;
 }
 
 /*
