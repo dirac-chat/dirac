@@ -4,7 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
-## [v2.0.0] - 2026-12-06
+## [v2.0.0-alpha.1] - 2026-12-06
 
 ### Added
 
