@@ -842,6 +842,8 @@ type RoomTimelineProps = {
   onEdit: (item?: EventItem) => void;
   onHold: (scroll: HTMLElement) => void;
   onReady: () => void;
+  onPainted: () => void;
+  onClosed: () => void;
 };
 
 export function RoomTimeline({
@@ -860,6 +862,8 @@ export function RoomTimeline({
   onEdit,
   onHold,
   onReady,
+  onPainted,
+  onClosed,
 }: RoomTimelineProps) {
   const { roomId } = room;
   const openUserRoomProfile = useOpenUserRoomProfile();
@@ -1445,12 +1449,48 @@ export function RoomTimeline({
     ),
   });
 
+  const [painted, setPainted] = useState(false);
+  const paintedRef = useRef(false);
+  const paintFrameRef = useRef<number>(undefined);
+  const onPaintedRef = useRef(onPainted);
+  useLayoutEffect(() => {
+    onPaintedRef.current = onPainted;
+  }, [onPainted]);
+  const exposePositionedTimeline = useCallback(() => {
+    onReady();
+    if (paintedRef.current || paintFrameRef.current !== undefined) return;
+    const isExposed = () => {
+      const scroll = scrollRef.current;
+      if (!scroll || scroll.hasAttribute('data-timeline-loading')) return false;
+      const rect = scroll.getBoundingClientRect();
+      // The room may still be sliding in from behind mobile navigation.
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return hit !== null && scroll.contains(hit);
+    };
+    // Two consecutive animation frames with the positioned timeline exposed
+    // ensure its first visible paint happened before releasing read actions.
+    let wasExposed = false;
+    const afterPaint = () => {
+      const exposed = isExposed();
+      if (!wasExposed || !exposed) {
+        wasExposed = exposed;
+        paintFrameRef.current = requestAnimationFrame(afterPaint);
+        return;
+      }
+      paintFrameRef.current = undefined;
+      paintedRef.current = true;
+      setPainted(true);
+      onPaintedRef.current();
+    };
+    paintFrameRef.current = requestAnimationFrame(afterPaint);
+  }, [onReady]);
+
   // After every change to what is rendered, put the view back where it was.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll || status !== 'ready') return;
     if (placeLinked()) {
-      if (positionedRef.current) onReady();
+      if (positionedRef.current) exposePositionedTimeline();
       return;
     }
     if (!positionedRef.current) {
@@ -1470,17 +1510,30 @@ export function RoomTimeline({
       restorePosition();
       recordAnchor();
     }
-    onReady();
-  }, [items, rows, status, placeLinked, restorePosition, recordAnchor, setFollowingState, onReady]);
+    exposePositionedTimeline();
+  }, [
+    items,
+    rows,
+    status,
+    placeLinked,
+    restorePosition,
+    recordAnchor,
+    setFollowingState,
+    exposePositionedTimeline,
+  ]);
 
   // The handoff captures only the already positioned viewport. Keyed
   // teardown cancels this room's listeners, timers and pending UI actions.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
     return () => {
-      if (scroll && positionedRef.current) onHold(scroll);
+      if (paintFrameRef.current !== undefined) cancelAnimationFrame(paintFrameRef.current);
+      paintFrameRef.current = undefined;
+      if (scroll && paintedRef.current) onHold(scroll);
+      paintedRef.current = false;
+      onClosed();
     };
-  }, [onHold]);
+  }, [onClosed, onHold]);
 
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
@@ -1576,34 +1629,38 @@ export function RoomTimeline({
     const view = scroll.getBoundingClientRect();
     return element.getBoundingClientRect().bottom > view.top - view.height;
   }, []);
-  const unreadOfferMadeRef = useRef(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (
+      !painted ||
       focus.t !== 'live' ||
       status !== 'ready' ||
       provisional ||
-      unreadLookedRef.current ||
-      unreadOfferMadeRef.current ||
-      !hasUnread ||
-      !fullyReadEventId
+      unreadLookedRef.current
     )
-      return;
-    unreadOfferMadeRef.current = true;
-    if (dismissedUnread.get(roomId) === fullyReadEventId) return;
-    // The initial position has already been applied in the layout phase.
-    if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
-  }, [focus, status, provisional, hasUnread, fullyReadEventId, roomId, rowNear]);
-
-  useEffect(() => {
-    if (focus.t !== 'live' || status !== 'ready' || provisional || unreadLookedRef.current)
       return undefined;
+    // The first snapshot can leave the marker just outside the loaded page.
+    // Wait for the opening history changes to settle before looking for it.
     const timer = window.setTimeout(() => {
       unreadLookedRef.current = true;
       setUnreadLooked(true);
+      if (!hasUnreadRef.current || !fullyReadEventId) return;
+      if (dismissedUnread.get(roomId) === fullyReadEventId) return;
+      if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
-  }, [focus, status, items.length, loadingBack, provisional]);
+  }, [
+    painted,
+    focus,
+    status,
+    items.length,
+    loadingBack,
+    fullyReadEventId,
+    roomId,
+    rowNear,
+    provisional,
+  ]);
   const dismissUnreadTarget = useCallback(() => {
+    if (!paintedRef.current) return;
     if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
     setUnreadTarget(undefined);
   }, [roomId]);
@@ -1638,7 +1695,8 @@ export function RoomTimeline({
   // The room is read, without the user asking, only when its newest row is on
   // screen: not merely because the view is within a few pixels of the bottom.
   const tryMarkAsRead = useCallback(() => {
-    if (!live || !latestEventId || !newestShown() || !document.hasFocus()) return;
+    if (!paintedRef.current || !live || !latestEventId || !newestShown() || !document.hasFocus())
+      return;
     if (inThread) {
       // A thread is read as soon as it shows, and again with every reply
       // that comes while it is followed: its own receipt, whatever the
@@ -1672,12 +1730,13 @@ export function RoomTimeline({
   markReadCheckRef.current = tryMarkAsRead;
 
   useEffect(() => {
-    if (status !== 'ready') return undefined;
+    if (!painted || status !== 'ready') return undefined;
     // Give the view a moment: opening a room and leaving at once reads
     // nothing. A thread is read at once.
     const timer = window.setTimeout(tryMarkAsRead, inThread ? 0 : 600);
     return () => window.clearTimeout(timer);
   }, [
+    painted,
     status,
     inThread,
     tryMarkAsRead,
@@ -1691,6 +1750,7 @@ export function RoomTimeline({
   ]);
 
   const handleMarkAsRead = () => {
+    if (!paintedRef.current) return;
     dismissUnreadTarget();
     command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
@@ -1830,6 +1890,7 @@ export function RoomTimeline({
   );
 
   const handleJumpToUnread = () => {
+    if (!paintedRef.current) return;
     const target = unreadTarget;
     dismissUnreadTarget();
     if (target) showEvent(target);

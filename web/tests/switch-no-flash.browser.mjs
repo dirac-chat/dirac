@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { installSwitchControls } from './support/switchControls.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -56,6 +57,8 @@ async function sample(page, label, action, expected = {}) {
             document.querySelector('[data-testid="space-lobby"] h2')?.textContent?.trim();
           const held = seen('[data-testid="timeline-handoff"]:not(:empty)');
           const placeholder = seen('[data-timeline-loading]') && !held;
+          const timelineText =
+            document.querySelector('[data-testid="timeline"]')?.textContent ?? '';
           frames.push({
             t,
             title,
@@ -68,6 +71,14 @@ async function sample(page, label, action, expected = {}) {
             members: legacyBuild ? !!memberTitle : seen('[data-testid="members-drawer"]'),
             memberTitle,
             noMembers: memberTitle === '0 Members',
+            jumpToUnread: [...document.querySelectorAll('button')].some(
+              (button) => button.textContent === 'Jump to Unread'
+            ),
+            limitedHistory:
+              !held &&
+              !placeholder &&
+              timelineText.includes('History after the marker') &&
+              !timelineText.includes('History marker'),
             roomList: seen('[data-room-id], [data-testid="space-room-list"]'),
             call: seen('[aria-label="Join Call"]'),
             settings: document.body.innerText.includes(legacyBuild ? 'Permissions' : 'Room Access'),
@@ -115,31 +126,127 @@ async function sample(page, label, action, expected = {}) {
   return frames;
 }
 
+async function interactDuringHold(target) {
+  const outcome = await target.evaluate(
+    (rowElement) =>
+      new Promise((resolve) => {
+        const began = performance.now();
+        const link = rowElement.closest('a');
+        link?.focus();
+        rowElement.click();
+        const keyDown = (element, key, code, modifiers = {}) =>
+          element.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key,
+              code,
+              bubbles: true,
+              cancelable: true,
+              ...modifiers,
+            })
+          );
+        const inspect = () => {
+          const overlay = document.querySelector('[data-testid="timeline-handoff"]:not(:empty)');
+          const editor = document.querySelector('[data-editable-name="RoomInput"]');
+          const title = document.querySelector('[data-testid="room-title"]')?.textContent;
+          if (!overlay || !editor || title !== 'Switch Cold') {
+            if (performance.now() - began < 1500) requestAnimationFrame(inspect);
+            else resolve(undefined);
+            return;
+          }
+          const bounds = overlay.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            bounds.left + bounds.width / 2,
+            bounds.top + bounds.height / 2
+          );
+          const files = new DataTransfer();
+          files.items.add(new File(['test content'], 'held-timeline.txt', { type: 'text/plain' }));
+          const paste = new ClipboardEvent('paste', {
+            clipboardData: files,
+            bubbles: true,
+            cancelable: true,
+          });
+          hit.dispatchEvent(paste);
+          keyDown(document.activeElement, 'v', 'KeyV', { ctrlKey: true });
+          const pasteLeftFocus = document.activeElement !== editor;
+          const drag = (type) =>
+            !hit.dispatchEvent(
+              new DragEvent(type, {
+                dataTransfer: files,
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+          const dragStartBlocked = drag('dragstart');
+          const dropBlocked = drag('dragenter') && drag('dragover') && drag('drop');
+          keyDown(document.activeElement, 'T', 'KeyT');
+          const typeAnywhereFocused = document.activeElement === editor;
+          keyDown(document.activeElement, 'Escape', 'Escape');
+          const escapeFocused = document.activeElement === editor;
+          document.addEventListener(
+            'keydown',
+            (event) => {
+              if (event.key === 'Enter') {
+                Reflect.set(window, 'switchSubmitWhileHeld', {
+                  held: overlay.childElementCount > 0,
+                  text: editor.textContent,
+                });
+              }
+            },
+            { once: true, capture: true }
+          );
+          resolve({
+            hitOverlay: hit === overlay,
+            pasteBlocked: paste.defaultPrevented,
+            pasteLeftFocus,
+            dragStartBlocked,
+            dropBlocked,
+            escapeFocused,
+            typeAnywhereFocused,
+            outgoingTimeline: overlay.textContent.includes('Bravo marker'),
+          });
+        };
+        requestAnimationFrame(inspect);
+      })
+  );
+  assert.deepEqual(outcome, {
+    hitOverlay: true,
+    pasteBlocked: true,
+    pasteLeftFocus: true,
+    dragStartBlocked: true,
+    dropBlocked: true,
+    escapeFocused: true,
+    typeAnywhereFocused: true,
+    outgoingTimeline: true,
+  });
+  const page = target.page();
+  await page.keyboard.insertText('Typed after the switch');
+  await page.keyboard.press('Enter');
+  const submission = await page.evaluate(() => Reflect.get(window, 'switchSubmitWhileHeld'));
+  assert.ok(submission?.held, 'Enter was pressed before the held timeline expired');
+  assert.match(submission.text, /Typed after the switch/);
+}
+
 try {
   const me = await device(homeserver, account);
   const friend = await device(homeserver, peer);
   const makeRoom = (name, options = {}) =>
     me.createRoom({ name, preset: 'public_chat', ...options });
-  const [a, b, cold, encrypted, s1, s2] = await Promise.all([
-    makeRoom('Switch Alpha'),
-    makeRoom('Switch Bravo'),
-    makeRoom('Switch Cold'),
-    makeRoom('Switch Encrypted', {
-      initial_state: [
-        {
-          type: 'm.room.encryption',
-          state_key: '',
-          content: { algorithm: 'm.megolm.v1.aes-sha2' },
-        },
-      ],
-    }),
-    makeRoom('Switch Space One', { creation_content: { type: 'm.space' } }),
-    makeRoom('Switch Space Two', { creation_content: { type: 'm.space' } }),
-  ]);
-  const [s1Room, s2Room] = await Promise.all([
-    makeRoom('First Space Room'),
-    makeRoom('Second Space Room'),
-  ]);
+  const a = await makeRoom('Switch Alpha');
+  const b = await makeRoom('Switch Bravo');
+  const cold = await makeRoom('Switch Cold');
+  const encrypted = await makeRoom('Switch Encrypted', {
+    initial_state: [
+      {
+        type: 'm.room.encryption',
+        state_key: '',
+        content: { algorithm: 'm.megolm.v1.aes-sha2' },
+      },
+    ],
+  });
+  const s1 = await makeRoom('Switch Space One', { creation_content: { type: 'm.space' } });
+  const s2 = await makeRoom('Switch Space Two', { creation_content: { type: 'm.space' } });
+  const s1Room = await makeRoom('First Space Room');
+  const s2Room = await makeRoom('Second Space Room');
   await Promise.all([
     friend.join(a),
     friend.join(s1),
@@ -168,7 +275,28 @@ try {
       'm.in_reply_to': { event_id: root },
     },
   });
-  await Promise.all([me.send(b, 'Bravo marker'), me.send(cold, 'Cold marker')]);
+  await friend.join(cold);
+  const oldCold = await friend.send(cold, 'Cold last read');
+  await me.post(`/rooms/${encodeURIComponent(cold)}/read_markers`, {
+    'm.fully_read': oldCold,
+    'm.read': oldCold,
+  });
+  await Promise.all([me.send(b, 'Bravo marker'), friend.send(cold, 'Cold marker')]);
+
+  let historyFixture;
+  if (!measure) {
+    // Set the read position before login so the initial account sync knows
+    // both the marker and the unread message that follows it.
+    const historyRoom = await makeRoom('Switch History');
+    await friend.join(historyRoom);
+    const marker = await friend.send(historyRoom, 'History marker');
+    await me.post(`/rooms/${encodeURIComponent(historyRoom)}/read_markers`, {
+      'm.fully_read': marker,
+      'm.read': marker,
+    });
+    await friend.send(historyRoom, 'History after the marker');
+    historyFixture = { historyRoom, marker };
+  }
 
   const open = async (viewport) => {
     const context = await browser.newContext({ viewport });
@@ -182,34 +310,7 @@ try {
         },
       })
     );
-    if (!legacy) {
-      await context.addInitScript(() => {
-        const queued = new Map();
-        const holds = new Set();
-        Reflect.set(window, 'switchHold', (key) => holds.add(key));
-        Reflect.set(window, 'switchPending', (key) => queued.has(key));
-        Reflect.set(window, 'switchRelease', (key) => {
-          holds.delete(key);
-          queued.get(key)?.forEach((send) => send());
-          queued.delete(key);
-        });
-        for (const transport of [Worker, MessagePort]) {
-          const send = transport.prototype.postMessage;
-          transport.prototype.postMessage = function postMessage(message, ...rest) {
-            const key =
-              message?.t === 'sub' && message.stream === 'timeline'
-                ? message.params.roomId
-                : message?.method;
-            if (holds.has(key)) {
-              if (!queued.has(key)) queued.set(key, []);
-              queued.get(key).push(() => send.call(this, message, ...rest));
-              return;
-            }
-            send.call(this, message, ...rest);
-          };
-        }
-      });
-    }
+    if (!measure) await context.addInitScript(installSwitchControls);
     const page = await context.newPage();
     await keepLinkPreviewsOff(page);
     const pageErrors = [];
@@ -268,18 +369,54 @@ try {
   await openRoom(aRow, 'Alpha marker');
   await toggleMembers(true);
   if (!legacy) await members.getByText('2 Members', { exact: true }).waitFor(wait);
+  await composer.click();
+  const title = page.getByTestId('room-title');
+  if (!measure) {
+    await page.evaluate(() => {
+      const overlay = document.querySelector('[data-testid="timeline-handoff"]');
+      const count = { additions: 0 };
+      Reflect.set(window, 'warmHandoff', count);
+      const observer = new MutationObserver((records) => {
+        count.additions += records.reduce((sum, record) => sum + record.addedNodes.length, 0);
+      });
+      observer.observe(overlay, { childList: true });
+    });
+    assert.equal(await title.getAttribute('aria-live'), 'polite');
+    assert.equal(await title.getAttribute('aria-atomic'), 'true');
+    assert.equal(
+      await page.locator('[aria-live="polite"]').filter({ hasText: 'Switch Alpha' }).count(),
+      1
+    );
+  }
   await sample(page, 'warm room, members open', () => bRow.click(), {
     ...expectRoom,
     members: true,
     ...(measure ? {} : { sameMembers: true }),
   });
   await message(page, 'Bravo marker').waitFor(wait);
+  const warmFocus = await page.evaluate(() => ({
+    composer: document.activeElement?.getAttribute('data-editable-name') === 'RoomInput',
+    roomLink: !!document.activeElement?.closest('a')?.textContent?.includes('Switch Bravo'),
+  }));
+  console.log(`Desktop focus after clicking the warm destination: ${JSON.stringify(warmFocus)}`);
+  if (!measure) {
+    assert.deepEqual(warmFocus, { composer: false, roomLink: true });
+    assert.equal(await page.evaluate(() => Reflect.get(window, 'warmHandoff').additions), 0);
+    assert.equal(await title.innerText(), 'Switch Bravo');
+  }
   if (!legacy) await page.getByRole('button', { name: 'Join Call', exact: true }).waitFor(wait);
-  if (!measure) await page.evaluate((id) => Reflect.get(window, 'switchHold')(id), cold);
+  if (!measure) {
+    await composer.fill('Draft before the switch');
+    await page.evaluate((id) => {
+      Reflect.get(window, 'switchHold')(id);
+      Reflect.get(window, 'switchWatchPaint')('Cold marker');
+    }, cold);
+  }
+  const coldTarget = row(page, cold, 'Switch Cold');
   const coldFrames = await sample(
     page,
     'cold room with call in the previous room, members open',
-    () => row(page, cold, 'Switch Cold').click(),
+    () => (measure ? coldTarget.click() : interactDuringHold(coldTarget)),
     { ...expectRoom, members: true }
   );
   if (!measure) {
@@ -295,7 +432,52 @@ try {
       !coldFrames.at(-1).held,
       'the placeholder replaces the frame before the backend responds'
     );
+    const readsInCold = () =>
+      page.evaluate(
+        (id) =>
+          Reflect.get(window, 'switchReadRequests').filter((request) => request.roomId === id),
+        cold
+      );
+    assert.deepEqual(
+      await readsInCold(),
+      [],
+      'the held timeline and placeholder send no read action'
+    );
+    assert.equal(
+      (
+        await me.get(
+          `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
+            cold
+          )}/account_data/m.fully_read`
+        )
+      ).event_id,
+      oldCold
+    );
+    assert.equal(
+      await page.getByTestId('upload-board').count(),
+      0,
+      'drag and paste over the copy stage no files'
+    );
+    await eventually(
+      async () =>
+        (await me.latest(cold)).some((event) => event.content?.body === 'Typed after the switch'),
+      wait
+    );
+    assert.ok(
+      !(await me.latest(b)).some((event) => event.content?.body === 'Typed after the switch')
+    );
     await page.evaluate((id) => Reflect.get(window, 'switchRelease')(id), cold);
+    await eventually(
+      async () => (await readsInCold()).some((request) => request.method === 'room.markRead'),
+      wait
+    );
+    assert.ok(
+      (await readsInCold()).every((request) => request.seen),
+      'read actions follow a frame with the destination visible'
+    );
+    await openRoom(bRow, 'Bravo marker');
+    assert.equal(await composer.innerText(), 'Draft before the switch');
+    await openRoom(coldTarget, 'Cold marker');
   }
   await message(page, 'Cold marker').waitFor(wait);
   await toggleMembers(false);
@@ -306,7 +488,7 @@ try {
     expectRoom
   );
   await composer.waitFor(wait);
-  await sample(page, 'warm room, members closed', () => aRow.click(), expectRoom);
+  await sample(page, 'room to room, members closed', () => aRow.click(), expectRoom);
   await message(page, 'Alpha marker').waitFor(wait);
 
   const thread = page
@@ -404,6 +586,64 @@ try {
     );
     assert.equal(await composer.innerText(), 'Draft Bravo');
     assert.ok(!(await me.latest(b)).some((event) => event.content?.body?.includes('Draft Alpha')));
+  }
+  if (!measure) {
+    const abandoned = await makeRoom('Switch Abandoned');
+    await me.send(abandoned, 'Abandoned marker');
+    await page.evaluate((id) => Reflect.get(window, 'switchHold')(id), abandoned);
+    await row(page, abandoned, 'Switch Abandoned').click(wait);
+    await page.waitForFunction((id) => Reflect.get(window, 'switchPending')(id), abandoned);
+    await composer.waitFor(wait);
+    await page.keyboard.press('Escape');
+    assert.ok(
+      await composer.evaluate((el) => document.activeElement === el),
+      'Escape focuses the destination editor while history is pending'
+    );
+    await openRoom(aRow, 'Alpha marker');
+    await page.evaluate((id) => Reflect.get(window, 'switchRelease')(id), abandoned);
+    const readsInAbandoned = () =>
+      page.evaluate(
+        (id) =>
+          Reflect.get(window, 'switchReadRequests').filter((request) => request.roomId === id),
+        abandoned
+      );
+    // Reopening now uses the released snapshot, but Escape from the
+    // abandoned visit must not apply to this visit.
+    await openRoom(row(page, abandoned, 'Switch Abandoned'), 'Abandoned marker');
+    assert.ok(!(await readsInAbandoned()).some((request) => request.method === 'room.markRead'));
+  }
+  if (historyFixture) {
+    const { historyRoom, marker } = historyFixture;
+    await page.evaluate(
+      ({ id, markerId }) => Reflect.get(window, 'switchSplitHistory')(id, markerId),
+      { id: historyRoom, markerId: marker }
+    );
+    const historyFrames = await sample(
+      page,
+      'two snapshots before deciding Jump to Unread',
+      () => row(page, historyRoom, 'Switch History').click(wait),
+      { jumpToUnread: false }
+    );
+    assert.ok(
+      historyFrames.some((frame) => frame.limitedHistory),
+      'the first snapshot was on screen without the marker'
+    );
+    await message(page, 'History marker').waitFor(wait);
+    await page.waitForFunction(() => Reflect.get(window, 'switchHistorySnapshots')() === 2);
+    assert.ok(
+      await page.evaluate(() => Reflect.get(window, 'switchHistoryHasUnread')()),
+      'the marker and definitive unread count were known during the split'
+    );
+    // A near marker offers no jump even after history has settled.
+    await page.waitForFunction(
+      (id) =>
+        Reflect.get(window, 'switchReadRequests').some(
+          (request) => request.method === 'timeline.markRead' && request.roomId === id
+        ),
+      historyRoom,
+      { timeout: 5000 }
+    );
+    assert.equal(await page.getByText('Jump to Unread', { exact: true }).count(), 0);
   }
   await page.context().close();
   console.log('Room and space frame sampling and room-scoped composer checks complete.');

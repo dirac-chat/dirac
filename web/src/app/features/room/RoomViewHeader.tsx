@@ -386,8 +386,14 @@ export function RoomViewHeader({
             </Avatar>
           )}
           <Box direction="Column">
-            <Text size={topic ? 'H5' : 'H3'} truncate data-testid="room-title">
-              {name}
+            <Text
+              size={topic ? 'H5' : 'H3'}
+              truncate
+              data-testid="room-title"
+              aria-live="polite"
+              aria-atomic="true"
+            >
+              <span key={roomId}>{name}</span>
             </Text>
             {topic && (
               <UseStateProvider key={roomId} initial={false}>

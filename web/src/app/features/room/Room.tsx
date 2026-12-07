@@ -2,13 +2,11 @@ import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } fro
 import { Box, Line, Spinner, config } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
 import { Navigate, useParams } from 'react-router-dom';
-import { isKeyHotkey } from 'is-hotkey';
 import { RoomView } from './RoomView';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
-import { useKeyDown } from '../../hooks/useKeyDown';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRooms, useRoomSummary } from '../../hooks/useRooms';
@@ -23,7 +21,6 @@ import {
   repairsOutsideSpaces,
   unlistedRoomsAtom,
 } from '../../components/create-room';
-import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
@@ -62,7 +59,6 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   const { roomId } = room;
   const details = useRoomDetails(roomId);
   const direct = useAtomValue(mDirectAtom).has(roomId);
-  const markAsRead = useMarkAsRead();
   useCheckMembership(roomId);
   const closeUserProfile = useCloseUserRoomProfile();
   useLayoutEffect(() => closeUserProfile, [roomId, closeUserProfile]);
@@ -87,16 +83,6 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
     if (desktop) setMembersBeside(!membersBeside);
     else setMembersOverlayRoom(membersOver ? undefined : roomId);
   };
-
-  useKeyDown(
-    window,
-    useCallback(
-      (evt) => {
-        if (isKeyHotkey('escape', evt)) markAsRead(roomId);
-      },
-      [markAsRead, roomId]
-    )
-  );
 
   return (
     <Box grow="Yes">

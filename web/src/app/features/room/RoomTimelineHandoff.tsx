@@ -44,41 +44,45 @@ type HandoffProps = {
 export function RoomTimelineHandoff({ children }: HandoffProps) {
   const overlayRef = useRef<HTMLDivElement>(null);
   const timeoutRef = useRef<number>(undefined);
-  const activeRef = useRef(false);
+  const pendingRef = useRef<{ scroll: HTMLElement; top: number }>(undefined);
 
   const clear = useCallback(() => {
+    pendingRef.current = undefined;
     window.clearTimeout(timeoutRef.current);
     overlayRef.current?.replaceChildren();
   }, []);
-  useLayoutEffect(() => {
-    activeRef.current = true;
-    return () => {
-      activeRef.current = false;
-      clear();
-    };
-  }, [clear]);
+  useLayoutEffect(() => clear, [clear]);
 
   const hold = useCallback(
     (scroll: HTMLElement) => {
-      const overlay = overlayRef.current;
-      if (!activeRef.current || !overlay || !scroll.clientHeight) return;
-      clear();
-      const copy = scroll.cloneNode(true) as HTMLElement;
-      // The copy has no live React tree or actions. Avoid loading players
-      // again and keep duplicate DOM IDs out of the document.
-      copy.removeAttribute('data-testid');
-      copy.inert = true;
-      copy.style.overflow = 'hidden';
-      copy.querySelectorAll('iframe, audio, video, [contenteditable]').forEach((el) => el.remove());
-      copy.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
-      copy.querySelectorAll('[data-item-id], [data-message-id], [data-testid]').forEach((el) => {
-        el.removeAttribute('data-item-id');
-        el.removeAttribute('data-message-id');
-        el.removeAttribute('data-testid');
+      if (!scroll.clientHeight) return;
+      const pending = { scroll, top: scroll.scrollTop };
+      pendingRef.current = pending;
+      // The next timeline's layout effect can position a cached snapshot
+      // in this commit. In that case clear() cancels the copy entirely.
+      queueMicrotask(() => {
+        const overlay = overlayRef.current;
+        if (!overlay || pendingRef.current !== pending) return;
+        clear();
+        const copy = scroll.cloneNode(true) as HTMLElement;
+        // The copy has no live React tree or actions. Avoid loading players
+        // again and keep duplicate DOM IDs out of the document.
+        copy.removeAttribute('data-testid');
+        copy.inert = true;
+        copy.style.overflow = 'hidden';
+        copy
+          .querySelectorAll('iframe, audio, video, [contenteditable]')
+          .forEach((el) => el.remove());
+        copy.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+        copy.querySelectorAll('[data-item-id], [data-message-id], [data-testid]').forEach((el) => {
+          el.removeAttribute('data-item-id');
+          el.removeAttribute('data-message-id');
+          el.removeAttribute('data-testid');
+        });
+        overlay.append(copy);
+        copy.scrollTop = pending.top;
+        timeoutRef.current = window.setTimeout(clear, HOLD_MS);
       });
-      overlay.append(copy);
-      copy.scrollTop = scroll.scrollTop;
-      timeoutRef.current = window.setTimeout(clear, HOLD_MS);
     },
     [clear]
   );
@@ -91,9 +95,14 @@ export function RoomTimelineHandoff({ children }: HandoffProps) {
         className={css.TimelineHandoff}
         aria-hidden
         data-testid="timeline-handoff"
+        onDragStartCapture={blockDrag}
         onDragEnterCapture={blockDrag}
         onDragOverCapture={blockDrag}
         onDropCapture={blockDrag}
+        onPasteCapture={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+        }}
       />
     </Box>
   );

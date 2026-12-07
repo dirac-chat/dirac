@@ -1,4 +1,4 @@
-import React, { ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import React, { ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Box, Text, config, toRem } from 'folds';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
@@ -16,7 +16,7 @@ import { ThreadRootHeader } from './ThreadRootHeader';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
-import { useKeyDown } from '../../hooks/useKeyDown';
+import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { editableActiveElement } from '../../utils/dom';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
@@ -197,22 +197,51 @@ export function RoomView({
     else clearThread();
   }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
-  useKeyDown(
-    window,
-    useCallback(
-      (evt) => {
-        if (!roomInputRef.current || editableActiveElement()) return;
-        const portalContainer = document.getElementById('portalContainer');
-        if (portalContainer && portalContainer.children.length > 0) {
-          return;
-        }
-        if (shouldFocusMessageField(evt) || isKeyHotkey('mod+v', evt)) {
-          ReactEditor.focus(editor);
-        }
-      },
-      [editor]
-    )
-  );
+  const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId]);
+  const markAsRead = useMarkAsRead();
+  const readViewRef = useRef<{ painted: boolean; markOnPaint: boolean }>(undefined);
+  const showsChat = !callPanel;
+  useLayoutEffect(() => {
+    if (!showsChat) return undefined;
+    readViewRef.current = { painted: false, markOnPaint: false };
+    return () => {
+      readViewRef.current = undefined;
+    };
+  }, [roomId, showsChat]);
+
+  const handleFirstPaint = useCallback(() => {
+    const view = readViewRef.current;
+    if (!view) return;
+    view.painted = true;
+    if (view.markOnPaint) {
+      view.markOnPaint = false;
+      markAsRead(roomId);
+    }
+  }, [markAsRead, roomId]);
+  const handleTimelineClosed = useCallback(() => {
+    if (readViewRef.current) readViewRef.current.painted = false;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!showsChat) return undefined;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      const view = readViewRef.current;
+      if (view && isKeyHotkey('escape', evt)) {
+        if (view.painted) markAsRead(roomId);
+        else view.markOnPaint = true;
+      }
+      if (!roomInputRef.current || editableActiveElement()) return;
+      const portalContainer = document.getElementById('portalContainer');
+      if (portalContainer && portalContainer.children.length > 0) return;
+      // A paste into an already focused editor belongs there. Page-level
+      // paste only redirects to the editor once its timeline has appeared.
+      if (shouldFocusMessageField(evt) || (view?.painted && isKeyHotkey('mod+v', evt))) {
+        ReactEditor.focus(editor);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editor, markAsRead, roomId, showsChat]);
 
   return (
     <Page
@@ -248,7 +277,7 @@ export function RoomView({
                   <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
                     <PerfProfiler id="RoomTimeline">
                       <RoomTimeline
-                        key={JSON.stringify([roomId, threadRootId, aroundEventId])}
+                        key={timelineKey}
                         room={room}
                         details={details}
                         permissions={permissions}
@@ -264,6 +293,8 @@ export function RoomView({
                         onEdit={setEditItem}
                         onHold={hold}
                         onReady={ready}
+                        onPainted={handleFirstPaint}
+                        onClosed={handleTimelineClosed}
                       />
                     </PerfProfiler>
                   </PanelErrorBoundary>
