@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixed
 
 - Debian package managers recognize Dirac prereleases as older than the stable release.
+- Dirac takes up less disk space on Linux and macOS.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 

@@ -159,6 +159,8 @@ jobs:
     name: Desktop (${{ matrix.name }})
     needs: [check, backend]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.name != 'windows' && 'symbols' || 'none' }}
     strategy:
       fail-fast: false
       matrix:
@@ -235,6 +237,25 @@ jobs:
             if [[ "$version" = *-* ]]; then
               npm run tauri -- signer sign --app-version "$version" "${debs[0]}"
             fi
+          fi
+      - name: Check packaged desktop binary
+        if: matrix.name == 'linux' || matrix.name == 'macos'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.name }}
+        run: |
+          shopt -s globstar nullglob
+          if [ "$PLATFORM" = linux ]; then
+            debs=(src-tauri/target/**/release/bundle/deb/*.deb)
+            test "${#debs[@]}" -eq 1
+            temp="$(mktemp -d)"
+            trap 'rm -rf -- "$temp"' EXIT
+            dpkg-deb -x "${debs[0]}" "$temp"
+            node scripts/check-desktop-size.mjs linux "$temp/usr/bin/Dirac"
+          else
+            apps=(src-tauri/target/**/release/bundle/macos/Dirac.app)
+            test "${#apps[@]}" -eq 1
+            node scripts/check-desktop-size.mjs macos "${apps[0]}/Contents/MacOS/Dirac"
           fi
       - name: Collect installers and updater payloads
         shell: bash

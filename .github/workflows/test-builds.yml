@@ -307,6 +307,7 @@ jobs:
     env:
       TEST_VERSION: ${{ needs.check.outputs.version }}
       PLATFORM: ${{ matrix.name }}
+      CARGO_PROFILE_RELEASE_STRIP: ${{ matrix.name != 'windows' && 'symbols' || 'none' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -396,14 +397,10 @@ jobs:
             test "$(rpm -qp --qf '%{VERSION}' "$(find out -name '*.rpm')")" = "$rpm_version" ||
               fail "The rpm is not version $rpm_version"
             unpacked="$(mktemp -d)"
+            trap 'rm -rf -- "$unpacked"' EXIT
             dpkg-deb -x "$deb" "$unpacked"
             test -x "$unpacked/usr/bin/dirac-dev" || fail "The deb lacks usr/bin/dirac-dev"
-            symbols="$(node --input-type=module -e "
-              import { readFileSync } from 'node:fs';
-              import { elfSections } from './scripts/check-android-size.mjs';
-              const table = elfSections(readFileSync(process.argv[1])).find(({ name }) => name === '.symtab');
-              console.log(table ? 'a symbol table of ' + (table.size / 1e6).toFixed(1) + ' MB (not stripped)' : 'no symbol table (stripped)');
-            " "$unpacked/usr/bin/dirac-dev")"
+            symbols="$(node scripts/check-desktop-size.mjs linux "$unpacked/usr/bin/dirac-dev")"
           fi
           if [ "$PLATFORM" = macos ]; then
             app="$(find "$bundles" -path '*/release/bundle/macos/*' -type d -name 'Dirac Dev.app' | head -n1)"
@@ -412,8 +409,7 @@ jobs:
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = chat.dirac.dev || fail "The app is not chat.dirac.dev"
             test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$TEST_VERSION" ||
               fail "The app is not version $TEST_VERSION"
-            lipo "$app/Contents/MacOS/dirac-dev" -verify_arch x86_64 arm64 || fail "The app is not universal"
-            symbols="$(nm -arch arm64 "$app/Contents/MacOS/dirac-dev" 2>/dev/null | wc -l | tr -d ' ') symbols in its arm64 symbol table"
+            symbols="$(node scripts/check-desktop-size.mjs macos "$app/Contents/MacOS/dirac-dev")"
           fi
           if [ "$PLATFORM" = windows ]; then
             symbols="$( (7z l -ba "$(find out -name '*-setup.exe')" 2>/dev/null || true) | grep -ci '\.pdb$' || true) .pdb files in the installer"
