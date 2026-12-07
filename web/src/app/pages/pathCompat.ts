@@ -9,68 +9,53 @@
  * the query (`thread`, `viaServers`, `only`, `userId`) and fragment stay.
  */
 
-type Alias = {
-  /** The old address's first segment, lowercase, with its slashes. */
-  prefix: string;
-  /** The new address of the old section's own page, without a rest. */
-  index: string;
-  /** Old sub-pages (the rest after the prefix, lowercase) and their new addresses. */
-  children: Record<string, string>;
-  /** Where an unknown rest leads; `undefined` keeps the rest under Home. */
-  fallback?: string;
-};
-
-const ALIASES: Alias[] = [
-  {
-    prefix: '/direct/',
-    index: '/home/',
-    children: { 'create/': '/home/new-chat/' },
-  },
-  {
-    prefix: '/inbox/',
-    index: '/home/notifications/',
-    children: {
-      'notifications/': '/home/notifications/',
-      'invites/': '/home/invites/',
-    },
-    fallback: '/home/notifications/',
-  },
-  {
-    // An old placeholder route; nothing ever showed there.
-    prefix: '/home/join/',
-    index: '/home/',
-    children: {},
-    fallback: '/home/',
-  },
-];
-
 const splitPath = (path: string): [string, string] => {
   const at = path.search(/[?#]/);
   return at === -1 ? [path, ''] : [path.slice(0, at), path.slice(at)];
 };
 
-const withTrailingSlash = (pathname: string): string =>
-  pathname.endsWith('/') ? pathname : `${pathname}/`;
+/** A fixed segment as the router compares it: decoded, any case. */
+const named = (segment: string | undefined): string | undefined => {
+  if (segment === undefined) return undefined;
+  try {
+    return decodeURIComponent(segment).toLowerCase();
+  } catch {
+    return segment.toLowerCase();
+  }
+};
 
 /**
  * The current address for an app path (pathname with an optional query and
  * fragment). Old Direct and Inbox addresses become their Home address; every
  * other path is returned as it came.
+ *
+ * The fixed segments are compared as the router matches them, decoded and in
+ * any case, and empty segments (repeated slashes) are skipped, so every old
+ * address the router takes to its redirect is mapped. A room's and an event's
+ * segments are copied as they were written.
  */
 export const toCurrentAppPath = (path: string): string => {
   const [pathname, rest] = splitPath(path);
-  const slashed = withTrailingSlash(pathname);
-  const lower = slashed.toLowerCase();
-  const alias = ALIASES.find(({ prefix }) => lower.startsWith(prefix));
-  if (!alias) return path;
-
-  const tail = slashed.slice(alias.prefix.length);
-  if (tail === '') return alias.index + rest;
-  const child = Object.keys(alias.children).find((name) => tail.toLowerCase() === name);
-  if (child) return alias.children[child] + rest;
-  if (alias.fallback) return alias.fallback + rest;
-  // A room, with its event if any, keeps its segments as they were written.
-  return `/home/${pathname.slice(alias.prefix.length)}${rest}`;
+  const segments = pathname.split('/').filter((segment) => segment !== '');
+  const [first, ...tail] = segments;
+  switch (named(first)) {
+    case 'direct': {
+      if (tail.length === 0) return `/home/${rest}`;
+      if (tail.length === 1 && named(tail[0]) === 'create') return `/home/new-chat/${rest}`;
+      const trailing = pathname.endsWith('/') ? '/' : '';
+      return `/home/${tail.join('/')}${trailing}${rest}`;
+    }
+    case 'inbox':
+      return named(tail[0]) === 'invites' && tail.length === 1
+        ? `/home/invites/${rest}`
+        : `/home/notifications/${rest}`;
+    case 'home':
+      // An old placeholder route under Home; nothing ever showed there.
+      if (tail.length === 1 && named(tail[0]) === 'join') return `/home/${rest}`;
+      return path;
+    default:
+      return path;
+  }
 };
 
 /**

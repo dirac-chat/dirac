@@ -72,7 +72,7 @@ import { RouteSpaceProvider, Space } from './client/space';
 import { setAfterLoginRedirectPath } from './afterLoginRedirectPath';
 import { takeSsoReturnPath } from './auth/authHistory';
 import { isStaleClientEntry } from './client/clientHistory';
-import { getLastActivePath } from './lastActivePath';
+import { adoptLegacyLastActivePath, getLastActivePath } from './lastActivePath';
 import { WelcomePage } from './client/WelcomePage';
 import { SidebarNav } from './client/SidebarNav';
 import { PageRoot } from '../components/page';
@@ -81,7 +81,7 @@ import { MobileFriendlyPageNav, MobileFriendlyClientNav } from './MobileFriendly
 import { ClientInitStorageAtom } from './client/ClientInitStorageAtom';
 import { AuthRouteThemeManager, UnAuthRouteThemeManager } from './ThemeManager';
 import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotificationPreferences';
-import { AppBackend, pickActiveAccount } from '../state/backend';
+import { AppBackend, loggedInAccounts, pickActiveAccount } from '../state/backend';
 import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
 import { AddAccount } from './auth/AddAccount';
@@ -114,6 +114,18 @@ export const createRouter = (
   // before. A link followed inside the app arrives at the new address.
   let committedHref = window.location.href;
   const appBase = hashRouter?.enabled ? hashRouter.basename : import.meta.env.BASE_URL;
+  // The fragment of the address being opened, which never reaches the
+  // request. A navigation inside the app carries it in its location; one the
+  // browser made (the start, Back) shows it in its address, after the path's
+  // own `#` in a hash router.
+  let routerRef: ReturnType<typeof createBrowserRouter> | undefined;
+  const aliasFragment = (arrived: boolean): string => {
+    if (!arrived) return routerRef?.state.navigation.location?.hash ?? '';
+    if (!hashRouter?.enabled) return window.location.hash;
+    const inner = window.location.hash.slice(1).indexOf('#');
+    return inner === -1 ? '' : window.location.hash.slice(inner + 1);
+  };
+
   const aliasLoader = ({ request }: { request: Request }) => {
     const url = new URL(request.url);
     const base = (appBase ?? '/').replace(/\/+$/, '');
@@ -122,13 +134,13 @@ export const createRouter = (
         ? url.pathname.slice(base.length)
         : url.pathname;
     const arrived = !started || window.location.href !== committedHref;
-    // The fragment never reaches the request; it can only be read where the
-    // browser shows it, and a hash router uses it for the path itself.
-    const hash = arrived && !hashRouter?.enabled ? window.location.hash : '';
-    const path = toCurrentAppPath(`${pathname || '/'}${url.search}${hash}`);
-    return arrived ? redirect(path) : pushRedirect(path);
+    const path = `${pathname || '/'}${url.search}${aliasFragment(arrived)}`;
+    const target = toCurrentAppPath(path);
+    // Only old addresses reach this loader, and each has a new one; never
+    // send an address to itself.
+    const to = target === path ? getHomePath() : target;
+    return arrived ? redirect(to) : pushRedirect(to);
   };
-
   const mobile = screenSize === ScreenSize.Mobile;
   // The backend is running and its account list has arrived before the
   // router exists, so the guards can read it synchronously.
@@ -141,7 +153,12 @@ export const createRouter = (
         index
         loader={() => {
           const active = activeAccount();
-          if (active) return redirect(getLastActivePath(active.account) ?? getHomePath());
+          if (active) {
+            if (loggedInAccounts(backend.accounts.all()).length === 1) {
+              adoptLegacyLastActivePath(active.account);
+            }
+            return redirect(getLastActivePath(active.account) ?? getHomePath());
+          }
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
           if (afterLoginPath && !isStaleClientEntry()) setAfterLoginRedirectPath(afterLoginPath);
           return redirect(getLoginPath());
@@ -385,6 +402,7 @@ export const createRouter = (
         basename: import.meta.env.BASE_URL,
       });
   started = router.state.initialized;
+  routerRef = router;
   router.subscribe((state) => {
     if (state.initialized) started = true;
     // Only a settled navigation: on Back the browser shows the old entry's

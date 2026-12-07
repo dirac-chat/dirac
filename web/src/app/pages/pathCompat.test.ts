@@ -48,6 +48,14 @@ const TABLE: [from: string, to: string][] = [
   ],
   [`/direct/${ROOM}/#part`, `/home/${ROOM}/#part`],
   ['/direct/?x=1', '/home/?x=1'],
+  // Written another way that the router still takes for the old address:
+  // encoded letters, another case, repeated slashes.
+  [`/d%69rect/${ROOM}/`, `/home/${ROOM}/`],
+  ['/direct/cr%65ate/?userId=x', '/home/new-chat/?userId=x'],
+  ['/direct/create//?userId=x', '/home/new-chat/?userId=x'],
+  ['/direct//create/', '/home/new-chat/'],
+  ['/Direct/Create/', '/home/new-chat/'],
+  [`/direct//${ROOM}/`, `/home/${ROOM}/`],
   // Inbox
   ['/inbox/', '/home/notifications/'],
   ['/inbox', '/home/notifications/'],
@@ -57,9 +65,14 @@ const TABLE: [from: string, to: string][] = [
   ['/inbox/invites/', '/home/invites/'],
   ['/inbox/invites', '/home/invites/'],
   ['/inbox/unknown/', '/home/notifications/'],
+  ['/inbox/invites//', '/home/invites/'],
+  ['/inbox/inv%69tes/', '/home/invites/'],
+  ['/%69nbox/', '/home/notifications/'],
   // The old placeholder under Home
   ['/home/join/', '/home/'],
   ['/home/join', '/home/'],
+  ['/home/j%6Fin/', '/home/'],
+  ['/home/JOIN/', '/home/'],
   // Unchanged: Home and its pages
   ['/home/', '/home/'],
   ['/home/create/', '/home/create/'],

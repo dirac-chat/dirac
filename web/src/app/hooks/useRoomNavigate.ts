@@ -22,6 +22,9 @@ const gate = createNavigationGate(() => window.location.href);
 /** Drops a navigation still looking up a room's space: the client it was for is gone. */
 export const cancelPendingNavigation = () => gate.cancel();
 
+/** The rest of an address that a room's new address keeps: its query and fragment. */
+export type RoomAddressSuffix = { search?: string; hash?: string };
+
 export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   const navigate = useNavigate();
   const rooms = useRooms();
@@ -32,12 +35,15 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   const account = useAccount();
   const readValue = useReadStreamValue();
 
-  const withThreadParam = useCallback((path: string, threadRootId?: string): string => {
-    if (!threadRootId) return path;
-    const searchParams = new URLSearchParams();
-    searchParams.set('thread', threadRootId);
-    return `${path}?${searchParams.toString()}`;
-  }, []);
+  const withThreadParam = useCallback(
+    (path: string, threadRootId?: string, keep?: RoomAddressSuffix): string => {
+      const searchParams = new URLSearchParams(keep?.search);
+      if (threadRootId) searchParams.set('thread', threadRootId);
+      const search = searchParams.toString();
+      return `${path}${search ? `?${search}` : ''}${keep?.hash ?? ''}`;
+    },
+    []
+  );
 
   const navigateSpace = useCallback(
     (roomId: string) => {
@@ -49,7 +55,13 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
   );
 
   const navigateRoom = useCallback(
-    (roomId: string, eventId?: string, opts?: NavigateOptions, threadRootId?: string) => {
+    (
+      roomId: string,
+      eventId?: string,
+      opts?: NavigateOptions,
+      threadRootId?: string,
+      keep?: RoomAddressSuffix
+    ) => {
       const current = gate.begin();
       const roomIdOrAlias = aliasOrRoomId(rooms, roomId);
       const openSpaceTimeline = developerTools && spaceSelectedId === roomId;
@@ -68,7 +80,8 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
                 openSpaceTimeline ? roomId : roomIdOrAlias,
                 eventId
               ),
-              threadRootId
+              threadRootId,
+              keep
             ),
             opts
           );
@@ -98,7 +111,7 @@ export const useRoomNavigate = (spaceGraph?: RoomToParents) => {
       }
 
       // Direct chats and rooms in no space open in Home.
-      navigate(withThreadParam(getHomeRoomPath(roomIdOrAlias, eventId), threadRootId), opts);
+      navigate(withThreadParam(getHomeRoomPath(roomIdOrAlias, eventId), threadRootId, keep), opts);
     },
     [
       rooms,

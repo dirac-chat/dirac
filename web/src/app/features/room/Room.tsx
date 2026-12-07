@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { Box, Line, Spinner, config } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
-import { Navigate, useParams } from 'react-router-dom';
+import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
 import { MembersDrawer } from './MembersDrawer';
 import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
@@ -160,10 +160,12 @@ function CanonicalRoom({
   parents: RoomToParents;
 }) {
   const thread = useSelectedThread();
+  const { search, hash } = useLocation();
   const { navigateRoom } = useRoomNavigate(parents);
   useEffect(() => {
-    navigateRoom(roomId, eventId, { replace: true }, thread);
-  }, [roomId, eventId, thread, navigateRoom]);
+    // The rest of the address (via servers, a fragment) goes along.
+    navigateRoom(roomId, eventId, { replace: true }, thread, { search, hash });
+  }, [roomId, eventId, thread, search, hash, navigateRoom]);
   return null;
 }
 
@@ -203,7 +205,18 @@ export function Room({ scope }: { scope: 'home' | 'space' }) {
     (scope === 'home' && (room.isDirect || !parents.has(room.roomId))) ||
     (scope === 'space' &&
       (viewSpaceTimeline || (spaceId && allParents(parents, room.roomId).has(spaceId))));
-  if (!inSection) return <CanonicalRoom roomId={room.roomId} eventId={eventId} parents={parents} />;
+  if (!inSection) {
+    // The room shows while its address moves to the section that holds it,
+    // instead of an empty pane.
+    return (
+      <>
+        <CanonicalRoom roomId={room.roomId} eventId={eventId} parents={parents} />
+        <PanelErrorBoundary label="Room" resetKeys={[roomId]}>
+          <JoinedRoom room={room} eventId={eventId} />
+        </PanelErrorBoundary>
+      </>
+    );
+  }
 
   return (
     <PanelErrorBoundary label="Room" resetKeys={[roomId]}>
