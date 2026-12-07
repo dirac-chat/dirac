@@ -3567,19 +3567,33 @@ impl KeyQueryGate {
 
 /// A plain SDK client of the account, logged in through `url`.
 async fn sdk_client(url: &str, account: &TestAccount) -> matrix_sdk::Client {
+    sdk_client_as(url, account, None, "Dirac test").await
+}
+
+/// [`sdk_client`], as the device with the given ID and name.
+async fn sdk_client_as(
+    url: &str,
+    account: &TestAccount,
+    device_id: Option<&str>,
+    name: &str,
+) -> matrix_sdk::Client {
     let client = matrix_sdk::Client::builder()
         .homeserver_url(url)
         .respect_login_well_known(false)
         .build()
         .await
         .expect("a client");
-    client
+    let login = client
         .matrix_auth()
         .login_username(&account.user, &account.password)
-        .initial_device_display_name("Dirac test")
-        .send()
-        .await
-        .expect("the login");
+        .initial_device_display_name(name);
+    match device_id {
+        Some(device_id) => login.device_id(device_id),
+        None => login,
+    }
+    .send()
+    .await
+    .expect("the login");
     client
         .encryption()
         .wait_for_e2ee_initialization_tasks()
@@ -3972,6 +3986,118 @@ async fn recovery_reads_this_devices_verification_when_it_decides() {
     for client in [&keyless, &other] {
         let _ = client.matrix_auth().logout().await;
     }
+    drop(first);
+    first_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+}
+
+/// A device's badge belongs to the keys the homeserver serves now under its
+/// ID. A device logged out and logged in again under the same ID has new
+/// keys, which nobody verified: neither while this device has yet to ask
+/// for them, nor once the SDK, which refuses a changed key under a known
+/// ID, keeps the old device's keys, does the row show the old badge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_id_used_again_does_not_inherit_the_badge() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let keys = KeyQueryGate::default();
+    let gate = Proxy::start(&homeserver, {
+        let keys = keys.clone();
+        move |request| keys.verdict(request).unwrap_or(Verdict::Forward)
+    })
+    .await;
+
+    let first_dir = data_dir("device-id-again");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &gate.url, account).await;
+    let recovery_key = hold_recovery(&mut first, &me, &account.password).await;
+    let devices = first.subscribe::<p::Devices>(Some(&me), Empty {}).await;
+    let phone_id = format!(
+        "PHONE{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis()
+    );
+    let row = |r: &support::Replica, name: &str| -> Option<Value> {
+        r.value["devices"]
+            .as_array()?
+            .iter()
+            .find(|row| row["deviceId"] == phone_id.as_str() && row["displayName"] == name)
+            .cloned()
+    };
+
+    let phone = sdk_client_as(&homeserver, account, Some(&phone_id), "Old phone").await;
+    phone
+        .encryption()
+        .recovery()
+        .recover(&recovery_key)
+        .await
+        .expect("the recovery key verifies the phone");
+    send_outgoing(&phone).await;
+    first
+        .request::<p::DevicesRefresh>(Some(&me), Empty {})
+        .await;
+    first
+        .wait(devices, "the phone to be verified", |r| {
+            (row(r, "Old phone")?["verified"] == true).then_some(())
+        })
+        .await;
+
+    // Logged out and in again under the same ID, while this device's key
+    // queries wait: the new keys are not signed by anyone.
+    keys.close();
+    phone
+        .matrix_auth()
+        .logout()
+        .await
+        .expect("the phone logs out");
+    let again = sdk_client_as(&homeserver, account, Some(&phone_id), "New phone").await;
+    first
+        .request::<p::DevicesRefresh>(Some(&me), Empty {})
+        .await;
+    let never_verified = |first: &Ui, what: &str| {
+        let r = first.replica(devices);
+        if let Some(row) = row(r, "New phone") {
+            assert_ne!(row["verified"], true, "{what}: {row}");
+        }
+    };
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        first.pump(left).await;
+        never_verified(&first, "while the key query waits");
+    }
+
+    let answered = keys.answered();
+    keys.open();
+    first
+        .until("the key queries to be answered", |_| {
+            (keys.answered() > answered).then_some(())
+        })
+        .await;
+    first
+        .request::<p::DevicesRefresh>(Some(&me), Empty {})
+        .await;
+    let new_row = first
+        .wait(devices, "the new phone to be listed", |r| {
+            row(r, "New phone")
+        })
+        .await;
+    eprintln!("the device used again: {new_row}");
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        first.pump(left).await;
+        never_verified(&first, "once the SDK kept the old keys");
+    }
+    let row_now = row(first.replica(devices), "New phone").expect("still listed");
+    assert_eq!(row_now["hasKeys"], true, "{row_now}");
+
+    let _ = again.matrix_auth().logout().await;
     drop(first);
     first_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
@@ -4762,14 +4888,16 @@ async fn a_new_device_is_verified_by_another() {
     assert!(second.replica(second_flow).value.is_null());
 
     // The first device hears of the new one's keys. A request from a device
-    // it does not know yet would go unanswered.
+    // it does not know yet would go unanswered. A row has keys as soon as the
+    // homeserver has them, and says whether it is verified once the keys this
+    // device holds are those.
     let devices = first.subscribe::<p::Devices>(Some(&ivan), Empty {}).await;
     first
-        .wait(devices, "the first to list both devices", |r| {
+        .wait(devices, "the first to know both devices' keys", |r| {
             (r.value["devices"]
                 .as_array()?
                 .iter()
-                .filter(|d| d["hasKeys"] == true)
+                .filter(|d| d["hasKeys"] == true && d["verified"].is_boolean())
                 .count()
                 == 2)
                 .then_some(())
@@ -4880,7 +5008,7 @@ async fn a_new_device_is_verified_by_another() {
             (r.value["devices"]
                 .as_array()?
                 .iter()
-                .filter(|d| d["hasKeys"] == true)
+                .filter(|d| d["hasKeys"] == true && d["verified"].is_boolean())
                 .count()
                 == 3)
                 .then_some(())
@@ -4999,7 +5127,11 @@ async fn a_new_device_is_verified_by_another() {
             r.value["devices"]
                 .as_array()?
                 .iter()
-                .any(|d| d["deviceId"] == fourth_id.as_str() && d["hasKeys"] == true)
+                .any(|d| {
+                    d["deviceId"] == fourth_id.as_str()
+                        && d["hasKeys"] == true
+                        && d["verified"].is_boolean()
+                })
                 .then_some(())
         })
         .await;
@@ -5204,7 +5336,11 @@ async fn a_new_device_is_verified_by_another() {
                 r.value["devices"]
                     .as_array()?
                     .iter()
-                    .any(|d| d["deviceId"] == fifth_id.as_str() && d["hasKeys"] == true)
+                    .any(|d| {
+                        d["deviceId"] == fifth_id.as_str()
+                            && d["hasKeys"] == true
+                            && d["verified"].is_boolean()
+                    })
                     .then_some(())
             },
         )
