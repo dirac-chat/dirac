@@ -140,6 +140,16 @@
   --oq6d071t: color-mix(in srgb, var(--dirac-accent) 70%, white);
   --oq6d071u: rgba(0, 0, 0, 0.7);
   --oq6d071v: rgba(0, 0, 0, 0.75);
+}
+.light-theme {
+  --dirac-critical-fill: var(--oq6d071j);
+  --dirac-critical-fill-hover: var(--oq6d071k);
+  --dirac-critical-fill-active: var(--oq6d071l);
+}
+.dark-theme {
+  --dirac-critical-fill: #D63D42;
+  --dirac-critical-fill-hover: color-mix(in srgb, #D63D42 95%, black);
+  --dirac-critical-fill-active: color-mix(in srgb, #D63D42 90%, black);
 }._164xfge0 {
   --_164xfge1: 'Onest Variable', -apple-system, 'Segoe UI', 'Helvetica', 'Arial', sans-serif;
   --_164xfge2: 2.8125rem;
@@ -425,7 +435,7 @@
   --_13qe89m5: var(--oq6d071i);
 }
 ._13qe89mf {
-  --_13qe89m0: var(--oq6d071j);
+  --_13qe89m0: var(--dirac-critical-fill);
   --_13qe89m1: var(--oq6d071m);
   --_13qe89m2: var(--oq6d071n);
   --_13qe89m3: var(--oq6d071o);
@@ -750,9 +760,9 @@
   --epr39z9: var(--oq6d071i);
 }
 .epr39zl {
-  --epr39z0: var(--oq6d071j);
-  --epr39z1: var(--oq6d071k);
-  --epr39z2: var(--oq6d071l);
+  --epr39z0: var(--dirac-critical-fill);
+  --epr39z1: var(--dirac-critical-fill-hover);
+  --epr39z2: var(--dirac-critical-fill-active);
   --epr39z3: var(--oq6d071m);
   --epr39z4: var(--oq6d071n);
   --epr39z5: var(--oq6d071o);

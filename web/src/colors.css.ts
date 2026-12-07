@@ -39,7 +39,7 @@ createGlobalTheme(`:root.${lightTheme}`, diracColor, {
   RailMarker: '#3A3A3A',
   Selected: color.Background.ContainerActive,
   Unread: color.Background.OnContainer,
-  MentionCount: color.Critical.Main,
+  MentionCount: 'var(--dirac-critical-fill)',
   OnMentionCount: color.Critical.OnMain,
   MentionSurface: 'rgba(240, 168, 24, 0.14)',
   MentionBar: '#DB9420',
@@ -75,8 +75,9 @@ createGlobalTheme(`:root.${darkTheme}`, diracColor, {
   RailMarker: '#D4D4D4',
   Selected: color.Background.ContainerActive,
   Unread: color.Background.OnContainer,
-  // The dark red a step deeper than Critical.Main, so its white count reads at 4.5:1.
-  MentionCount: '#D63D42',
+  // The solid Critical fill (Folds `criticalFill`): a step deeper than
+  // Critical.Main in dark, so its white count reads at 4.5:1.
+  MentionCount: 'var(--dirac-critical-fill)',
   OnMentionCount: color.Critical.OnMain,
   MentionSurface: 'rgba(242, 183, 64, 0.1)',
   MentionBar: '#E8A63A',

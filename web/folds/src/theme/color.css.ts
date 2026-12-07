@@ -314,3 +314,23 @@ createGlobalTheme(`.${darkTheme}`, color, {
     Overlay: "rgba(0, 0, 0, 0.75)",
   },
 });
+
+// The fill of a solid Critical control (a Delete or Logout button, a count).
+// In dark it is a step deeper than Critical.Main, so that white text on it
+// reads at 4.5:1; Critical.Main stays the color of critical text.
+export const criticalFill = createGlobalThemeContract({
+  Main: "dirac-critical-fill",
+  MainHover: "dirac-critical-fill-hover",
+  MainActive: "dirac-critical-fill-active",
+});
+createGlobalTheme(`.${lightTheme}`, criticalFill, {
+  Main: color.Critical.Main,
+  MainHover: color.Critical.MainHover,
+  MainActive: color.Critical.MainActive,
+});
+const darkCriticalFill = "#D63D42";
+createGlobalTheme(`.${darkTheme}`, criticalFill, {
+  Main: darkCriticalFill,
+  MainHover: mix(darkCriticalFill, 95, "black"),
+  MainActive: mix(darkCriticalFill, 90, "black"),
+});

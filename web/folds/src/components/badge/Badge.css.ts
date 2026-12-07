@@ -8,7 +8,7 @@ import { DefaultReset } from "../reset.css";
 import { Disabled, FocusOutline } from "../selectorPreset.css";
 import { MainColor } from "../types";
 import { RadiiVariant } from "../variant.css";
-import { softColor } from "../softColor";
+import { softColor, solidColor } from "../softColor";
 
 const Main = createVar();
 const MainLine = createVar();
@@ -19,7 +19,7 @@ const OnContainer = createVar();
 
 const getVariant = (variant: MainColor): ComplexStyleRule => ({
   vars: {
-    [Main]: color[variant].Main,
+    [Main]: solidColor(variant).Main,
     [MainLine]: color[variant].MainLine,
     [OnMain]: color[variant].OnMain,
     [Container]: color[variant].Container,

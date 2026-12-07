@@ -8,7 +8,7 @@ import { DefaultReset } from "../reset.css";
 import { Disabled, FocusOutline } from "../selectorPreset.css";
 import { MainColor } from "../types";
 import { RadiiVariant } from "../variant.css";
-import { softColor } from "../softColor";
+import { softColor, solidColor } from "../softColor";
 
 const Main = createVar();
 const MainHover = createVar();
@@ -27,9 +27,9 @@ const UIBeforeAfterSpace = createVar();
 
 const getVariant = (variant: MainColor): ComplexStyleRule => ({
   vars: {
-    [Main]: color[variant].Main,
-    [MainHover]: color[variant].MainHover,
-    [MainActive]: color[variant].MainActive,
+    [Main]: solidColor(variant).Main,
+    [MainHover]: solidColor(variant).MainHover,
+    [MainActive]: solidColor(variant).MainActive,
     [MainLine]: color[variant].MainLine,
     [OnMain]: color[variant].OnMain,
     [Container]: color[variant].Container,
