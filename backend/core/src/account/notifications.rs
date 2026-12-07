@@ -1091,10 +1091,9 @@ impl Active {
                 direct: room.is_direct().await.unwrap_or(false),
                 encrypted: room.encryption_state().is_encrypted(),
             };
-            // The homeserver says unread: so it is, unless the room's count
-            // or what the device holds says otherwise for this message.
-            let read = item["read"].as_bool().unwrap_or(false)
-                || verdict.is_some_and(|verdict| verdict != Evidence::Unread);
+            // The page can outlive a count. Keep the row eligible for
+            // notifications.stillUnread to check when that count changes.
+            let read = item["read"].as_bool().unwrap_or(false) || verdict == Some(Evidence::Read);
             if event["type"] == ENCRYPTED && !read {
                 // Still sealed: nothing tells what it is, and v1.9.3 listed
                 // it only once it could be read. A read one is kept, so that

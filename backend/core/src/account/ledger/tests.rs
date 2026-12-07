@@ -3569,9 +3569,36 @@ async fn a_recount_that_uses_the_record_stays_provisional() {
     assert!(counting.frontier.is_none());
 }
 
+/// A notification can arrive before its message is synced or counted.
+#[tokio::test]
+async fn a_listed_message_ahead_of_its_room_count_is_not_read() {
+    let mut lab = Lab::new().await;
+    let first = lab.mention("$first");
+    lab.sync(vec![first], (1, 1)).await;
+    assert_eq!(ids(&lab.count().await), ["$first"]);
+
+    let rows = [(lab.room(), id("$next"), None)];
+    let verdict = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_eq!(verdict, [super::Evidence::Uncertain]);
+
+    let next = lab.mention("$next");
+    lab.sync(vec![next], (2, 2)).await;
+    let verdict = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_eq!(verdict, [super::Evidence::Uncertain]);
+
+    assert_eq!(ids(&lab.count().await), ["$first", "$next"]);
+    let verdict = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_eq!(verdict, [super::Evidence::Unread]);
+
+    let receipt = lab.receipt("$next", None);
+    lab.sync_with(vec![], (0, 0), None, Some(receipt)).await;
+    let verdict = lab.book.server_rows(&lab.rules, &rows).await;
+    assert_eq!(verdict, [super::Evidence::Read]);
+}
+
 /// A receipt that came after the record, on an event the device does not
 /// hold, is not placed against a record's row the device holds either: the
-/// row is uncertain, and the homeserver's row of it read (sequence 2.2).
+/// homeserver's row stays uncertain until it can be placed (sequence 2.2).
 #[tokio::test]
 async fn a_held_row_against_a_later_receipt_not_held_is_uncertain() {
     let mut lab = Lab::on_disk("future", owned_room_id!("!future:example.org")).await;
@@ -3595,7 +3622,7 @@ async fn a_held_row_against_a_later_receipt_not_held_is_uncertain() {
         .book
         .server_rows(&lab.rules, &[(room.clone(), id("$a"), None)])
         .await;
-    assert_eq!(verdicts, [super::Evidence::Read]);
+    assert_eq!(verdicts, [super::Evidence::Uncertain]);
 }
 
 /// A message the homeserver's list has redacted, marked so or only

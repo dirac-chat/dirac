@@ -307,15 +307,14 @@ impl Reads {
     }
 }
 
-/// What the device holds says of an unread message (`Book::evidence`).
+/// What the device knows of an unread message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Evidence {
     Unread,
     Read,
     /// Redacted: it never shows, read or not.
     Removed,
-    /// What the device holds cannot place it against a receipt that came
-    /// after the record: it does not show until the room is counted again.
+    /// The device cannot confirm that it is unread yet.
     Uncertain,
 }
 
@@ -962,23 +961,26 @@ impl Book {
             let read = [&row.id, &event]
                 .into_iter()
                 .any(|id| server_read.contains(id) || by_thread(id))
-                || match placed.get(&event) {
-                    Some(read) => *read,
-                    None => {
-                        all || reads.names(&event, root)
-                            || match root {
-                                Some(root) => threads.contains(root),
-                                None => main,
-                            }
-                    }
-                };
+                || placed
+                    .get(&event)
+                    .copied()
+                    .unwrap_or_else(|| reads.names(&event, root));
             if read {
                 evidence.push(Evidence::Read);
                 continue;
             }
             // Held or not: a receipt not held is older than everything held
             // or newer than it (not come yet), and nothing tells which.
-            let uncertain = unknown_receipt("", &reads.unthreaded)
+            // A read position only places the events the device holds.
+            // The homeserver can list a newer event before sync brings it.
+            let unplaced = !placed.contains_key(&event)
+                && (all
+                    || match root {
+                        Some(root) => threads.contains(root),
+                        None => main,
+                    });
+            let uncertain = unplaced
+                || unknown_receipt("", &reads.unthreaded)
                 || match root {
                     Some(root) => reads
                         .threads
@@ -1000,14 +1002,13 @@ impl Book {
     }
 
     /// What each message the homeserver's list says is unread (`room`,
-    /// `source` as the list has it, `root`) is now. Read when the room's
-    /// count has it read: it is not counted unread there, and held here or
-    /// read by a receipt held (`Counting::may_be_unread`); a room not counted
+    /// `source` as the list has it, `root`) is now. The room's count may
+    /// exclude it for now (`Counting::may_be_unread`); a room not counted
     /// yet says nothing against the list. Whatever the count, what the
     /// device holds decides first (`Book::evidence`): a message redacted is
     /// removed, one a receipt, an own message or the list itself read is
-    /// read, and one the device cannot place against a receipt that came
-    /// after a room's record is taken as read until the room is counted.
+    /// read. A row the device cannot place against a read position stays
+    /// uncertain until it can be checked again.
     pub async fn server_rows(
         &self,
         rules: &Arc<Rules>,
@@ -1045,10 +1046,7 @@ impl Book {
             let cache = crate::util::room_event_cache(room).await;
             for ((&index, evidence), asked) in indices.iter().zip(evidence).zip(&asked) {
                 verdicts[index] = match evidence {
-                    Evidence::Removed => Evidence::Removed,
-                    Evidence::Read | Evidence::Uncertain => Evidence::Read,
-                    Evidence::Unread if !counted => Evidence::Unread,
-                    Evidence::Unread => {
+                    Evidence::Unread if counted => {
                         let held = match &cache {
                             Some((cache, _handles)) => unread::holds(cache, &asked.id).await,
                             None => false,
@@ -1056,9 +1054,10 @@ impl Book {
                         if counting.may_be_unread(&asked.id, asked.root.as_deref(), held) {
                             Evidence::Unread
                         } else {
-                            Evidence::Read
+                            Evidence::Uncertain
                         }
                     }
+                    verdict => verdict,
                 };
             }
         }
