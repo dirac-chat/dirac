@@ -1,6 +1,5 @@
 import React, { ReactNode, RefObject, useCallback, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useAtomValue } from 'jotai';
 import { Icon, Icons, Text } from 'folds';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import {
@@ -27,10 +26,6 @@ import { useSelectedSpace } from '../../../hooks/router/useSelectedSpace';
 import { makeMediaClient } from '../../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../../hooks/useMediaClient';
 import { useSwitchAccount } from '../../../hooks/useSwitchAccount';
-import { roomToUnreadAtom } from '../../../state/room/roomToUnread';
-import { allRoomsAtom } from '../../../state/room-list/roomList';
-import { allInvitesAtom } from '../../../state/room-list/inviteList';
-import { aggregateNotificationUnread } from '../../../hooks/useRoomsNotificationPreferences';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import type { Unread } from '../../../../types/matrix/room';
 import type { InCinnySpacesContent } from '../../../hooks/useSidebarItems';
@@ -145,20 +140,14 @@ function AccountGroup({
   );
 }
 
-/** Everything unread of the open account: what its collapsed group shows. */
-const useOpenAccountUnread = (): Unread | undefined => {
-  const roomToUnread = useAtomValue(roomToUnreadAtom);
-  const rooms = useAtomValue(allRoomsAtom);
-  const invites = useAtomValue(allInvitesAtom);
-  return useMemo(() => {
-    const unread = aggregateNotificationUnread(rooms, roomToUnread);
-    if (invites.length === 0) return unread;
-    return {
-      total: (unread?.total ?? 0) + invites.length,
-      highlight: (unread?.highlight ?? 0) + invites.length,
-      from: unread?.from ?? null,
-    };
-  }, [rooms, roomToUnread, invites]);
+/**
+ * What the open account's picture counts, by the rules every group uses:
+ * its direct chats, rooms in no space and invites; collapsed, everything.
+ */
+const useAccountCounts = (account: string) => {
+  const rooms = useStreamItems('rooms', {}, account);
+  const spaces = useStreamItems('spaces', {}, account);
+  return useMemo(() => accountOverview(rooms, spaces, undefined), [rooms, spaces]);
 };
 
 type OpenGroupProps = Omit<GroupProps, 'head' | 'children' | 'active'> & {
@@ -169,7 +158,7 @@ type OpenGroupProps = Omit<GroupProps, 'head' | 'children' | 'active'> & {
 function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
   const { summary, collapsed } = props;
   const selectedSpace = useSelectedSpace();
-  const everything = useOpenAccountUnread();
+  const counts = useAccountCounts(summary.account);
   return (
     <AccountGroup
       {...props}
@@ -180,7 +169,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
             avatar={<AccountPicture summary={summary} />}
             avatarClassName={css.AccountAvatar}
             label={nameOf(summary)}
-            unread={collapsed ? everything : undefined}
+            unread={collapsed ? counts.all : counts.home}
             current={!!selectedSpace}
           />
           <UnverifiedTab variant="shield" />
