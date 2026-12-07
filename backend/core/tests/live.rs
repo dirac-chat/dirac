@@ -3439,6 +3439,390 @@ async fn a_replacement_identity_invalidates_the_session_before_recovery_answers(
     let _ = std::fs::remove_dir_all(&other_dir);
 }
 
+/// An identity a homeserver makes up: its three keys, each sub-key signed by
+/// the master key, as a homeserver can serve them.
+struct ForgedIdentity {
+    master: matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey,
+    self_signing: matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey,
+    user_signing: matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey,
+}
+
+impl ForgedIdentity {
+    fn new() -> Self {
+        use matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey;
+        Self {
+            master: Ed25519SecretKey::new(),
+            self_signing: Ed25519SecretKey::new(),
+            user_signing: Ed25519SecretKey::new(),
+        }
+    }
+
+    fn key_id(key: &matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey) -> String {
+        format!("ed25519:{}", key.public_key().to_base64())
+    }
+
+    fn sign(
+        value: &mut Value,
+        user: &str,
+        key: &matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey,
+    ) {
+        let mut signed = value.clone();
+        let fields = signed.as_object_mut().expect("an object");
+        fields.remove("signatures");
+        fields.remove("unsigned");
+        let canonical =
+            matrix_sdk::ruma::CanonicalJsonValue::try_from(signed).expect("canonical JSON");
+        let signature = key.sign(canonical.to_string().as_bytes());
+        value["signatures"][user][Self::key_id(key)] = json!(signature.to_base64());
+    }
+
+    fn cross_signing_key(
+        &self,
+        user: &str,
+        usage: &str,
+        key: &matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey,
+    ) -> Value {
+        let mut value = json!({
+            "user_id": user,
+            "usage": [usage],
+            "keys": { Self::key_id(key): key.public_key().to_base64() },
+        });
+        if usage != "master" {
+            Self::sign(&mut value, user, &self.master);
+        }
+        value
+    }
+
+    /// Serves this identity in place of the account's in a key query's
+    /// answer, and signs every device of the account with it.
+    fn serve(&self, user: &str, body: &mut Value) {
+        let Some(devices) = body["device_keys"][user].as_object_mut() else {
+            return;
+        };
+        for device in devices.values_mut() {
+            Self::sign(device, user, &self.self_signing);
+        }
+        body["master_keys"][user] = self.cross_signing_key(user, "master", &self.master);
+        body["self_signing_keys"][user] =
+            self.cross_signing_key(user, "self_signing", &self.self_signing);
+        body["user_signing_keys"][user] =
+            self.cross_signing_key(user, "user_signing", &self.user_signing);
+    }
+}
+
+/// A proxy rule for key queries: holds them while closed, and serves a
+/// forged identity in their answers once there is one.
+#[derive(Clone, Default)]
+struct KeyQueryGate {
+    closed: Arc<std::sync::atomic::AtomicBool>,
+    opened: Arc<tokio::sync::watch::Sender<u64>>,
+    forged: Arc<std::sync::Mutex<Option<(String, ForgedIdentity)>>>,
+}
+
+impl KeyQueryGate {
+    fn close(&self) {
+        self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn open(&self) {
+        self.closed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        self.opened.send_modify(|times| *times += 1);
+    }
+
+    fn forge(&self, user: &str) {
+        *self.forged.lock().unwrap() = Some((user.to_owned(), ForgedIdentity::new()));
+    }
+
+    /// The verdict for a key query; `None` for anything else.
+    fn verdict(&self, request: &support::Seen<'_>) -> Option<Verdict> {
+        if (request.method, request.path) != ("POST", "/_matrix/client/v3/keys/query") {
+            return None;
+        }
+        let forged = self.forged.clone();
+        let edit = Verdict::Edit(Box::new(move |status, mut body| {
+            if let Some((user, forged)) = &*forged.lock().unwrap() {
+                forged.serve(user, &mut body);
+            }
+            (status, body)
+        }));
+        if !self.closed.load(std::sync::atomic::Ordering::SeqCst) {
+            return Some(edit);
+        }
+        let mut opened = self.opened.subscribe();
+        Some(Verdict::Wait(Box::pin(async move {
+            let _ = opened.changed().await;
+            edit
+        })))
+    }
+}
+
+/// A plain SDK client of the account, logged in through `url`.
+async fn sdk_client(url: &str, account: &TestAccount) -> matrix_sdk::Client {
+    let client = matrix_sdk::Client::builder()
+        .homeserver_url(url)
+        .respect_login_well_known(false)
+        .build()
+        .await
+        .expect("a client");
+    client
+        .matrix_auth()
+        .login_username(&account.user, &account.password)
+        .initial_device_display_name("Dirac test")
+        .send()
+        .await
+        .expect("the login");
+    client
+        .encryption()
+        .wait_for_e2ee_initialization_tasks()
+        .await;
+    // Its keys go out with a sync: nothing can sign the device before.
+    send_outgoing(&client).await;
+    client
+}
+
+/// One sync of a plain SDK client, which sends what its encryption has to
+/// send: the device's keys after a login, its signature after a recovery.
+async fn send_outgoing(client: &matrix_sdk::Client) {
+    client
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .expect("a sync");
+}
+
+/// Resets the account's identity on a plain SDK client, with the password.
+async fn reset_identity_on(client: &matrix_sdk::Client, password: &str) {
+    use matrix_sdk::{
+        encryption::CrossSigningResetAuthType,
+        ruma::api::client::uiaa::{AuthData, MatrixUserIdentifier, Password, UserIdentifier},
+    };
+    let handle = client
+        .encryption()
+        .reset_cross_signing()
+        .await
+        .expect("the reset starts")
+        .expect("the test homeservers ask for the password");
+    let CrossSigningResetAuthType::Uiaa(info) = handle.auth_type() else {
+        panic!("the test homeserver asks for the password, not for OAuth");
+    };
+    let mut auth = Password::new(
+        UserIdentifier::Matrix(MatrixUserIdentifier::new(
+            client.user_id().expect("logged in").to_string(),
+        )),
+        password.to_owned(),
+    );
+    auth.session = info.session().map(ToOwned::to_owned);
+    handle
+        .auth(AuthData::Password(auth))
+        .await
+        .expect("the reset");
+}
+
+/// Has a plain SDK client that holds the account's identity sign one of the
+/// account's devices with it.
+async fn sign_device_on(client: &matrix_sdk::Client, device_id: &str) {
+    let encryption = client.encryption();
+    let user_id = client.user_id().expect("logged in").to_owned();
+    encryption
+        .request_user_identity(&user_id)
+        .await
+        .expect("the key query");
+    encryption
+        .get_device(&user_id, device_id.into())
+        .await
+        .expect("the crypto store")
+        .expect("the device is known")
+        .verify()
+        .await
+        .expect("the identity signs the device");
+}
+
+/// What the SDK holds of the account's identity and of the client's own
+/// device, after asking the homeserver: (identity verified here, its
+/// verification violated, device signed by the identity, device trusted
+/// through cross-signing).
+async fn sdk_states(client: &matrix_sdk::Client) -> (bool, bool, bool, bool) {
+    let encryption = client.encryption();
+    let user_id = client.user_id().expect("logged in");
+    let identity = encryption
+        .request_user_identity(user_id)
+        .await
+        .expect("the key query")
+        .expect("the account's identity");
+    let device = encryption
+        .get_own_device()
+        .await
+        .expect("the crypto store")
+        .expect("the device");
+    (
+        identity.is_verified(),
+        identity.has_verification_violation(),
+        device.is_cross_signed_by_owner(),
+        device.is_verified_with_cross_signing(),
+    )
+}
+
+/// Checks every snapshot of the session for three seconds: none says
+/// verified.
+async fn stays_unverified(ui: &mut Ui, session: u32, what: &str) {
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        ui.pump(left).await;
+        let value = &ui.replica(session).value;
+        assert_ne!(value["verified"], true, "{what}: {value}");
+    }
+    eprintln!("this device {what}: {}", ui.replica(session).value);
+}
+
+/// An identity this device never agreed to does not make it verified, even
+/// when that identity signs it. Whoever holds the new identity's keys can
+/// sign this device's public keys: the user's other device after a reset
+/// there, or a homeserver that serves an identity it made up. The device
+/// then counts as signed by its owner, but its own identity is no longer one
+/// it verified (the SDK calls this a verification violation), and the user
+/// must verify it again. Verifying it again counts at once.
+///
+/// A gate holds this device's key queries while the other device resets
+/// and signs, so the new identity and its signature arrive together; a
+/// witness, a plain SDK client verified like this device, records the
+/// SDK's own states in each case.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_identity_this_device_never_verified_does_not_verify_it() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let keys = KeyQueryGate::default();
+    let gate = Proxy::start(&homeserver, {
+        let keys = keys.clone();
+        move |request| keys.verdict(request).unwrap_or(Verdict::Forward)
+    })
+    .await;
+
+    let first_dir = data_dir("never-verified-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &gate.url, account).await;
+    let old_key = hold_recovery(&mut first, &me, &account.password).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    let first_device = first
+        .wait(session, "this device to be verified", |r| {
+            (r.value["verified"] == true)
+                .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+
+    let witness = sdk_client(&gate.url, account).await;
+    witness
+        .encryption()
+        .recovery()
+        .recover(&old_key)
+        .await
+        .expect("the recovery key opens recovery");
+    send_outgoing(&witness).await;
+    assert_eq!(
+        sdk_states(&witness).await,
+        (true, false, true, true),
+        "the witness is verified as this device is"
+    );
+
+    // The other device resets the identity, and signs this device and the
+    // witness with the new one, while their key queries wait.
+    keys.close();
+    let other = sdk_client(&homeserver, account).await;
+    reset_identity_on(&other, &account.password).await;
+    let witness_device = witness.device_id().expect("a device").to_string();
+    for device_id in [&first_device, &witness_device] {
+        sign_device_on(&other, device_id).await;
+    }
+    keys.open();
+
+    let replaced = sdk_states(&witness).await;
+    eprintln!(
+        "SDK states after another device replaced the identity and signed this one: \
+         (verified here, violation, signed, trusted) = {replaced:?}"
+    );
+    assert_eq!(replaced, (false, true, true, false));
+    first
+        .wait(
+            session,
+            "a signature of the new identity not to verify this device",
+            |r| (r.value["verified"] == false).then_some(()),
+        )
+        .await;
+    stays_unverified(&mut first, session, "after the replacement").await;
+
+    // The user verifies this device with the new identity's recovery key:
+    // it counts as soon as the command answers.
+    let new_key = other
+        .encryption()
+        .secret_storage()
+        .create_secret_store()
+        .await
+        .expect("a secret store of the new identity")
+        .secret_storage_key();
+    first
+        .request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: new_key.clone(),
+            },
+        )
+        .await;
+    first
+        .until_within(
+            std::time::Duration::from_secs(5),
+            "this device to be verified at once by the new recovery key",
+            |ui| (ui.replica(session).value["verified"] == true).then_some(()),
+        )
+        .await;
+    witness
+        .encryption()
+        .recovery()
+        .recover(&new_key)
+        .await
+        .expect("the new recovery key opens recovery");
+    send_outgoing(&witness).await;
+    let verified_again = sdk_states(&witness).await;
+    eprintln!(
+        "SDK states after the new recovery key: \
+         (verified here, violation, signed, trusted) = {verified_again:?}"
+    );
+    assert_eq!(verified_again, (true, false, true, true));
+
+    // The homeserver serves an identity it made up, which signs every
+    // device of the account. A new device makes this device ask for the
+    // account's keys again.
+    keys.forge(&me);
+    let third = sdk_client(&homeserver, account).await;
+    let made_up = sdk_states(&witness).await;
+    eprintln!(
+        "SDK states with an identity the homeserver made up: \
+         (verified here, violation, signed, trusted) = {made_up:?}"
+    );
+    assert_eq!(made_up, (false, true, true, false));
+    first
+        .wait(
+            session,
+            "a made-up identity's signature not to verify this device",
+            |r| (r.value["verified"] == false).then_some(()),
+        )
+        .await;
+    stays_unverified(&mut first, session, "with a made-up identity").await;
+
+    for client in [&third, &other, &witness] {
+        let _ = client.matrix_auth().logout().await;
+    }
+    drop(first);
+    first_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_device_list_holds_actions_until_membership_is_current() {
     let Some((homeserver, accounts)) = live() else {

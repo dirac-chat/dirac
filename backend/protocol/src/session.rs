@@ -30,7 +30,9 @@ pub struct Session {
     #[ts(optional)]
     pub room_count: Option<u32>,
     pub recovery: RecoveryState,
-    /// Whether this device is verified by the account's own identity, once known.
+    /// Whether this device is verified, once known: signed by the account's
+    /// identity, and that identity is one this device verified. A
+    /// replacement identity that signs this device does not verify it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub verified: Option<bool>,

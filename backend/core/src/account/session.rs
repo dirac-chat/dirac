@@ -122,8 +122,15 @@ impl Active {
         if self.identity_missing.get() {
             return Ok((!signed).then_some(false));
         }
-        if signed {
+        // Signed by the identity, and the identity is one this device
+        // verified itself. Whoever holds a replacement identity's keys (the
+        // user's other device, a homeserver that made it up) can sign this
+        // device with it; that leaves the user to verify this device again.
+        if device.is_verified_with_cross_signing() {
             return Ok(Some(true));
+        }
+        if signed {
+            return Ok(Some(false));
         }
         // Until the identity is known, the lack of a signature proves nothing.
         Ok(encryption

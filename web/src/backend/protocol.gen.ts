@@ -2480,7 +2480,9 @@ roomListLoaded: boolean,
  */
 roomCount?: number, recovery: RecoveryState,
 /**
- * Whether this device is verified by the account's own identity, once known.
+ * Whether this device is verified, once known: signed by the account's
+ * identity, and that identity is one this device verified. A
+ * replacement identity that signs this device does not verify it.
  */
 verified?: boolean,
 /**
