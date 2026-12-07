@@ -24,6 +24,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _android as android, chromium } from 'playwright-core';
@@ -225,9 +226,11 @@ const removeSaved = () => {
 // failure, and when it is stopped (`timeout` sends SIGTERM; only SIGKILL
 // cannot be answered, which the reuse of the suite's own authority covers).
 let cleaned = false;
+let stopLinkedPicture = () => {};
 const cleanDevice = async () => {
   if (cleaned) return;
   cleaned = true;
+  stopLinkedPicture();
   try {
     removeSaved();
   } catch (error) {
@@ -1852,16 +1855,36 @@ const run = async () => {
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);
 
-  // A picture linked from a message over plain http, on a public website the
-  // page cannot read (Android's network policy keeps cleartext out of the
-  // webview): the user's Save has the backend fetch it, as v1.9.3 saved it.
-  // The card's metadata alone is a fixture; the original is the real
-  // address on the internet, and its bytes are what Node reads there too.
-  const linkedCover =
-    'https://www.google.com/images/branding/googlelogo/2x/googlelogo_color_272x92dp.png';
-  const linkedOriginal = linkedCover.replace('https:', 'http:');
-  const linkedBytes = Buffer.from(await (await fetch(linkedOriginal)).arrayBuffer());
-  assert.equal(linkedBytes.subarray(1, 4).toString(), 'PNG', 'the linked picture is not a PNG');
+  // The preview and original have different bytes. Serve the original over
+  // plain HTTP on a separate origin without CORS, so the user's Save has the
+  // backend fetch it after the system picker, as v1.9.3 did.
+  // Give each run its own name. Android's picker limits copies of one name.
+  const linkedName = `dirac-fixture-linked-${Date.now()}`;
+  const linkedPath = `/${linkedName}.png`;
+  const linkedBytes = png(48, [40, 160, 90]);
+  const linkedCover = `data:image/png;base64,${png(16, [40, 160, 90]).toString('base64')}`;
+  const linkedPicture = createServer((request, response) => {
+    if (request.method !== 'GET' || request.url !== linkedPath) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': linkedBytes.length });
+    response.end(linkedBytes);
+  });
+  await new Promise((resolve, reject) => {
+    linkedPicture.once('error', reject);
+    linkedPicture.listen(0, '127.0.0.1', () => resolve(undefined));
+  });
+  const linkedAddress = linkedPicture.address();
+  assert.ok(linkedAddress && typeof linkedAddress !== 'string');
+  const linkedPort = `tcp:${linkedAddress.port}`;
+  stopLinkedPicture = () => {
+    linkedPicture.close();
+    linkedPicture.closeAllConnections();
+    spawnSync('adb', ['-s', phone.serial(), 'reverse', '--remove', linkedPort], { timeout: 5000 });
+  };
+  execFileSync('adb', ['-s', phone.serial(), 'reverse', linkedPort, linkedPort]);
+  const linkedOriginal = `http://127.0.0.1:${linkedAddress.port}${linkedPath}`;
   const linkedStatus = '991230042';
   await page.evaluate(
     ({ id, cover, original }) => {
@@ -1872,7 +1895,7 @@ const run = async () => {
           return Promise.resolve(
             Response.json({
               tweet: {
-                text: 'linked-logo',
+                text: 'linked-picture',
                 media: { photos: [{ url: original }], mosaic: { formats: { jpeg: cover } } },
               },
             })
@@ -1890,19 +1913,14 @@ const run = async () => {
   await linkedImage.or(linkedReveal).first().waitFor(PATIENCE);
   if (await linkedReveal.count()) await linkedReveal.first().click(PATIENCE);
   await linkedImage.click(PATIENCE);
-  const linkedBefore = await onDevice('googlelogo_color_272x92dp');
+  const linkedBefore = await onDevice(linkedName);
   await page
     .getByRole('button', { name: /^Download(?: image)?$/ })
     .first()
     .click(PATIENCE);
   await pressSystemButton(/^save$/i, PATIENCE);
-  await downloadSays(/^Downloaded googlelogo_color_272x92dp/);
-  const linkedSaved = await savedOnDevice(
-    'googlelogo_color_272x92dp',
-    linkedBytes.length,
-    linkedBefore,
-    PATIENCE
-  );
+  await downloadSays(new RegExp(`^Downloaded ${linkedName}`));
+  const linkedSaved = await savedOnDevice(linkedName, linkedBytes.length, linkedBefore, PATIENCE);
   assert.equal(linkedSaved.hash, sha256(linkedBytes), linkedSaved.path);
   await page.getByRole('button', { name: 'Close image viewer' }).first().click(PATIENCE);
 
