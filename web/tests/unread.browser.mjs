@@ -277,12 +277,23 @@ const run = async () => {
   const jump = page.getByText('Jump to Unread', { exact: true });
   const markRead = page.getByText('Mark as Read', { exact: true });
 
+  // The window out of focus, so that nothing is read: a room that shows its
+  // newest message in a focused window is read at once (as in v1.9.3), and
+  // its offer goes with that.
+  const focusAway = (gone) =>
+    page.evaluate((value) => {
+      const own = Reflect.get(window, 'ownHasFocus') ?? Document.prototype.hasFocus;
+      Reflect.set(window, 'ownHasFocus', own);
+      Document.prototype.hasFocus = value ? () => false : () => own.call(document);
+      document.dispatchEvent(new FocusEvent(value ? 'focusout' : 'focusin'));
+    }, gone);
+  await focusAway(true);
   // The room opens at its newest message. Where reading stopped is not
   // among what is loaded, and the room says how to get there.
   await open(harbor, 'Harbor');
   await jump.waitFor(PATIENCE);
   await markRead.waitFor(PATIENCE);
-  // Being looked at does not make it read while that is on offer.
+  // Out of focus, nothing is read while that is on offer.
   await page.waitForTimeout(2000);
   assert.equal(await fullyRead(harbor), harbor.readUpTo);
 
@@ -296,19 +307,22 @@ const run = async () => {
     .waitFor(PATIENCE);
   assert.equal(await jump.count(), 0);
 
-  // Back at the newest message the offer is not made again, and the room
-  // becomes read.
+  // Back at the newest message, with the focus back, the offer is not made
+  // again, and the room becomes read.
   await page.getByText('Jump to Latest').click();
   await onScreen(newLine(NEW));
+  await focusAway(false);
   await eventually(async () => (await fullyRead(harbor)) === harbor.latest, PATIENCE);
   assert.equal(await jump.count(), 0);
 
-  // The other room is marked as read from where it stands.
+  // The other room is marked as read from where it stands, with its offer.
+  await focusAway(true);
   await open(quay, 'Quay');
   await markRead.click(PATIENCE);
   await jump.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => (await fullyRead(quay)) === quay.latest, PATIENCE);
   await onScreen(newLine(NEW));
+  await focusAway(false);
 
   // In a direct chat every message is a ping: the chat's count says so, and
   // so does the tab's icon.
@@ -547,9 +561,9 @@ const run = async () => {
   // A room read by its receipt to its end, with the fully-read marker far
   // above: its kept count is nothing. More comes while the device is off.
   // Started again while only its syncs fail, the room opens on that kept
-  // nothing, and whether to offer the jump up to the marker waits for this
-  // run's count: once the syncs return, the room offers it and is not
-  // marked read behind it, though nothing was unread when it opened.
+  // nothing, and nothing is read on that say. Once the syncs return and the
+  // room is counted, the room, which shows its newest message, is read to
+  // its end: no offer is left up to the old marker.
   const landing = await me.createRoom({ name: 'Landing', preset: 'public_chat' });
   await friend.join(landing);
   const landingLine = (index) => `landing line ${String(index).padStart(3, '0')}`;
@@ -594,9 +608,11 @@ const run = async () => {
     .filter({ hasText: landingLine(100) })
     .first()
     .waitFor(PATIENCE);
-  await kept.getByText('Jump to Unread', { exact: true }).waitFor(PATIENCE);
-  await kept.waitForTimeout(6000);
-  assert.deepEqual(receipts(), [], 'not marked read behind the offer');
+  await eventually(async () => receipts().length > 0, PATIENCE).catch(() =>
+    assert.fail('the room showing its newest message was not read')
+  );
+  await kept.waitForTimeout(2000);
+  assert.equal(await kept.getByText('Jump to Unread', { exact: true }).count(), 0);
   await kept.context().close();
   cut.close();
 

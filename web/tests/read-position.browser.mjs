@@ -31,6 +31,8 @@ const PATIENCE = { timeout: 60_000 };
 // Longer than the timeline waits before it reads and decides on Jump to Unread.
 const SETTLE = 2500;
 const UNREAD = 12;
+const FAR = 70;
+const FARTHER = 150;
 const pause = (ms) =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
@@ -54,13 +56,52 @@ const room = async (name, shape) => {
   const roomId = await me.createRoom({ name, preset: 'public_chat' });
   await friend.join(roomId);
   const read = await friend.send(roomId, `${name} read`);
+  // An event the timeline does not show, right after where reading stopped.
+  const reaction =
+    shape === 'receipt at the end, marker on a reaction'
+      ? await friend.sendEvent(roomId, 'm.reaction', {
+          'm.relates_to': { rel_type: 'm.annotation', event_id: read, key: '👀' },
+        })
+      : undefined;
   let latest = read;
-  for (let index = 1; index <= UNREAD; index += 1) {
+  // Further back than a room loads when it opens: its read marker is not
+  // among what the room holds then.
+  const farBack = shape?.startsWith('receipt at the end');
+  let farMarker;
+  let count = UNREAD;
+  if (shape === 'marker not loaded') count = FAR;
+  if (farBack) count = FARTHER;
+  for (let index = 1; index <= count; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     latest = await friend.send(roomId, tall(`${name} unread ${index}`));
   }
-  await markers(roomId, read, read);
-  const target = { roomId, name, read, latest, last: `${name} unread ${UNREAD}` };
+  if (shape === 'receipt, no marker') {
+    // Another client sent a receipt and never a read marker.
+    await me.post(
+      `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(read)}`,
+      {}
+    );
+  } else if (farBack) {
+    // The maintainer's rooms: read to the end by the receipt (the count is
+    // nothing), the read marker far older than what a room loads, on a
+    // message or on an event the timeline does not show.
+    farMarker = reaction ?? read;
+    await markers(roomId, farMarker);
+    await me.post(
+      `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(latest)}`,
+      {}
+    );
+  } else if (shape !== 'no marker at all' && shape !== 'marker set while open') {
+    await markers(roomId, read, read);
+  }
+  const target = {
+    roomId,
+    name,
+    read,
+    latest,
+    last: `${name} unread ${count}`,
+    farMarker,
+  };
   if (shape === 'receipt ahead') {
     // Another client sent the receipt only: the room counts as read, the
     // read marker is where it was.
@@ -116,6 +157,18 @@ const cases = [
     target: await room('Later', 'receipt ahead, then a message'),
   },
   { name: 'own last, then a message', target: await room('Answer', 'own last, then a message') },
+  { name: 'marker not loaded', target: await room('Far', 'marker not loaded') },
+  { name: 'receipt, no marker', target: await room('Receipted', 'receipt, no marker') },
+  { name: 'no marker at all', target: await room('Bare', 'no marker at all') },
+  { name: 'marker set while open', target: await room('Late', 'marker set while open') },
+  {
+    name: 'receipt at the end, marker far back',
+    target: await room('Backlog', 'receipt at the end, marker far back'),
+  },
+  {
+    name: 'receipt at the end, marker on a reaction',
+    target: await room('Glance', 'receipt at the end, marker on a reaction'),
+  },
 ];
 
 const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
@@ -205,16 +258,15 @@ try {
     // eslint-disable-next-line no-await-in-loop
     await check(`${name}: scrolled to the bottom, the room reopens there`, async () => {
       await open(target);
-      // Where reading stopped is a screen or more above the view when the
-      // room is placed before its read marker is known (some homeservers):
-      // the room offers to go there, and the user goes, then reads down.
-      const jump = page.getByText('Jump to Unread', { exact: true });
-      if ((await jump.count()) > 0) {
-        await jump.click();
+      if (name === 'marker set while open') {
+        // The read marker comes after the room is placed (another device,
+        // a sync that brings it late): it is caught up with, not left
+        // waiting for a click.
+        await markers(target.roomId, target.read);
         await pause(SETTLE);
       }
-      // It opens at its New Messages line, or, on a homeserver that gives
-      // the read marker after the room is placed, at the bottom.
+      // It opens at its New Messages line, or at its end, with or without
+      // Jump to Unread on offer: the user scrolls to the bottom either way.
       const first = await view();
       assert.ok(
         first.divider || first.fromBottom < 40,
@@ -281,6 +333,7 @@ try {
       );
     });
   }
+
 } finally {
   await browser.close();
 }

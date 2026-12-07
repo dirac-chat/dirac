@@ -39,6 +39,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Reloading the page or closing Dirac while encrypted search fetches a room's history, or while a room loads older messages, keeps everything already indexed of that room, and fetching goes on from where it stopped. Before, the room's index was deleted and fetched again from the newest message.
 - Messages in public rooms send promptly and rooms are marked read promptly in the browser when several accounts use the same homeserver.
 - A room you have read to the end opens at its end, without a "New Messages" line, also when its newest message is your own or another app marked it read: scrolling to the bottom now moves your read position there.
+- Having a room's newest message on screen marks the room as read, also when where you stopped reading is far back in its history or Jump to Unread is showing, so the room no longer reopens at the same place every time.
 - Red buttons such as Delete and Logout are easier to read in the dark theme.
 - A mention shows the person's name as soon as Dirac knows it, also when the room's members load after the message is shown.
 - The message you jump to from a reply, a link, a notification or a search result is highlighted for two seconds instead of blinking without end.

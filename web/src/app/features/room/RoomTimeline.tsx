@@ -1650,6 +1650,10 @@ export function RoomTimeline({
   const [unreadLooked, setUnreadLooked] = useState(false);
   const unreadLookedRef = useRef(false);
   const { fullyReadEventId } = details;
+  const fullyReadEventIdRef = useRef(fullyReadEventId);
+  fullyReadEventIdRef.current = fullyReadEventId;
+  // `newestShown`, set below.
+  const newestShownRef = useRef<() => boolean>(() => false);
   /** Whether the row of an event is on screen, or less than a screen above. */
   const rowNear = useCallback((targetId: string): boolean => {
     const scroll = scrollRef.current;
@@ -1680,6 +1684,9 @@ export function RoomTimeline({
       setUnreadLooked(true);
       if (!hasUnreadRef.current || !fullyReadEventId) return;
       if (dismissedUnread.get(dismissKey) === fullyReadEventId) return;
+      // A room that shows its newest message, in a focused window, is read
+      // (as in v1.9.3): there is nothing to offer then.
+      if (newestShownRef.current() && document.hasFocus()) return;
       if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
@@ -1734,6 +1741,7 @@ export function RoomTimeline({
       rangeRef.current.end === allRowsRef.current.length
     );
   }, []);
+  newestShownRef.current = newestShown;
   // The room is read, without the user asking, only when its newest row is on
   // screen: not merely because the view is within a few pixels of the bottom.
   const tryMarkAsRead = useCallback(() => {
@@ -1755,21 +1763,31 @@ export function RoomTimeline({
       });
       return;
     }
-    if (unreadTargetRef.current) return;
+    // Its newest message on screen at the bottom of a focused window, the
+    // room is read, also with Jump to Unread offered (it opened at the
+    // bottom before its read marker was known, or the marker is further
+    // back than what is loaded): the offer goes with the read, as in v1.9.3.
+    const offered = !!unreadTargetRef.current;
     if (provisionalRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
     // The room's count can say read while its read marker, which places
     // the "New Messages" line and where the room opens, is still behind:
     // another client sent only a receipt, or the user's own message came
     // last. Seen to the end, the marker comes along.
-    const behind = markerBehindRef.current;
+    // From what the page knows, not only from a marker row: the room's read
+    // marker is not on its newest event (or there is none), also when the
+    // marker's event is further back than what is loaded, or one the
+    // timeline does not show.
+    const behind =
+      markerBehindRef.current || fullyReadEventIdRef.current !== latestEventId;
+    // Once in each visit the room is read even when nothing says it is
+    // behind (as v1.9.3 read it at the bottom): its read marker can be on an
+    // event this device does not hold, which the page cannot compare. The
+    // backend writes nothing when neither the receipt nor the marker would
+    // move.
     if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
-    if (markedRef.current === undefined && !hasUnreadRef.current && !behind) {
-      // Nothing new since the room was last read.
-      markedRef.current = latestEventId;
-      return;
-    }
     markedRef.current = latestEventId;
+    if (offered) setUnreadTarget(undefined);
     command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
