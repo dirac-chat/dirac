@@ -1,8 +1,6 @@
-import { useCallback } from 'react';
-import { AsyncStatus, useAsyncCallbackValue } from './useAsyncCallback';
+import { useCallback, useEffect, useState } from 'react';
+import { AsyncState, AsyncStatus, useAsync } from './useAsyncCallback';
 import { useCommand } from '../../backend/hooks';
-
-type RefreshHandler = () => void;
 
 type ThreePids = { threepids?: { medium: string; address: string }[] };
 type Pushers = { pushers?: { app_id: string; pushkey: string }[] };
@@ -12,13 +10,15 @@ type EmailNotificationResult = {
   email?: string;
 };
 
-export const useEmailNotifications = (): [
-  EmailNotificationResult | undefined | null,
-  RefreshHandler
-] => {
+export const useEmailNotifications = () => {
   const command = useCommand();
+  const [last, setLast] = useState<{
+    command: typeof command;
+    result?: EmailNotificationResult;
+    status: AsyncStatus;
+  }>();
 
-  const [emailState, refresh] = useAsyncCallbackValue<EmailNotificationResult, Error>(
+  const refresh = useAsync(
     useCallback(async () => {
       const get = (path: string) => command('raw.request', { method: 'GET', path });
       const tpIDs =
@@ -45,16 +45,31 @@ export const useEmailNotifications = (): [
         enabled: false,
         email: emailAddresses[0],
       };
-    }, [command])
+    }, [command]),
+    useCallback(
+      (state: AsyncState<EmailNotificationResult, unknown>) => {
+        setLast((previous) => {
+          const known = previous?.command === command ? previous.result : undefined;
+          return {
+            command,
+            status: state.status,
+            result: state.status === AsyncStatus.Success ? state.data : known,
+          };
+        });
+      },
+      [command]
+    )
   );
 
-  if (emailState.status === AsyncStatus.Success) {
-    return [emailState.data, refresh];
-  }
+  useEffect(() => {
+    refresh().catch(() => undefined);
+  }, [refresh]);
 
-  if (emailState.status === AsyncStatus.Error) {
-    return [null, refresh];
-  }
-
-  return [undefined, refresh];
+  const read = last?.command === command ? last : undefined;
+  return {
+    result: read?.result,
+    pending: !read || read.status === AsyncStatus.Loading,
+    failed: read?.status === AsyncStatus.Error,
+    refresh,
+  };
 };

@@ -8,7 +8,7 @@ import { settingsAtom } from '../../../state/settings';
 import { getNotificationState, usePermissionState } from '../../../hooks/usePermission';
 import { useEmailNotifications } from '../../../hooks/useEmailNotifications';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
-import { useCommand } from '../../../../backend/hooks';
+import { useAccount, useCommand, useSignIn } from '../../../../backend/hooks';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { shellNotifications } from '../../../utils/desktop';
 
@@ -16,7 +16,7 @@ function EmailNotification() {
   const command = useCommand();
   const clientConfig = useClientConfig();
   const displayName = clientDisplayName(clientConfig);
-  const [result, refreshResult] = useEmailNotifications();
+  const { result, pending, failed, refresh } = useEmailNotifications();
 
   const [setState, setEnable] = useAsyncCallback(
     useCallback(
@@ -27,40 +27,27 @@ function EmailNotification() {
             path: '/_matrix/client/v3/pushers/set',
             body: body as never,
           });
-        if (enable) {
-          await setPusher({
-            kind: 'email',
-            app_id: 'm.email',
-            pushkey: email,
-            app_display_name: 'Email Notifications',
-            device_display_name: email,
-            lang: 'en',
-            data: {
-              brand: displayName,
-            },
-            append: true,
-          });
-          return;
-        }
         await setPusher({
           pushkey: email,
           app_id: 'm.email',
-          kind: null,
+          kind: enable ? 'email' : null,
+          ...(enable && {
+            app_display_name: 'Email Notifications',
+            device_display_name: email,
+            lang: 'en',
+            data: { brand: displayName },
+            append: true,
+          }),
         });
+        await refresh().catch(() => undefined);
       },
-      [command, displayName]
+      [command, displayName, refresh]
     )
   );
+  const saving = setState.status === AsyncStatus.Loading;
 
   const handleChange = (value: boolean) => {
-    if (result && result.email) {
-      setEnable(result.email, value).then(
-        () => {
-          refreshResult();
-        },
-        () => undefined
-      );
-    }
+    if (result?.email) setEnable(result.email, value).catch(() => undefined);
   };
 
   return (
@@ -74,22 +61,27 @@ function EmailNotification() {
             </Text>
           )}
           {result && result.email && <>Send notification to your email. {`("${result.email}")`}</>}
-          {result === null && (
-            <Text as="span" style={{ color: color.Critical.Main }} size="T200">
-              Unexpected Error!
+          {!result && 'Send notification to your email.'}
+          {(failed || setState.status === AsyncStatus.Error) && (
+            <Text as="span" role="status" style={{ color: color.Critical.Main }} size="T200">
+              {failed
+                ? ' Could not load email notifications.'
+                : ' Could not update email notifications.'}
             </Text>
           )}
-          {result === undefined && 'Send notification to your email.'}
         </>
       }
       after={
         <>
-          {setState.status !== AsyncStatus.Loading &&
-            typeof result === 'object' &&
-            result?.email && <Switch value={result.enabled} onChange={handleChange} />}
-          {(setState.status === AsyncStatus.Loading || result === undefined) && (
-            <Spinner variant="Secondary" />
+          {result?.email && (
+            <Switch
+              aria-label="Email Notification"
+              disabled={saving || pending}
+              value={result.enabled}
+              onChange={handleChange}
+            />
           )}
+          {!result && pending && <Spinner variant="Secondary" />}
         </>
       }
     />
@@ -97,6 +89,8 @@ function EmailNotification() {
 }
 
 export function SystemNotification() {
+  const account = useAccount();
+  const signIn = useSignIn();
   const browserPermission = usePermissionState('notifications', getNotificationState());
   // The Linux desktop app shows notifications itself, without the page's
   // permission.
@@ -166,7 +160,7 @@ export function SystemNotification() {
         direction="Column"
         gap="400"
       >
-        <EmailNotification />
+        <EmailNotification key={JSON.stringify([account, signIn])} />
       </SequenceCard>
     </Box>
   );

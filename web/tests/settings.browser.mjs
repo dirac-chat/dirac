@@ -245,6 +245,74 @@ const run = async (page) => {
       'the draft after a refused clear'
     );
     assert.equal(loneLoads, 0, 'the page reloaded after a refused clear');
+
+    // Keep the email switch mounted while writing and checking the new value.
+    // The dedicated backend worker lets the suite hold both responses without
+    // writing a real email address or pusher to the account.
+    let writeSeen = false;
+    let refreshSeen = false;
+    let enabled = false;
+    const holdResponse = () => {
+      let release = () => {};
+      const wait = new Promise((resolve) => {
+        release = () => resolve(undefined);
+      });
+      return { wait, release };
+    };
+    const write = holdResponse();
+    const refresh = holdResponse();
+    const headers = { 'access-control-allow-origin': '*' };
+    await isolated.route('**/account/3pid', (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({
+            headers,
+            json: { threepids: [{ medium: 'email', address: 'test@example.org' }] },
+          })
+        : route.fallback()
+    );
+    await isolated.route('**/pushers', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      if (enabled) {
+        refreshSeen = true;
+        await refresh.wait;
+      }
+      await route.fulfill({
+        headers,
+        json: { pushers: enabled ? [{ app_id: 'm.email', pushkey: 'test@example.org' }] : [] },
+      });
+    });
+    await isolated.route('**/pushers/set', async (route) => {
+      if (route.request().method() !== 'POST') return route.fallback();
+      if (enabled) {
+        await route.fulfill({
+          headers,
+          status: 403,
+          json: { errcode: 'M_FORBIDDEN', error: 'The pusher change was refused' },
+        });
+        return;
+      }
+      writeSeen = true;
+      await write.wait;
+      enabled = true;
+      await route.fulfill({ headers, json: {} });
+    });
+    await lone.getByTestId('account-tab').click();
+    await lone.getByRole('button', { name: 'Notifications', exact: true }).click(PATIENCE);
+    const email = lone.getByText('Email Notification', { exact: true }).locator('xpath=../..');
+    const emailSwitch = email.getByRole('switch');
+    await emailSwitch.click(PATIENCE);
+    await eventually(() => writeSeen, PATIENCE);
+    assert.ok(await emailSwitch.isDisabled(), 'the switch remains present during the write');
+    assert.equal(await emailSwitch.getAttribute('aria-checked'), 'false');
+    write.release();
+    await eventually(() => refreshSeen, PATIENCE);
+    assert.ok(await emailSwitch.isDisabled(), 'the switch remains present during the refresh');
+    assert.equal(await emailSwitch.getAttribute('aria-checked'), 'false');
+    refresh.release();
+    await eventually(async () => (await emailSwitch.getAttribute('aria-checked')) === 'true');
+    await emailSwitch.click(PATIENCE);
+    await email.getByText('Could not update email notifications.').waitFor(PATIENCE);
+    assert.equal(await emailSwitch.getAttribute('aria-checked'), 'true');
     await isolated.close();
   }
   const devices = async () => (await me.get('/devices')).devices.map((d) => d.device_id).sort();
