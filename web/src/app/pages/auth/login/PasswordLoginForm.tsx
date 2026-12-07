@@ -45,7 +45,7 @@ import {
 import type { LoggedIn } from '../../../../backend/protocol.gen';
 import { PasswordInput } from '../../../components/password-input';
 import { FieldError } from '../FiledError';
-import { getResetPasswordPath } from '../../pathUtils';
+import { useAuthFlow } from '../authFlow';
 import { stopPropagation } from '../../../utils/keyboard';
 import { PopOut } from '../../../components/popout';
 
@@ -124,6 +124,7 @@ type PasswordLoginFormProps = {
 };
 export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLoginFormProps) {
   const server = useAuthServer();
+  const flow = useAuthFlow();
   const clientConfig = useClientConfig();
   const displayName = useDeviceDisplayName();
 
@@ -245,7 +246,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           {switchFailure && <FieldError message={switchFailure} />}
           <Box grow="Yes" shrink="No" justifyContent="End">
             <Text as="span" size="T200" priority="400" align="Right">
-              <Link to={getResetPasswordPath(server)}>Forget Password?</Link>
+              <Link to={flow.resetPasswordPath(server)}>Forgot password?</Link>
             </Text>
           </Box>
         </Box>

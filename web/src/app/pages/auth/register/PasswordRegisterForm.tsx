@@ -25,9 +25,9 @@ import { REGISTER_STAGES, UiaQuestionOverlay, UiaStep, useUia } from '../../../c
 import { TERMS_UNAVAILABLE, termsConsent, termsPolicies } from '../../../components/uia/terms';
 import type { JsonValue, Registered, UiaAnswer, UiaAsk } from '../../../../backend/protocol.gen';
 import { getMxIdLocalPart, getMxIdServer } from '../../../utils/matrix';
-import { getLoginPath, withSearchParam } from '../../pathUtils';
-import { LoginPathSearchParams } from '../../paths';
+import { useAuthFlow } from '../authFlow';
 import { pendingAccountUsed, usablePendingAccount, useLoginComplete } from '../login/loginUtil';
+import { runOnSlot } from '../addAccountAttempt';
 import {
   RegisterError,
   RegisterFailure,
@@ -124,20 +124,26 @@ export function PasswordRegisterForm({
         };
         try {
           const target = await usablePendingAccount(backend, account, server);
-          const registered = await run(
-            (onAsk) =>
-              backend.client.request(
-                'auth.register',
-                {
-                  server,
-                  username: formData.username,
-                  password: formData.password,
-                  deviceName: displayName,
-                },
-                target,
-                { onAsk }
+          const registered = await runOnSlot(
+            backend,
+            target,
+            () =>
+              run(
+                (onAsk) =>
+                  backend.client.request(
+                    'auth.register',
+                    {
+                      server,
+                      username: formData.username,
+                      password: formData.password,
+                      deviceName: displayName,
+                    },
+                    target,
+                    { onAsk }
+                  ),
+                { picked: pickStages(flows, formData), given }
               ),
-            { picked: pickStages(flows, formData), given }
+            (made) => (made?.signedIn && !made.switched ? made.account : undefined)
           );
           if (!registered) return undefined;
           // Without a session, or when it switched to an account this device
@@ -167,17 +173,15 @@ export function PasswordRegisterForm({
   // The homeserver made the account without logging in to it: the user logs
   // in to it next, with the username filled in.
   const navigate = useNavigate();
+  const { loginPath } = useAuthFlow();
   useEffect(() => {
     if (!registered || registered.signedIn) return;
     const username = getMxIdLocalPart(registered.account);
     navigate(
-      withSearchParam<LoginPathSearchParams>(
-        getLoginPath(getMxIdServer(registered.account) ?? server),
-        { username }
-      ),
+      loginPath(getMxIdServer(registered.account) ?? server, username ? { username } : undefined),
       { replace: true }
     );
-  }, [registered, navigate, server]);
+  }, [registered, navigate, server, loginPath]);
 
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();

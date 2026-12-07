@@ -84,6 +84,8 @@ import { ClientRoomsNotificationPreferences } from './client/ClientRoomsNotifica
 import { AppBackend, pickActiveAccount } from '../state/backend';
 import { Room } from '../features/room';
 import { ServerInfoLoader } from './auth/ServerInfoLoader';
+import { AddAccount } from './auth/AddAccount';
+import { captureSsoReturn } from './auth/ssoReturn';
 import { MediaAutoLoadPrompt } from '../features/media-auto-load/MediaAutoLoadPrompt';
 import { SyncJoinPrompt } from '../features/sync-across-devices/SyncJoinPrompt';
 import {
@@ -98,6 +100,8 @@ export const createRouter = (
   backend: AppBackend
 ) => {
   const { hashRouter } = clientConfig;
+  // A login token in the address leaves it before any route sees it.
+  captureSsoReturn(hashRouter);
   // An index page that only leads on to another replaces its own history
   // entry when the app starts on it, so that Back does not come back to it.
   // Reached from inside the app, the page it leads to takes the place of
@@ -261,6 +265,7 @@ export const createRouter = (
                 </ClientBindAtoms>
               </ClientInitStorageAtom>
             </ClientRoot>
+            <AddAccount />
           </AuthRouteThemeManager>
         }
       >

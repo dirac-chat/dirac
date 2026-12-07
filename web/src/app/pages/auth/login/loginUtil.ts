@@ -15,6 +15,9 @@ import { tryAgainIn } from '../tryAgainIn';
 import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
+import { useAuthFlow } from '../authFlow';
+import { CanceledSignIn, isCanceled, isClaimed, runOnSlot } from '../addAccountAttempt';
+import { pathWithoutAddAccount } from '../addAccountPath';
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerification';
 import {
@@ -25,6 +28,7 @@ import {
   usableForLogin,
 } from './pendingAccount';
 
+export { rememberSsoAttempt, takeSsoAttempt } from './ssoAttempt';
 export { pendingAccount, pendingAccountUsed };
 
 export enum LoginError {
@@ -117,6 +121,7 @@ export const unknownFailureMessage = (detail?: string): string =>
 
 const toLoginFailure = (error: unknown): LoginFailure => {
   if (error instanceof LoginFailure) return error;
+  if (error instanceof CanceledSignIn) return new LoginFailure(LoginError.Cancelled);
   if (!(error instanceof BackendError)) return new LoginFailure(LoginError.Unknown);
   if (error.code === 'unsupported') return new LoginFailure(LoginError.UnsupportedServer);
   if (error.code === 'cancelled') return new LoginFailure(LoginError.Cancelled);
@@ -138,6 +143,13 @@ const toLoginFailure = (error: unknown): LoginFailure => {
   return new LoginFailure(LoginError.Unknown, undefined, error.message || undefined);
 };
 
+/** What a login on an Add Account attempt that ended tells the user. */
+const ENDED = 'This sign-in ended. Start it again.';
+
+/** The account a login's result signed in anew, if it did. */
+export const signedInBy = (result: LoggedIn): string | undefined =>
+  result.switched ? undefined : result.account;
+
 /**
  * The pending account a login or registration runs on: the page's, unless
  * a login in another tab has used it up since. Then a fresh one, pointed at
@@ -149,7 +161,13 @@ export const usablePendingAccount = async (
   account: string,
   server: string
 ): Promise<string> => {
+  // A canceled Add Account attempt signs in nowhere, also once its slot
+  // is gone (a token the desktop's sign-in window brings back late).
+  if (isCanceled(account)) throw new CanceledSignIn();
   if (usableForLogin(backend, account)) return account;
+  // An Add Account attempt signs in on its own pending account or not at
+  // all: never on another, which may be another tab's.
+  if (isClaimed(account)) throw new LoginFailure(LoginError.Expired, undefined, ENDED);
   pendingAccountUsed();
   const fresh = await pendingAccount(backend);
   await backend.client.request('auth.discover', { server }, fresh);
@@ -184,6 +202,34 @@ export type PasswordLogin = {
   otherServer?: string;
 };
 
+/** Looks up the homeserver of a full Matrix ID the user gave, for a login there. */
+const discoverOther = async (
+  backend: AppBackend,
+  clientConfig: ClientConfig,
+  account: string,
+  otherServer: string
+): Promise<void> => {
+  if (!clientAllowedServer(clientConfig, otherServer)) {
+    throw new LoginFailure(LoginError.ServerNotAllowed);
+  }
+  let info: ServerInfo;
+  try {
+    info = await backend.client.request('auth.discover', { server: otherServer }, account);
+  } catch (error) {
+    if (error instanceof BackendError && error.matrix?.status === 429) {
+      throw new LoginFailure(LoginError.RateLimited, error.matrix.retryAfterMs);
+    }
+    if (error instanceof BackendError && error.code === 'certificate') {
+      throw new LoginFailure(LoginError.UntrustedCertificate);
+    }
+    if (error instanceof BackendError && error.code === 'insecure') {
+      throw new LoginFailure(LoginError.NotSecure);
+    }
+    throw new LoginFailure(LoginError.InvalidServer);
+  }
+  if (!info.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);
+};
+
 /** Logs in and returns the account's key, its Matrix ID. */
 export const loginWithPassword = async (
   backend: AppBackend,
@@ -193,31 +239,20 @@ export const loginWithPassword = async (
 ): Promise<LoggedIn> => {
   try {
     const account = await usablePendingAccount(backend, pageAccount, server);
-    if (otherServer) {
-      if (!clientAllowedServer(clientConfig, otherServer)) {
-        throw new LoginFailure(LoginError.ServerNotAllowed);
-      }
-      let info: ServerInfo;
-      try {
-        info = await backend.client.request('auth.discover', { server: otherServer }, account);
-      } catch (error) {
-        if (error instanceof BackendError && error.matrix?.status === 429) {
-          throw new LoginFailure(LoginError.RateLimited, error.matrix.retryAfterMs);
-        }
-        if (error instanceof BackendError && error.code === 'certificate') {
-          throw new LoginFailure(LoginError.UntrustedCertificate);
-        }
-        if (error instanceof BackendError && error.code === 'insecure') {
-          throw new LoginFailure(LoginError.NotSecure);
-        }
-        throw new LoginFailure(LoginError.InvalidServer);
-      }
-      if (!info.slidingSync) throw new LoginFailure(LoginError.UnsupportedServer);
-    }
-    const result = await backend.client.request(
-      'auth.loginPassword',
-      { server: otherServer ?? server, user, password, deviceName },
-      account
+    const result = await runOnSlot(
+      backend,
+      account,
+      async () => {
+        if (otherServer) await discoverOther(backend, clientConfig, account, otherServer);
+        // Given up while the other homeserver was looked up.
+        if (isCanceled(account)) throw new CanceledSignIn();
+        return backend.client.request(
+          'auth.loginPassword',
+          { server: otherServer ?? server, user, password, deviceName },
+          account
+        );
+      },
+      signedInBy
     );
     return loggedIn(result);
   } catch (error) {
@@ -227,31 +262,6 @@ export const loginWithPassword = async (
 
 /** What an expired single sign-on attempt tells the user. */
 export const EXPIRED_SSO = 'This sign-in ended before the homeserver sent you back. Try again.';
-
-const SSO_ATTEMPT = 'dirac-sso-attempt';
-
-/**
- * Remembers, for this tab, the login a single sign-on in the browser was
- * started for: the token it comes back with logs in there or nowhere.
- */
-export const rememberSsoAttempt = (account: string): void => {
-  try {
-    window.sessionStorage.setItem(SSO_ATTEMPT, account);
-  } catch {
-    /* Without storage the page's own login is used. */
-  }
-};
-
-/** The login a single sign-on that came back was started for, once. */
-export const takeSsoAttempt = (): string | undefined => {
-  try {
-    const account = window.sessionStorage.getItem(SSO_ATTEMPT) ?? undefined;
-    window.sessionStorage.removeItem(SSO_ATTEMPT);
-    return account;
-  } catch {
-    return undefined;
-  }
-};
 
 /**
  * Logs in with a token single sign-on handed back. With `attempt`, the login
@@ -269,13 +279,17 @@ export const loginWithToken = async (
   attempt?: string
 ): Promise<LoggedIn> => {
   try {
+    if (attempt !== undefined && isCanceled(attempt)) throw new CanceledSignIn();
     if (ssoAttemptExpired(backend, attempt)) {
       throw new LoginFailure(LoginError.Expired, undefined, EXPIRED_SSO);
     }
-    const result = await backend.client.request(
-      'auth.loginToken',
-      { server, token, deviceName },
-      attemptToUse(backend, attempt) ?? (await usablePendingAccount(backend, account, server))
+    const target =
+      attemptToUse(backend, attempt) ?? (await usablePendingAccount(backend, account, server));
+    const result = await runOnSlot(
+      backend,
+      target,
+      () => backend.client.request('auth.loginToken', { server, token, deviceName }, target),
+      signedInBy
     );
     return loggedIn(result);
   } catch (error) {
@@ -296,10 +310,12 @@ export const loginWithSso = async (
   action?: SsoAction
 ): Promise<LoggedIn> => {
   try {
-    const result = await backend.client.request(
-      'auth.loginSso',
-      { server, idpId, deviceName, action },
-      await usablePendingAccount(backend, account, server)
+    const target = await usablePendingAccount(backend, account, server);
+    const result = await runOnSlot(
+      backend,
+      target,
+      () => backend.client.request('auth.loginSso', { server, idpId, deviceName, action }, target),
+      signedInBy
     );
     return loggedIn(result);
   } catch (error) {
@@ -326,14 +342,26 @@ export const loginWithSsoInApp = async (
   let attempt: string;
   try {
     attempt = await usablePendingAccount(backend, account, server);
-    const { url } = await backend.client.request(
-      'auth.ssoUrl',
-      { server, redirectUrl: back, idpId, action },
-      attempt
+    const slot = attempt;
+    // The window's token is redeemed only if the attempt still stands
+    // when it comes (`loginWithToken` checks again).
+    token = await runOnSlot(
+      backend,
+      slot,
+      async () => {
+        const { url } = await backend.client.request(
+          'auth.ssoUrl',
+          { server, redirectUrl: back, idpId, action },
+          slot
+        );
+        return ssoInApp(url, back);
+      },
+      () => undefined
     );
-    token = await ssoInApp(url, back);
   } catch (error) {
-    if (error instanceof BackendError) throw toLoginFailure(error);
+    if (error instanceof BackendError || error instanceof CanceledSignIn) {
+      throw toLoginFailure(error);
+    }
     const unavailable = inAppUnavailable(error);
     if (unavailable !== undefined) {
       throw new LoginFailure(LoginError.InAppUnavailable, undefined, unavailable);
@@ -349,7 +377,7 @@ export const loginWithSsoInApp = async (
  * that switched to an account this device had signed in already opens
  * that account at once, as it is, and says so; if the switch itself fails
  * (the account went meanwhile), the page stays, and this returns what to
- * say.
+ * say. In Add Account the dialog opens the account itself (`AuthFlow`).
  */
 export const useLoginComplete = (
   done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean },
@@ -361,15 +389,23 @@ export const useLoginComplete = (
   const switched = done?.switched ?? false;
   const sessionLeft = done?.sessionLeft ?? false;
   const [switchFailure, setSwitchFailure] = useState<string>();
+  const { openAccount } = useAuthFlow();
 
   useEffect(() => {
     setSwitchFailure(undefined);
     if (!account) return undefined;
+    if (openAccount) {
+      openAccount({ account, switched, sessionLeft, ssoAttempt });
+      return undefined;
+    }
     let alive = true;
     const open = () => {
       if (!alive) return;
       backend.lastActive = account;
-      const afterLoginRedirectUrl = getAfterLoginRedirectPath();
+      // Add Account, asked for while nobody was signed in, is not opened
+      // over the first account's page.
+      const savedPath = getAfterLoginRedirectPath();
+      const afterLoginRedirectUrl = savedPath && pathWithoutAddAccount(savedPath);
       finishSsoDeparture(ssoAttempt, afterLoginRedirectUrl);
       deleteAfterLoginRedirectPath();
       // The app takes the place of the sign-in pages in the history, so
@@ -406,6 +442,6 @@ export const useLoginComplete = (
     return () => {
       alive = false;
     };
-  }, [account, switched, sessionLeft, backend, navigate, ssoAttempt]);
+  }, [account, switched, sessionLeft, backend, navigate, ssoAttempt, openAccount]);
   return switchFailure;
 };

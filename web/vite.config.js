@@ -77,6 +77,12 @@ const copyFiles = {
       dest: '',
       rename: { stripBase: true },
     },
+    {
+      // Where single sign-on in a window of its own comes back (Add Account).
+      src: 'public/sso-return.*',
+      dest: '',
+      rename: { stripBase: true },
+    },
     // The headers Cloudflare sends with the deployed client.
     {
       src: 'public/_headers',

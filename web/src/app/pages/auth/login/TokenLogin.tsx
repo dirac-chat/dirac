@@ -56,14 +56,16 @@ export function LoginTokenError({ message }: { message: string }) {
 type TokenLoginProps = {
   token: string;
   ssoAttempt?: string;
+  /** The pending account the sign-on was started on, when its starter knows it. */
+  slot?: string;
 };
-export function TokenLogin({ token, ssoAttempt }: TokenLoginProps) {
+export function TokenLogin({ token, ssoAttempt, slot }: TokenLoginProps) {
   const displayName = useDeviceDisplayName();
   const backend = useAppBackend();
   const { account, server } = useServerInfo();
   // The login the sign-on was started for, in this tab: the token logs in
   // there or nowhere.
-  const [attempt] = useState(takeSsoAttempt);
+  const [attempt] = useState(() => slot ?? takeSsoAttempt());
 
   const [loginState, startLogin] = useAsyncCallback<LoggedIn, LoginFailure, []>(
     useCallback(

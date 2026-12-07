@@ -10,8 +10,9 @@ import { OrDivider } from '../OrDivider';
 import { SSOLogin } from '../SSOLogin';
 import { BrowserSSOLogin } from '../login/BrowserSSOLogin';
 import { providerIconUrl } from '../login/Login';
-import { getLoginPath, withSearchParam } from '../../pathUtils';
-import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
+import { useAuthFlow } from '../authFlow';
+import { useClientConfig } from '../../../hooks/useClientConfig';
+import { usablePendingAccount } from '../login/loginUtil';
 import { RegisterPathSearchParams } from '../../paths';
 import { REGISTER_STAGES } from '../../../components/uia';
 import { tryAgainIn } from '../tryAgainIn';
@@ -33,8 +34,8 @@ export function Register() {
   const { info, account, server: lookedUpServer } = useServerInfo();
   const [searchParams] = useSearchParams();
   const registerSearchParams = useRegisterSearchParams(searchParams);
-  // Back to /login, the page that takes the login token.
-  const ssoRedirectUrl = usePathWithOrigin(getLoginPath(server));
+  const authFlow = useAuthFlow();
+  const { hashRouter } = useClientConfig();
   const { sso } = info;
 
   const [flowsState, loadFlows] = useAsyncCallback(
@@ -51,9 +52,11 @@ export function Register() {
   if (!info.slidingSync) {
     return (
       <Box direction="Column" gap="500">
-        <Text size="H2" priority="400">
-          Register
-        </Text>
+        {!authFlow.inDialog && (
+          <Text size="H2" priority="400">
+            Register
+          </Text>
+        )}
         <Text style={{ color: color.Critical.Main }}>
           {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
         </Text>
@@ -78,9 +81,11 @@ export function Register() {
 
   return (
     <Box direction="Column" gap="500">
-      <Text size="H2" priority="400">
-        Register
-      </Text>
+      {!authFlow.inDialog && (
+        <Text size="H2" priority="400">
+          Register
+        </Text>
+      )}
       {registration.status === 'disabled' && !sso && (
         <Text style={{ color: color.Critical.Main }} size="T300">
           Registration has been disabled on this homeserver.
@@ -130,20 +135,21 @@ export function Register() {
         <>
           <SSOLogin
             providers={sso.providers.length > 0 ? sso.providers : undefined}
-            ssoUrl={async (ssoAttempt, idpId) =>
-              (
-                await backend.client.request(
-                  'auth.ssoUrl',
-                  {
-                    server: lookedUpServer,
-                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt }),
-                    idpId,
-                    action: 'register',
-                  },
-                  account
-                )
-              ).url
-            }
+            popup={authFlow.sso.popup}
+            ssoUrl={async (departure, idpId) => {
+              const attempt = await usablePendingAccount(backend, account, lookedUpServer);
+              const { url } = await backend.client.request(
+                'auth.ssoUrl',
+                {
+                  server: lookedUpServer,
+                  redirectUrl: authFlow.sso.returnUrl(lookedUpServer, departure, hashRouter),
+                  idpId,
+                  action: 'register',
+                },
+                attempt
+              );
+              return authFlow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
+            }}
             iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
             saveScreenSpace={open}
           />
@@ -151,7 +157,7 @@ export function Register() {
         </>
       )}
       <Text align="Center">
-        Already have an account? <Link to={getLoginPath(server)}>Login</Link>
+        Already have an account? <Link to={authFlow.loginPath(server)}>Login</Link>
       </Text>
     </Box>
   );

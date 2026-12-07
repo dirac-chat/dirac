@@ -5,6 +5,8 @@ export type AlreadySignedIn = {
   account: string;
   /** The extra session the login made could not be signed out yet. */
   sessionLeft: boolean;
+  /** The account was the open one already: nothing switched. */
+  stayed?: boolean;
 };
 
 const listeners = new Set<(switched: AlreadySignedIn) => void>();

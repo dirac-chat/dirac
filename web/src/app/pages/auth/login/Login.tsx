@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Box, Text, color } from 'folds';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useAuthServer } from '../../../hooks/useAuthServer';
@@ -6,32 +6,24 @@ import { useServerInfo } from '../../../hooks/useServerInfo';
 import { useAppBackend } from '../../../components/BackendLoader';
 import { PasswordLoginForm } from './PasswordLoginForm';
 import { SSOLogin } from '../SSOLogin';
-import { TokenLogin } from './TokenLogin';
+import { LoginTokenError, TokenLogin } from './TokenLogin';
 import { BrowserSSOLogin } from './BrowserSSOLogin';
 import { OrDivider } from '../OrDivider';
-import { getLoginPath, getRegisterPath, withSearchParam } from '../../pathUtils';
-import { usePathWithOrigin } from '../../../hooks/usePathWithOrigin';
 import { LoginPathSearchParams } from '../../paths';
 import { useClientConfig } from '../../../hooks/useClientConfig';
-import { rememberSsoAttempt, usablePendingAccount } from './loginUtil';
+import { usablePendingAccount } from './loginUtil';
+import { useAuthFlow } from '../authFlow';
+import { consumeSsoReturn, peekSsoRefusal, peekSsoReturn } from '../ssoReturn';
 
-const getLoginTokenSearchParams = () => {
-  // when using hasRouter query params in existing route
-  // gets ignored by react-router, so we need to read it ourself
-  // we only need to read loginToken as it's the only param that
-  // is provided by external entity. example: SSO login
-  const params = new URLSearchParams(window.location.search);
-  const loginToken = params.get('loginToken');
-  const ssoAttempt = params.get('ssoAttempt');
-  return { loginToken, ssoAttempt };
-};
+/** What the login page says of a token it was sent back with but did not ask for. */
+const NOT_HERE =
+  'This sign-in was not started in this tab, or it ended. Start it again to sign in here.';
 
 const useLoginSearchParams = (searchParams: URLSearchParams): LoginPathSearchParams =>
   useMemo(
     () => ({
       username: searchParams.get('username') ?? undefined,
       email: searchParams.get('email') ?? undefined,
-      loginToken: searchParams.get('loginToken') ?? undefined,
     }),
     [searchParams]
   );
@@ -59,26 +51,23 @@ export function Login() {
   const { info, account, server: lookedUpServer } = useServerInfo();
   const [searchParams] = useSearchParams();
   const loginSearchParams = useLoginSearchParams(searchParams);
-  const ssoRedirectUrl = usePathWithOrigin(getLoginPath(server));
-  const outer = getLoginTokenSearchParams();
-  const ssoAttempt = searchParams.get('ssoAttempt') ?? outer.ssoAttempt ?? undefined;
-  const absoluteLoginPath = usePathWithOrigin(getLoginPath(server));
-
-  if (hashRouter?.enabled && outer.loginToken) {
-    window.location.replace(
-      withSearchParam(absoluteLoginPath, {
-        loginToken: outer.loginToken,
-        ...(ssoAttempt ? { ssoAttempt } : {}),
-      })
-    );
-  }
+  const flow = useAuthFlow();
+  // A token single sign-on came back with, taken out of the address as the
+  // app started (`ssoReturn.ts`). Add Account takes its own another way.
+  const [returned] = useState(() => (flow.inDialog ? undefined : peekSsoReturn()));
+  const [refused] = useState(() => !flow.inDialog && peekSsoRefusal());
+  useEffect(() => {
+    if (returned || refused) consumeSsoReturn();
+  }, [returned, refused]);
 
   if (!info.slidingSync) {
     return (
       <Box direction="Column" gap="500">
-        <Text size="H2" priority="400">
-          Login
-        </Text>
+        {!flow.inDialog && (
+          <Text size="H2" priority="400">
+            Login
+          </Text>
+        )}
         <Text style={{ color: color.Critical.Main }}>
           {`The homeserver "${server}" does not offer simplified sliding sync, which this app requires.`}
         </Text>
@@ -89,12 +78,13 @@ export function Login() {
 
   return (
     <Box direction="Column" gap="500">
-      <Text size="H2" priority="400">
-        Login
-      </Text>
-      {loginSearchParams.loginToken && (
-        <TokenLogin token={loginSearchParams.loginToken} ssoAttempt={ssoAttempt} />
+      {!flow.inDialog && (
+        <Text size="H2" priority="400">
+          Login
+        </Text>
       )}
+      {returned && <TokenLogin token={returned.token} ssoAttempt={returned.attempt} />}
+      {refused && <LoginTokenError message={NOT_HERE} />}
       {info.passwordLogin && (
         <>
           <PasswordLoginForm
@@ -119,22 +109,21 @@ export function Login() {
         <>
           <SSOLogin
             providers={info.sso.providers.length > 0 ? info.sso.providers : undefined}
+            popup={flow.sso.popup}
             ssoUrl={async (departure, idpId) => {
               // The login the token comes back for: never another, if this
               // one is used or removed before the browser returns.
               const attempt = await usablePendingAccount(backend, account, lookedUpServer);
-              rememberSsoAttempt(attempt);
-              return (
-                await backend.client.request(
-                  'auth.ssoUrl',
-                  {
-                    server: lookedUpServer,
-                    redirectUrl: withSearchParam(ssoRedirectUrl, { ssoAttempt: departure }),
-                    idpId,
-                  },
-                  attempt
-                )
-              ).url;
+              const { url } = await backend.client.request(
+                'auth.ssoUrl',
+                {
+                  server: lookedUpServer,
+                  redirectUrl: flow.sso.returnUrl(lookedUpServer, departure, hashRouter),
+                  idpId,
+                },
+                attempt
+              );
+              return flow.sso.depart(departure, attempt, lookedUpServer) ? url : undefined;
             }}
             iconUrl={(mxc) => providerIconUrl(info.baseUrl, mxc)}
             saveScreenSpace={info.passwordLogin}
@@ -151,7 +140,7 @@ export function Login() {
         </>
       )}
       <Text align="Center">
-        Do not have an account? <Link to={getRegisterPath(server)}>Register</Link>
+        Do not have an account? <Link to={flow.registerPath(server)}>Register</Link>
       </Text>
     </Box>
   );

@@ -103,6 +103,9 @@ export const finishSsoDeparture = (attempt?: string, path?: string): void => {
   writeSso(SSO_DEPARTURE);
 };
 
+/** The single sign-on this tab left the sign-in page for, if it did. */
+export const ssoDeparture = (): string | undefined => readSso(SSO_DEPARTURE) ?? undefined;
+
 /** Session teardown invalidates any callback or restored auth route. */
 export const clearSsoHistory = (): void => {
   writeSso(SSO_DEPARTURE);

@@ -22,7 +22,11 @@ export function AlreadySignedInNotice() {
         data-testid="already-signed-in-notice"
       >
         <Text size="H4">Already Signed In</Text>
-        <Text size="T300">{`Switched to ${switched.account}, which was already signed in.`}</Text>
+        <Text size="T300">
+          {switched.stayed
+            ? `${switched.account} is already signed in.`
+            : `Switched to ${switched.account}, which was already signed in.`}
+        </Text>
         {switched.sessionLeft && (
           <Text size="T300">
             Dirac could not yet sign out the extra session this sign-in made on your homeserver. It

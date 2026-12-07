@@ -1,0 +1,119 @@
+import type { Location } from 'react-router-dom';
+
+/**
+ * Add Account is a dialog over the signed-in page the user is on, named in
+ * that page's query: `addAccount` says which of its pages shows, and
+ * `addAccountServer` the homeserver picked in it. Everything the sign-in
+ * pages read from their own query (`username`, `email`, and `loginToken`
+ * with `ssoAttempt` on the way back from single sign-on) goes beside them.
+ * Closing the dialog takes all of them out again.
+ */
+export const ADD_ACCOUNT_PARAM = 'addAccount';
+export const ADD_ACCOUNT_SERVER_PARAM = 'addAccountServer';
+
+export type AddAccountView = 'login' | 'register' | 'reset';
+
+/** What the sign-in pages read from the query, which the dialog owns too. */
+const SIGN_IN_PARAMS = ['username', 'email', 'loginToken', 'ssoAttempt'];
+
+type PathParts = Pick<Location, 'pathname' | 'search' | 'hash'>;
+
+const join = ({ pathname, hash }: PathParts, params: URLSearchParams): string => {
+  const search = params.toString();
+  return `${pathname}${search ? `?${search}` : ''}${hash}`;
+};
+
+/** The page of the dialog a query opens, if it opens one. */
+export const addAccountView = (search: string | URLSearchParams): AddAccountView | undefined => {
+  const params = typeof search === 'string' ? new URLSearchParams(search) : search;
+  const view = params.get(ADD_ACCOUNT_PARAM);
+  if (view === null) return undefined;
+  if (view === 'register' || view === 'reset') return view;
+  // `1`, the value the rail's tile links with, and anything unknown.
+  return 'login';
+};
+
+/** The homeserver picked in the dialog, as the query has it. */
+export const addAccountServer = (search: string | URLSearchParams): string | undefined => {
+  const params = typeof search === 'string' ? new URLSearchParams(search) : search;
+  return params.get(ADD_ACCOUNT_SERVER_PARAM) ?? undefined;
+};
+
+/** Opens Add Account over the current client page. */
+export const getAddAccountPath = (location: PathParts): string => {
+  const params = new URLSearchParams(location.search);
+  params.set(ADD_ACCOUNT_PARAM, '1');
+  return join(location, params);
+};
+
+/**
+ * A page of the dialog over the same client page, for `server`, with what
+ * that page fills in. What another page of it had filled in is dropped.
+ */
+export const getAddAccountViewPath = (
+  location: PathParts,
+  view: AddAccountView,
+  server: string,
+  fill?: Record<string, string>
+): string => {
+  const params = new URLSearchParams(location.search);
+  SIGN_IN_PARAMS.forEach((name) => params.delete(name));
+  params.set(ADD_ACCOUNT_PARAM, view === 'login' ? '1' : view);
+  params.set(ADD_ACCOUNT_SERVER_PARAM, server);
+  Object.entries(fill ?? {}).forEach(([name, value]) => params.set(name, value));
+  return join(location, params);
+};
+
+/** The same page of the dialog, for another homeserver, keeping everything else. */
+export const withAddAccountServer = (location: PathParts, server: string): string => {
+  const params = new URLSearchParams(location.search);
+  params.set(ADD_ACCOUNT_SERVER_PARAM, server);
+  return join(location, params);
+};
+
+/** The client page under the dialog, without anything of the dialog. */
+export const withoutAddAccount = (location: PathParts): string => {
+  const params = new URLSearchParams(location.search);
+  [ADD_ACCOUNT_PARAM, ADD_ACCOUNT_SERVER_PARAM, ...SIGN_IN_PARAMS].forEach((name) =>
+    params.delete(name)
+  );
+  return join(location, params);
+};
+
+/** A query without anything of the dialog. */
+export const searchWithoutAddAccount = (search: string): string => {
+  if (addAccountView(search) === undefined) return search;
+  const params = new URLSearchParams(search);
+  [ADD_ACCOUNT_PARAM, ADD_ACCOUNT_SERVER_PARAM, ...SIGN_IN_PARAMS].forEach((name) =>
+    params.delete(name)
+  );
+  const rest = params.toString();
+  return rest ? `?${rest}` : '';
+};
+
+/** `withoutAddAccount` for a path kept as text, such as one to open after login. */
+export const pathWithoutAddAccount = (path: string): string => {
+  const hashAt = path.indexOf('#');
+  const beforeHash = hashAt < 0 ? path : path.slice(0, hashAt);
+  const hash = hashAt < 0 ? '' : path.slice(hashAt);
+  const searchAt = beforeHash.indexOf('?');
+  if (searchAt < 0) return path;
+  const pathname = beforeHash.slice(0, searchAt);
+  const search = beforeHash.slice(searchAt);
+  if (addAccountView(search) === undefined) return path;
+  return withoutAddAccount({ pathname, search, hash });
+};
+
+/**
+ * Adds query parameters to a path of the router, which may have a query and
+ * an anchor already: the parameters go into its query, before the anchor.
+ * The origin (and the hash router's prefix) are added to the result after.
+ */
+export const withMoreSearchParams = (path: string, more: Record<string, string>): string => {
+  const params = new URLSearchParams(more).toString();
+  if (!params) return path;
+  const anchorAt = path.indexOf('#');
+  const beforeAnchor = anchorAt < 0 ? path : path.slice(0, anchorAt);
+  const anchor = anchorAt < 0 ? '' : path.slice(anchorAt);
+  return `${beforeAnchor}${beforeAnchor.includes('?') ? '&' : '?'}${params}${anchor}`;
+};

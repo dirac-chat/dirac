@@ -29,18 +29,17 @@ import {
   useUia,
 } from '../../../components/uia';
 import { BackendError } from '../../../../backend/client';
-import { getLoginPath, withSearchParam } from '../../pathUtils';
-import { LoginPathSearchParams } from '../../paths';
+import { useAuthFlow } from '../authFlow';
 
 export function ResetPasswordComplete({ email }: { email?: string }) {
   const server = useAuthServer();
+  const flow = useAuthFlow();
 
   const navigate = useNavigate();
 
   const handleClick = () =>
     navigateAfterModalHistory(() => {
-      const path = getLoginPath(server);
-      navigate(email ? withSearchParam<LoginPathSearchParams>(path, { email }) : path);
+      navigate(flow.loginPath(server, email ? { email } : undefined));
     });
 
   return (

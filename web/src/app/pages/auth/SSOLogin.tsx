@@ -1,6 +1,9 @@
-import { Avatar, AvatarImage, Box, Button, Text } from 'folds';
-import React from 'react';
+import { Avatar, AvatarImage, Box, Button, Text, color } from 'folds';
+import React, { useEffect, useRef, useState } from 'react';
 import { noteSsoDeparture } from './authHistory';
+
+/** The window single sign-on runs in, where it has one of its own. */
+const SIGN_ON_WINDOW = 'popup,width=520,height=720';
 
 export type SSOProvider = {
   id: string;
@@ -10,8 +13,13 @@ export type SSOProvider = {
 
 type SSOLoginProps = {
   providers?: SSOProvider[];
-  /** The address that starts single sign-on, with the provider when one is named. */
-  ssoUrl?: (attempt: string, providerId?: string) => string | Promise<string>;
+  /**
+   * The address that starts single sign-on, with the provider when one is
+   * named; none when the sign-on may not start any more.
+   */
+  ssoUrl?: (attempt: string, providerId?: string) => Promise<string | undefined>;
+  /** Signs on in a window of its own, the page staying as it is. */
+  popup?: boolean;
   /**
    * Starts single sign-on some other way than by leaving the page, such as
    * in the system's browser. Takes the place of `ssoUrl`.
@@ -21,18 +29,61 @@ type SSOLoginProps = {
   iconUrl?: (mxc: string) => string | undefined;
   saveScreenSpace?: boolean;
 };
-export function SSOLogin({ providers, ssoUrl, onStart, iconUrl, saveScreenSpace }: SSOLoginProps) {
+export function SSOLogin({
+  providers,
+  ssoUrl,
+  popup,
+  onStart,
+  iconUrl,
+  saveScreenSpace,
+}: SSOLoginProps) {
+  // The sign-on window of this form, closed when the form goes: its sign-on
+  // has nothing to come back to then.
+  const window_ = useRef<Window | null>(null);
+  const [blocked, setBlocked] = useState(false);
+  useEffect(
+    () => () => {
+      window_.current?.close();
+    },
+    []
+  );
+
   const open = async (providerId?: string) => {
     if (onStart) {
       onStart(providerId);
       return;
     }
-    if (ssoUrl) {
-      const attempt = crypto.getRandomValues(new Uint32Array(4)).join('-');
-      const url = await ssoUrl(attempt, providerId);
-      noteSsoDeparture(attempt);
-      window.location.assign(url);
+    if (!ssoUrl) return;
+    const attempt = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    // Opened by the click itself, or the browser would refuse it, and
+    // pointed at the provider once its address is known.
+    const opened = popup ? window.open('about:blank', 'dirac-sign-on', SIGN_ON_WINDOW) : null;
+    if (popup && !opened) {
+      setBlocked(true);
+      return;
     }
+    setBlocked(false);
+    if (opened) {
+      // The provider's pages never get a handle on this one.
+      opened.opener = null;
+      window_.current = opened;
+    }
+    let url: string | undefined;
+    try {
+      url = await ssoUrl(attempt, providerId);
+    } catch {
+      url = undefined;
+    }
+    if (!url) {
+      opened?.close();
+      return;
+    }
+    if (opened) {
+      if (window_.current === opened) opened.location.href = url;
+      return;
+    }
+    noteSsoDeparture(attempt);
+    window.location.assign(url);
   };
 
   const icons = new Map(
@@ -46,67 +97,74 @@ export function SSOLogin({ providers, ssoUrl, onStart, iconUrl, saveScreenSpace 
   const renderAsIcons = withoutIcon ? false : saveScreenSpace && providers && providers.length > 2;
 
   return (
-    <Box justifyContent="Center" gap="600" wrap="Wrap">
-      {providers ? (
-        providers.map((provider) => {
-          const { id, name } = provider;
-          const icon = icons.get(id);
-
-          const buttonTitle = `Continue with ${name}`;
-
-          if (renderAsIcons) {
-            return (
-              <Avatar
-                style={{ cursor: 'pointer' }}
-                key={id}
-                as="button"
-                onClick={() => open(id)}
-                aria-label={buttonTitle}
-                size="300"
-                radii="300"
-              >
-                <AvatarImage src={icon!} alt={name} title={buttonTitle} />
-              </Avatar>
-            );
-          }
-
-          return (
-            <Button
-              style={{ width: '100%' }}
-              key={id}
-              onClick={() => open(id)}
-              size="500"
-              variant="Secondary"
-              fill="Soft"
-              outlined
-              before={
-                icon && (
-                  <Avatar size="200" radii="300">
-                    <AvatarImage src={icon} alt={name} />
-                  </Avatar>
-                )
-              }
-            >
-              <Text align="Center" size="B500" truncate>
-                {buttonTitle}
-              </Text>
-            </Button>
-          );
-        })
-      ) : (
-        <Button
-          style={{ width: '100%' }}
-          onClick={() => open()}
-          size="500"
-          variant="Secondary"
-          fill="Soft"
-          outlined
-        >
-          <Text align="Center" size="B500" truncate>
-            Continue with SSO
-          </Text>
-        </Button>
+    <Box direction="Column" gap="400">
+      {blocked && (
+        <Text size="T300" style={{ color: color.Critical.Main }} data-testid="sso-window-blocked">
+          The sign-in window could not open. Allow pop-up windows for this site, then try again.
+        </Text>
       )}
+      <Box justifyContent="Center" gap="600" wrap="Wrap">
+        {providers ? (
+          providers.map((provider) => {
+            const { id, name } = provider;
+            const icon = icons.get(id);
+
+            const buttonTitle = `Continue with ${name}`;
+
+            if (renderAsIcons) {
+              return (
+                <Avatar
+                  style={{ cursor: 'pointer' }}
+                  key={id}
+                  as="button"
+                  onClick={() => open(id)}
+                  aria-label={buttonTitle}
+                  size="300"
+                  radii="300"
+                >
+                  <AvatarImage src={icon!} alt={name} title={buttonTitle} />
+                </Avatar>
+              );
+            }
+
+            return (
+              <Button
+                style={{ width: '100%' }}
+                key={id}
+                onClick={() => open(id)}
+                size="500"
+                variant="Secondary"
+                fill="Soft"
+                outlined
+                before={
+                  icon && (
+                    <Avatar size="200" radii="300">
+                      <AvatarImage src={icon} alt={name} />
+                    </Avatar>
+                  )
+                }
+              >
+                <Text align="Center" size="B500" truncate>
+                  {buttonTitle}
+                </Text>
+              </Button>
+            );
+          })
+        ) : (
+          <Button
+            style={{ width: '100%' }}
+            onClick={() => open()}
+            size="500"
+            variant="Secondary"
+            fill="Soft"
+            outlined
+          >
+            <Text align="Center" size="B500" truncate>
+              Continue with SSO
+            </Text>
+          </Button>
+        )}
+      </Box>
     </Box>
   );
 }

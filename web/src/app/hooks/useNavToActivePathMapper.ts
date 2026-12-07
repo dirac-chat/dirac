@@ -5,6 +5,7 @@ import { useNavToActivePathAtom } from '../state/hooks/navToActivePath';
 import { joinPathComponent } from '../pages/pathUtils';
 import { useAccount } from '../../backend/hooks';
 import { setLastActivePath } from '../pages/lastActivePath';
+import { searchWithoutAddAccount } from '../pages/auth/addAccountPath';
 
 export const useNavToActivePathMapper = (navId: string) => {
   const location = useLocation();
@@ -12,8 +13,9 @@ export const useNavToActivePathMapper = (navId: string) => {
   const setNavToActivePath = useSetAtom(useNavToActivePathAtom());
 
   useEffect(() => {
-    const { pathname, search, hash } = location;
-    const path = { pathname, search, hash };
+    const { pathname, hash } = location;
+    // Add Account over the page is not part of the place kept.
+    const path = { pathname, search: searchWithoutAddAccount(location.search), hash };
     setNavToActivePath({
       type: 'PUT',
       navId,

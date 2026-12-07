@@ -1,4 +1,5 @@
 import type { AppBackend } from '../../../state/backend';
+import { isClaimed } from '../addAccountAttempt';
 
 let pending: Promise<string> | undefined;
 /** The account `pending` resolved to, once it did. */
@@ -21,14 +22,19 @@ export const usableForLogin = (backend: AppBackend, account: string): boolean =>
  * signed in on it, or a sign-in on it failed and is being cleaned up).
  */
 export const pendingAccount = (backend: AppBackend): Promise<string> => {
-  if (pending && pendingKey !== undefined && !usableForLogin(backend, pendingKey)) {
+  if (
+    pending &&
+    pendingKey !== undefined &&
+    (!usableForLogin(backend, pendingKey) || isClaimed(pendingKey))
+  ) {
     pending = undefined;
     pendingKey = undefined;
   }
   if (!pending) {
     const existing = backend.accounts
       .all()
-      .find((account) => usableForLogin(backend, account.account));
+      // Not one an Add Account attempt took: that is its own.
+      .find((account) => usableForLogin(backend, account.account) && !isClaimed(account.account));
     const asked: Promise<string> = existing
       ? Promise.resolve(existing.account)
       : backend.client.request('accounts.beginLogin', {}).then((result) => result.account);

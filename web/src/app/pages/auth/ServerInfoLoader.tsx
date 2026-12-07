@@ -7,6 +7,7 @@ import { DiscoveredServer, ServerInfoProvider } from '../../hooks/useServerInfo'
 import { AuthLayoutError, AuthLayoutLoading } from './AuthLayout';
 import { certificateRefused, notSecure, pendingAccount } from './login/loginUtil';
 import { tryAgainIn } from './tryAgainIn';
+import { useAuthFlow } from './authFlow';
 
 /**
  * Has the backend look up the picked homeserver, on the pending account the
@@ -16,13 +17,14 @@ import { tryAgainIn } from './tryAgainIn';
 export function ServerInfoLoader({ children }: { children: ReactNode }) {
   const backend = useAppBackend();
   const server = useAuthServer();
+  const { pendingSlot } = useAuthFlow();
 
   const [state, discover] = useAsyncCallback<DiscoveredServer, BackendError | Error, []>(
     useCallback(async () => {
-      const account = await pendingAccount(backend);
+      const account = await (pendingSlot ? pendingSlot() : pendingAccount(backend));
       const info = await backend.client.request('auth.discover', { server }, account);
       return { server, info, account };
-    }, [backend, server])
+    }, [backend, server, pendingSlot])
   );
 
   useEffect(() => {

@@ -48,6 +48,14 @@ export const AuthCardContent = style({
   gap: toRem(44),
 });
 
+/** The pages in the Add Account dialog, closer together than on their own. */
+export const AddAccountContent = style({
+  width: '100%',
+  padding: config.space.S400,
+  paddingBottom: config.space.S700,
+  gap: config.space.S600,
+});
+
 export const AuthFooter = style({
   padding: config.space.S200,
 });
