@@ -27,7 +27,7 @@ const PATIENCE = { timeout: 60_000 };
 const MOD_ICON = '⭐';
 const ADMIN_ICON = '👑';
 // The tags both rooms give their levels. Level 100 is red with a crown: in a
-// room of version 12 the creator stands above it with the built-in blue
+// room of version 12 the creator stands above it with the built-in violet
 // "Founder" tag, in an older room the creator is an ordinary level 100.
 const TAGS = {
   100: { name: 'Captain', color: '#ff0000', icon: { key: ADMIN_ICON } },
@@ -148,16 +148,13 @@ const run = async (page) => {
   await readersShown(1, [late.userId]);
 
   // Names are colored by their power level: the moderator's in the green
-  // the room gave the level, the creator's in the blue of the built-in
+  // the room gave the level, the creator's in the violet of the built-in
   // Founder tag (not the red of level 100), and the plain member's in the
-  // color of the built-in Member tag, since the room gave level 0 no tag.
+  // text color, since neither the room nor the built-in Member tag gives
+  // level 0 a color.
   const colorOf = (locator) => locator.evaluate((element) => element.style.color);
   const modColor = await eventually(
     async () => colorOf(senderName('all hands on deck', mod.userId)),
-    PATIENCE
-  );
-  const memberColor = await eventually(
-    async () => colorOf(senderName('aye', member.userId)),
     PATIENCE
   );
   const myColor = await eventually(
@@ -168,11 +165,9 @@ const run = async (page) => {
   const [modRed, modGreen, modBlue] = rgb(modColor);
   assert.ok(modGreen > modRed && modGreen > modBlue, `the moderator's name is ${modColor}`);
   const [myRed, myGreen, myBlue] = rgb(myColor);
-  assert.ok(myBlue > myRed && myBlue > myGreen, `the creator's name is ${myColor}`);
+  assert.ok(myBlue > myGreen && myRed > myGreen, `the creator's name is ${myColor}`);
   assert.equal(await message('thanks, both').getByText(ADMIN_ICON, { exact: true }).count(), 0);
-  assert.ok(rgb(memberColor).length === 3, `the member's name is ${memberColor}`);
-  assert.notEqual(modColor, memberColor);
-  assert.notEqual(myColor, memberColor);
+  assert.equal(await colorOf(senderName('aye', member.userId)), '', "the member's name");
 
   // The moderator's message carries the level's icon next to the name; the
   // member's has none.

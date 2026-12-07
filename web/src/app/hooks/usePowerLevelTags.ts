@@ -42,6 +42,13 @@ export const getUsedPowers = (powerLevels: IPowerLevels): Set<number> => {
   return powers;
 };
 
+/**
+ * The default founder color. Like every default color here it is a literal of
+ * middle lightness, kept away from the accent's blue, so that it reads the
+ * same in light and dark and is stored as it is when a room edits its tags.
+ */
+export const FOUNDER_TAG_COLOR = '#a35fd6';
+
 const DEFAULT_TAGS: PowerLevelTags = {
   9001: {
     name: 'Goku',
@@ -53,19 +60,19 @@ const DEFAULT_TAGS: PowerLevelTags = {
   },
   101: {
     name: 'Founder',
-    color: '#0000ff',
+    color: FOUNDER_TAG_COLOR,
   },
   100: {
     name: 'Admin',
-    color: '#0088ff',
+    color: '#c2569a',
   },
   50: {
     name: 'Moderator',
-    color: '#1fd81f',
+    color: '#3e9e5a',
   },
+  // Members keep the text color, so names stand out only for a role.
   0: {
     name: 'Member',
-    color: '#91cfdf',
   },
   [-1]: {
     name: 'Muted',
