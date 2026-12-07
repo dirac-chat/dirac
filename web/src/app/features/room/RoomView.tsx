@@ -22,6 +22,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
+import { useAccount, useRetainStream } from '../../../backend/hooks';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
@@ -95,6 +96,9 @@ export function RoomView({
   );
 
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
+
+  // Keep history ready for menus that freeze their shortcuts as soon as they open.
+  useRetainStream('recentEmoji', {}, useAccount());
 
   const { roomId } = room;
   const editor = useEditor();

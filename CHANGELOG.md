@@ -26,6 +26,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Changed
 
+- Quick reactions show four choices, with your most-used reactions first and 👍, ❤️, 😂, and 🎉 filling any open spots.
 - Activity-sorted room lists and recent room suggestions follow the latest message they can preview. Reactions leave the order alone, and encrypted messages can move a room up once they can be read.
 - When you scroll slightly above the latest message, the timeline still follows new messages. If you scroll farther back while keeping the latest message loaded, new arrivals can still join that view until it reaches 160 rows.
 - An automatic read receipt waits for the newest row to be visible. A message arriving at the same moment can also be marked read.

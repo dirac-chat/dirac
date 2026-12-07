@@ -1,6 +1,6 @@
 import React, { useSyncExternalStore } from 'react';
 import { IconButton, Text } from 'folds';
-import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
+import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
 import * as css from './styles.css';
 
@@ -29,7 +29,7 @@ export const createFlag = (): Flag => {
 };
 
 /**
- * The emoji the user reacts with most, in a message's toolbar. They hold
+ * Quick reaction shortcuts in a message's toolbar. They hold
  * still while the pointer is on the message or `held`, so that reacting
  * with one does not move another under the pointer.
  */
@@ -45,10 +45,10 @@ export function ToolbarReactions({
   onReaction: (keyOrMxc: string, shortcode: string) => void;
 }) {
   const hovered = useSyncExternalStore(pointerOn.subscribe, pointerOn.get);
-  const recentEmojis = useRecentEmoji(3, 'reaction', hovered || held);
+  const reactions = useQuickReactions(hovered || held);
   return (
     <>
-      {recentEmojis.map((emoji) => {
+      {reactions.map((emoji) => {
         const isCustom = 'url' in emoji;
         const key = isCustom ? emoji.url : emoji.unicode;
         return (

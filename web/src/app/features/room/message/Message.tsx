@@ -89,7 +89,7 @@ import { useAccount, useCommand, useStreamValue } from '../../../../backend/hook
 import { usePushNotice } from '../../../hooks/useNotice';
 import { memberName, useMember } from '../../../hooks/useMembers';
 import { useMediaClient, useMediaUrl } from '../../../hooks/useMediaClient';
-import { useRecentEmoji } from '../../../hooks/useRecentEmoji';
+import { useQuickReactions } from '../../../hooks/useRecentEmoji';
 import { PackMedia } from '../../../components/PackMedia';
 import { ToolbarReactions, createFlag } from './ToolbarReactions';
 
@@ -99,12 +99,11 @@ type MessageQuickReactionsProps = {
   roomId?: string;
   onReaction: ReactionHandler;
 };
-/** The emoji the user reacts with most, at the top of a message's menu. */
+/** Quick reaction shortcuts at the top of a message's menu. */
 export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
   ({ onReaction, roomId, ...props }, ref) => {
-    const recentEmojis = useRecentEmoji(4, 'reaction', true);
+    const reactions = useQuickReactions(true);
 
-    if (recentEmojis.length === 0) return <span />;
     return (
       <>
         <Box
@@ -115,7 +114,7 @@ export const MessageQuickReactions = as<'div', MessageQuickReactionsProps>(
           {...props}
           ref={ref}
         >
-          {recentEmojis.map((emoji) => {
+          {reactions.map((emoji) => {
             const isCustom = 'url' in emoji;
             const key = isCustom ? emoji.url : emoji.unicode;
             return (

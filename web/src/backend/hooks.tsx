@@ -126,6 +126,15 @@ const useStore = <S extends StreamName>(
   return store;
 };
 
+/** Keeps a stream open without re-rendering when it changes. */
+export const useRetainStream = <S extends StreamName>(
+  stream: S,
+  params: Streams[S]['params'],
+  account: string | undefined
+): void => {
+  useStore(stream, params, account);
+};
+
 /** The value of a value stream; `undefined` until its snapshot arrives. */
 export const useStreamValue = <S extends ValueStream>(
   stream: S,

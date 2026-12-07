@@ -30,6 +30,11 @@ try {
         [`#${id}`, text]
       );
 
+    // The shortcuts opened before the history arrived and keep their defaults.
+    await shows('first-quick-reactions', '👍,❤️,😂,🎉');
+    await shows('reaction', '🐙');
+    assert.equal(await page.locator('#first-quick-reactions').textContent(), '👍,❤️,😂,🎉');
+
     // Each context in the backend's order; the presentation selector the
     // backend leaves out comes back from the emoji data.
     await set(['👍', '😂', 'not-an-emoji', 'party=mxc://example.org/party', '🎉'], ['😂', '❤']);
@@ -56,7 +61,7 @@ try {
       const toolbar = () =>
         page.$$eval('#toolbar button', (buttons) => buttons.map((b) => b.getAttribute('title')));
       await page.evaluate(() => window.emojiUsageTests.showRow());
-      await page.waitForFunction(() => document.querySelectorAll('#toolbar button').length === 2);
+      await page.waitForFunction(() => document.querySelectorAll('#toolbar button').length === 4);
       const before = await toolbar();
       await page.locator('#row').hover({ position: { x: 5, y: 5 } });
       await set(['👍', '🎉'], ['🎉']);

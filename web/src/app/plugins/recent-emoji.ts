@@ -37,3 +37,17 @@ export const recentEmojiList = (uses: readonly EmojiUse[]): RecentEmojiList =>
     const native = nativeEmojiByKey.get(normalizeEmojiKey(use.key));
     return native ? [native] : [];
   });
+
+const DEFAULT_REACTIONS = recentEmojiList(['👍', '❤️', '😂', '🎉'].map((key) => ({ key })));
+
+/** Four shortcuts, in usage order first, with defaults filling the open slots. */
+export const quickReactionList = (recent: readonly RecentEmojiList[number][]): RecentEmojiList => {
+  const seen = new Set<string>();
+  const distinct = [...recent, ...DEFAULT_REACTIONS].filter((emoji) => {
+    const key = normalizeEmojiKey('url' in emoji ? emoji.url : emoji.unicode);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return distinct.slice(0, DEFAULT_REACTIONS.length);
+};

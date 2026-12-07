@@ -2,7 +2,7 @@ import React, { useMemo, useState, useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { useHover } from 'react-aria';
 import { ToolbarReactions, createFlag } from '../src/app/features/room/message/ToolbarReactions';
-import { useRecentEmoji } from '../src/app/hooks/useRecentEmoji';
+import { useQuickReactions, useRecentEmoji } from '../src/app/hooks/useRecentEmoji';
 import type { RecentEmojiList } from '../src/app/hooks/useRecentEmoji';
 import type { EmojiUse, RecentEmoji } from '../src/backend/protocol.gen';
 import { MockBackend, MockBackendProvider, exposeMockBackend } from './support/mockBackend';
@@ -10,7 +10,7 @@ import { MockBackend, MockBackendProvider, exposeMockBackend } from './support/m
 // The recent emoji the backend learned for the account, as the `recentEmoji`
 // stream sends them, and the hook every surface reads them through.
 const backend = new MockBackend({ account: '@me:example.org' });
-const recent = backend.value('recentEmoji', {}, { reaction: [], message: [] });
+const recent = backend.value('recentEmoji', {}, { reaction: [{ key: '🐙' }], message: [] });
 exposeMockBackend(backend);
 
 const keys = (list: RecentEmojiList) =>
@@ -41,6 +41,7 @@ function Suggestions() {
   const [frozen, setFrozen] = useState(false);
   const reaction = useRecentEmoji(3, 'reaction', frozen);
   const message = useRecentEmoji(20, 'message', frozen);
+  const firstQuickReactions = useQuickReactions(true);
   return (
     <>
       <button type="button" id="freeze" onClick={() => setFrozen((previous) => !previous)}>
@@ -48,6 +49,7 @@ function Suggestions() {
       </button>
       <div id="reaction">{keys(reaction)}</div>
       <div id="message">{keys(message)}</div>
+      <div id="first-quick-reactions">{keys(firstQuickReactions)}</div>
       {withRow && <Row />}
     </>
   );
