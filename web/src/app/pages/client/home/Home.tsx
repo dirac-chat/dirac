@@ -91,7 +91,6 @@ import {
 import { usePinnedRoomIds, usePinnedRooms } from '../../../hooks/usePinnedRooms';
 import { PopOut } from '../../../components/popout';
 import { UnreadBadge } from '../../../components/unread-badge';
-import { useWarmNotifications } from '../inbox/Notifications';
 import { WarmInviteSenders } from '../inbox/Invites';
 
 type HomeMenuProps = {
@@ -496,7 +495,6 @@ export function Home() {
   const navigate = useNavigate();
   const newChatSelected = useHomeNewChatSelected();
   useNavToActivePathMapper('home');
-  useWarmNotifications();
   const scrollRef = useRef<HTMLDivElement>(null);
   const rooms = useHomeRooms();
   const directs = useDirectRooms();

@@ -540,10 +540,7 @@ try {
     const notifications = page
       .getByTestId('home-room-list')
       .getByRole('link', { name: 'Notifications', exact: true });
-    await sample(page, 'direct chat to notifications', () => notifications.click(), {
-      ...inHome,
-      notificationsLoading: false,
-    });
+    await sample(page, 'direct chat to notifications', () => notifications.click(), inHome);
     await page.getByText('Notification Messages', { exact: true }).waitFor(wait);
     const invites = page.getByTestId('home-room-list').getByRole('link', { name: /^Invites/ });
     await sample(page, 'notifications to invites', () => invites.click(), {

@@ -2,12 +2,7 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import { Box, Chip, Icon, IconButton, Icons, Scroll, Spinner, Text, config, toRem } from 'folds';
 import { useSearchParams } from 'react-router-dom';
 import { useAtomValue } from 'jotai';
-import {
-  keepPreviousData,
-  useInfiniteQuery,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { Page, PageContent, PageContentCenter, PageHeader } from '../../../components/page';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -68,20 +63,6 @@ const notificationsQuery = (command: Command, account: string, onlyHighlights: b
     pageParams: string[]
   ) => nextNotificationCursor(lastPage.nextToken, pageParams),
 });
-
-/**
- * Asks for the first page of notifications while Home is open, so that
- * opening Notifications shows them at once instead of a loading list; the
- * page asks again as it opens, and what came since joins them.
- */
-export const useWarmNotifications = () => {
-  const command = useCommand();
-  const account = useAccount();
-  const queryClient = useQueryClient();
-  useEffect(() => {
-    queryClient.prefetchInfiniteQuery(notificationsQuery(command, account, false));
-  }, [queryClient, command, account]);
-};
 
 type NotificationGroup = { roomId: string; items: ResultItem[] };
 
