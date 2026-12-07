@@ -73,7 +73,9 @@ const endCanceled = async (backend: AppBackend, key: string): Promise<void> => {
   if ((inFlight.get(key) ?? 0) > 0) return;
   const slot = key.slice('pending:'.length);
   const summary = backend.accounts.all().find((each) => each.slot === slot);
-  if (summary) await quietly(backend, isLoggedIn(summary) ? summary.account : key);
+  // Only the blank slot is removed. A signed-in account is never signed out
+  // from here, whatever slot it holds: a session is ended by its user alone.
+  if (summary && !isLoggedIn(summary)) await quietly(backend, key);
   // The claim goes; this tab still knows the attempt was canceled.
   writeClaim(key, undefined);
 };
@@ -101,7 +103,9 @@ export const runOnSlot = async <T>(
   backend: AppBackend,
   key: string,
   run: () => Promise<T>,
-  created: (result: T) => string | undefined
+  // Kept for callers; a signed-in account is no longer removed here.
+  // eslint-disable-next-line no-unused-vars, @typescript-eslint/no-unused-vars
+  _created?: (result: T) => string | undefined
 ): Promise<T> => {
   if (isCanceled(key)) throw new CanceledSignIn();
   inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
@@ -123,8 +127,7 @@ export const runOnSlot = async <T>(
   }
   done();
   if (isCanceled(key)) {
-    const account = created(result);
-    if (account) await quietly(backend, account);
+    // What the sign-in made stays signed in: see `endCanceled`.
     await endCanceled(backend, key);
     throw new CanceledSignIn();
   }
@@ -149,7 +152,12 @@ export const settleClaims = (backend: AppBackend): void => {
       return;
     }
     if ((inFlight.get(key) ?? 0) > 0) return;
-    if (isLoggedIn(summary) || now - claim.at > CANCELED_PATIENCE_MS) {
+    if (isLoggedIn(summary)) {
+      // A signed-in account on a claimed slot is left alone; the claim goes.
+      writeClaim(key, undefined);
+      return;
+    }
+    if (now - claim.at > CANCELED_PATIENCE_MS) {
       endCanceled(backend, key).catch(() => undefined);
     }
   });
