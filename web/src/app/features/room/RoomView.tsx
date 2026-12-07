@@ -198,7 +198,7 @@ export function RoomView({
     else clearThread();
   }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
-  const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId]);
+  const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
   const markAsRead = useMarkAsRead();
   const readViewRef = useRef<{ painted: boolean; markOnPaint: boolean }>(undefined);
   const showsChat = !callPanel;

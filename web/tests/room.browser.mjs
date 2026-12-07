@@ -389,38 +389,74 @@ const run = async (page) => {
     (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
   );
 
-  // Both variants are cached. Edit and delete a message from the ordinary
-  // timeline, then confirm the changes from the other account.
-  const afterToggleId = await me.send(talk, 'written after toggling hidden events');
-  const afterToggle = timeline.locator(`[data-message-id="${afterToggleId}"]`);
-  await afterToggle.hover();
-  await afterToggle.getByRole('button', { name: 'Edit message' }).click();
-  await editor.waitFor(PATIENCE);
-  await editor.click();
-  await page.keyboard.press('ControlOrMeta+A');
-  await page.keyboard.type('edited after toggling hidden events');
-  await page.keyboard.press('Enter');
-  await afterToggle.getByText('edited after toggling hidden events').waitFor(PATIENCE);
-  await eventually(async () =>
-    (
-      await friend.latest(talk)
-    ).some(
-      (event) =>
-        event.content?.['m.relates_to']?.event_id === afterToggleId &&
-        event.content?.['m.new_content']?.body === 'edited after toggling hidden events'
-    )
-  );
-  await afterToggle.hover();
-  await afterToggle.getByRole('button', { name: 'Message options' }).click();
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
-  await afterToggle.getByText('This message has been deleted').waitFor(PATIENCE);
-  await eventually(async () => {
-    const event = await friend.get(
-      `/rooms/${encodeURIComponent(talk)}/event/${encodeURIComponent(afterToggleId)}`
+  // Return from another room with each variant selected. Check both the
+  // requested timeline and the events received by the other account.
+  const checkVariantAfterSwitch = async (on) => {
+    await showHidden(on);
+    const open = async (roomId, name) => {
+      await page.locator(`[data-room-id="${roomId}"]`).getByText(name, { exact: true }).click();
+      await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
+    };
+    await open(archive, 'Archive');
+    await message('a look back').waitFor(PATIENCE);
+    const archiveEvents = await me.latest(archive);
+    await open(talk, 'Talk');
+
+    const text = `written with hidden events ${on ? 'on' : 'off'}`;
+    const edited = `edited with hidden events ${on ? 'on' : 'off'}`;
+    const eventId = await me.send(talk, text);
+    const row = timeline.locator(`[data-message-id="${eventId}"]`);
+    await row.getByText(text).waitFor(PATIENCE);
+    await page.evaluate(() => {
+      window.timelineActions.length = 0;
+    });
+
+    await row.hover();
+    await row.getByRole('button', { name: 'React with tada', exact: true }).click();
+    await row.locator('[data-reaction-key="🎉"][aria-pressed="true"]').waitFor(PATIENCE);
+    await reactedWith(eventId, '🎉');
+    await row.hover();
+    await row.getByRole('button', { name: 'Edit message' }).click();
+    await editor.waitFor(PATIENCE);
+    await editor.click();
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type(edited);
+    await page.keyboard.press('Enter');
+    await row.getByText(edited).waitFor(PATIENCE);
+    await eventually(async () =>
+      (await friend.latest(talk)).some(
+        (event) =>
+          event.content?.['m.relates_to']?.event_id === eventId &&
+          event.content?.['m.new_content']?.body === edited
+      )
     );
-    return !!event.unsigned?.redacted_because;
-  });
+    await row.hover();
+    await row.getByRole('button', { name: 'Message options' }).click();
+    await page.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
+    await eventually(async () => {
+      const event = await friend.get(
+        `/rooms/${encodeURIComponent(talk)}/event/${encodeURIComponent(eventId)}`
+      );
+      return !!event.unsigned?.redacted_because;
+    });
+    assert.deepEqual(
+      await page.evaluate(() => window.timelineActions),
+      ['timeline.react', 'timeline.edit', 'timeline.redact'].map((method) => ({
+        method,
+        roomId: talk,
+        focus: { t: 'live' },
+        showHidden: on,
+      }))
+    );
+    assert.deepEqual(
+      (await me.latest(archive)).map((event) => event.event_id),
+      archiveEvents.map((event) => event.event_id)
+    );
+    console.log(`After switching rooms, react, edit and delete used Show Hidden Events=${on}`);
+  };
+  await checkVariantAfterSwitch(true);
+  await checkVariantAfterSwitch(false);
 
   // A picture loads without the page ever holding the account's token.
   const picture = await friend.upload(png(64, [200, 80, 40]));
@@ -1508,6 +1544,19 @@ const run = async (page) => {
 
 try {
   const context = await browser.newContext();
+  await context.addInitScript(() => {
+    window.timelineActions = [];
+    for (const transport of [Worker, MessagePort]) {
+      const send = transport.prototype.postMessage;
+      transport.prototype.postMessage = function postMessage(message, ...rest) {
+        if (message?.t === 'req' && /^timeline\.(react|edit|redact)$/.test(message.method)) {
+          const { roomId, focus, showHidden } = message.params;
+          window.timelineActions.push({ method: message.method, roomId, focus, showHidden });
+        }
+        send.call(this, message, ...rest);
+      };
+    }
+  });
   if (browserName === 'chromium')
     await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   // The test homeserver is the app's only and default one, so that no step
