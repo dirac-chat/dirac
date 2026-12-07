@@ -109,6 +109,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | multi-account-send | `node tests/multi-account-send.browser.mjs` | 8096 (and a free port for its proxy) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four) |
 | notification-highlights | `node tests/notification-highlights.browser.mjs` | 8082 | `NOTIFICATION_TEST_URL` | `NOTIFICATION_TEST_BROWSER`, `NOTIFICATION_TEST_SCREENSHOT` |
 | notifications | `node tests/notifications.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| notification-sounds | `node tests/notification-sounds.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | pack-management | `npm run test:pack-management:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | pack-media | `npm run test:pack-media:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | pack-media-latency | `npm run test:pack-media:latency` | 8089 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
