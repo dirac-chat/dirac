@@ -16,6 +16,11 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Founders, admins and moderators have new name colors that read well in light and dark; members' names take the text color.
 - An unread room shows its name in bold with a heavier icon instead of a dot; rooms with mentions still show their red count, now easier to read in dark.
 - The sign-in page has a plain background.
+- A message shows its time beside the sender's name.
+- Avatars share one rounded-square shape at every size, switches have a white knob on a filled track, and a focused field or room shows a blue focus ring.
+- The room header shows a plain room icon for rooms without a picture, and headers have a soft shadow.
+- Settings group the rows of each section into one card with dividers.
+- The message composer has no border.
 
 ### Fixed
 

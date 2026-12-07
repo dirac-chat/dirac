@@ -1,6 +1,2 @@
-import { style } from '@vanilla-extract/css';
-import { config } from 'folds';
-
-export const SequenceCardStyle = style({
-  padding: config.space.S300,
-});
+// The settings rows' shape is shared by every settings page.
+export { SettingRow as SequenceCardStyle } from '../../styles/SettingRows.css';
