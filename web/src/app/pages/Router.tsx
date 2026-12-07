@@ -25,6 +25,7 @@ import {
   _FEATURED_PATH,
   _INVITES_PATH,
   _LOBBY_PATH,
+  _NEW_CHAT_PATH,
   _NOTIFICATIONS_PATH,
   _ROOM_PATH,
   _SEARCH_PATH,
@@ -286,6 +287,9 @@ export const createRouter = (
           {mobile ? null : <Route index element={<WelcomePage />} />}
           <Route path={_CREATE_PATH} element={<HomeCreateRoom />} />
           <Route path={_SEARCH_PATH} element={<HomeSearch />} />
+          <Route path={_NOTIFICATIONS_PATH} element={<Notifications />} />
+          <Route path={_INVITES_PATH} element={<Invites />} />
+          <Route path={_NEW_CHAT_PATH} element={<DirectCreate />} />
           <Route path={_ROOM_PATH} element={<Room scope="home" />} />
         </Route>
         <Route

@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Box, Icon, IconButton, Icons, Scroll } from 'folds';
 import { useRooms } from '../../../hooks/useRooms';
-import { getDirectCreateSearchParams } from '../../pathSearchParam';
+import { getHomeNewChatSearchParams } from '../../pathSearchParam';
 import { getDirectRoomPath } from '../../pathUtils';
 import { useDirectRooms } from './useDirectRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
@@ -24,7 +24,7 @@ export function DirectCreate() {
 
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { userId } = getDirectCreateSearchParams(searchParams);
+  const { userId } = getHomeNewChatSearchParams(searchParams);
 
   const directs = useDirectRooms();
 

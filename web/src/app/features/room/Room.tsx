@@ -199,7 +199,8 @@ export function Room({ scope }: { scope: 'home' | 'direct' | 'space' }) {
   // A restored address can arrive before the first space snapshot.
   if (spacesStatus === 'loading') return null;
   const inSection =
-    (scope === 'home' && !room.isDirect && !parents.has(room.roomId)) ||
+    // Home lists the direct chats beside the rooms that are in no space.
+    (scope === 'home' && (room.isDirect || !parents.has(room.roomId))) ||
     (scope === 'direct' && room.isDirect) ||
     (scope === 'space' &&
       (viewSpaceTimeline || (spaceId && allParents(parents, room.roomId).has(spaceId))));

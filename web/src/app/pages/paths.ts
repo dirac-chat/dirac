@@ -58,10 +58,22 @@ export const HOME_JOIN_PATH = `/home/${_JOIN_PATH}`;
 export const HOME_SEARCH_PATH = `/home/${_SEARCH_PATH}`;
 export const HOME_ROOM_PATH = `/home/${_ROOM_PATH}`;
 
-export const DIRECT_PATH = '/direct/';
-export type DirectCreateSearchParams = {
+export const _NOTIFICATIONS_PATH = 'notifications/';
+export const _INVITES_PATH = 'invites/';
+export const _NEW_CHAT_PATH = 'new-chat/';
+export type HomeNotificationsPathSearchParams = {
+  only?: string;
+};
+export const HOME_NOTIFICATIONS_PATH = `/home/${_NOTIFICATIONS_PATH}`;
+export const HOME_INVITES_PATH = `/home/${_INVITES_PATH}`;
+export type HomeNewChatSearchParams = {
   userId?: string;
 };
+export const HOME_NEW_CHAT_PATH = `/home/${_NEW_CHAT_PATH}`;
+
+// The Direct and Inbox sections' addresses. `pathCompat.ts` maps them onto
+// Home, which holds the same pages.
+export const DIRECT_PATH = '/direct/';
 export const DIRECT_CREATE_PATH = `/direct/${_CREATE_PATH}`;
 export const DIRECT_ROOM_PATH = `/direct/${_ROOM_PATH}`;
 
@@ -86,12 +98,7 @@ export const EXPLORE_SERVER_PATH = `/explore/${_SERVER_PATH}`;
 
 export const CREATE_PATH = '/create';
 
-export const _NOTIFICATIONS_PATH = 'notifications/';
-export const _INVITES_PATH = 'invites/';
 export const INBOX_PATH = '/inbox/';
-export type InboxNotificationsPathSearchParams = {
-  only?: string;
-};
 export const INBOX_NOTIFICATIONS_PATH = `/inbox/${_NOTIFICATIONS_PATH}`;
 export const INBOX_INVITES_PATH = `/inbox/${_INVITES_PATH}`;
 

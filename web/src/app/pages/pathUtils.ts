@@ -7,7 +7,10 @@ import {
   EXPLORE_PATH,
   EXPLORE_SERVER_PATH,
   HOME_CREATE_PATH,
+  HOME_INVITES_PATH,
   HOME_JOIN_PATH,
+  HOME_NEW_CHAT_PATH,
+  HOME_NOTIFICATIONS_PATH,
   HOME_PATH,
   HOME_ROOM_PATH,
   HOME_SEARCH_PATH,
@@ -100,6 +103,10 @@ export const getHomeRoomPath = (roomIdOrAlias: string, eventId?: string): string
 
   return generatePath(HOME_ROOM_PATH, params);
 };
+
+export const getHomeNotificationsPath = (): string => HOME_NOTIFICATIONS_PATH;
+export const getHomeInvitesPath = (): string => HOME_INVITES_PATH;
+export const getHomeNewChatPath = (): string => HOME_NEW_CHAT_PATH;
 
 export const getDirectPath = (): string => DIRECT_PATH;
 export const getDirectCreatePath = (): string => DIRECT_CREATE_PATH;

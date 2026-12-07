@@ -16,7 +16,7 @@ import { useRoomPermissions } from '../../hooks/useRoomPermissions';
 import { useMemberPowerCompare } from '../../hooks/useMemberPowerCompare';
 import { CreatorChip } from './CreatorChip';
 import { getDirectCreatePath, withSearchParam } from '../../pages/pathUtils';
-import { DirectCreateSearchParams } from '../../pages/paths';
+import { HomeNewChatSearchParams } from '../../pages/paths';
 import { useAccount, useCommand } from '../../../backend/hooks';
 import { useMember } from '../../hooks/useMembers';
 import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
@@ -122,7 +122,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
         navigateRoom(existingDm);
         return;
       }
-      const directSearchParam: DirectCreateSearchParams = {
+      const directSearchParam: HomeNewChatSearchParams = {
         userId,
       };
       navigate(withSearchParam(getDirectCreatePath(), directSearchParam));
