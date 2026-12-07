@@ -94,6 +94,7 @@ import {
   useStreamList,
   useStreamStatus,
 } from '../../../backend/hooks';
+import { BackendError } from '../../../backend/client';
 import { OwnPermissions } from '../../hooks/useRoomDetails';
 import { EncUrlPreviewPrompt } from './EncUrlPreviewPrompt';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
@@ -1859,6 +1860,7 @@ export function RoomTimeline({
       // the user uses most than choosing one.
       const join = source === 'join' || undefined;
       command('timeline.react', { ...params, itemId, key, shortcode, join }).catch((error) => {
+        if (error instanceof BackendError && error.code === 'cancelled') return;
         console.error('[RoomTimeline] Failed to react:', error);
         pushNotice('Failed to react to the message', 'error');
       });

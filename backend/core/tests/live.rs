@@ -242,10 +242,24 @@ async fn timeline_commands_use_the_subscribed_variant() {
         .await
     };
     let target = item_id_for(&mut ui, streams.1, &confirmed.event_id).await;
-    assert_ne!(
-        target,
-        item_id_for(&mut ui, streams.0, &confirmed.event_id).await
-    );
+    let ordinary_id = item_id_for(&mut ui, streams.0, &confirmed.event_id).await;
+    assert_ne!(target, ordinary_id);
+    let wrong_variant = ui
+        .try_request::<p::TimelineReact>(
+            Some(&account),
+            ReactParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: true,
+                item_id: ordinary_id,
+                key: "🎉".to_owned(),
+                shortcode: None,
+                join: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(wrong_variant.code, ErrorCode::NotFound);
     let reacted = ui
         .try_request::<p::TimelineReact>(
             Some(&account),

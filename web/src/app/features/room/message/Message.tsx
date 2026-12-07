@@ -31,6 +31,7 @@ import { useHover, useFocusWithin, useFocusRing } from 'react-aria';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
 import classNames from 'classnames';
 import { useSetAtom } from 'jotai';
+import { BackendError } from '../../../../backend/client';
 import {
   AvatarBase,
   BubbleLayout,
@@ -610,6 +611,7 @@ const useEchoActions = (roomId: string, focus: Focus, showHidden: boolean, item:
   const pushNotice = usePushNotice();
   const resend = useCallback(() => {
     command('timeline.retry', { roomId, focus, showHidden, itemId }).catch((error) => {
+      if (error instanceof BackendError && error.code === 'cancelled') return;
       console.error('[Message] Failed to resend event:', error);
       pushNotice('Failed to resend the message', 'error');
     });
@@ -622,6 +624,7 @@ const useEchoActions = (roomId: string, focus: Focus, showHidden: boolean, item:
         if (!cancelled) pushNotice('Too late to cancel: the message was already being sent');
       })
       .catch((error) => {
+        if (error instanceof BackendError && error.code === 'cancelled') return;
         console.error('[Message] Failed to discard pending event:', error);
         pushNotice('Failed to cancel the message', 'error');
       });

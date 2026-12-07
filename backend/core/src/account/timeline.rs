@@ -7,7 +7,10 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use dirac_protocol::{
@@ -94,6 +97,8 @@ type Built = (Key, Arc<SdkTimeline>);
 pub(crate) struct Timelines {
     /// The timelines built, least recently used first.
     built: tokio::sync::Mutex<VecDeque<Built>>,
+    /// Distinguishes item IDs from different builds of a timeline.
+    next_instance: AtomicU64,
     /// The JSON of events this device sent, by transaction ID, for showing
     /// their local echoes exactly as sent.
     sent: Mutex<VecDeque<(String, Value)>>,
@@ -1299,8 +1304,12 @@ impl Active {
             },
             Focus::Pinned => TimelineFocus::PinnedEvents,
         };
+        // The SDK starts its item counter over for every timeline. A command
+        // with an item ID from a dropped timeline must never hit another row.
+        let instance = self.timelines.next_instance.fetch_add(1, Ordering::Relaxed);
         let mut builder = TimelineBuilder::new(&room)
             .with_focus(sdk_focus)
+            .with_internal_id_prefix(format!("{instance}:"))
             .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents);
         if show_hidden {
             builder = builder.event_filter(|_, _| true);
