@@ -78,7 +78,7 @@ import { ImageViewer } from '../../components/image-viewer';
 import { TimelineEventErrorBoundary } from '../../components/error-boundary';
 import { ItemRange, useVirtualPaginator } from '../../hooks/useVirtualPaginator';
 import { timelineJump, watchTimelineScrollInput } from './timelineJump';
-import { newestRowInView } from './timelineRead';
+import { coverProbes, rowEndInView } from './timelineRead';
 import { getPowerLevelTag, PowerLevelTags } from '../../hooks/usePowerLevelTags';
 import { SenderLook, useSenderLook } from '../../hooks/usePowerTags';
 import {
@@ -174,6 +174,9 @@ const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 const SEEK_SETTLE_MS = 3000;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
+/** How soon a covered timeline is looked at again, at first and at most. */
+const COVERED_LOOK_MS = 600;
+const COVERED_LOOK_MAX_MS = 5000;
 /** How long after the user's own scroll input a scroll counts as theirs. */
 const SCROLL_INPUT_MS = 800;
 /**
@@ -735,7 +738,9 @@ function TimelineRowInner({
   }
 
   const described = describeEvent(item, senderName, ctx);
-  if (!described) return null;
+  // Shows nothing; the mark tells the read check that the row was rendered
+  // (it is seen with the row before it), not that it is still to come.
+  if (!described) return <span data-empty-row={item.id} hidden />;
 
   return (
     <Event
@@ -1693,8 +1698,8 @@ export function RoomTimeline({
   const { fullyReadEventId } = details;
   const fullyReadEventIdRef = useRef(fullyReadEventId);
   fullyReadEventIdRef.current = fullyReadEventId;
-  // `newestShown`, set below.
-  const newestShownRef = useRef<() => boolean>(() => false);
+  // `lookAtNewest`, set below.
+  const newestSeenRef = useRef<() => boolean>(() => false);
   /** Whether the row of an event is on screen, or less than a screen above. */
   const rowNear = useCallback((targetId: string): boolean => {
     const scroll = scrollRef.current;
@@ -1727,7 +1732,7 @@ export function RoomTimeline({
       if (dismissedUnread.get(dismissKey) === fullyReadEventId) return;
       // A room that shows its newest message, in a focused window, is read
       // (as in v1.9.3): there is nothing to offer then.
-      if (newestShownRef.current() && document.hasFocus()) return;
+      if (newestSeenRef.current()) return;
       if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
@@ -1765,29 +1770,53 @@ export function RoomTimeline({
     return marker >= 0 && items.slice(marker + 1).some((entry) => entry.kind === 'event');
   }, [items]);
 
-  /** Whether the room's newest row really reaches into the view. */
-  const newestShown = useCallback(() => {
+  const latestEventIdRef = useRef(latestEventId);
+  latestEventIdRef.current = latestEventId;
+  /**
+   * Whether the user sees the room's newest message now: the live timeline
+   * is at its bottom, its newest row that shows anything is in view to its
+   * end, nothing is over that row (a dialog, the image viewer, a sheet, the
+   * phone's room list, the previous room's frame, a loading state), and the
+   * window has focus. `covered` means only something over it is missing.
+   */
+  const lookAtNewest = useCallback((): 'seen' | 'covered' | 'unseen' => {
     const scroll = scrollRef.current;
     const content = contentRef.current;
-    if (!scroll || !content) return false;
+    const all = allRowsRef.current;
+    if (!scroll || !content || all.length === 0) return 'unseen';
+    if (rangeRef.current.end !== all.length) return 'unseen';
+    if (scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight >= BOTTOM_SLACK) {
+      return 'unseen';
+    }
+    // The newest row that shows anything: a row can render nothing (a call
+    // membership refresh with hidden events shown, a change of pins that
+    // changes nothing), and is then seen with the row before it.
+    let element: HTMLElement | null = null;
+    for (let index = all.length - 1; !element && index >= rangeRef.current.start; index -= 1) {
+      const id = CSS.escape(all[index].item.id);
+      element = content.querySelector<HTMLElement>(`[data-item-id="${id}"]`);
+      // Not rendered yet: what it shows is still to come.
+      if (!element && !content.querySelector(`[data-empty-row="${id}"]`)) return 'unseen';
+    }
+    if (!element) return 'unseen';
     const view = scroll.getBoundingClientRect();
-    const boxes = Array.from(content.querySelectorAll<HTMLElement>('[data-item-id]'), (element) => {
-      const box = element.getBoundingClientRect();
-      return { id: element.getAttribute('data-item-id') ?? '', top: box.top, bottom: box.bottom };
+    const box = element.getBoundingClientRect();
+    if (!rowEndInView(box, view.top, view.bottom)) return 'unseen';
+    if (scroll.hasAttribute('data-timeline-loading')) return 'covered';
+    const shown = coverProbes(box, view).some(({ x, y }) => {
+      const hit = document.elementFromPoint(x, y);
+      return !!hit && (scroll.contains(hit) || !!hit.closest('[data-timeline-float]'));
     });
-    return newestRowInView(
-      boxes,
-      view.top,
-      view.bottom,
-      rangeRef.current.end === allRowsRef.current.length
-    );
+    if (!shown) return 'covered';
+    if (!document.hasFocus() || document.visibilityState !== 'visible') return 'unseen';
+    return 'seen';
   }, []);
-  newestShownRef.current = newestShown;
-  // The room is read, without the user asking, only when its newest row is on
-  // screen: not merely because the view is within a few pixels of the bottom.
-  const tryMarkAsRead = useCallback(() => {
-    if (!paintedRef.current || !live || !latestEventId || !newestShown() || !document.hasFocus())
-      return;
+  newestSeenRef.current = () => lookAtNewest() === 'seen';
+
+  // The room is read, without the user asking, only when its newest message
+  // is seen (`lookAtNewest`), and still is a frame later: it was painted.
+  const markSeen = useCallback(() => {
+    if (!latestEventId) return;
     if (inThread) {
       // A thread is read as soon as it shows, and again with every reply
       // that comes while it is followed: its own receipt, whatever the
@@ -1804,10 +1833,10 @@ export function RoomTimeline({
       });
       return;
     }
-    // Its newest message on screen at the bottom of a focused window, the
-    // room is read, also with Jump to Unread offered (it opened at the
-    // bottom before its read marker was known, or the marker is further
-    // back than what is loaded): the offer goes with the read, as in v1.9.3.
+    // Its newest message seen, the room is read, also with Jump to Unread
+    // offered (it opened at the bottom before its read marker was known, or
+    // the marker is further back than what is loaded): the offer goes with
+    // the read, as in v1.9.3.
     const offered = !!unreadTargetRef.current;
     if (provisionalRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
@@ -1832,7 +1861,66 @@ export function RoomTimeline({
     command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
       console.error('[RoomTimeline] Failed to mark the room as read:', error);
     });
-  }, [live, inThread, command, params, focus, hideActivity, latestEventId, newestShown]);
+  }, [inThread, command, params, focus, hideActivity, latestEventId]);
+
+  // While something stays over the timeline, it is looked at again less and
+  // less often (up to every few seconds), and at once when a dialog, menu or
+  // viewer above it closes.
+  const lookFrameRef = useRef<number>(undefined);
+  const coveredRef = useRef<{ timer?: number; delay: number }>({ delay: COVERED_LOOK_MS });
+  const tryMarkAsRead = useCallback(() => {
+    if (lookFrameRef.current !== undefined) cancelAnimationFrame(lookFrameRef.current);
+    lookFrameRef.current = undefined;
+    const covered = coveredRef.current;
+    window.clearTimeout(covered.timer);
+    covered.timer = undefined;
+    if (!paintedRef.current || !live || !latestEventId) return;
+    const lookAgainIfCovered = (look: 'seen' | 'covered' | 'unseen') => {
+      if (look !== 'covered') {
+        covered.delay = COVERED_LOOK_MS;
+        return;
+      }
+      const waiting = inThread
+        ? markedRef.current !== latestEventIdRef.current
+        : hasUnreadRef.current || markerBehindRef.current;
+      if (!waiting) return;
+      covered.timer = window.setTimeout(() => markReadCheckRef.current(), covered.delay);
+      covered.delay = Math.min(covered.delay * 2, COVERED_LOOK_MAX_MS);
+    };
+    const newest = latestEventId;
+    lookFrameRef.current = requestAnimationFrame(() => {
+      const first = lookAtNewest();
+      if (first !== 'seen') {
+        lookFrameRef.current = undefined;
+        lookAgainIfCovered(first);
+        return;
+      }
+      lookFrameRef.current = requestAnimationFrame(() => {
+        lookFrameRef.current = undefined;
+        if (!paintedRef.current) return;
+        const second = lookAtNewest();
+        lookAgainIfCovered(second);
+        if (second !== 'seen') return;
+        // A newer row came between the looks: look at that one.
+        if (latestEventIdRef.current !== newest) markReadCheckRef.current();
+        else markSeen();
+      });
+    });
+  }, [live, inThread, latestEventId, lookAtNewest, markSeen]);
+  useLayoutEffect(() => {
+    const covered = coveredRef.current;
+    const portal = document.getElementById('portalContainer');
+    const observer = new MutationObserver(() => {
+      if (covered.timer !== undefined) markReadCheckRef.current();
+    });
+    if (portal) observer.observe(portal, { childList: true });
+    return () => {
+      observer.disconnect();
+      if (lookFrameRef.current !== undefined) cancelAnimationFrame(lookFrameRef.current);
+      lookFrameRef.current = undefined;
+      window.clearTimeout(covered.timer);
+    };
+  }, []);
   markReadCheckRef.current = tryMarkAsRead;
 
   useEffect(() => {
@@ -2374,7 +2462,7 @@ export function RoomTimeline({
           </Box>
         </Scroll>
         {unreadTarget && focus.t === 'live' && (
-          <TimelineFloat position="Top">
+          <TimelineFloat position="Top" data-timeline-float>
             <Chip
               variant="Primary"
               radii="Pill"
@@ -2396,7 +2484,7 @@ export function RoomTimeline({
           </TimelineFloat>
         )}
         {(!following || !live) && (
-          <TimelineFloat position="Bottom">
+          <TimelineFloat position="Bottom" data-timeline-float>
             <Chip
               variant="SurfaceVariant"
               radii="Pill"

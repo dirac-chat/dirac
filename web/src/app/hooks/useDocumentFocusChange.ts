@@ -15,11 +15,17 @@ export const useDocumentFocusChange = (onChange: (focus: boolean) => void) => {
       }
     };
 
+    // The window coming back to the front, with nothing in it focused,
+    // fires no `focusin`: its own `focus` says so.
     document.addEventListener('focusin', handleFocus);
     document.addEventListener('focusout', handleFocus);
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('blur', handleFocus);
     return () => {
       document.removeEventListener('focusin', handleFocus);
       document.removeEventListener('focusout', handleFocus);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('blur', handleFocus);
     };
   }, [onChange]);
 };

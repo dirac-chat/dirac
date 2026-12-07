@@ -608,6 +608,11 @@ const run = async () => {
     .filter({ hasText: landingLine(100) })
     .first()
     .waitFor(PATIENCE);
+  // At its newest message (some homeservers open it at the old line).
+  await landingTimeline.evaluate((scroll) => {
+    // eslint-disable-next-line no-param-reassign
+    scroll.scrollTop = scroll.scrollHeight;
+  });
   await eventually(async () => receipts().length > 0, PATIENCE).catch(() =>
     assert.fail('the room showing its newest message was not read')
   );

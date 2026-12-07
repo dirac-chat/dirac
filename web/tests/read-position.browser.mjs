@@ -144,6 +144,11 @@ const room = async (name, shape) => {
 };
 
 const origin = await room('Square');
+// Rooms read to their end, for what comes in while they are open.
+const covered = await room('Covered');
+await markers(covered.roomId, covered.latest, covered.latest);
+const sliver = await room('Sliver');
+await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
 const cases = [
   { name: 'plain', target: await room('Plain') },
@@ -242,6 +247,15 @@ const check = async (name, body) => {
         reads.filter(({ roomId }) => roomId === lastRoom).slice(-4)
       )}, unread: ${JSON.stringify(unread)})`
     );
+  } finally {
+    // A dialog a failed case left open goes, so that the next case runs.
+    const overlay = await page
+      .evaluate(() => (document.getElementById('portalContainer')?.children.length ?? 0) > 0)
+      .catch(() => false);
+    if (overlay) await page.mouse.click(4, 4).catch(() => undefined);
+    await page
+      .evaluate(() => Reflect.get(window, 'readControls').releaseReads())
+      .catch(() => undefined);
   }
 };
 
@@ -358,6 +372,68 @@ try {
       /** @type {HTMLElement} */ (rows[rows.length - 1]).style.paddingBottom = '';
       /** @type {HTMLElement} */ (rows[rows.length - 2]).style.paddingBottom = '';
     });
+  });
+
+  // A message that comes in under a dialog is drawn behind it, not seen: the
+  // room stays unread until the dialog closes.
+  await check('a message under a dialog is read once the dialog closes', async () => {
+    await open(covered);
+    await toBottom();
+    await page.getByRole('button', { name: 'More options' }).click();
+    await page.getByRole('button', { name: 'Invite', exact: true }).click();
+    const over = () =>
+      timeline.evaluate((scroll) => {
+        const box = scroll.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.bottom - 20);
+        return !!hit && !scroll.contains(hit);
+      });
+    await eventually(over, PATIENCE);
+    const text = `${covered.name} under the dialog`;
+    const under = await friend.send(covered.roomId, text);
+    await timeline
+      .locator('[data-item-id]')
+      .filter({ hasText: text })
+      .first()
+      .waitFor({ state: 'attached', ...PATIENCE });
+    await pause(SETTLE);
+    assert.equal(await fullyRead(covered), covered.latest, 'read under the dialog');
+    // Closed with a click outside it.
+    await page.mouse.click(4, 4);
+    await eventually(async () => !(await over()), PATIENCE);
+    await eventually(async () => (await fullyRead(covered)) === under, PATIENCE).catch(() =>
+      assert.fail('not read once the dialog closed')
+    );
+  });
+
+  // Scrolled up, a new message that shows only its first line at the bottom
+  // of the view is not seen: read once the user scrolls to it.
+  await check('a message only partly in view is read once scrolled to', async () => {
+    await open(sliver);
+    await toBottom();
+    await timeline.evaluate((scroll) => {
+      // eslint-disable-next-line no-param-reassign
+      scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - 300;
+    });
+    await pause(1000);
+    const text = `${sliver.name} below`;
+    const below = await friend.send(sliver.roomId, [text, ...Array(10).fill('more')].join('\n'));
+    const row = timeline.locator('[data-item-id]').filter({ hasText: text }).first();
+    await row.waitFor({ state: 'attached', ...PATIENCE });
+    await timeline.evaluate((scroll, wanted) => {
+      const element = Array.from(scroll.querySelectorAll('[data-item-id]')).find((candidate) =>
+        candidate.textContent?.includes(wanted)
+      );
+      if (!element) throw new Error('no row');
+      const box = scroll.getBoundingClientRect();
+      // eslint-disable-next-line no-param-reassign
+      scroll.scrollTop += element.getBoundingClientRect().top - (box.bottom - 24);
+    }, text);
+    await pause(SETTLE);
+    assert.equal(await fullyRead(sliver), sliver.latest, 'read from a sliver');
+    await toBottom();
+    await eventually(async () => (await fullyRead(sliver)) === below, PATIENCE).catch(() =>
+      assert.fail('not read at the bottom')
+    );
   });
 } finally {
   await browser.close();
