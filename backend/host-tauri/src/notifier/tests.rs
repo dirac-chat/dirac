@@ -1,3 +1,4 @@
+use dirac_protocol::{BackendError, ErrorCode};
 use serde_json::json;
 
 use super::*;
@@ -5,8 +6,8 @@ use super::*;
 const ANA: &str = "@ana:example.org";
 const BO: &str = "@bo:example.org";
 
-fn room(id: &str, name: &str, notifications: u32) -> Value {
-    json!({
+fn room_at(id: &str, name: &str, notifications: u32, latest: Option<u64>) -> Value {
+    let mut room = json!({
         "roomId": id,
         "name": name,
         "membership": "joined",
@@ -34,7 +35,22 @@ fn room(id: &str, name: &str, notifications: u32) -> Value {
         "hasActiveCall": false,
         "favorite": false,
         "lowPriority": false,
-    })
+    });
+    if let Some(ts) = latest {
+        room["latest"] = json!({
+            "eventId": "$latest",
+            "sender": BO,
+            "ts": ts,
+            "body": {"t": "message", "eventType": "m.room.message", "content": {"body": "hi"}},
+            "local": false,
+            "failed": false,
+        });
+    }
+    room
+}
+
+fn room(id: &str, name: &str, notifications: u32) -> Value {
+    room_at(id, name, notifications, None)
 }
 
 fn invite(id: &str, name: &str) -> Value {
@@ -43,10 +59,11 @@ fn invite(id: &str, name: &str) -> Value {
     value
 }
 
-fn account(id: &str, phase: &str) -> Value {
+fn account_in(id: &str, phase: &str, slot: &str, sign_in: &str) -> Value {
     json!({
         "account": id,
-        "slot": "slot",
+        "slot": slot,
+        "signIn": sign_in,
         "phase": phase,
         "userId": id,
         "displayName": "Ana Lima",
@@ -54,6 +71,14 @@ fn account(id: &str, phase: &str) -> Value {
         "sync": "running",
         "unread": {"notifications": 0, "mentions": 0},
     })
+}
+
+fn account(id: &str, phase: &str) -> Value {
+    account_in(id, phase, &format!("slot{id}"), "first")
+}
+
+fn slot(id: &str) -> String {
+    format!("slot{id}")
 }
 
 fn notification(room_id: &str, event_id: &str) -> Notification {
@@ -67,7 +92,26 @@ fn notification(room_id: &str, event_id: &str) -> Notification {
         sound: true,
         highlight: false,
         matched: None,
+        ts: None,
     }
+}
+
+fn session_value(loaded: bool) -> Value {
+    json!({
+        "userId": ANA,
+        "deviceId": "DEVICEA",
+        "homeserver": "https://example.org",
+        "sync": "running",
+        "roomListLoaded": loaded,
+        "recovery": "unknown",
+        "verified": false,
+        "identityMissing": false,
+    })
+}
+
+fn sent_at(mut notification: Notification, ts: u64) -> Notification {
+    notification.ts = Some(ts);
+    notification
 }
 
 fn rooms_known(rooms: Vec<Value>) -> AccountKnown {
@@ -143,22 +187,33 @@ fn a_snapshot_that_drops_a_room_settles_it() {
 }
 
 #[test]
-fn accounts_follow_their_phase_and_removal() {
-    let (ready, removed) = apply_accounts(
-        std::iter::empty(),
+fn accounts_follow_their_phase_sign_in_and_removal() {
+    let mut cleaning = account(BO, "ready");
+    cleaning["cleaning"] = json!({"removing": false, "running": true});
+    let (seen, staying) = apply_accounts(
+        [ANA.to_owned(), "@gone:example.org".to_owned()].into_iter(),
         Some(json!([account(ANA, "ready"), account(BO, "restoring")])),
         Vec::new(),
     );
-    assert_eq!(ready[ANA], Some("Ana Lima".to_owned()));
-    assert_eq!(ready[BO], None);
-    assert!(removed.is_empty());
-    let (ready, removed) = apply_accounts(
+    let of = |who: &str| seen.iter().find(|(a, _)| a == who).unwrap().1.clone();
+    assert!(of(ANA).unwrap().ready);
+    assert_eq!(of(ANA).unwrap().slot, slot(ANA));
+    assert_eq!(of(ANA).unwrap().sign_in.as_deref(), Some("first"));
+    assert!(!of(BO).unwrap().ready);
+    assert_eq!(of("@gone:example.org"), None);
+    // A restoring account stays; one being signed out does not.
+    assert_eq!(staying, Some(HashSet::from([slot(ANA), slot(BO)])));
+    let (seen, staying) = apply_accounts(
         [ANA.to_owned()].into_iter(),
         None,
-        vec![json!({"op": "remove", "key": ANA})],
+        vec![
+            json!({"op": "remove", "key": ANA}),
+            json!({"op": "upsert", "value": cleaning}),
+        ],
     );
-    assert_eq!(ready[ANA], None);
-    assert!(removed.contains(ANA));
+    assert_eq!(seen[0], (ANA.to_owned(), None));
+    assert!(seen[1].1.as_ref().unwrap().leaving);
+    assert_eq!(staying, None);
 }
 
 #[test]
@@ -194,7 +249,7 @@ fn closing_picks_what_it_names() {
     let left = Close::LeftOver {
         account: ANA.into(),
         unread: Vec::new(),
-        shown_here: Vec::new(),
+        before: 0,
     };
     assert!(!left.matches(&a));
 }
@@ -203,6 +258,7 @@ fn state_with(rooms: Vec<Value>) -> State {
     let mut state = State::default();
     let mut known = rooms_known(rooms);
     known.name = "Ana Lima".into();
+    known.slot = slot(ANA);
     state.accounts.insert(ANA.into(), known);
     state
 }
@@ -217,7 +273,7 @@ fn an_announced_event_is_shown_once_and_never_for_the_room_in_front() {
         unread,
         account_name,
         ..
-    }) = decide(&state, ANA, &event, false)
+    }) = decide(&state, ANA, &event, false, 1)
     else {
         panic!("not shown");
     };
@@ -227,8 +283,8 @@ fn an_announced_event_is_shown_once_and_never_for_the_room_in_front() {
     assert_eq!(account_name, "Ana Lima");
 
     // Shown already, in this run or an earlier one.
-    state.ledger.record(ANA, "$1", 1);
-    assert_eq!(decide(&state, ANA, &event, false), Decision::Skip);
+    state.ledger.record(&slot(ANA), "$1", 1, false);
+    assert_eq!(decide(&state, ANA, &event, false, 1), Decision::Skip);
 
     // The room in front, while the app is on screen: seen, not shown.
     let event = notification("!a", "$2");
@@ -237,16 +293,16 @@ fn an_announced_event_is_shown_once_and_never_for_the_room_in_front() {
         room_id: Some("!a".into()),
         inbox: false,
     };
-    assert_eq!(decide(&state, ANA, &event, true), Decision::Seen);
+    assert_eq!(decide(&state, ANA, &event, true, 1), Decision::Seen);
     // The same room while the app is away is shown.
     assert!(matches!(
-        decide(&state, ANA, &event, false),
+        decide(&state, ANA, &event, false, 1),
         Decision::Show(_)
     ));
     // Another account's room of the same ID is not in front.
     state.focus.account = Some(BO.into());
     assert!(matches!(
-        decide(&state, ANA, &event, true),
+        decide(&state, ANA, &event, true, 1),
         Decision::Show(_)
     ));
     // The inbox's notifications show every room's.
@@ -255,14 +311,24 @@ fn an_announced_event_is_shown_once_and_never_for_the_room_in_front() {
         room_id: None,
         inbox: true,
     };
-    assert_eq!(decide(&state, ANA, &event, true), Decision::Seen);
+    assert_eq!(decide(&state, ANA, &event, true, 1), Decision::Seen);
 
     // Notifications off, or an account not followed: nothing.
     state.focus = Focus::default();
     state.settings.enabled = false;
-    assert_eq!(decide(&state, ANA, &event, false), Decision::Skip);
+    assert_eq!(decide(&state, ANA, &event, false, 1), Decision::Skip);
     state.settings.enabled = true;
-    assert_eq!(decide(&state, BO, &event, false), Decision::Skip);
+    assert_eq!(decide(&state, BO, &event, false, 1), Decision::Skip);
+}
+
+#[test]
+fn a_new_sign_in_of_the_same_user_does_not_inherit_what_was_shown() {
+    let mut state = state_with(vec![room("!a", "Alpha", 1)]);
+    state.ledger.record("an-earlier-slot", "$1", 1, false);
+    assert!(matches!(
+        decide(&state, ANA, &notification("!a", "$1"), false, 1),
+        Decision::Show(_)
+    ));
 }
 
 #[test]
@@ -270,7 +336,7 @@ fn an_event_in_a_room_not_known_yet_is_shown_without_a_name() {
     let state = state_with(Vec::new());
     let Decision::Show(Shown::Message {
         room_name, unread, ..
-    }) = decide(&state, ANA, &notification("!new", "$1"), false)
+    }) = decide(&state, ANA, &notification("!new", "$1"), false, 1)
     else {
         panic!("not shown");
     };
@@ -278,18 +344,49 @@ fn an_event_in_a_room_not_known_yet_is_shown_without_a_name() {
     assert_eq!(unread, 1);
 }
 
-/// An output that writes down what it is asked.
+#[test]
+fn a_read_wins_over_a_later_announcement_of_an_older_event() {
+    let mut known = rooms_known(vec![room_at("!a", "Alpha", 2, Some(500))]);
+    // Read at the event of 500 (here or, by its counts, elsewhere).
+    apply_rooms(
+        &mut known,
+        None,
+        vec![json!({"op": "upsert", "value": room_at("!a", "Alpha", 0, Some(500))})],
+    );
+    let mut state = State::default();
+    known.slot = slot(ANA);
+    state.accounts.insert(ANA.into(), known);
+    // A key that came late: the event of 400 is announced after the read.
+    let late = sent_at(notification("!a", "$late"), 400);
+    assert_eq!(decide(&state, ANA, &late, false, 1), Decision::Skip);
+    // A message sent after the read, even one that beats the room's count.
+    let fresh = sent_at(notification("!a", "$fresh"), 501);
+    assert!(matches!(
+        decide(&state, ANA, &fresh, false, 1),
+        Decision::Show(_)
+    ));
+}
+
+/// An output that writes down what it is asked, and can hold shows.
 #[derive(Default)]
 struct Recorder {
     shown: Mutex<Vec<Shown>>,
     closed: Mutex<Vec<Close>>,
     in_front: std::sync::atomic::AtomicBool,
+    /// When set, a show waits for a permit.
+    gate: Option<Arc<tokio::sync::Semaphore>>,
 }
 
 impl Output for Recorder {
     fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
         self.shown.lock().unwrap().push(shown.clone());
-        Box::pin(async { Ok(()) })
+        let gate = self.gate.clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            Ok(())
+        })
     }
 
     fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()> {
@@ -304,18 +401,19 @@ impl Output for Recorder {
 
 /// The subscription a notifier made for `stream` of `account`.
 fn sub_of(notifier: &Notifier, stream: &str, account: &str) -> u32 {
+    try_sub_of(notifier, stream, account).unwrap_or_else(|| panic!("no {stream} subscription"))
+}
+
+fn try_sub_of(notifier: &Notifier, stream: &str, account: &str) -> Option<u32> {
     let state = notifier.state.lock().unwrap();
-    *state
+    state
         .subs
         .iter()
         .find(|(_, sub)| match sub {
-            Sub::Rooms(a) => stream == "rooms" && a == account,
-            Sub::Notifications(a) => stream == "notifications" && a == account,
-            Sub::Session(a) => stream == "session" && a == account,
+            Sub::Account(a, s) => *s == stream && a == account,
             Sub::Accounts => stream == "accounts",
         })
-        .map(|(id, _)| id)
-        .unwrap_or_else(|| panic!("no {stream} subscription"))
+        .map(|(id, _)| *id)
 }
 
 fn snap(sub: u32, data: Value) -> Down {
@@ -326,10 +424,45 @@ fn diff(sub: u32, ops: Vec<Value>) -> Down {
     Down::Diff { sub, seq: 1, ops }
 }
 
+fn ended(sub: u32) -> Down {
+    Down::End {
+        sub,
+        error: BackendError::new(ErrorCode::Network, "gone"),
+    }
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("dirac-notifier-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
+}
+
+/// A notifier following `accounts`, each with `rooms`, its first sync in.
+async fn following(notifier: &Arc<Notifier>, accounts: Vec<Value>, rooms: Value) -> u32 {
+    let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+    let names: Vec<String> = accounts
+        .iter()
+        .map(|a| a["account"].as_str().unwrap().to_owned())
+        .collect();
+    notifier.take_in(snap(id, Value::Array(accounts))).await;
+    for who in names {
+        if let Some(rooms_sub) = try_sub_of(notifier, "rooms", &who) {
+            notifier.take_in(snap(rooms_sub, rooms.clone())).await;
+        }
+        if try_sub_of(notifier, "session", &who).is_some() {
+            // The first sync is in; what an earlier run left is not looked
+            // at here.
+            notifier
+                .state
+                .lock()
+                .unwrap()
+                .accounts
+                .get_mut(&who)
+                .unwrap()
+                .loaded = true;
+        }
+    }
+    id
 }
 
 #[test]
@@ -338,23 +471,12 @@ fn on_android_the_notifier_follows_every_account_by_itself() {
     let recorder = Arc::new(Recorder::default());
     let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
     tauri::async_runtime::block_on(async {
-        let accounts = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
-        notifier
-            .take_in(snap(
-                accounts,
-                json!([account(ANA, "ready"), account(BO, "ready")]),
-            ))
-            .await;
-        for who in [ANA, BO] {
-            let rooms = sub_of(&notifier, "rooms", who);
-            notifier
-                .take_in(snap(
-                    rooms,
-                    json!([room("!dm", "Bo", 0), room("!a", "Alpha", 0)]),
-                ))
-                .await;
-            sub_of(&notifier, "session", who);
-        }
+        let accounts = following(
+            &notifier,
+            vec![account(ANA, "ready"), account(BO, "ready")],
+            json!([room("!dm", "Bo", 0), room("!a", "Alpha", 0)]),
+        )
+        .await;
 
         // An event for each account, in a room both are in.
         for who in [ANA, BO] {
@@ -392,7 +514,7 @@ fn on_android_the_notifier_follows_every_account_by_itself() {
             .await;
         assert_eq!(recorder.shown.lock().unwrap().len(), 2);
 
-        // A new invitation is shown; one there from the start was not.
+        // A new invitation is shown.
         let rooms = sub_of(&notifier, "rooms", ANA);
         notifier
             .take_in(diff(
@@ -457,9 +579,9 @@ fn on_android_the_notifier_follows_every_account_by_itself() {
     );
     {
         let state = next.state.lock().unwrap();
-        assert!(state.ledger.has(ANA, "$1"));
+        assert!(state.ledger.get(&slot(ANA), "$1", now_ms()).is_some());
         assert!(
-            !state.ledger.has(BO, "$1"),
+            state.ledger.get(&slot(BO), "$1", now_ms()).is_none(),
             "a removed account is forgotten"
         );
         assert!(!state.settings.enabled);
@@ -468,30 +590,52 @@ fn on_android_the_notifier_follows_every_account_by_itself() {
 }
 
 #[test]
-fn in_the_linux_app_only_what_the_page_names_is_shown() {
+fn an_account_removed_while_the_app_did_not_run_leaves_nothing_behind() {
+    let dir = temp_dir("removed");
+    let file = dir.join(LEDGER_FILE);
+    let mut ledger = Ledger::default();
+    ledger.record(&slot(ANA), "$1", now_ms(), false);
+    ledger.record(&slot(BO), "$2", now_ms(), false);
+    ledger.record("a-signed-out-slot", "$3", now_ms(), false);
+    ledger.save(&file).unwrap();
+    let notifier = Notifier::new(
+        Arc::new(Recorder::default()),
+        Trigger::Native,
+        Some(dir.clone()),
+    );
+    let mut leaving = account(BO, "ready");
+    leaving["cleaning"] = json!({"removing": false, "running": true});
+    tauri::async_runtime::block_on(async {
+        // The first snapshot of this run: one account still restoring, one
+        // being signed out, one gone.
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "restoring"), leaving])))
+            .await;
+    });
+    let on_disk = Ledger::load(&file, now_ms());
+    assert!(on_disk.get(&slot(ANA), "$1", now_ms()).is_some());
+    assert!(on_disk.get(&slot(BO), "$2", now_ms()).is_none());
+    assert!(on_disk.get("a-signed-out-slot", "$3", now_ms()).is_none());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn in_the_linux_app_only_what_the_page_names_is_shown_and_nothing_is_kept() {
+    let dir = temp_dir("page");
     let recorder = Arc::new(Recorder::default());
-    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, Some(dir.clone()));
     tauri::async_runtime::block_on(async {
         // Off until the page says.
         assert!(!notifier.settings().enabled);
-        let accounts = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
-        notifier
-            .take_in(snap(accounts, json!([account(ANA, "ready")])))
-            .await;
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1)]),
+        )
+        .await;
         // No session stream: nothing is closed by what an earlier run left.
-        assert!(
-            !notifier
-                .state
-                .lock()
-                .unwrap()
-                .subs
-                .values()
-                .any(|sub| matches!(sub, Sub::Session(_)))
-        );
-        let rooms = sub_of(&notifier, "rooms", ANA);
-        notifier
-            .take_in(snap(rooms, json!([room("!a", "Alpha", 1)])))
-            .await;
+        assert_eq!(try_sub_of(&notifier, "session", ANA), None);
         let notifications = sub_of(&notifier, "notifications", ANA);
         notifier
             .take_in(snap(
@@ -508,6 +652,7 @@ fn in_the_linux_app_only_what_the_page_names_is_shown() {
         // An event the backend did not announce.
         assert!(notifier.show_event(ANA, "!a", "$2").await.is_err());
         // A new invitation is shown when the page asks, and only then.
+        let rooms = sub_of(&notifier, "rooms", ANA);
         notifier
             .take_in(diff(
                 rooms,
@@ -518,6 +663,271 @@ fn in_the_linux_app_only_what_the_page_names_is_shown() {
         notifier.show_invites(ANA).await.unwrap();
         assert_eq!(recorder.shown.lock().unwrap().len(), 2);
         assert!(notifier.show_invites(ANA).await.is_err());
+    });
+    // Linux keeps no record of the events it showed.
+    assert!(!dir.exists());
+}
+
+#[test]
+fn a_page_request_for_a_room_read_since_shows_nothing() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    tauri::async_runtime::block_on(async {
+        notifier.set_enabled(true).await;
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1)]),
+        )
+        .await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(notification("!a", "$1")).unwrap(),
+            ))
+            .await;
+        // Read elsewhere before the page's request is handled.
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": room("!a", "Alpha", 0)})],
+            ))
+            .await;
+        assert!(notifier.show_event(ANA, "!a", "$1").await.is_err());
+        assert!(recorder.shown.lock().unwrap().is_empty());
+    });
+}
+
+#[test]
+fn switching_off_wins_over_a_show_waiting_for_its_turn() {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let recorder = Arc::new(Recorder {
+        gate: Some(gate.clone()),
+        ..Recorder::default()
+    });
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    tauri::async_runtime::block_on(async {
+        notifier.set_enabled(true).await;
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1), room("!b", "Beta", 1)]),
+        )
+        .await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        for (room_id, event) in [("!a", "$1"), ("!b", "$2")] {
+            notifier
+                .take_in(snap(
+                    notifications,
+                    serde_json::to_value(notification(room_id, event)).unwrap(),
+                ))
+                .await;
+        }
+        // The first show holds the turn; the second waits for it.
+        let first = tauri::async_runtime::spawn({
+            let notifier = notifier.clone();
+            async move { notifier.show_event(ANA, "!a", "$1").await }
+        });
+        while recorder.shown.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let second = tauri::async_runtime::spawn({
+            let notifier = notifier.clone();
+            async move { notifier.show_event(ANA, "!b", "$2").await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let off = tauri::async_runtime::spawn({
+            let notifier = notifier.clone();
+            async move { notifier.set_enabled(false).await }
+        });
+        // The switch is off at once, before it gets its turn.
+        while notifier.settings().enabled {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        gate.add_permits(10);
+        first.await.unwrap().unwrap();
+        assert!(second.await.unwrap().is_err());
+        off.await.unwrap();
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+        assert_eq!(recorder.closed.lock().unwrap().last(), Some(&Close::All));
+    });
+}
+
+#[test]
+fn an_ended_stream_is_followed_again_and_a_new_sign_in_anew() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        let accounts = following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 0)]),
+        )
+        .await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        notifier.take_in(ended(notifications)).await;
+        assert_eq!(try_sub_of(&notifier, "notifications", ANA), None);
+        tokio::time::sleep(RETRY_FIRST + Duration::from_millis(300)).await;
+        let again = sub_of(&notifier, "notifications", ANA);
+        assert_ne!(again, notifications);
+        notifier
+            .take_in(snap(
+                again,
+                serde_json::to_value(notification("!a", "$1")).unwrap(),
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+
+        // Signed in again as the same user: followed anew, the old session's
+        // notifications gone.
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        notifier
+            .take_in(diff(
+                accounts,
+                vec![json!({"op": "upsert", "value": account_in(ANA, "ready", "slot2", "second")})],
+            ))
+            .await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::Account {
+                account: ANA.into()
+            })
+        );
+        assert_ne!(sub_of(&notifier, "rooms", ANA), rooms);
+        let state = notifier.state.lock().unwrap();
+        let known = &state.accounts[ANA];
+        assert_eq!(known.sign_in.as_deref(), Some("second"));
+        assert_eq!(known.slot, "slot2");
+    });
+}
+
+#[test]
+fn switched_off_in_an_earlier_run_closes_what_it_left_at_start() {
+    let dir = temp_dir("off-at-start");
+    ledger::write_private(
+        &dir.join(SETTINGS_FILE),
+        br#"{"enabled":false,"sound":true,"content":true}"#,
+    )
+    .unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+    tauri::async_runtime::block_on(async {
+        // A backend that cannot be reached yet: the switch still applies.
+        notifier.start(Box::new(|_| Box::pin(async { Err("not yet".to_owned()) })));
+        for _ in 0..100 {
+            if !recorder.closed.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert_eq!(recorder.closed.lock().unwrap().first(), Some(&Close::All));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_an_earlier_run_left_is_closed_for_this_sign_in_only() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "ready")])))
+            .await;
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        notifier
+            .take_in(snap(
+                rooms,
+                json!([room("!a", "Alpha", 1), room("!b", "Beta", 0)]),
+            ))
+            .await;
+        let session = sub_of(&notifier, "session", ANA);
+        notifier.take_in(snap(session, session_value(true))).await;
+        tokio::time::sleep(LEFT_OVER_DELAY * 4).await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::LeftOver {
+                account: ANA.into(),
+                unread: vec!["!a".into()],
+                before: notifier.began,
+            })
+        );
+
+        // Signed in anew before the counts settled: nothing of the old
+        // session's cleanup applies.
+        let other = Notifier::new(recorder.clone(), Trigger::Native, None);
+        let id = other.state.lock().unwrap().subscribe(Sub::Accounts);
+        other.take_in(snap(id, json!([account(BO, "ready")]))).await;
+        let session = sub_of(&other, "session", BO);
+        other.take_in(snap(session, session_value(true))).await;
+        other
+            .take_in(diff(
+                id,
+                vec![json!({"op": "upsert", "value": account_in(BO, "ready", "slot2", "second")})],
+            ))
+            .await;
+        let before = recorder.closed.lock().unwrap().len();
+        tokio::time::sleep(LEFT_OVER_DELAY * 4).await;
+        let closed = recorder.closed.lock().unwrap();
+        assert!(
+            !closed[before..]
+                .iter()
+                .any(|close| matches!(close, Close::LeftOver { .. })),
+            "{closed:?}"
+        );
+    });
+}
+
+#[test]
+fn old_invitations_are_not_news_on_android() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "ready")])))
+            .await;
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        // An empty cached list, then the first sync brings an old invitation.
+        notifier.take_in(snap(rooms, json!([]))).await;
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": invite("!old", "Old")})],
+            ))
+            .await;
+        let session = sub_of(&notifier, "session", ANA);
+        notifier.take_in(snap(session, session_value(true))).await;
+        assert!(recorder.shown.lock().unwrap().is_empty());
+
+        // One that comes while notifications are off is not news when they
+        // are on again.
+        notifier.set_enabled(false).await;
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": invite("!while-off", "Quiet")})],
+            ))
+            .await;
+        notifier.set_enabled(true).await;
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": room("!a", "Alpha", 1)})],
+            ))
+            .await;
+        assert!(recorder.shown.lock().unwrap().is_empty());
+
+        // A new one is.
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": invite("!new", "New")})],
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
     });
 }
 
@@ -549,4 +959,124 @@ fn futures_poll<F: Future + Unpin>(future: &mut F) -> std::task::Poll<F::Output>
     let waker = std::task::Waker::noop();
     let mut context = std::task::Context::from_waker(waker);
     Pin::new(future).poll(&mut context)
+}
+
+#[test]
+fn a_sealed_event_is_replaced_once_its_text_is_known() {
+    let mut state = state_with(vec![room("!dm", "Bo", 1)]);
+    let mut sealed = notification("!dm", "$s");
+    sealed.event_type = SEALED.into();
+    sealed.content = json!({});
+    let Decision::Show(Shown::Message { replaces, .. }) = decide(&state, ANA, &sealed, false, 1)
+    else {
+        panic!("not shown");
+    };
+    assert!(!replaces);
+    state.ledger.record(&slot(ANA), "$s", 1, true);
+    // The same sealed value again: nothing new.
+    assert_eq!(decide(&state, ANA, &sealed, false, 1), Decision::Skip);
+    // Decrypted: shown in its place.
+    let Decision::Show(Shown::Message { replaces, .. }) =
+        decide(&state, ANA, &notification("!dm", "$s"), false, 1)
+    else {
+        panic!("not replaced");
+    };
+    assert!(replaces);
+    // Once replaced, it is done.
+    state.ledger.record(&slot(ANA), "$s", 2, false);
+    assert_eq!(
+        decide(&state, ANA, &notification("!dm", "$s"), false, 1),
+        Decision::Skip
+    );
+}
+
+#[test]
+fn a_room_read_elsewhere_closes_its_notification_and_wins_over_older_news() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room_at("!a", "Alpha", 1, Some(700))]),
+        )
+        .await;
+        let read = sub_of(&notifier, "readElsewhere", ANA);
+        // The value a subscription starts with.
+        notifier.take_in(snap(read, Value::Null)).await;
+        assert!(recorder.closed.lock().unwrap().is_empty());
+        notifier
+            .take_in(snap(read, json!({"roomId": "!a", "seq": 1})))
+            .await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::Rooms {
+                account: ANA.into(),
+                room_ids: vec!["!a".into()]
+            })
+        );
+        // The event read is announced after the read: nothing.
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(sent_at(notification("!a", "$old"), 700)).unwrap(),
+            ))
+            .await;
+        assert!(recorder.shown.lock().unwrap().is_empty());
+        notifier.take_in(snap(read, json!({"seq": 2}))).await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::Account {
+                account: ANA.into()
+            })
+        );
+    });
+}
+
+#[test]
+fn a_sealed_event_shown_is_remembered_as_sealed_and_replaced_once() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(&notifier, vec![account(ANA, "ready")], json!([])).await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        let mut sealed = notification("!a", "$s");
+        sealed.event_type = SEALED.into();
+        for value in [sealed, notification("!a", "$s"), notification("!a", "$s")] {
+            notifier
+                .take_in(snap(notifications, serde_json::to_value(&value).unwrap()))
+                .await;
+        }
+        let shown = recorder.shown.lock().unwrap().clone();
+        assert_eq!(shown.len(), 2);
+        assert!(matches!(shown[1], Shown::Message { replaces: true, .. }));
+        let state = notifier.state.lock().unwrap();
+        assert!(!state.ledger.get(&slot(ANA), "$s", now_ms()).unwrap().sealed);
+    });
+}
+
+#[test]
+fn a_count_that_drops_for_a_moment_holds_back_nothing() {
+    let mut known = rooms_known(vec![room_at("!a", "Alpha", 1, Some(500))]);
+    // The count drops to zero while the message is still unread by the
+    // receipt (a homeserver's sample): what shows closes, nothing more.
+    let mut blip = room_at("!a", "Alpha", 0, Some(500));
+    blip["unread"]["messages"] = json!(1);
+    let change = apply_rooms(
+        &mut known,
+        None,
+        vec![json!({"op": "upsert", "value": blip})],
+    );
+    assert_eq!(change.settled, vec!["!a"]);
+    assert!(known.read_upto.is_empty());
+    let mut state = State::default();
+    known.slot = slot(ANA);
+    state.accounts.insert(ANA.into(), known);
+    // The message the count was about, announced just after: shown.
+    let event = sent_at(notification("!a", "$1"), 500);
+    assert!(matches!(
+        decide(&state, ANA, &event, false, 1),
+        Decision::Show(_)
+    ));
 }

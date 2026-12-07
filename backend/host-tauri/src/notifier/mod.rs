@@ -1,23 +1,24 @@
 //! The app's own system notifications: a follower of the backend that knows
 //! every signed-in account, its rooms, what the backend announces and which
-//! invitations are new, and keeps a ledger of what it showed. Each platform
-//! gives it an [`Output`]: D-Bus on Linux (`src-tauri`), the app's Kotlin
-//! helper on Android ([`android`]).
+//! invitations are new. Each platform gives it an [`Output`]: D-Bus on Linux
+//! (`src-tauri`), the app's Kotlin helper on Android ([`android`]).
 //!
 //! It never decides that an event notifies: the backend does, with this
 //! device's rules, and announces it on the account's `notifications`
 //! stream. The notifier decides whether to show it now, and when what it
 //! showed goes:
 //!
-//! - nothing while notifications are off, and nothing for an event it showed
-//!   already, in this run or an earlier one (the ledger);
+//! - nothing while notifications are off;
 //! - in the Linux app the page names each event to show ([`Trigger::Page`]),
-//!   as it does in a browser; on Android the notifier shows what the backend
-//!   announces by itself ([`Trigger::Native`]), except for the room the user
-//!   has in front of them;
+//!   as it does in a browser, and dedupes them as it does there; on Android
+//!   the notifier shows what the backend announces by itself
+//!   ([`Trigger::Native`]), once per event, in this run or an earlier one
+//!   (the [`ledger`]), except for the room the user has in front of them;
 //! - a room's notification goes when the room is read (it had something
-//!   unread and has nothing now) or left; an account's when it signs out;
-//!   every one when notifications go off.
+//!   unread and has nothing now) or left, or a push says it was read
+//!   elsewhere; an account's when it signs out; every one when notifications
+//!   go off. A read wins over an announcement that comes after it for an
+//!   event the room held when it was read.
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -38,6 +39,7 @@ use dirac_protocol::{
     Down, KeyedOp, Up,
     accounts::{AccountPhase, AccountSummary},
     notifications::Notification,
+    push::ReadElsewhere,
     rooms::{Membership, RoomSummary},
     session::Session,
 };
@@ -55,16 +57,32 @@ const RECENT: usize = 64;
 const ANNOUNCEMENT_PATIENCE: Duration = Duration::from_secs(3);
 /// How long after an account's first sync what an earlier run left is
 /// checked against the room counts, which settle shortly after it.
-const LEFT_OVER_DELAY: Duration = Duration::from_secs(15);
+const LEFT_OVER_DELAY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(15)
+};
+/// How long the first new try at a lost connection or an ended stream
+/// waits; each further one waits twice as long, up to `RETRY_MAX`.
+const RETRY_FIRST: Duration = Duration::from_secs(1);
+const RETRY_MAX: Duration = Duration::from_secs(60);
 const LEDGER_FILE: &str = "notifier-ledger.json";
 const SETTINGS_FILE: &str = "notifier-settings.json";
+/// The type of an event announced before it could be decrypted.
+const SEALED: &str = "m.room.encrypted";
+
+/// The streams the notifier follows for each account, and in Native mode
+/// the ones it follows besides.
+const PAGE_STREAMS: &[&str] = &["rooms", "notifications"];
+const NATIVE_STREAMS: &[&str] = &["rooms", "notifications", "session", "readElsewhere"];
 
 /// What receives everything the backend sends the notifier.
 pub type Sink = Arc<dyn Fn(Down) + Send + Sync>;
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
-/// Makes a connection to the process's backend that sends to the sink.
+/// Makes a connection to the process's backend that sends to the sink;
+/// called again when a connection fails or ends.
 pub type Connect =
-    Box<dyn FnOnce(Sink) -> BoxFuture<'static, Result<NativeConnection, String>> + Send>;
+    Box<dyn Fn(Sink) -> BoxFuture<'static, Result<NativeConnection, String>> + Send + Sync>;
 
 /// What one notification stands for: one per room, and one for each
 /// account's invitations.
@@ -96,13 +114,14 @@ pub enum Close {
     Account { account: String },
     /// Every one: notifications went off.
     All,
-    /// The account's room notifications an earlier run left, for rooms that
-    /// have nothing unread now. Only where notifications outlive the app
-    /// (Android); `shown_here` are those this run showed.
+    /// The account's room notifications an earlier run left (posted before
+    /// `before`, in milliseconds since the epoch) for rooms that have
+    /// nothing unread now. Only where notifications outlive the app
+    /// (Android).
     LeftOver {
         account: String,
         unread: Vec<String>,
-        shown_here: Vec<String>,
+        before: u64,
     },
 }
 
@@ -139,6 +158,9 @@ pub enum Shown {
         /// What the room's count shows.
         unread: u32,
         notification: Box<Notification>,
+        /// It puts what an event says in place of the "Encrypted message"
+        /// shown for it, without a sound, and only while that is shown.
+        replaces: bool,
     },
     Invites {
         account: String,
@@ -226,6 +248,12 @@ pub trait Output: Send + Sync + 'static {
     fn in_front(&self) -> bool {
         false
     }
+    /// The notifier reached the backend, which this process alone runs:
+    /// what an earlier run left may be cleaned up. Before anything of this
+    /// connection is shown.
+    fn connected(&self) -> BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
 }
 
 /// What one room tells the notifier.
@@ -238,6 +266,11 @@ pub struct RoomKnown {
     /// Anything that notifies is unread.
     pub unread: bool,
     pub count: u32,
+    /// When the newest event the room holds was sent.
+    pub latest: Option<u64>,
+    /// The account's receipt is past every message: a read, where a count
+    /// that only dropped for a moment (a homeserver's sample) is not.
+    pub read_all: bool,
 }
 
 impl From<&RoomSummary> for RoomKnown {
@@ -249,6 +282,12 @@ impl From<&RoomSummary> for RoomKnown {
             space: room.is_space,
             unread: room.unread.notifications > 0 || room.unread.mentions > 0,
             count: room.unread.notifications.max(room.unread.mentions),
+            latest: room
+                .latest
+                .as_ref()
+                .filter(|latest| !latest.local)
+                .map(|latest| latest.ts),
+            read_all: room.unread.messages == 0,
         }
     }
 }
@@ -265,8 +304,15 @@ pub fn room_settled(before: Option<&RoomKnown>, now: Option<&RoomKnown>) -> bool
 
 #[derive(Debug, Default)]
 struct AccountKnown {
-    subs: Vec<u32>,
+    /// The sign-in its streams are bound to.
+    sign_in: Option<String>,
+    /// What names it in the ledger.
+    slot: String,
     name: String,
+    /// The subscription of each stream it follows.
+    subs: HashMap<&'static str, u32>,
+    /// How many times in a row each stream ended.
+    retries: HashMap<&'static str, u32>,
     rooms: HashMap<String, RoomKnown>,
     /// The invitations already announced, or there before the first
     /// snapshot of the rooms: not news.
@@ -275,8 +321,9 @@ struct AccountKnown {
     recent: VecDeque<Notification>,
     /// The first sync of this run was applied.
     loaded: bool,
-    /// The rooms this run showed a notification for.
-    shown_here: HashSet<String>,
+    /// Per room, when the newest event it held was sent when it was last
+    /// read or left: an announcement of an event no newer is old news.
+    read_upto: HashMap<String, u64>,
 }
 
 impl AccountKnown {
@@ -293,6 +340,34 @@ impl AccountKnown {
             .collect();
         new.sort();
         new
+    }
+
+    /// Takes every invitation there now as seen.
+    fn see_invites(&mut self) {
+        self.seen_invites = self
+            .rooms
+            .iter()
+            .filter(|(_, room)| room.invited)
+            .map(|(id, _)| id.clone())
+            .collect();
+    }
+
+    /// The room was read or left: what it held is old news, and the page's
+    /// requests for it are void.
+    fn settle(&mut self, room_id: &str, latest: Option<u64>) {
+        let upto = latest.unwrap_or_else(now_ms);
+        tracing::debug!(room = %room_id, ?latest, upto, "notifier: room read or left");
+        let entry = self.read_upto.entry(room_id.to_owned()).or_default();
+        *entry = (*entry).max(upto);
+        self.recent.retain(|n| n.room_id != room_id);
+    }
+
+    /// Whether the room was read past the event since it was announced.
+    fn read_past(&self, notification: &Notification) -> bool {
+        match (notification.ts, self.read_upto.get(&notification.room_id)) {
+            (Some(ts), Some(upto)) => ts <= *upto,
+            _ => false,
+        }
     }
 }
 
@@ -331,7 +406,21 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
     }
     let mut settled = Vec::new();
     for (room_id, now) in changes {
-        if room_settled(known.rooms.get(&room_id), now.as_ref()) {
+        let before = known.rooms.get(&room_id);
+        if room_settled(before, now.as_ref()) {
+            // Only a real read or a leave holds back what comes later for
+            // what the room held: a count that dropped while a message is
+            // still unread closes what is shown, and nothing more.
+            if now.as_ref().is_some_and(|room| !room.read_all) {
+                tracing::debug!(room = %room_id, "notifier: count dropped, messages still unread");
+            }
+            if now.as_ref().is_none_or(|room| room.read_all) {
+                let latest = now
+                    .as_ref()
+                    .and_then(|room| room.latest)
+                    .or(before.and_then(|room| room.latest));
+                known.settle(&room_id, latest);
+            }
             settled.push(room_id.clone());
         }
         if !now.as_ref().is_some_and(|room| room.invited) {
@@ -344,15 +433,7 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
     }
     if !known.rooms_known {
         known.rooms_known = true;
-        known.seen_invites = known
-            .rooms
-            .iter()
-            .filter(|(_, room)| room.invited)
-            .map(|(id, _)| id.clone())
-            .collect();
-    }
-    for room_id in &settled {
-        known.shown_here.remove(room_id);
+        known.see_invites();
     }
     RoomsChange {
         settled,
@@ -360,47 +441,77 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
     }
 }
 
-/// Which accounts a snapshot or diff of the accounts says are running, and
-/// which were removed.
+/// One account as the accounts stream shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccountSeen {
+    slot: String,
+    sign_in: Option<String>,
+    name: String,
+    ready: bool,
+    /// It is being signed out: what is kept of it goes.
+    leaving: bool,
+}
+
+impl From<&AccountSummary> for AccountSeen {
+    fn from(summary: &AccountSummary) -> Self {
+        AccountSeen {
+            slot: summary.slot.clone(),
+            sign_in: summary.sign_in.clone(),
+            name: summary
+                .display_name
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| summary.user_id.clone())
+                .unwrap_or_else(|| summary.account.clone()),
+            ready: summary.phase == AccountPhase::Ready,
+            leaving: summary.cleaning.is_some(),
+        }
+    }
+}
+
+/// What a snapshot or diff of the accounts says: each account named, as it
+/// is now (`None`: gone), and on a snapshot the slots of every account that
+/// stays.
+type AccountsChange = (Vec<(String, Option<AccountSeen>)>, Option<HashSet<String>>);
+
 fn apply_accounts(
     followed: impl Iterator<Item = String>,
     data: Option<Value>,
     ops: Vec<Value>,
-) -> (HashMap<String, Option<String>>, HashSet<String>) {
-    // `Some(name)`: ready; `None`: not ready (or gone).
-    let mut ready: HashMap<String, Option<String>> = followed
-        .map(|account| (account, Some(String::new())))
-        .collect();
-    let mut removed = HashSet::new();
-    let name = |summary: &AccountSummary| {
-        summary
-            .display_name
-            .clone()
-            .filter(|name| !name.trim().is_empty())
-            .or_else(|| summary.user_id.clone())
-            .unwrap_or_else(|| summary.account.clone())
-    };
+) -> AccountsChange {
+    let mut seen: Vec<(String, Option<AccountSeen>)> = Vec::new();
+    let mut staying = None;
     if let Some(data) = data {
-        ready.clear();
-        for summary in serde_json::from_value::<Vec<AccountSummary>>(data).unwrap_or_default() {
-            let is_ready = summary.phase == AccountPhase::Ready;
-            ready.insert(summary.account.clone(), is_ready.then(|| name(&summary)));
+        let summaries = serde_json::from_value::<Vec<AccountSummary>>(data).unwrap_or_default();
+        let named: HashSet<&str> = summaries.iter().map(|s| s.account.as_str()).collect();
+        for account in followed {
+            if !named.contains(account.as_str()) {
+                seen.push((account, None));
+            }
         }
+        staying = Some(
+            summaries
+                .iter()
+                .filter(|summary| summary.cleaning.is_none())
+                .map(|summary| summary.slot.clone())
+                .collect(),
+        );
+        seen.extend(
+            summaries
+                .iter()
+                .map(|summary| (summary.account.clone(), Some(AccountSeen::from(summary)))),
+        );
     }
     for op in ops {
         match serde_json::from_value::<KeyedOp<AccountSummary>>(op) {
             Ok(KeyedOp::Upsert { value }) => {
-                let is_ready = value.phase == AccountPhase::Ready;
-                ready.insert(value.account.clone(), is_ready.then(|| name(&value)));
+                seen.push((value.account.clone(), Some(AccountSeen::from(&value))))
             }
-            Ok(KeyedOp::Remove { key }) => {
-                ready.insert(key.clone(), None);
-                removed.insert(key);
-            }
+            Ok(KeyedOp::Remove { key }) => seen.push((key, None)),
             Err(_) => {}
         }
     }
-    (ready, removed)
+    (seen, staying)
 }
 
 /// What the notifier does with an event the backend announced, when it
@@ -413,14 +524,27 @@ enum Decision {
     Skip,
 }
 
-fn decide(state: &State, account: &str, notification: &Notification, in_front: bool) -> Decision {
+fn decide(
+    state: &State,
+    account: &str,
+    notification: &Notification,
+    in_front: bool,
+    now: u64,
+) -> Decision {
     if !state.settings.enabled {
         return Decision::Skip;
     }
     let Some(known) = state.accounts.get(account) else {
         return Decision::Skip;
     };
-    if state.ledger.has(account, &notification.event_id) {
+    // An event shown before is shown again only to say what it could not
+    // say then.
+    let replaces = match state.ledger.get(&known.slot, &notification.event_id, now) {
+        Some(entry) if entry.sealed && notification.event_type != SEALED => true,
+        Some(_) => return Decision::Skip,
+        None => false,
+    };
+    if known.read_past(notification) {
         return Decision::Skip;
     }
     let room = known.rooms.get(&notification.room_id);
@@ -434,7 +558,17 @@ fn decide(state: &State, account: &str, notification: &Notification, in_front: b
     {
         return Decision::Seen;
     }
-    Decision::Show(Shown::Message {
+    Decision::Show(message(account, known, notification, replaces))
+}
+
+fn message(
+    account: &str,
+    known: &AccountKnown,
+    notification: &Notification,
+    replaces: bool,
+) -> Shown {
+    let room = known.rooms.get(&notification.room_id);
+    Shown::Message {
         account: account.to_owned(),
         account_name: known.name.clone(),
         room_name: room
@@ -443,20 +577,21 @@ fn decide(state: &State, account: &str, notification: &Notification, in_front: b
         direct: room.is_some_and(|room| room.direct),
         unread: room.map(|room| room.count).unwrap_or(0).max(1),
         notification: Box::new(notification.clone()),
-    })
+        replaces,
+    }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Sub {
     Accounts,
-    Rooms(String),
-    Notifications(String),
-    Session(String),
+    Account(String, &'static str),
 }
 
 #[derive(Default)]
 struct State {
     accounts: HashMap<String, AccountKnown>,
+    /// The slot of every account the accounts stream named, ready or not.
+    slots: HashMap<String, String>,
     subs: HashMap<u32, Sub>,
     next_sub: u32,
     ledger: Ledger,
@@ -481,22 +616,28 @@ pub struct Notifier {
     announced: tokio::sync::Notify,
     /// Held from deciding to show to recording what was shown, and while
     /// closing: notifications that come together replace each other in
-    /// order, and none outlives a switch that turned them off.
+    /// order. Every show checks the switch again once it holds the turn.
     turn: tokio::sync::Mutex<()>,
     connection: Mutex<Option<NativeConnection>>,
+    /// Where the ledger and the switches are kept (Android).
     ledger_file: Option<PathBuf>,
     settings_file: Option<PathBuf>,
+    /// When this run began, in milliseconds since the epoch.
+    began: u64,
 }
 
 impl Notifier {
-    /// A notifier that shows through `output` and keeps its ledger, and on
-    /// Android its settings, in `dir`. In the Linux app it starts with
-    /// notifications off, until the page says.
+    /// A notifier that shows through `output`. On Android (`Native`) it keeps
+    /// its ledger and the switches in `dir`, the backend's root; the Linux
+    /// app (`Page`) keeps nothing, and starts with notifications off until
+    /// the page says.
     pub fn new(output: Arc<dyn Output>, trigger: Trigger, dir: Option<PathBuf>) -> Arc<Self> {
-        let ledger_file = dir.as_ref().map(|dir| dir.join(LEDGER_FILE));
-        let settings_file = match trigger {
-            Trigger::Native => dir.as_ref().map(|dir| dir.join(SETTINGS_FILE)),
-            Trigger::Page => None,
+        let began = now_ms();
+        let (ledger_file, settings_file) = match (trigger, dir) {
+            (Trigger::Native, Some(dir)) => {
+                (Some(dir.join(LEDGER_FILE)), Some(dir.join(SETTINGS_FILE)))
+            }
+            _ => (None, None),
         };
         let settings = match (&settings_file, trigger) {
             (Some(file), _) => std::fs::read(file)
@@ -509,11 +650,15 @@ impl Notifier {
             },
             (None, Trigger::Native) => Settings::default(),
         };
+        let ledger = ledger_file
+            .as_deref()
+            .map(|file| Ledger::load(file, began))
+            .unwrap_or_default();
         Arc::new(Notifier {
             output,
             trigger,
             state: Mutex::new(State {
-                ledger: Ledger::load(ledger_file.as_ref()),
+                ledger,
                 settings,
                 ..State::default()
             }),
@@ -522,36 +667,51 @@ impl Notifier {
             connection: Mutex::default(),
             ledger_file,
             settings_file,
+            began,
         })
     }
 
     /// Starts following the backend: the accounts, their rooms and the
-    /// events it announces.
+    /// events it announces. A connection that fails or ends is made again,
+    /// later each time, and followed from a fresh start.
     pub fn start(self: &Arc<Self>, connect: Connect) {
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Down>();
-            let sink: Sink = Arc::new(move |down| {
-                let _ = tx.send(down);
-            });
-            let connection = match connect(sink).await {
-                Ok(connection) => connection,
-                Err(error) => {
-                    tracing::warn!("notifications cannot follow the backend: {error}");
-                    return;
+            // What an earlier run left while notifications were off goes.
+            if this.trigger == Trigger::Native && !this.settings().enabled {
+                let _turn = this.turn.lock().await;
+                this.output.close(&Close::All).await;
+            }
+            let mut wait = RETRY_FIRST;
+            loop {
+                let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Down>();
+                let sink: Sink = Arc::new(move |down| {
+                    let _ = tx.send(down);
+                });
+                match connect(sink).await {
+                    Ok(connection) => {
+                        wait = RETRY_FIRST;
+                        this.output.connected().await;
+                        let id = {
+                            let mut state = this.state.lock().unwrap();
+                            state.subs.clear();
+                            state.accounts.clear();
+                            state.subscribe(Sub::Accounts)
+                        };
+                        connection.send(subscription(id, None, None, "accounts"));
+                        *this.connection.lock().unwrap() = Some(connection);
+                        while let Some(down) = rx.recv().await {
+                            this.take_in(down).await;
+                        }
+                        tracing::warn!("notifications lost the backend; following it again");
+                        this.connection.lock().unwrap().take();
+                    }
+                    Err(error) => {
+                        tracing::warn!("notifications cannot follow the backend yet: {error}");
+                    }
                 }
-            };
-            let id = this.state.lock().unwrap().subscribe(Sub::Accounts);
-            connection.send(Up::Sub {
-                id,
-                account: None,
-                sign_in: None,
-                stream: "accounts".to_owned(),
-                params: Value::Null,
-            });
-            *this.connection.lock().unwrap() = Some(connection);
-            while let Some(down) = rx.recv().await {
-                this.take_in(down).await;
+                tokio::time::sleep(wait).await;
+                wait = (wait * 2).min(RETRY_MAX);
             }
         });
     }
@@ -566,21 +726,35 @@ impl Notifier {
         self.state.lock().unwrap().settings
     }
 
-    /// Takes the device's switches. Off takes away what is shown.
+    /// Takes the device's switches, at once: a show that waits for its turn
+    /// finds them off. Off then takes away what is shown.
     pub async fn set_settings(&self, settings: Settings) {
-        let _turn = self.turn.lock().await;
-        let before = std::mem::replace(&mut self.state.lock().unwrap().settings, settings);
+        let before = {
+            let mut state = self.state.lock().unwrap();
+            let before = std::mem::replace(&mut state.settings, settings);
+            // Invitations that came while notifications were off are not
+            // news once they are on again.
+            if settings.enabled && !before.enabled {
+                state
+                    .accounts
+                    .values_mut()
+                    .for_each(AccountKnown::see_invites);
+            }
+            before
+        };
         if let Some(file) = &self.settings_file
             && before != settings
         {
-            if let Some(dir) = file.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            if let Ok(bytes) = serde_json::to_vec(&settings) {
-                let _ = std::fs::write(file, bytes);
+            let written = serde_json::to_vec(&settings)
+                .map_err(std::io::Error::other)
+                .and_then(|bytes| ledger::write_private(file, &bytes));
+            if let Err(error) = written {
+                tracing::warn!("the notification switches were not kept: {error}");
             }
         }
-        if !settings.enabled {
+        let _turn = self.turn.lock().await;
+        // A later call may have turned them on again meanwhile.
+        if !self.settings().enabled {
             self.output.close(&Close::All).await;
         }
     }
@@ -604,44 +778,103 @@ impl Notifier {
             Down::Snap { sub, data, .. } => (sub, Some(data), Vec::new()),
             Down::Diff { sub, ops, .. } => (sub, None, ops),
             Down::End { sub, error } => {
-                tracing::warn!("a stream notifications follow ended: {}", error.message);
-                self.state.lock().unwrap().subs.remove(&sub);
+                let what = self.state.lock().unwrap().subs.get(&sub).cloned();
+                tracing::warn!(
+                    ?what,
+                    "a stream notifications follow ended: {}",
+                    error.message
+                );
+                self.ended(sub);
                 return;
             }
             _ => return,
         };
-        let what = {
-            let state = self.state.lock().unwrap();
-            match state.subs.get(&sub) {
-                Some(Sub::Accounts) => Sub::Accounts,
-                Some(Sub::Rooms(account)) => Sub::Rooms(account.clone()),
-                Some(Sub::Notifications(account)) => Sub::Notifications(account.clone()),
-                Some(Sub::Session(account)) => Sub::Session(account.clone()),
-                None => return,
-            }
+        let Some(what) = self.state.lock().unwrap().subs.get(&sub).cloned() else {
+            return;
         };
         match what {
             Sub::Accounts => self.accounts(data, ops).await,
-            Sub::Rooms(account) => self.rooms(&account, data, ops).await,
-            Sub::Notifications(account) => {
-                let Some(Ok(Some(notification))) =
-                    data.map(serde_json::from_value::<Option<Notification>>)
-                else {
-                    return;
-                };
+            Sub::Account(account, stream) => {
                 if let Some(known) = self.state.lock().unwrap().accounts.get_mut(&account) {
-                    known.recent.push_back(notification.clone());
-                    while known.recent.len() > RECENT {
-                        known.recent.pop_front();
-                    }
+                    known.retries.remove(stream);
                 }
-                self.announced.notify_waiters();
-                if self.trigger == Trigger::Native {
-                    self.consider(&account, &notification).await;
+                match stream {
+                    "rooms" => self.rooms(&account, data, ops).await,
+                    "notifications" => {
+                        let Some(Ok(Some(notification))) =
+                            data.map(serde_json::from_value::<Option<Notification>>)
+                        else {
+                            return;
+                        };
+                        self.announced_event(&account, notification).await;
+                    }
+                    "session" => self.session(&account, data),
+                    "readElsewhere" => {
+                        let Some(Ok(Some(read))) =
+                            data.map(serde_json::from_value::<Option<ReadElsewhere>>)
+                        else {
+                            return;
+                        };
+                        self.read_elsewhere(&account, read).await;
+                    }
+                    _ => {}
                 }
             }
-            Sub::Session(account) => self.session(&account, data),
         }
+    }
+
+    /// A stream ended: it is followed again, later each time, while its
+    /// account still runs the same sign-in.
+    fn ended(self: &Arc<Self>, sub: u32) {
+        let (account, stream, sign_in, wait) = {
+            let mut state = self.state.lock().unwrap();
+            match state.subs.remove(&sub) {
+                Some(Sub::Account(account, stream)) => {
+                    let Some(known) = state.accounts.get_mut(&account) else {
+                        return;
+                    };
+                    if known.subs.get(stream) != Some(&sub) {
+                        return;
+                    }
+                    known.subs.remove(stream);
+                    let tries = known.retries.entry(stream).or_default();
+                    let wait = RETRY_FIRST
+                        .saturating_mul(1 << (*tries).min(6))
+                        .min(RETRY_MAX);
+                    *tries += 1;
+                    (Some(account), stream, known.sign_in.clone(), wait)
+                }
+                Some(Sub::Accounts) => (None, "accounts", None, RETRY_FIRST),
+                None => return,
+            }
+        };
+        let this = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(wait).await;
+            let up = {
+                let mut state = this.state.lock().unwrap();
+                match &account {
+                    Some(account) => {
+                        let still = state.accounts.get(account).is_some_and(|known| {
+                            known.sign_in == sign_in && !known.subs.contains_key(stream)
+                        });
+                        if !still {
+                            return;
+                        }
+                        let id = state.subscribe(Sub::Account(account.clone(), stream));
+                        if let Some(known) = state.accounts.get_mut(account) {
+                            known.subs.insert(stream, id);
+                        }
+                        subscription(id, Some(account.clone()), sign_in, stream)
+                    }
+                    None => {
+                        let id = state.subscribe(Sub::Accounts);
+                        subscription(id, None, None, "accounts")
+                    }
+                }
+            };
+            this.send(up);
+        });
     }
 
     async fn accounts(&self, data: Option<Value>, ops: Vec<Value>) {
@@ -653,93 +886,127 @@ impl Notifier {
             .keys()
             .cloned()
             .collect();
-        let (ready, removed) = apply_accounts(followed.into_iter(), data, ops);
-        for (account, name) in ready {
-            let followed = self.state.lock().unwrap().accounts.contains_key(&account);
-            match name {
-                Some(name) if !followed => {
-                    let mut streams = vec!["rooms", "notifications"];
-                    if self.trigger == Trigger::Native {
-                        streams.push("session");
+        let (seen, staying) = apply_accounts(followed.into_iter(), data, ops);
+        // What is kept of an account that signed out goes first, also when it
+        // went while the notifier did not run.
+        {
+            let mut state = self.state.lock().unwrap();
+            let mut changed = staying
+                .as_ref()
+                .is_some_and(|staying| state.ledger.keep_only(staying));
+            for (account, now) in &seen {
+                let slot = match now {
+                    Some(now) if now.leaving => Some(now.slot.clone()),
+                    None => state.slots.get(account).cloned(),
+                    Some(_) => None,
+                };
+                if let Some(slot) = slot {
+                    changed |= state.ledger.forget(&slot);
+                }
+                match now {
+                    Some(now) => state.slots.insert(account.clone(), now.slot.clone()),
+                    None => state.slots.remove(account),
+                };
+            }
+            if changed {
+                self.save_ledger(&state);
+            }
+        }
+        for (account, now) in seen {
+            let (follow, drop) = {
+                let state = self.state.lock().unwrap();
+                let known = state.accounts.get(&account);
+                match (&now, known) {
+                    (Some(now), Some(known)) if now.ready && !now.leaving => {
+                        // A new sign-in of the account is followed anew.
+                        let other = known.sign_in != now.sign_in || known.slot != now.slot;
+                        (other, other)
                     }
-                    let subs: Vec<(u32, &str)> = {
-                        let mut state = self.state.lock().unwrap();
-                        let subs = streams
-                            .iter()
-                            .map(|stream| {
-                                let sub = match *stream {
-                                    "rooms" => Sub::Rooms(account.clone()),
-                                    "notifications" => Sub::Notifications(account.clone()),
-                                    _ => Sub::Session(account.clone()),
-                                };
-                                (state.subscribe(sub), *stream)
-                            })
-                            .collect::<Vec<_>>();
-                        state.accounts.insert(
-                            account.clone(),
-                            AccountKnown {
-                                subs: subs.iter().map(|(id, _)| *id).collect(),
-                                name,
-                                ..AccountKnown::default()
-                            },
-                        );
-                        subs
-                    };
-                    for (id, stream) in subs {
-                        self.send(Up::Sub {
-                            id,
-                            account: Some(account.clone()),
-                            sign_in: None,
-                            stream: stream.to_owned(),
-                            params: Value::Null,
-                        });
+                    (Some(now), None) => (now.ready && !now.leaving, false),
+                    (_, Some(_)) => (false, true),
+                    (None, None) => (false, false),
+                }
+            };
+            if drop {
+                tracing::debug!(account, "notifier: no longer following");
+                // Signed out, or no longer running: its notifications go.
+                let gone = self.state.lock().unwrap().accounts.remove(&account);
+                if let Some(gone) = gone {
+                    for id in gone.subs.into_values() {
+                        self.state.lock().unwrap().subs.remove(&id);
+                        self.send(Up::Unsub { id });
                     }
                 }
-                Some(name) => {
-                    if !name.is_empty()
-                        && let Some(known) = self.state.lock().unwrap().accounts.get_mut(&account)
-                    {
-                        known.name = name;
+                let _turn = self.turn.lock().await;
+                self.output
+                    .close(&Close::Account {
+                        account: account.clone(),
+                    })
+                    .await;
+            }
+            match now {
+                Some(now) if follow => self.follow(&account, now),
+                Some(now) => {
+                    if let Some(known) = self.state.lock().unwrap().accounts.get_mut(&account) {
+                        known.name = now.name;
                     }
-                }
-                None if followed => {
-                    // Signed out, or no longer running: its notifications go.
-                    let gone = self.state.lock().unwrap().accounts.remove(&account);
-                    if let Some(gone) = gone {
-                        for id in gone.subs {
-                            self.state.lock().unwrap().subs.remove(&id);
-                            self.send(Up::Unsub { id });
-                        }
-                    }
-                    let _turn = self.turn.lock().await;
-                    self.output
-                        .close(&Close::Account {
-                            account: account.clone(),
-                        })
-                        .await;
                 }
                 None => {}
             }
-            if removed.contains(&account) {
-                let mut state = self.state.lock().unwrap();
-                state.ledger.forget(&account);
-                state.ledger.save(self.ledger_file.as_ref());
-            }
+        }
+    }
+
+    fn follow(&self, account: &str, now: AccountSeen) {
+        tracing::debug!(account, sign_in = ?now.sign_in, "notifier: following");
+        let streams = match self.trigger {
+            Trigger::Page => PAGE_STREAMS,
+            Trigger::Native => NATIVE_STREAMS,
+        };
+        let ups: Vec<Up> = {
+            let mut state = self.state.lock().unwrap();
+            let mut subs = HashMap::new();
+            let ups = streams
+                .iter()
+                .map(|stream| {
+                    let id = state.subscribe(Sub::Account(account.to_owned(), stream));
+                    subs.insert(*stream, id);
+                    subscription(id, Some(account.to_owned()), now.sign_in.clone(), stream)
+                })
+                .collect();
+            state.accounts.insert(
+                account.to_owned(),
+                AccountKnown {
+                    sign_in: now.sign_in,
+                    slot: now.slot,
+                    name: now.name,
+                    subs,
+                    ..AccountKnown::default()
+                },
+            );
+            ups
+        };
+        for up in ups {
+            self.send(up);
         }
     }
 
     async fn rooms(&self, account: &str, data: Option<Value>, ops: Vec<Value>) {
         let (change, new_invites) = {
             let mut state = self.state.lock().unwrap();
+            let enabled = state.settings.enabled;
             let Some(known) = state.accounts.get_mut(account) else {
                 return;
             };
-            let knew_rooms = known.rooms_known;
             let change = apply_rooms(known, data, ops);
-            let new_invites = if knew_rooms && self.trigger == Trigger::Native {
-                known.new_invites()
-            } else {
-                Vec::new()
+            let new_invites = match self.trigger {
+                Trigger::Page => Vec::new(),
+                // Invitations are news only once this run's first sync is
+                // in, and not while notifications are off.
+                Trigger::Native if !known.loaded || !enabled => {
+                    known.see_invites();
+                    Vec::new()
+                }
+                Trigger::Native => known.new_invites(),
             };
             (change, new_invites)
         };
@@ -774,7 +1041,7 @@ impl Notifier {
         if !session.room_list_loaded {
             return;
         }
-        {
+        let sign_in = {
             let mut state = self.state.lock().unwrap();
             let Some(known) = state.accounts.get_mut(account) else {
                 return;
@@ -782,16 +1049,25 @@ impl Notifier {
             if std::mem::replace(&mut known.loaded, true) {
                 return;
             }
-        }
+            // What the cached room list held before the first sync is not
+            // news either.
+            known.see_invites();
+            known.sign_in.clone()
+        };
         // What an earlier run of the app left goes for rooms that were read
         // meanwhile, once the counts of this run have settled.
         let this = self.clone();
         let account = account.to_owned();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(LEFT_OVER_DELAY).await;
+            let _turn = this.turn.lock().await;
             let close = {
                 let state = this.state.lock().unwrap();
-                let Some(known) = state.accounts.get(&account) else {
+                let Some(known) = state
+                    .accounts
+                    .get(&account)
+                    .filter(|known| known.sign_in == sign_in)
+                else {
                     return;
                 };
                 Close::LeftOver {
@@ -802,41 +1078,118 @@ impl Notifier {
                         .filter(|(_, room)| room.unread)
                         .map(|(id, _)| id.clone())
                         .collect(),
-                    shown_here: known.shown_here.iter().cloned().collect(),
+                    before: this.began,
                 }
             };
-            let _turn = this.turn.lock().await;
             this.output.close(&close).await;
         });
     }
 
+    async fn announced_event(&self, account: &str, notification: Notification) {
+        if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
+            tracing::debug!(
+                event = %notification.event_id,
+                room = %notification.room_id,
+                ts = ?notification.ts,
+                read_upto = ?known.read_upto.get(&notification.room_id),
+                "notifier: announced"
+            );
+            // An event of a room read since is no request the page can make.
+            if !known.read_past(&notification) {
+                known.recent.push_back(notification.clone());
+                while known.recent.len() > RECENT {
+                    known.recent.pop_front();
+                }
+            }
+        }
+        self.announced.notify_waiters();
+        if self.trigger == Trigger::Native {
+            self.consider(account, &notification).await;
+        }
+    }
+
+    /// A push said the account's notifications of a room, or all of them,
+    /// were read elsewhere, which the room counts cannot say while the sync
+    /// does not run.
+    async fn read_elsewhere(&self, account: &str, read: ReadElsewhere) {
+        let close = {
+            let mut state = self.state.lock().unwrap();
+            let Some(known) = state.accounts.get_mut(account) else {
+                return;
+            };
+            match read.room_id {
+                Some(room_id) => {
+                    let latest = known.rooms.get(&room_id).and_then(|room| room.latest);
+                    known.settle(&room_id, latest);
+                    Close::Rooms {
+                        account: account.to_owned(),
+                        room_ids: vec![room_id],
+                    }
+                }
+                None => {
+                    let rooms: Vec<(String, Option<u64>)> = known
+                        .rooms
+                        .iter()
+                        .map(|(id, room)| (id.clone(), room.latest))
+                        .collect();
+                    for (room_id, latest) in rooms {
+                        known.settle(&room_id, latest);
+                    }
+                    Close::Account {
+                        account: account.to_owned(),
+                    }
+                }
+            }
+        };
+        let _turn = self.turn.lock().await;
+        self.output.close(&close).await;
+    }
+
     /// Shows an event the backend announced, unless it is not news to the
-    /// user (Android).
+    /// user (Android). It is recorded before it is shown: a run that ends in
+    /// between loses that one notification rather than showing it twice.
     async fn consider(&self, account: &str, notification: &Notification) {
         let _turn = self.turn.lock().await;
         let in_front = self.output.in_front();
-        let decision = decide(&self.state.lock().unwrap(), account, notification, in_front);
+        let now = now_ms();
+        let (decision, slot) = {
+            let state = self.state.lock().unwrap();
+            let decision = decide(&state, account, notification, in_front, now);
+            let slot = state.accounts.get(account).map(|known| known.slot.clone());
+            (decision, slot)
+        };
+        let Some(slot) = slot else {
+            return;
+        };
         match decision {
             Decision::Show(shown) => {
+                let sealed = notification.event_type == SEALED;
+                self.record(&slot, &notification.event_id, now, sealed);
                 let settings = self.settings();
-                match self.output.show(&shown, settings).await {
-                    Ok(()) => self.shown(account, &notification.event_id, Some(&shown)),
-                    Err(error) => tracing::warn!("a notification was not shown: {error}"),
+                if let Err(error) = self.output.show(&shown, settings).await {
+                    tracing::warn!("a notification was not shown: {error}");
+                    let mut state = self.state.lock().unwrap();
+                    state.ledger.unrecord(&slot, &notification.event_id);
+                    self.save_ledger(&state);
                 }
             }
-            Decision::Seen => self.shown(account, &notification.event_id, None),
+            Decision::Seen => self.record(&slot, &notification.event_id, now, false),
             Decision::Skip => {}
         }
     }
 
-    fn shown(&self, account: &str, event_id: &str, shown: Option<&Shown>) {
+    fn record(&self, slot: &str, event_id: &str, now: u64, sealed: bool) {
         let mut state = self.state.lock().unwrap();
-        state.ledger.record(account, event_id, now_ms());
-        state.ledger.save(self.ledger_file.as_ref());
-        if let (Some(Key::Room { room_id, .. }), Some(known)) =
-            (shown.and_then(Shown::key), state.accounts.get_mut(account))
+        state.ledger.record(slot, event_id, now, sealed);
+        self.save_ledger(&state);
+    }
+
+    fn save_ledger(&self, state: &State) {
+        if let Some(file) = &self.ledger_file
+            && let Err(error) = state.ledger.save(file)
         {
-            known.shown_here.insert(room_id);
+            // The next change writes the whole ledger again.
+            tracing::warn!("the notification ledger was not written: {error}");
         }
     }
 
@@ -850,6 +1203,17 @@ impl Notifier {
             let Some(known) = state.accounts.get(account) else {
                 return Err("the account is signed out".to_owned());
             };
+            // Only those still there and still unseen.
+            let new: Vec<&String> = new
+                .iter()
+                .filter(|id| {
+                    known.rooms.get(*id).is_some_and(|room| room.invited)
+                        && !known.seen_invites.contains(*id)
+                })
+                .collect();
+            if new.is_empty() {
+                return Err("the account has no new invitations".to_owned());
+            }
             Shown::Invites {
                 account: account.to_owned(),
                 account_name: known.name.clone(),
@@ -858,24 +1222,24 @@ impl Notifier {
                     .map(|id| {
                         known
                             .rooms
-                            .get(id)
+                            .get(*id)
                             .map(|room| room.name.clone())
                             .filter(|name| !name.trim().is_empty())
-                            .unwrap_or_else(|| id.clone())
+                            .unwrap_or_else(|| (*id).clone())
                     })
                     .collect(),
             }
         };
-        let settings = self.settings();
-        self.output.show(&shown, settings).await?;
         if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
             known.seen_invites.extend(new);
         }
-        Ok(())
+        let settings = self.settings();
+        self.output.show(&shown, settings).await
     }
 
     /// Shows the notification for an event the backend announced to
-    /// `account` in `room_id`, as the page asks (the Linux app).
+    /// `account` in `room_id`, as the page asks (the Linux app). A room read
+    /// or left since takes the request back.
     pub async fn show_event(
         &self,
         account: &str,
@@ -885,7 +1249,7 @@ impl Notifier {
         if !self.settings().enabled {
             return Err("notifications are off".to_owned());
         }
-        let shown = wait_for_announcement(&self.announced, || {
+        let lookup = || {
             let state = self.state.lock().unwrap();
             let known = state.accounts.get(account)?;
             let notification = known
@@ -893,29 +1257,26 @@ impl Notifier {
                 .iter()
                 .rev()
                 .find(|n| n.event_id == event_id && n.room_id == room_id)?;
-            let room = known.rooms.get(room_id);
-            Some(Shown::Message {
-                account: account.to_owned(),
-                account_name: known.name.clone(),
-                room_name: room.map(|room| room.name.clone()),
-                direct: room.is_some_and(|room| room.direct),
-                unread: room.map(|room| room.count).unwrap_or(0).max(1),
-                notification: Box::new(notification.clone()),
-            })
-        })
-        .await
-        .ok_or_else(|| "the backend announced no such event".to_owned())?;
+            Some(message(account, known, notification, false))
+        };
+        wait_for_announcement(&self.announced, lookup)
+            .await
+            .ok_or_else(|| {
+                tracing::debug!(event = %event_id, "notifier: the page named an event not announced");
+                "the backend announced no such event".to_owned()
+            })?;
         let _turn = self.turn.lock().await;
         let settings = self.settings();
         if !settings.enabled {
             return Err("notifications are off".to_owned());
         }
-        if !self.state.lock().unwrap().accounts.contains_key(account) {
-            return Err("the account is signed out".to_owned());
-        }
-        self.output.show(&shown, settings).await?;
-        self.shown(account, event_id, Some(&shown));
-        Ok(())
+        // Looked up again in its turn: a read, a leave or a sign-out that
+        // came while it waited wins.
+        let shown = lookup().ok_or_else(|| {
+            tracing::debug!(event = %event_id, "notifier: read or left before its turn");
+            "the room was read or left".to_owned()
+        })?;
+        self.output.show(&shown, settings).await
     }
 
     /// Shows how many invitations `account` has, when it has new ones, as
@@ -942,6 +1303,16 @@ impl Notifier {
     }
 }
 
+fn subscription(id: u32, account: Option<String>, sign_in: Option<String>, stream: &str) -> Up {
+    Up::Sub {
+        id,
+        account,
+        sign_in,
+        stream: stream.to_owned(),
+        params: Value::Null,
+    }
+}
+
 /// The process's notifier, for what only has a reference to it.
 static INSTANCE: std::sync::OnceLock<Arc<Notifier>> = std::sync::OnceLock::new();
 
@@ -959,7 +1330,8 @@ pub fn get() -> Option<Arc<Notifier>> {
 #[cfg(target_os = "android")]
 pub fn start_android<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     use tauri::Manager;
-    let Ok(dir) = app.path().app_data_dir() else {
+    // The backend's root, where the headless start keeps them too.
+    let Ok(dir) = app.path().app_data_dir().map(|dir| dir.join("backend")) else {
         tracing::warn!("notifications have no place for their ledger");
         return;
     };
@@ -967,6 +1339,7 @@ pub fn start_android<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
     android::start(
         dir,
         Box::new(move |sink| {
+            let app = app.clone();
             Box::pin(async move { crate::connect_native(&app, move |down| sink(down)).await })
         }),
     );

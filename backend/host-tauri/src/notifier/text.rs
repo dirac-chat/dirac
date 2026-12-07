@@ -122,6 +122,7 @@ mod tests {
             sound: true,
             highlight: false,
             matched: None,
+            ts: None,
         }
     }
 

@@ -73,11 +73,13 @@ impl From<&Key> for Clicked {
     }
 }
 
-/// The notifications shown now, oldest first.
+/// The notifications shown now, oldest first, and those that are to go but
+/// whose close the server has not taken yet.
 #[derive(Debug, Default)]
 pub(crate) struct Live {
     daemon: Option<Daemon>,
     shown: VecDeque<(u32, Key)>,
+    closing: Vec<u32>,
 }
 
 impl Live {
@@ -85,7 +87,9 @@ impl Live {
         if self.daemon.as_ref() == Some(daemon) {
             return false;
         }
+        // Another server: what the last one showed went with it.
         self.shown.clear();
+        self.closing.clear();
         self.daemon = Some(daemon.clone());
         true
     }
@@ -95,22 +99,22 @@ impl Live {
         self.shown.iter().find(|(_, k)| k == key).map(|(id, _)| *id)
     }
 
-    /// Records that `id` now shows `key`; says which notifications to close
-    /// to stay within `MAX_LIVE`.
-    pub(crate) fn shown(&mut self, id: u32, key: Key) -> Vec<u32> {
+    /// Records that `id` now shows `key`; what goes to stay within
+    /// `MAX_LIVE` is to be closed.
+    pub(crate) fn shown(&mut self, id: u32, key: Key) {
         self.shown.retain(|(i, k)| *i != id && *k != key);
+        self.closing.retain(|i| *i != id);
         self.shown.push_back((id, key));
-        let mut over = Vec::new();
         while self.shown.len() > MAX_LIVE {
             if let Some((id, _)) = self.shown.pop_front() {
-                over.push(id);
+                self.closing.push(id);
             }
         }
-        over
     }
 
     /// Forgets `id`, which the server closed; says what it showed.
     pub(crate) fn closed(&mut self, id: u32) -> Option<Key> {
+        self.closing.retain(|i| *i != id);
         let at = self.shown.iter().position(|(i, _)| *i == id)?;
         self.shown.remove(at).map(|(_, key)| key)
     }
@@ -119,17 +123,54 @@ impl Live {
         self.shown.iter().find(|(i, _)| *i == id).map(|(_, k)| k)
     }
 
-    /// Takes every notification `matches` picks.
-    pub(crate) fn take(&mut self, matches: impl Fn(&Key) -> bool) -> Vec<u32> {
+    /// Takes every notification `matches` picks to be closed.
+    pub(crate) fn take(&mut self, matches: impl Fn(&Key) -> bool) {
         let (taken, kept): (VecDeque<_>, VecDeque<_>) =
             self.shown.drain(..).partition(|(_, k)| matches(k));
         self.shown = kept;
-        taken.into_iter().map(|(id, _)| id).collect()
+        self.closing.extend(taken.into_iter().map(|(id, _)| id));
     }
 
-    fn ids(&self) -> Vec<u32> {
-        self.shown.iter().map(|(id, _)| *id).collect()
+    /// What earlier run left on this server, to be closed.
+    pub(crate) fn left_over(&mut self, ids: impl IntoIterator<Item = u32>) {
+        for id in ids {
+            if !self.closing.contains(&id) && self.key(id).is_none() {
+                self.closing.push(id);
+            }
+        }
     }
+
+    /// The notifications to be closed: those whose close was not taken yet,
+    /// too.
+    pub(crate) fn pending(&self) -> Vec<u32> {
+        self.closing.clone()
+    }
+
+    /// The server took the close of `id`.
+    pub(crate) fn acknowledged(&mut self, id: u32) {
+        self.closing.retain(|i| *i != id);
+    }
+
+    /// Everything the next run may have to close.
+    fn ids(&self) -> Vec<u32> {
+        self.shown
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(self.closing.iter().copied())
+            .collect()
+    }
+}
+
+/// The IDs an earlier run left on screen, from its record, when it was
+/// written for `daemon`: a record of another server is another session's.
+fn left_over_for(daemon: &Daemon, record: &str) -> Option<Vec<u32>> {
+    #[derive(Deserialize)]
+    struct Left {
+        daemon: Daemon,
+        ids: Vec<u32>,
+    }
+    let left = serde_json::from_str::<Left>(record).ok()?;
+    (left.daemon == *daemon).then_some(left.ids)
 }
 
 /// What the server's notifications read as markup, as `GetCapabilities`
@@ -240,34 +281,38 @@ pub struct LinuxNotifications {
     /// just before the click on it.
     tokens: Mutex<HashMap<u32, String>>,
     shown_file: Option<PathBuf>,
+    /// What the last run left was dealt with: once per run.
+    left_over_done: std::sync::atomic::AtomicBool,
 }
 
 /// Starts the app's notifications: the D-Bus output, and the backend's
-/// notifier, which the page's commands reach as `Arc<Notifier>`.
+/// notifier, which the page's commands reach as `Arc<Notifier>`. Linux keeps
+/// no record of which events were shown: the page dedupes them, as it does
+/// in a browser.
 pub fn start(app: &AppHandle) {
-    let cache = app.path().app_cache_dir().ok();
     let output = Arc::new(LinuxNotifications {
         app: app.clone(),
         live: Mutex::default(),
         showing: tokio::sync::Mutex::default(),
         bus: tokio::sync::Mutex::default(),
         tokens: Mutex::default(),
-        shown_file: cache.as_ref().map(|dir| dir.join(SHOWN_FILE)),
+        shown_file: app
+            .path()
+            .app_cache_dir()
+            .ok()
+            .map(|dir| dir.join(SHOWN_FILE)),
+        left_over_done: Default::default(),
     });
     app.manage(output.clone());
-    let notifier = Notifier::new(output.clone(), Trigger::Page, cache);
+    let notifier = Notifier::new(output, Trigger::Page, None);
     app.manage(notifier.clone());
     let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        // What the last run left on the screen has no one to answer a
-        // click on it. It goes before anything of this run is shown.
-        output.close_left_over().await;
-        notifier.start(Box::new(move |sink| {
-            Box::pin(
-                async move { dirac_host_tauri::connect_native(&app, move |down| sink(down)).await },
-            )
-        }));
-    });
+    notifier.start(Box::new(move |sink| {
+        let app = app.clone();
+        Box::pin(
+            async move { dirac_host_tauri::connect_native(&app, move |down| sink(down)).await },
+        )
+    }));
 }
 
 impl Output for LinuxNotifications {
@@ -297,6 +342,13 @@ impl Output for LinuxNotifications {
 
     fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()> {
         Box::pin(self.close_matching(move |key| close.matches(key)))
+    }
+
+    // Only once this process holds the backend, which one app at a time
+    // does: an app started in another session, which cannot, leaves the
+    // first one's record alone.
+    fn connected(&self) -> BoxFuture<'_, ()> {
+        Box::pin(self.close_left_over())
     }
 }
 
@@ -441,31 +493,45 @@ impl LinuxNotifications {
         let id: u32 = reply.body().deserialize().map_err(|e| e.to_string())?;
         // Only now that the server took it does the new notification take the
         // place of the one it replaces.
-        let over = self.live.lock().unwrap().shown(id, key);
-        for id in over {
-            let _ = self.call(&bus, "CloseNotification", &(id,)).await;
-        }
+        self.live.lock().unwrap().shown(id, key);
+        // On record before anything else is waited for.
         self.remember_shown();
+        self.close_pending(&bus).await;
         Ok(())
     }
 
-    /// Closes the notifications `matches` picks.
-    async fn close_matching(&self, matches: impl Fn(&Key) -> bool) {
-        let _turn = self.showing.lock().await;
-        let (daemon, ids) = {
-            let mut live = self.live.lock().unwrap();
-            (live.daemon.clone(), live.take(matches))
-        };
-        if ids.is_empty() {
+    /// Closes what is to go; what the server does not take stays to go,
+    /// also for the next run.
+    async fn close_pending(&self, bus: &Bus) {
+        let pending = self.live.lock().unwrap().pending();
+        if pending.is_empty() {
             return;
         }
-        let bus = self.bus().await.ok();
-        if let Some(bus) = bus.filter(|bus| daemon.as_ref() == Some(&bus.daemon)) {
-            for id in ids {
-                let _ = self.call(&bus, "CloseNotification", &(id,)).await;
+        for id in pending {
+            if self.call(bus, "CloseNotification", &(id,)).await.is_ok() {
+                self.live.lock().unwrap().acknowledged(id);
             }
         }
         self.remember_shown();
+    }
+
+    /// Closes the notifications `matches` picks, and those an earlier close
+    /// did not get through.
+    async fn close_matching(&self, matches: impl Fn(&Key) -> bool) {
+        let _turn = self.showing.lock().await;
+        let (daemon, pending) = {
+            let mut live = self.live.lock().unwrap();
+            live.take(matches);
+            (live.daemon.clone(), live.pending())
+        };
+        if pending.is_empty() {
+            return;
+        }
+        self.remember_shown();
+        let bus = self.bus().await.ok();
+        if let Some(bus) = bus.filter(|bus| daemon.as_ref() == Some(&bus.daemon)) {
+            self.close_pending(&bus).await;
+        }
     }
 
     /// Writes down what is shown, with the server it is shown by, for the
@@ -481,50 +547,39 @@ impl LinuxNotifications {
         let Some(daemon) = daemon else {
             return;
         };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        let record = serde_json::json!({ "daemon": daemon, "ids": ids }).to_string();
+        if let Err(error) =
+            dirac_host_tauri::notifier::ledger::write_private(file, record.as_bytes())
+        {
+            eprintln!("notifications on screen were not written down: {error}");
         }
-        let _ = std::fs::write(
-            file,
-            serde_json::json!({ "daemon": daemon, "ids": ids }).to_string(),
-        );
     }
 
+    /// Closes what the last run left on screen, which has no one to answer
+    /// a click on it. A close the server does not take stays on record.
     async fn close_left_over(&self) {
+        if self
+            .left_over_done
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
         let Some(file) = &self.shown_file else {
             return;
         };
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Ok(record) = std::fs::read_to_string(file) else {
             return;
         };
-        let _ = std::fs::remove_file(file);
-        #[derive(Deserialize)]
-        struct Left {
-            daemon: Daemon,
-            ids: Vec<u32>,
-        }
-        let Ok(left) = serde_json::from_str::<Left>(&text) else {
+        let _turn = self.showing.lock().await;
+        let Ok(bus) = self.bus().await else {
             return;
         };
-        let opened = tokio::time::timeout(DEADLINE, async {
-            let connection = zbus::Connection::session().await?;
-            let daemon = Daemon::lookup(&connection).await?;
-            Ok::<_, zbus::Error>((connection, daemon))
-        })
-        .await;
-        let Ok(Ok((connection, daemon))) = opened else {
+        let Some(ids) = left_over_for(&bus.daemon, &record) else {
             return;
         };
-        if daemon != left.daemon {
-            return;
-        }
-        for id in left.ids {
-            let _ = tokio::time::timeout(
-                DEADLINE,
-                daemon.call(&connection, "CloseNotification", &(id,)),
-            )
-            .await;
-        }
+        self.live.lock().unwrap().left_over(ids);
+        self.remember_shown();
+        self.close_pending(&bus).await;
     }
 }
 
@@ -611,30 +666,34 @@ mod tests {
     #[test]
     fn a_room_has_one_notification_and_only_a_few_are_shown() {
         let mut live = Live::default();
-        assert_eq!(live.shown(1, room("a", "!r")), Vec::<u32>::new());
+        live.shown(1, room("a", "!r"));
+        assert!(live.pending().is_empty());
         // A newer one for the room replaces it.
         assert_eq!(live.replaces(&room("a", "!r")), Some(1));
-        assert!(live.shown(2, room("a", "!r")).is_empty());
+        live.shown(2, room("a", "!r"));
         assert_eq!(live.ids(), vec![2]);
         // The same number for the same room, as servers answer a
         // replacement: still one.
-        assert!(live.shown(2, room("a", "!r")).is_empty());
+        live.shown(2, room("a", "!r"));
         assert_eq!(live.ids(), vec![2]);
         for n in 0..MAX_LIVE as u32 {
             live.shown(100 + n, room("a", &format!("!{n}")));
         }
-        assert_eq!(live.ids().len(), MAX_LIVE);
-        assert!(!live.ids().contains(&2));
-        // A burst never holds more than the bound.
+        assert_eq!(live.shown.len(), MAX_LIVE);
+        assert_eq!(live.pending(), vec![2]);
+        live.acknowledged(2);
+        // A burst never shows more than the bound.
         for n in 0..1000u32 {
-            let over = live.shown(1000 + n, room("b", &format!("!{n}")));
-            assert!(over.len() <= 1);
-            assert!(live.ids().len() <= MAX_LIVE);
+            live.shown(1000 + n, room("b", &format!("!{n}")));
+            assert!(live.shown.len() <= MAX_LIVE);
+            for id in live.pending() {
+                live.acknowledged(id);
+            }
         }
     }
 
     #[test]
-    fn a_closed_or_taken_notification_is_forgotten() {
+    fn a_closed_or_taken_notification_is_forgotten_once_the_server_took_it() {
         let mut live = Live::default();
         live.shown(1, room("a", "!r"));
         live.shown(2, room("b", "!r"));
@@ -646,8 +705,39 @@ mod tests {
         );
         assert_eq!(live.closed(2), Some(room("b", "!r")));
         assert_eq!(live.closed(2), None);
-        assert_eq!(live.take(|key| key.account() == "a"), vec![1, 3]);
+        live.take(|key| key.account() == "a");
+        assert_eq!(live.key(1), None);
+        assert_eq!(live.pending(), vec![1, 3]);
+        // A close the server did not take stays to be closed, also on record
+        // for the next run.
+        live.acknowledged(1);
+        assert_eq!(live.pending(), vec![3]);
+        assert_eq!(live.ids(), vec![3]);
+        // The server says it closed it.
+        assert_eq!(live.closed(3), None);
         assert!(live.ids().is_empty());
+    }
+
+    #[test]
+    fn what_an_earlier_run_left_is_closed_only_on_its_own_server() {
+        let daemon = Daemon {
+            server: "bus".into(),
+            owner: ":1.1".into(),
+        };
+        let record = r#"{"daemon":{"server":"bus","owner":":1.1"},"ids":[4,5]}"#;
+        assert_eq!(left_over_for(&daemon, record), Some(vec![4, 5]));
+        let other = Daemon {
+            server: "another-session".into(),
+            ..daemon.clone()
+        };
+        assert_eq!(left_over_for(&other, record), None);
+        assert_eq!(left_over_for(&daemon, "{"), None);
+        let mut live = Live::default();
+        live.use_daemon(&daemon);
+        live.shown(5, room("a", "!r"));
+        live.left_over([4, 5]);
+        // One of this run's is not closed as left over.
+        assert_eq!(live.pending(), vec![4]);
     }
 
     #[test]
@@ -674,6 +764,7 @@ mod tests {
         let key = room("a", "!r");
         assert!(live.use_daemon(&first));
         live.shown(7, key.clone());
+        live.left_over([3]);
         assert!(!live.use_daemon(&first));
         assert_eq!(live.replaces(&key), Some(7));
         assert!(live.use_daemon(&second));
