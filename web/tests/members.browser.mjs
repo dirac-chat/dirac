@@ -229,9 +229,21 @@ const run = async (page) => {
   await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await page.getByText('Room Access', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  // Home does not list a room of a space: its address goes back to the
+  // space. The room is drawn again there while the last screen stays, so
+  // the steps wait for it listed in the space's own list.
   await page.goto(`${base}/#/home/${encodeURIComponent(hall)}/`);
-  await timeline.getByText('reporting for duty').waitFor(PATIENCE);
-  if ((await drawer.count()) === 0) await membersButton.click();
+  await page.waitForFunction(
+    ([space, room]) =>
+      decodeURIComponent(window.location.hash).startsWith(`#/${space}/${room}`) &&
+      !!document.querySelector(`[data-room-id="${room}"]`) &&
+      !!document
+        .querySelector('[data-testid="timeline"]')
+        ?.textContent.includes('reporting for duty'),
+    [keep, hall],
+    PATIENCE
+  );
+  await drawer.waitFor(PATIENCE);
   await row(friend.userId).waitFor(PATIENCE);
   await row(friend.userId).click();
   await profile.getByText(`@${localpart(friend.userId)}`).waitFor(PATIENCE);
