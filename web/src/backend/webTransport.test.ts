@@ -1,4 +1,5 @@
-import test from 'node:test';
+/* eslint-disable max-classes-per-file */
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { WebTransport } from './webTransport';
 import type { AccountSummary, Down, Up } from './protocol.gen';
@@ -114,4 +115,325 @@ test('a tab that lets go settles what waited for the accounts to be known', () =
     heard.map((down) => (down.t === 'res' ? [down.id, down.ok] : down.t)),
     [[logout.id, false]]
   );
+});
+
+/** Stands in for an index worker, keeping what it is sent. */
+class FakeIndexWorker {
+  static made = [] as FakeIndexWorker[];
+
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+
+  onerror: (() => void) | null = null;
+
+  sent: unknown[] = [];
+
+  terminated = false;
+
+  constructor() {
+    FakeIndexWorker.made.push(this);
+  }
+
+  postMessage(message: unknown) {
+    this.sent.push(message);
+  }
+
+  terminate() {
+    this.terminated = true;
+  }
+
+  say(data: { t: string; on?: boolean; busy?: boolean; since?: number }) {
+    this.onmessage?.({ data });
+  }
+}
+
+const INDEX_LOCK = 'dirac-index-one';
+const START_MS = 120_000;
+const STUCK_MS = 10_000;
+const BUSY_MS = 120_000;
+
+const flush = () =>
+  new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+
+const live = () => FakeIndexWorker.made.filter((worker) => !worker.terminated);
+
+/**
+ * Tabs of one account, with index workers and Web Locks that grant each
+ * lock to one holder at a time, in the order asked.
+ */
+function indexFixture(t: TestContext) {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval', 'setTimeout'] });
+  const held = new Set<string>();
+  const pending = new Map<string, Array<() => void>>();
+  const grant = (name: string) => {
+    if (!held.has(name)) pending.get(name)?.shift()?.();
+  };
+  const oldWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
+  const oldLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
+  Object.defineProperty(globalThis, 'Worker', { configurable: true, value: FakeIndexWorker });
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: (name: string, run: () => unknown) =>
+        new Promise<void>((resolve, reject) => {
+          const queue = pending.get(name) ?? [];
+          pending.set(name, queue);
+          queue.push(() => {
+            held.add(name);
+            Promise.resolve()
+              .then(run)
+              .then(() => resolve(), reject)
+              .finally(() => {
+                held.delete(name);
+                grant(name);
+              });
+          });
+          grant(name);
+        }),
+    },
+  });
+  FakeSharedWorker.made.clear();
+  FakeIndexWorker.made = [];
+  const tabs: WebTransport[] = [];
+  t.after(() => {
+    tabs.forEach((tab) => tab.close());
+    if (oldWorker) Object.defineProperty(globalThis, 'Worker', oldWorker);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+    if (oldLocks) Object.defineProperty(navigator, 'locks', oldLocks);
+    else Reflect.deleteProperty(navigator, 'locks');
+  });
+  const tab = () => {
+    const transport = new WebTransport();
+    tabs.push(transport);
+    const hub = FakeSharedWorker.made.get('dirac-hub')?.port;
+    assert.ok(hub?.onmessage);
+    const roster = (data: Down) => hub.onmessage?.({ data });
+    roster({ t: 'snap', sub: 0, data: [retained] } as Down);
+    const account = FakeSharedWorker.made.get('dirac-account-one')?.port;
+    assert.ok(account?.onmessage);
+    // What the account's worker tells this tab.
+    const control = (type: string) => account.onmessage?.({ data: { t: type } });
+    // What this tab told the account's worker of its index.
+    const told = () =>
+      account.sent
+        .map((message) => (message as { t?: string }).t)
+        .filter((type) => type?.startsWith('index'));
+    return { transport, roster, control, told };
+  };
+  return { tab, held, pending: () => pending.get(INDEX_LOCK)?.length ?? 0 };
+}
+
+/** Moves the clock on by `ms`, one beat at a time. */
+const wait = async (t: TestContext, ms: number) => {
+  for (let passed = 0; passed < ms; passed += 1_000) {
+    t.mock.timers.tick(1_000);
+    // eslint-disable-next-line no-await-in-loop
+    await flush();
+  }
+};
+
+test('an index worker that is still starting is not ended, nor started again', async (t) => {
+  const { tab } = indexFixture(t);
+  const one = tab();
+  await flush();
+  assert.equal(FakeIndexWorker.made.length, 1);
+  const [worker] = FakeIndexWorker.made;
+  // Its script still downloads: it says nothing for far longer than a
+  // worker that runs may.
+  await wait(t, START_MS - 2_000);
+  assert.equal(worker.terminated, false);
+  assert.equal(FakeIndexWorker.made.length, 1);
+  assert.deepEqual(one.told(), ['index']);
+  // Its first word: it loads the index's code, which is a phase of work.
+  worker.say({ t: 'busy', on: true, since: Date.now() });
+  await wait(t, BUSY_MS - 2_000);
+  assert.equal(worker.terminated, false);
+  worker.say({ t: 'busy', on: false });
+  worker.say({ t: 'pong', busy: false });
+  await wait(t, STUCK_MS - 2_000);
+  assert.equal(worker.terminated, false);
+  assert.equal(FakeIndexWorker.made.length, 1);
+  assert.deepEqual(one.told(), ['index']);
+});
+
+test('after its first word, an index worker silent past the usual limit is replaced', async (t) => {
+  const { tab } = indexFixture(t);
+  const one = tab();
+  await flush();
+  const [worker] = FakeIndexWorker.made;
+  await wait(t, 30_000);
+  worker.say({ t: 'pong', busy: false });
+  await wait(t, STUCK_MS - 1_000);
+  assert.equal(worker.terminated, false);
+  await wait(t, 3_000);
+  assert.equal(worker.terminated, true);
+  assert.equal(FakeIndexWorker.made.length, 2);
+  assert.deepEqual(one.told(), ['index', 'index-lost', 'index']);
+});
+
+test('after its first word, an index worker busy past the busy limit is replaced', async (t) => {
+  const { tab } = indexFixture(t);
+  tab();
+  await flush();
+  const [worker] = FakeIndexWorker.made;
+  await wait(t, 30_000);
+  worker.say({ t: 'busy', on: true, since: Date.now() });
+  // Answering its pings all along does not keep it.
+  for (let passed = 0; passed < BUSY_MS - 2_000; passed += 2_000) {
+    worker.say({ t: 'pong', busy: true });
+    // eslint-disable-next-line no-await-in-loop
+    await wait(t, 2_000);
+  }
+  assert.equal(worker.terminated, false);
+  worker.say({ t: 'pong', busy: true });
+  await wait(t, 4_000);
+  assert.equal(worker.terminated, true);
+  assert.equal(FakeIndexWorker.made.length, 2);
+});
+
+test('an index worker that never says a word is replaced at the start-up limit', async (t) => {
+  const { tab, held } = indexFixture(t);
+  const one = tab();
+  await flush();
+  // Each is replaced in turn, and the last says the index failed.
+  for (let made = 1; made <= 4; made += 1) {
+    assert.equal(FakeIndexWorker.made.length, made);
+    // eslint-disable-next-line no-await-in-loop
+    await wait(t, START_MS - 1_000);
+    assert.equal(FakeIndexWorker.made[made - 1].terminated, false);
+    // eslint-disable-next-line no-await-in-loop
+    await wait(t, 3_000);
+    assert.equal(FakeIndexWorker.made[made - 1].terminated, true);
+  }
+  await wait(t, START_MS * 2);
+  assert.equal(FakeIndexWorker.made.length, 4);
+  assert.deepEqual(one.told(), [
+    'index',
+    'index-lost',
+    'index',
+    'index-lost',
+    'index',
+    'index-lost',
+    'index',
+    'index-failed',
+  ]);
+  assert.equal(held.has(INDEX_LOCK), false);
+});
+
+test('a broken index worker is replaced at once, also while it starts', async (t) => {
+  const { tab } = indexFixture(t);
+  const one = tab();
+  await flush();
+  FakeIndexWorker.made[0].onerror?.();
+  await flush();
+  assert.equal(FakeIndexWorker.made[0].terminated, true);
+  assert.equal(FakeIndexWorker.made.length, 2);
+  assert.deepEqual(one.told(), ['index', 'index-lost', 'index']);
+});
+
+test('signing out while the index worker starts leaves no worker and no lock', async (t) => {
+  const { tab, held, pending } = indexFixture(t);
+  const one = tab();
+  await flush();
+  const [worker] = FakeIndexWorker.made;
+  await wait(t, 8_000);
+  one.roster({ t: 'diff', sub: 0, ops: [{ op: 'remove', key: ME }] } as Down);
+  // The account's worker could not reach the index in time to delete it,
+  // and tells the tabs to let it go.
+  one.control('index-let-go');
+  await flush();
+  assert.equal(worker.terminated, true);
+  assert.equal(held.has(INDEX_LOCK), false);
+  assert.equal(pending(), 0);
+  await wait(t, START_MS * 2);
+  assert.equal(FakeIndexWorker.made.length, 1);
+  assert.deepEqual(one.told(), ['index']);
+});
+
+test('signing out while the index worker starts, in two tabs, ends it and starts no loop', async (t) => {
+  const { tab, held, pending } = indexFixture(t);
+  const one = tab();
+  const two = tab();
+  await flush();
+  assert.equal(FakeIndexWorker.made.length, 1);
+  assert.equal(pending(), 1);
+  await wait(t, 8_000);
+  one.roster({ t: 'diff', sub: 0, ops: [{ op: 'remove', key: ME }] } as Down);
+  two.roster({ t: 'diff', sub: 0, ops: [{ op: 'remove', key: ME }] } as Down);
+  one.control('index-let-go');
+  two.control('index-let-go');
+  await flush();
+  assert.equal(FakeIndexWorker.made[0].terminated, true);
+  assert.deepEqual(one.told(), ['index']);
+  // As before: the slot passes to the tab that waited for it, whose worker
+  // holds no index until the slot's worker asks it for one, and stays
+  // until that tab closes.
+  assert.equal(FakeIndexWorker.made.length, 2);
+  assert.deepEqual(two.told(), ['index']);
+  two.transport.close();
+  await flush();
+  await wait(t, START_MS * 2);
+  assert.equal(FakeIndexWorker.made.length, 2);
+  assert.deepEqual(live(), []);
+  assert.equal(held.has(INDEX_LOCK), false);
+  assert.equal(pending(), 0);
+});
+
+test('an index worker that answers the end of its account while it starts ends', async (t) => {
+  const { tab, held, pending } = indexFixture(t);
+  const one = tab();
+  await flush();
+  const [worker] = FakeIndexWorker.made;
+  await wait(t, 8_000);
+  one.roster({ t: 'diff', sub: 0, ops: [{ op: 'remove', key: ME }] } as Down);
+  // It started in time to be asked to delete the index, and then saw the
+  // account's worker end.
+  worker.say({ t: 'busy', on: true, since: Date.now() });
+  worker.say({ t: 'answered' });
+  worker.say({ t: 'ended' });
+  await flush();
+  assert.equal(worker.terminated, true);
+  assert.equal(held.has(INDEX_LOCK), false);
+  assert.equal(pending(), 0);
+  await wait(t, START_MS * 2);
+  assert.equal(FakeIndexWorker.made.length, 1);
+});
+
+test('after a reset, the tab that waits for the index takes it once its owner closes', async (t) => {
+  const { tab, held, pending } = indexFixture(t);
+  // The first tab's workers never start, and it gives the index up.
+  const first = tab();
+  await flush();
+  for (let passed = 0; passed < 10 * START_MS && first.told().slice(-1)[0] !== 'index-failed'; ) {
+    passed += 1_000;
+    // eslint-disable-next-line no-await-in-loop
+    await wait(t, 1_000);
+  }
+  assert.deepEqual(first.told().slice(-1), ['index-failed']);
+  assert.equal(held.has(INDEX_LOCK), false);
+  // A second tab takes the index, and the first closes.
+  const second = tab();
+  await flush();
+  assert.deepEqual(second.told(), ['index']);
+  assert.equal(live().length, 1);
+  first.transport.close();
+  // A third tab waits for it.
+  const third = tab();
+  await flush();
+  assert.equal(pending(), 1);
+  assert.deepEqual(third.told(), []);
+  // The index is made again: the account's worker tells every tab, the
+  // waiting one first.
+  third.control('index-wanted');
+  second.control('index-wanted');
+  await flush();
+  await flush();
+  // The tab that ran it closes.
+  second.transport.close();
+  await flush();
+  await flush();
+  assert.deepEqual(third.told(), ['index']);
+  assert.equal(held.has(INDEX_LOCK), true);
+  assert.equal(live().length, 1);
 });

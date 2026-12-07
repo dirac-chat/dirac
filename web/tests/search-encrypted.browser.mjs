@@ -25,6 +25,10 @@ const PATIENCE = { timeout: 60_000 };
 const errors = [];
 const consoleLines = [];
 const pages = [];
+/** Downloads of the search index worker's script and code, held for a slow connection. */
+const slowIndexDownloads = { script: 0, code: 0 };
+/** Longer than a worker that runs may go without a word. */
+const SLOW_DOWNLOAD_MS = 14_000;
 
 const pauseRequest = () => {
   /** @type {() => void} */
@@ -45,9 +49,32 @@ const trackedPage = async (context) => {
   return page;
 };
 
+/**
+ * Holds each download of the search index worker's script, and then of
+ * its code, as a slow connection would, counting them.
+ */
+const slowIndexDownloadsIn = async (context) => {
+  const hold = (kind) => async (route) => {
+    slowIndexDownloads[kind] += 1;
+    await new Promise((resolve) => {
+      setTimeout(resolve, SLOW_DOWNLOAD_MS);
+    });
+    await route.continue();
+  };
+  await context.route(
+    (url) => /\/indexWorker(?:-[^/]+)?\.(?:ts|js)$/.test(url.pathname),
+    hold('script')
+  );
+  await context.route(
+    (url) => /\/dirac_index_web_bg(?:-[^/]+)?\.wasm$/.test(url.pathname),
+    hold('code')
+  );
+};
+
 /** A browser of its own: to the homeserver, another device of the account. */
-const newDevice = async (server = homeserver) => {
+const newDevice = async (server = homeserver, slowIndex = false) => {
   const context = await browser.newContext();
+  if (slowIndex) await slowIndexDownloadsIn(context);
   // The test homeserver is the app's only and default one, so that no step
   // of the suite looks up a public homeserver.
   await context.route('**/config.json', (route) =>
@@ -143,8 +170,9 @@ const run = async () => {
   });
 
   // The first device gives the account its recovery, and writes in an
-  // encrypted room.
-  const first = await newDevice(gate.url);
+  // encrypted room. Its connection is slow: its search index starts all the
+  // same, and downloads what it needs once.
+  const first = await newDevice(gate.url, true);
   await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
   await first.getByTestId('recovery-tab').click();
   const setup = first.getByTestId('recovery-dialog');
@@ -199,6 +227,11 @@ const run = async () => {
   // encrypted rooms finds it, with the match marked.
   await openSearch(first, 'lantern');
   await eventuallyFinds(first, 2);
+  assert.deepEqual(
+    slowIndexDownloads,
+    { script: 1, code: 1 },
+    'the slow search index worker was started once'
+  );
   await results(first).first().getByText('lantern', { exact: true }).waitFor();
   assert.match(await results(first).nth(0).innerText(), /lantern/);
 

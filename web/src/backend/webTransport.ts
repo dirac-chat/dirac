@@ -30,6 +30,16 @@ const INDEX_STUCK_MS = 10_000;
  * it for ever.
  */
 const INDEX_BUSY_MS = 120_000;
+/**
+ * How long a new index worker may take to say its first word. Until then
+ * the browser is still fetching the worker's script, which a slow
+ * connection shares with the account's own, much larger, backend: ending
+ * the worker then only starts the download over. A script that cannot be
+ * fetched or run reaches `onerror` at once; this ends only a fetch that
+ * neither finishes nor fails. As long as `INDEX_BUSY_MS`, which the worker
+ * has next, from its first word, to load the index's code.
+ */
+const INDEX_START_MS = 120_000;
 // How many index workers in a row may be ended without one answering a request.
 const INDEX_RESTARTS = 3;
 
@@ -350,7 +360,7 @@ export class WebTransport implements Transport {
       );
       // The browser suites reach the index workers to break them; never in
       // a production build.
-      if (import.meta.env.DEV) {
+      if (import.meta.env?.DEV) {
         globalThis.diracIndexWorkers ??= new Map();
         globalThis.diracIndexWorkers.set(slot, index);
         if (globalThis.diracIndexBreakOnStart) index.postMessage({ t: 'crash' });
@@ -365,6 +375,8 @@ export class WebTransport implements Transport {
       // what the old one left unanswered.
       return new Promise<void>((resolve) => {
         let heard = Date.now();
+        // Whether the worker said anything yet: its script runs.
+        let started = false;
         // Since when the worker is at the phase of work under way, as it
         // says; `undefined` while it is idle.
         let workingSince: number | undefined;
@@ -380,8 +392,9 @@ export class WebTransport implements Transport {
           const now = Date.now();
           // Alive is not enough: busy past its deadline is stuck too.
           const tooLong = workingSince !== undefined && now - workingSince > INDEX_BUSY_MS;
-          const silent =
-            now - heard > (workingSince !== undefined ? INDEX_BUSY_MS : INDEX_STUCK_MS);
+          let patience = workingSince !== undefined ? INDEX_BUSY_MS : INDEX_STUCK_MS;
+          if (!started) patience = INDEX_START_MS;
+          const silent = now - heard > patience;
           if (tooLong || silent) replace();
           else index.postMessage({ t: 'ping' });
         }, INDEX_BEAT_MS);
@@ -409,6 +422,7 @@ export class WebTransport implements Transport {
             since?: number;
           }>
         ) => {
+          started = true;
           // The worker's clock is this tab's: `since` compares with `now`.
           const since = (on?: boolean) =>
             on ? event.data.since ?? workingSince ?? Date.now() : undefined;
