@@ -189,6 +189,7 @@ async function interactDuringHold(target) {
                 Reflect.set(window, 'switchSubmitWhileHeld', {
                   held: overlay.childElementCount > 0,
                   text: editor.textContent,
+                  fileStaged: !!document.querySelector('[data-testid="upload-board"]'),
                 });
               }
             },
@@ -224,6 +225,7 @@ async function interactDuringHold(target) {
   const submission = await page.evaluate(() => Reflect.get(window, 'switchSubmitWhileHeld'));
   assert.ok(submission?.held, 'Enter was pressed before the held timeline expired');
   assert.match(submission.text, /Typed after the switch/);
+  assert.equal(submission.fileStaged, false, 'paste and drag staged no file before Enter');
 }
 
 try {
@@ -610,6 +612,12 @@ try {
     // Reopening now uses the released snapshot, but Escape from the
     // abandoned visit must not apply to this visit.
     await openRoom(row(page, abandoned, 'Switch Abandoned'), 'Abandoned marker');
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(resolve));
+        })
+    );
     assert.ok(!(await readsInAbandoned()).some((request) => request.method === 'room.markRead'));
   }
   if (historyFixture) {
