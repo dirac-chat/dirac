@@ -47,7 +47,7 @@ test('version codes rise with the run and stay above every release code', () => 
 test('the command line prints the outputs and writes the Tauri configuration', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'dirac-test-build-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const version = `${appVersion()}-test.c0ffee1`;
+  const version = testVersion(appVersion(), commit);
   assert.equal(
     execFileSync('node', [script, 'version', commit, '7'], { encoding: 'utf8' }),
     `version=${version}\nversion-code=${TEST_VERSION_CODE_BASE + 7}\n`
