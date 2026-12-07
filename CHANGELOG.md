@@ -15,12 +15,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Changed
 
 - New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Dirac opens in your theme from the first moment, also on the sign-in page, and the theme choice is Light or Dark.
-- Dirac's text is set in the Onest typeface, which comes with the app.
 - Menu entries, option buttons and selected choices are gray with plain text; blue is kept for main buttons.
-- Founders, admins and moderators have new name colors that read well in light and dark; members' names take the text color.
 - An unread room shows its name in bold with a heavier icon instead of a dot; rooms with mentions still show their red count, now easier to read in dark.
 - The sign-in page has a plain background.
-- A message shows its time beside the sender's name.
 - Avatars share one rounded-square shape at every size, switches have a white knob on a filled track, and a focused field or room shows a blue focus ring.
 - The room header shows a plain room icon for rooms without a picture, and headers have a soft shadow.
 - Settings group the rows of each section into one card with dividers.
