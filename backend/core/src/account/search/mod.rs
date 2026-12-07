@@ -439,6 +439,8 @@ pub(crate) struct SearchIndex {
     transport: Transport,
     /// Bumped whenever the index changed, for the state stream.
     changed: watch::Sender<u64>,
+    /// Invalidates saved room status after an explicit deletion or reset.
+    status_epoch: std::sync::atomic::AtomicU64,
     /// Wakes the history fetcher.
     wake: Notify,
     /// Whether indexing is on, as the index says.
@@ -537,6 +539,7 @@ impl SearchIndex {
         Arc::new(Self {
             transport,
             changed: watch::channel(0).0,
+            status_epoch: std::sync::atomic::AtomicU64::new(0),
             wake: Notify::new(),
             enabled: watch::channel(true).0,
             settled: watch::channel(false).0,
@@ -636,6 +639,8 @@ impl SearchIndex {
             }
             Transport::None => return Err(IndexError::Unavailable(IndexUnavailable::NoStorage)),
         }
+        self.status_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.changed.send_modify(|n| *n += 1);
         Ok(())
     }
@@ -771,11 +776,17 @@ impl SearchIndex {
 
     /// Runs a request that changes the index.
     async fn change(&self, op: Op) -> std::result::Result<Reply, IndexError> {
+        let clears_status = matches!(op, Op::Forget { .. } | Op::Reset { .. });
         let cuts = matches!(
             op,
             Op::Leave { .. } | Op::Forget { .. } | Op::Reset { .. } | Op::Reopen { .. }
         );
         let reply = self.run(op).await;
+        // A timed-out write may still have deleted data in the index.
+        if clears_status {
+            self.status_epoch
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         if cuts && let Ok(Reply::Count(cut)) = &reply {
             self.cuts
                 .fetch_max(*cut, std::sync::atomic::Ordering::SeqCst);
@@ -1851,22 +1862,33 @@ impl Active {
 
     #[cfg(test)]
     pub(crate) async fn search_index_state_for_tests(&self) -> IndexState {
-        self.index_state(None).await
+        self.index_state(None).await.1
     }
 
     /// The state the stream shows: room status and the stamp of what a
     /// search may show.
-    async fn index_state(&self, last: Option<&IndexState>) -> IndexState {
+    async fn index_state(&self, last: Option<(u64, &IndexState)>) -> (u64, IndexState) {
         let revision = self.search.revision();
-        let state = self.search.state().await;
+        let status_epoch = || {
+            self.search
+                .status_epoch
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let before = status_epoch();
+        let mut state = self.search.state().await;
+        let epoch = status_epoch();
+        if before != epoch {
+            state.unavailable.get_or_insert(IndexUnavailable::Busy);
+        }
         let mut state = shown_state(
             state,
-            last,
+            last.filter(|(saved, _)| *saved == epoch)
+                .map(|(_, state)| state),
             self.search.targets.pending_rooms(),
             |room_id| self.is_joined(room_id),
         );
         state.stamp = self.search.stamp(revision);
-        state
+        (epoch, state)
     }
 
     pub(crate) async fn search_index_stream(&self, emitter: &Emitter) -> Result<()> {
@@ -1878,19 +1900,21 @@ impl Active {
             Transport::Host { host, location, .. } => host.search_index_events(location),
             _ => None,
         };
-        let mut last: Option<IndexState> = None;
+        let mut last: Option<(u64, IndexState)> = None;
         loop {
-            let state = self.index_state(last.as_ref()).await;
+            let (epoch, state) = self
+                .index_state(last.as_ref().map(|(epoch, state)| (*epoch, state)))
+                .await;
             // An index opening or busy says nothing when it is done: it is
             // asked again.
             let opening = matches!(
                 state.unavailable,
                 Some(IndexUnavailable::Opening | IndexUnavailable::Busy)
             );
-            if last.as_ref() != Some(&state) {
+            if last.as_ref().map(|(_, state)| state) != Some(&state) {
                 emitter.snap(&state);
-                last = Some(state);
             }
+            last = Some((epoch, state));
             tokio::select! {
                 result = changed.changed() => if result.is_err() { return Ok(()) },
                 result = enabled.changed() => if result.is_err() { return Ok(()) },
@@ -1935,7 +1959,11 @@ fn shown_state(
     state.rooms_known = state.unavailable.is_none();
     if !state.rooms_known {
         state.rooms.clear();
-        if let Some(last) = last.filter(|last| last.rooms_known) {
+        if matches!(
+            state.unavailable,
+            Some(IndexUnavailable::Opening | IndexUnavailable::Busy)
+        ) && let Some(last) = last.filter(|last| last.rooms_known)
+        {
             state.rooms.clone_from(&last.rooms);
             state.rooms_known = true;
         }
@@ -5539,6 +5567,18 @@ mod tests {
         assert!(busy.rooms_known);
         assert_eq!(busy.unavailable, Some(IndexUnavailable::Busy));
         assert_eq!(busy.rooms, vec![room("!b:x")]);
+
+        let failed = shown_state(
+            IndexState {
+                unavailable: Some(IndexUnavailable::Failed),
+                ..IndexState::default()
+            },
+            Some(&known),
+            Some(Pending::default()),
+            joined,
+        );
+        assert!(!failed.rooms_known);
+        assert!(failed.rooms.is_empty());
 
         let removed = shown_state(
             IndexState::default(),
