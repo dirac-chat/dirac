@@ -13,8 +13,12 @@ import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
 
 export function SpaceSearch() {
-  const scrollRef = useRef<HTMLDivElement>(null);
   const spaceId = useSpaceId();
+  return <SpaceSearchContent key={spaceId} spaceId={spaceId} />;
+}
+
+function SpaceSearchContent({ spaceId }: { spaceId: string }) {
+  const scrollRef = useRef<HTMLDivElement>(null);
   const space = useRoomSummary(spaceId);
   const roomStore = useRooms();
   const screenSize = useScreenSizeContext();

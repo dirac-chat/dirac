@@ -139,7 +139,13 @@ export function LobbyHeader({ showProfile, permissions }: LobbyHeaderProps) {
   const screenSize = useScreenSizeContext();
   const setMobileNavOpen = useSetMobileNavOpen();
 
-  const name = space?.name ?? '';
+  const [menuSpaceId, setMenuSpaceId] = useState(spaceId);
+  if (menuSpaceId !== spaceId) {
+    setMenuSpaceId(spaceId);
+    setMenuAnchor(undefined);
+  }
+
+  const name = space?.name || spaceId;
   const avatarUrl = space?.avatarUrl;
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {

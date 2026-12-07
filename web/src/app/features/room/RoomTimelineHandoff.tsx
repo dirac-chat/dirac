@@ -1,0 +1,90 @@
+import React, { ReactNode, useCallback, useLayoutEffect, useRef } from 'react';
+import { Box, config } from 'folds';
+import { DefaultPlaceholder, MessageBase } from '../../components/message';
+import * as css from './RoomTimeline.css';
+
+const HOLD_MS = 150;
+
+/** Same palette and spacing as the timeline while the room's details arrive. */
+export function RoomTimelinePlaceholder() {
+  return (
+    <Box
+      aria-hidden
+      data-timeline-loading
+      grow="Yes"
+      direction="Column"
+      justifyContent="End"
+      style={{ padding: `${config.space.S600} 0` }}
+    >
+      <MessageBase>
+        <DefaultPlaceholder />
+      </MessageBase>
+      <MessageBase>
+        <DefaultPlaceholder />
+      </MessageBase>
+      <MessageBase>
+        <DefaultPlaceholder />
+      </MessageBase>
+    </Box>
+  );
+}
+
+type HandoffProps = {
+  children: (hold: (scroll: HTMLElement) => void, ready: () => void) => ReactNode;
+};
+
+/** A short-lived, inert copy of the outgoing viewport while its successor opens. */
+export function RoomTimelineHandoff({ children }: HandoffProps) {
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const timeoutRef = useRef<number>(undefined);
+  const activeRef = useRef(false);
+
+  const clear = useCallback(() => {
+    window.clearTimeout(timeoutRef.current);
+    overlayRef.current?.replaceChildren();
+  }, []);
+  useLayoutEffect(() => {
+    activeRef.current = true;
+    return () => {
+      activeRef.current = false;
+      clear();
+    };
+  }, [clear]);
+
+  const hold = useCallback(
+    (scroll: HTMLElement) => {
+      const overlay = overlayRef.current;
+      if (!activeRef.current || !overlay || !scroll.clientHeight) return;
+      clear();
+      const copy = scroll.cloneNode(true) as HTMLElement;
+      // The copy has no live React tree or actions. Avoid loading players
+      // again and keep duplicate DOM IDs out of the document.
+      copy.removeAttribute('data-testid');
+      copy.inert = true;
+      copy.style.overflow = 'hidden';
+      copy.querySelectorAll('iframe, audio, video, [contenteditable]').forEach((el) => el.remove());
+      copy.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+      copy.querySelectorAll('[data-item-id], [data-message-id], [data-testid]').forEach((el) => {
+        el.removeAttribute('data-item-id');
+        el.removeAttribute('data-message-id');
+        el.removeAttribute('data-testid');
+      });
+      overlay.append(copy);
+      copy.scrollTop = scroll.scrollTop;
+      timeoutRef.current = window.setTimeout(clear, HOLD_MS);
+    },
+    [clear]
+  );
+
+  return (
+    <Box grow="Yes" direction="Column" style={{ position: 'relative', minHeight: 0 }}>
+      {children(hold, clear)}
+      <div
+        ref={overlayRef}
+        className={css.TimelineHandoff}
+        aria-hidden
+        data-testid="timeline-handoff"
+      />
+    </Box>
+  );
+}

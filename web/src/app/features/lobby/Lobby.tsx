@@ -48,7 +48,12 @@ import { SpaceHierarchy } from './SpaceHierarchy';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { getRoomPermissionsAPI, RoomPermissionsAPI } from '../../hooks/useRoomPermissions';
 import { IPowerLevels } from '../../hooks/usePowerLevels';
-import { privilegedCreators, roomPermissions, useRoomsDetails } from '../../hooks/useRoomDetails';
+import {
+  privilegedCreators,
+  roomPermissions,
+  useRoomDetails,
+  useRoomsDetails,
+} from '../../hooks/useRoomDetails';
 import { useAccountDataContent, useRooms } from '../../hooks/useRooms';
 import { useSpaceId } from '../../hooks/useSpaceRooms';
 import { useAccount, useCommand } from '../../../backend/hooks';
@@ -169,6 +174,33 @@ const useCanDropLobbyItem = (
  * joined or not, and the means to arrange it for those who may.
  */
 export function Lobby() {
+  const spaceId = useSpaceId();
+  const details = useRoomDetails(spaceId);
+  const permissions = useMemo(() => details && roomPermissions(details), [details]);
+  const [isDrawer, setDrawer] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const screenSize = useScreenSizeContext();
+  const [scroll, setScroll] = useState({ spaceId, onTop: true });
+  const showProfile = scroll.spaceId === spaceId && !scroll.onTop;
+  if (scroll.spaceId !== spaceId) setScroll({ spaceId, onTop: true });
+  const onTopChange = useCallback((onTop: boolean) => setScroll({ spaceId, onTop }), [spaceId]);
+
+  return (
+    <Box grow="Yes">
+      <Page>
+        <LobbyHeader showProfile={showProfile} permissions={permissions} />
+        <LobbyContent key={spaceId} onTopChange={onTopChange} />
+      </Page>
+      {screenSize === ScreenSize.Desktop && isDrawer && (
+        <>
+          <Line variant="Background" direction="Vertical" size="300" />
+          <MembersDrawer roomId={spaceId} onClose={() => setDrawer(false)} />
+        </>
+      )}
+    </Box>
+  );
+}
+
+function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }) {
   const navigate = useNavigate();
   const userId = useAccount();
   const command = useCommand();
@@ -186,9 +218,6 @@ export function Lobby() {
   const heroSectionRef = useRef<HTMLDivElement>(null);
   const [heroSectionHeight, setHeroSectionHeight] = useState<number>();
   const [spaceRooms, setSpaceRooms] = useAtom(spaceRoomsAtom);
-  const [isDrawer, setDrawer] = useSetting(settingsAtom, 'isPeopleDrawer');
-  const screenSize = useScreenSizeContext();
-  const [onTop, setOnTop] = useState(true);
   const [closedCategories, setClosedCategories] = useAtom(useClosedLobbyCategoriesAtom());
   const roomToParents = useAtomValue(roomToParentsAtom);
   const orphanSpaces = useOrphanSpaces(rooms, allRoomsAtom, roomToParents);
@@ -507,124 +536,113 @@ export function Lobby() {
   );
 
   return (
-    <Box grow="Yes">
-      <Page>
-        <LobbyHeader showProfile={!onTop} permissions={roomsPermissions.get(spaceId)} />
-        <Box style={{ position: 'relative' }} grow="Yes">
-          <Scroll ref={scrollRef} hideTrack visibility="Hover">
-            <PageContent>
-              <PageContentCenter data-testid="space-lobby">
-                <ScrollTopContainer
-                  scrollRef={scrollRef}
-                  anchorRef={heroSectionRef}
-                  onVisibilityChange={setOnTop}
-                >
-                  <IconButton
-                    onClick={() => virtualizer.scrollToOffset(0)}
-                    variant="SurfaceVariant"
-                    radii="Pill"
-                    outlined
-                    size="300"
-                    aria-label="Scroll to Top"
-                  >
-                    <Icon src={Icons.ChevronTop} size="300" />
-                  </IconButton>
-                </ScrollTopContainer>
-                <div
-                  style={{
-                    position: 'relative',
-                    height: virtualizer.getTotalSize(),
-                  }}
-                >
-                  <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
-                    <LobbyHero />
-                    {unlistedHere.map((failure) => (
-                      <NotListedNotice
-                        key={failure.roomId}
-                        error={failure}
-                        onListed={dropUnlisted}
-                        withCalls
-                      />
-                    ))}
-                  </PageHeroSection>
-                  {vItems.map((vItem) => {
-                    const item = hierarchy[vItem.index];
-                    if (!item) return null;
-                    const nextSpaceId = hierarchy[vItem.index + 1]?.space.roomId;
+    <Box style={{ position: 'relative' }} grow="Yes">
+      <Scroll ref={scrollRef} hideTrack visibility="Hover">
+        <PageContent>
+          <PageContentCenter data-testid="space-lobby">
+            <ScrollTopContainer
+              scrollRef={scrollRef}
+              anchorRef={heroSectionRef}
+              onVisibilityChange={onTopChange}
+            >
+              <IconButton
+                onClick={() => virtualizer.scrollToOffset(0)}
+                variant="SurfaceVariant"
+                radii="Pill"
+                outlined
+                size="300"
+                aria-label="Scroll to Top"
+              >
+                <Icon src={Icons.ChevronTop} size="300" />
+              </IconButton>
+            </ScrollTopContainer>
+            <div
+              style={{
+                position: 'relative',
+                height: virtualizer.getTotalSize(),
+              }}
+            >
+              <PageHeroSection ref={heroSectionRef} style={{ paddingTop: 0 }}>
+                <LobbyHero />
+                {unlistedHere.map((failure) => (
+                  <NotListedNotice
+                    key={failure.roomId}
+                    error={failure}
+                    onListed={dropUnlisted}
+                    withCalls
+                  />
+                ))}
+              </PageHeroSection>
+              {vItems.map((vItem) => {
+                const item = hierarchy[vItem.index];
+                if (!item) return null;
+                const nextSpaceId = hierarchy[vItem.index + 1]?.space.roomId;
 
-                    const categoryId = makeLobbyCategoryId(spaceId, item.space.roomId);
+                const categoryId = makeLobbyCategoryId(spaceId, item.space.roomId);
 
-                    return (
-                      <VirtualTile
-                        virtualItem={vItem}
-                        style={{
-                          paddingTop: vItem.index === 0 ? 0 : config.space.S500,
-                        }}
-                        ref={virtualizer.measureElement}
-                        key={vItem.index}
-                      >
-                        <SpaceHierarchy
-                          spaceItem={item.space}
-                          summary={spacesItems.get(item.space.roomId)}
-                          roomItems={item.rooms}
-                          allJoinedRooms={allJoinedRooms}
-                          mDirects={mDirects}
-                          roomsPermissions={roomsPermissions}
-                          categoryId={categoryId}
-                          closed={
-                            closedCategories.has(categoryId) ||
-                            (draggingItem ? 'space' in draggingItem : false)
-                          }
-                          handleClose={handleCategoryClick}
-                          draggingItem={draggingItem}
-                          onDragging={setDraggingItem}
-                          canDrop={canDrop}
-                          disabledReorder={reordering}
-                          nextSpaceId={nextSpaceId}
-                          getRoom={getRoom}
-                          pinned={sidebarSpaces.has(item.space.roomId)}
-                          togglePinToSidebar={togglePinToSidebar}
-                          onSpacesFound={handleSpacesFound}
-                          onOpenRoom={handleOpenRoom}
-                          dropFailure={dropFailure}
-                        />
-                      </VirtualTile>
-                    );
-                  })}
-                </div>
-                {reordering && (
-                  <Box
+                return (
+                  <VirtualTile
+                    virtualItem={vItem}
                     style={{
-                      position: 'absolute',
-                      bottom: config.space.S400,
-                      left: 0,
-                      right: 0,
-                      zIndex: 2,
-                      pointerEvents: 'none',
+                      paddingTop: vItem.index === 0 ? 0 : config.space.S500,
                     }}
-                    justifyContent="Center"
+                    ref={virtualizer.measureElement}
+                    key={vItem.index}
                   >
-                    <Chip
-                      variant="Secondary"
-                      outlined
-                      radii="Pill"
-                      before={<Spinner variant="Secondary" fill="Soft" size="100" />}
-                    >
-                      <Text size="L400">Reordering</Text>
-                    </Chip>
-                  </Box>
-                )}
-              </PageContentCenter>
-            </PageContent>
-          </Scroll>
-        </Box>
-      </Page>
-      {screenSize === ScreenSize.Desktop && isDrawer && (
-        <>
-          <Line variant="Background" direction="Vertical" size="300" />
-          <MembersDrawer roomId={spaceId} onClose={() => setDrawer(false)} />
-        </>
-      )}
+                    <SpaceHierarchy
+                      spaceItem={item.space}
+                      summary={spacesItems.get(item.space.roomId)}
+                      roomItems={item.rooms}
+                      allJoinedRooms={allJoinedRooms}
+                      mDirects={mDirects}
+                      roomsPermissions={roomsPermissions}
+                      categoryId={categoryId}
+                      closed={
+                        closedCategories.has(categoryId) ||
+                        (draggingItem ? 'space' in draggingItem : false)
+                      }
+                      handleClose={handleCategoryClick}
+                      draggingItem={draggingItem}
+                      onDragging={setDraggingItem}
+                      canDrop={canDrop}
+                      disabledReorder={reordering}
+                      nextSpaceId={nextSpaceId}
+                      getRoom={getRoom}
+                      pinned={sidebarSpaces.has(item.space.roomId)}
+                      togglePinToSidebar={togglePinToSidebar}
+                      onSpacesFound={handleSpacesFound}
+                      onOpenRoom={handleOpenRoom}
+                      dropFailure={dropFailure}
+                    />
+                  </VirtualTile>
+                );
+              })}
+            </div>
+            {reordering && (
+              <Box
+                style={{
+                  position: 'absolute',
+                  bottom: config.space.S400,
+                  left: 0,
+                  right: 0,
+                  zIndex: 2,
+                  pointerEvents: 'none',
+                }}
+                justifyContent="Center"
+              >
+                <Chip
+                  variant="Secondary"
+                  outlined
+                  radii="Pill"
+                  before={<Spinner variant="Secondary" fill="Soft" size="100" />}
+                >
+                  <Text size="L400">Reordering</Text>
+                </Chip>
+              </Box>
+            )}
+          </PageContentCenter>
+        </PageContent>
+      </Scroll>
     </Box>
   );
 }

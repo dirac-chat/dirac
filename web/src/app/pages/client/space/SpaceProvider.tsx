@@ -29,9 +29,5 @@ export function RouteSpaceProvider({ children }: RouteSpaceProviderProps) {
     );
   }
 
-  return (
-    <SpaceIdProvider key={selectedSpaceId} value={selectedSpaceId}>
-      {children}
-    </SpaceIdProvider>
-  );
+  return <SpaceIdProvider value={selectedSpaceId}>{children}</SpaceIdProvider>;
 }

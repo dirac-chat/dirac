@@ -47,9 +47,10 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { PopOut } from '../../components/popout';
 import { useTypingUsers } from '../../hooks/useTypingUsers';
-import { Member } from '../../../backend/protocol.gen';
+import { Member, RoomDetails } from '../../../backend/protocol.gen';
 import { memberName, useMembers } from '../../hooks/useMembers';
 import { usePrivilegedCreators, useRoomDetails } from '../../hooks/useRoomDetails';
+import { useRoomSummary } from '../../hooks/useRooms';
 import { useGetPowerTag } from '../../hooks/usePowerTags';
 import { AvatarPresence, PresenceBadge } from '../../components/presence';
 import { Presence, useRoomPresence } from '../../hooks/useUserPresence';
@@ -70,16 +71,17 @@ const NOBODY: readonly string[] = [];
 const HOLD_AFTER_SCROLL = 1000;
 
 type MemberDrawerHeaderProps = {
-  joinedCount: number;
+  joinedCount?: number;
   onClose: () => void;
 };
 function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
+  const label = joinedCount ? `${millify(joinedCount)} Members` : 'Members';
   return (
     <Header className={css.MembersDrawerHeader} variant="Background" size="600">
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes" alignItems="Center" gap="200">
-          <Text title={`${joinedCount} Members`} size="H5" truncate>
-            {`${millify(joinedCount)} Members`}
+          <Text title={joinedCount ? `${joinedCount} Members` : label} size="H5" truncate>
+            {label}
           </Text>
         </Box>
         <Box shrink="No" alignItems="Center">
@@ -183,7 +185,28 @@ type MembersDrawerProps = {
  * room beside it.
  */
 export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
+  const summary = useRoomSummary(roomId);
   const details = useRoomDetails(roomId);
+  const joinedCount = details?.summary.joinedCount || summary?.joinedCount;
+
+  return (
+    <Box
+      className={classNames(
+        { [css.MembersDrawer]: !fill },
+        ContainerColor({ variant: 'Background' })
+      )}
+      shrink="No"
+      grow={fill ? 'Yes' : undefined}
+      direction="Column"
+      data-testid="members-drawer"
+    >
+      <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
+      <MemberList key={roomId} roomId={roomId} details={details} />
+    </Box>
+  );
+}
+
+function MemberList({ roomId, details }: { roomId: string; details?: RoomDetails }) {
   const members = useMembers(roomId);
   const typing = useTypingUsers(roomId);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -194,7 +217,6 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
   const creators = usePrivilegedCreators(details);
   const getPowerTag = useGetPowerTag(roomId, creators, powerLevels);
 
-  const joinedCount = details?.summary.joinedCount ?? 0;
   const fetchingMembers = !details?.membersLoaded;
   const openUserRoomProfile = useOpenUserRoomProfile();
   const spaceId = useSpaceIdOptionally();
@@ -315,211 +337,199 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
   };
 
   return (
-    <Box
-      className={classNames(
-        { [css.MembersDrawer]: !fill },
-        ContainerColor({ variant: 'Background' })
-      )}
-      shrink="No"
-      grow={fill ? 'Yes' : undefined}
-      direction="Column"
-      data-testid="members-drawer"
-    >
-      <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
-      <Box className={css.MemberDrawerContentBase} grow="Yes">
-        <Scroll
-          ref={scrollRef}
-          variant="Background"
-          size="300"
-          visibility="Hover"
-          hideTrack
-          {...listHandlers}
-        >
-          <Box className={css.MemberDrawerContent} direction="Column" gap="200">
-            <Box ref={scrollTopAnchorRef} className={css.DrawerGroup} direction="Column" gap="200">
-              <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
-                <UseStateProvider initial={undefined}>
-                  {(anchor: RectCords | undefined, setAnchor) => (
-                    <PopOut
-                      anchor={anchor}
-                      position="Bottom"
-                      align="Start"
-                      offset={4}
-                      content={
-                        <MembershipFilterMenu
-                          names={FILTER_NAMES}
-                          selected={filterIndex}
-                          onSelect={setFilterIndex}
-                          requestClose={() => setAnchor(undefined)}
-                        />
+    <Box className={css.MemberDrawerContentBase} grow="Yes">
+      <Scroll
+        ref={scrollRef}
+        variant="Background"
+        size="300"
+        visibility="Hover"
+        hideTrack
+        {...listHandlers}
+      >
+        <Box className={css.MemberDrawerContent} direction="Column" gap="200">
+          <Box ref={scrollTopAnchorRef} className={css.DrawerGroup} direction="Column" gap="200">
+            <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
+              <UseStateProvider initial={undefined}>
+                {(anchor: RectCords | undefined, setAnchor) => (
+                  <PopOut
+                    anchor={anchor}
+                    position="Bottom"
+                    align="Start"
+                    offset={4}
+                    content={
+                      <MembershipFilterMenu
+                        names={FILTER_NAMES}
+                        selected={filterIndex}
+                        onSelect={setFilterIndex}
+                        requestClose={() => setAnchor(undefined)}
+                      />
+                    }
+                  >
+                    <Chip
+                      onClick={
+                        ((evt) =>
+                          setAnchor(
+                            evt.currentTarget.getBoundingClientRect()
+                          )) as MouseEventHandler<HTMLButtonElement>
                       }
+                      variant="Background"
+                      size="400"
+                      radii="300"
+                      before={<Icon src={Icons.Filter} size="50" />}
                     >
-                      <Chip
-                        onClick={
-                          ((evt) =>
-                            setAnchor(
-                              evt.currentTarget.getBoundingClientRect()
-                            )) as MouseEventHandler<HTMLButtonElement>
-                        }
-                        variant="Background"
-                        size="400"
-                        radii="300"
-                        before={<Icon src={Icons.Filter} size="50" />}
-                      >
-                        <Text size="T200">{filter.name}</Text>
-                      </Chip>
-                    </PopOut>
-                  )}
-                </UseStateProvider>
-                <UseStateProvider initial={undefined}>
-                  {(anchor: RectCords | undefined, setAnchor) => (
-                    <PopOut
-                      anchor={anchor}
-                      position="Bottom"
-                      align="End"
-                      offset={4}
-                      content={
-                        <MemberSortMenu
-                          names={ORDER_NAMES}
-                          selected={orderIndex}
-                          onSelect={setOrderIndex}
-                          requestClose={() => setAnchor(undefined)}
-                        />
+                      <Text size="T200">{filter.name}</Text>
+                    </Chip>
+                  </PopOut>
+                )}
+              </UseStateProvider>
+              <UseStateProvider initial={undefined}>
+                {(anchor: RectCords | undefined, setAnchor) => (
+                  <PopOut
+                    anchor={anchor}
+                    position="Bottom"
+                    align="End"
+                    offset={4}
+                    content={
+                      <MemberSortMenu
+                        names={ORDER_NAMES}
+                        selected={orderIndex}
+                        onSelect={setOrderIndex}
+                        requestClose={() => setAnchor(undefined)}
+                      />
+                    }
+                  >
+                    <Chip
+                      onClick={
+                        ((evt) =>
+                          setAnchor(
+                            evt.currentTarget.getBoundingClientRect()
+                          )) as MouseEventHandler<HTMLButtonElement>
                       }
+                      variant="Background"
+                      size="400"
+                      radii="300"
+                      after={<Icon src={Icons.Sort} size="50" />}
                     >
-                      <Chip
-                        onClick={
-                          ((evt) =>
-                            setAnchor(
-                              evt.currentTarget.getBoundingClientRect()
-                            )) as MouseEventHandler<HTMLButtonElement>
-                        }
-                        variant="Background"
-                        size="400"
-                        radii="300"
-                        after={<Icon src={Icons.Sort} size="50" />}
-                      >
-                        <Text size="T200">{order.name}</Text>
-                      </Chip>
-                    </PopOut>
-                  )}
-                </UseStateProvider>
-              </Box>
-              <Box direction="Column" gap="100">
-                <Input
-                  ref={searchInputRef}
-                  id="members-drawer-search"
-                  name="members-drawer-search"
-                  onChange={handleSearchChange}
-                  style={{ paddingRight: config.space.S200 }}
-                  placeholder="Type name..."
-                  variant="Surface"
-                  size="400"
-                  radii="400"
-                  before={<Icon size="50" src={Icons.Search} />}
-                  after={
-                    result && (
-                      <Chip
-                        variant={result.items.length > 0 ? 'Success' : 'Critical'}
-                        size="400"
-                        radii="Pill"
-                        aria-pressed
-                        onClick={() => {
-                          if (searchInputRef.current) {
-                            searchInputRef.current.value = '';
-                            searchInputRef.current.focus();
-                          }
-                          resetSearch();
-                        }}
-                        after={<Icon size="50" src={Icons.Cross} />}
-                      >
-                        <Text size="B300">{`${result.items.length || 'No'} ${
-                          result.items.length === 1 ? 'Result' : 'Results'
-                        }`}</Text>
-                      </Chip>
-                    )
-                  }
-                />
-              </Box>
+                      <Text size="T200">{order.name}</Text>
+                    </Chip>
+                  </PopOut>
+                )}
+              </UseStateProvider>
             </Box>
-
-            <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
-              <IconButton
-                onClick={() => virtualizer.scrollToOffset(0)}
+            <Box direction="Column" gap="100">
+              <Input
+                ref={searchInputRef}
+                id="members-drawer-search"
+                name="members-drawer-search"
+                onChange={handleSearchChange}
+                style={{ paddingRight: config.space.S200 }}
+                placeholder="Type name..."
                 variant="Surface"
-                radii="Pill"
-                outlined
-                size="300"
-                aria-label="Scroll to Top"
-              >
-                <Icon src={Icons.ChevronTop} size="300" />
-              </IconButton>
-            </ScrollTopContainer>
+                size="400"
+                radii="400"
+                before={<Icon size="50" src={Icons.Search} />}
+                after={
+                  result && (
+                    <Chip
+                      variant={result.items.length > 0 ? 'Success' : 'Critical'}
+                      size="400"
+                      radii="Pill"
+                      aria-pressed
+                      onClick={() => {
+                        if (searchInputRef.current) {
+                          searchInputRef.current.value = '';
+                          searchInputRef.current.focus();
+                        }
+                        resetSearch();
+                      }}
+                      after={<Icon size="50" src={Icons.Cross} />}
+                    >
+                      <Text size="B300">{`${result.items.length || 'No'} ${
+                        result.items.length === 1 ? 'Result' : 'Results'
+                      }`}</Text>
+                    </Chip>
+                  )
+                }
+              />
+            </Box>
+          </Box>
 
-            {!fetchingMembers && !result && listItems.length === 0 && (
-              <Text style={{ padding: config.space.S300 }} align="Center">
-                {`No "${filter.name}" Members`}
-              </Text>
-            )}
+          <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
+            <IconButton
+              onClick={() => virtualizer.scrollToOffset(0)}
+              variant="Surface"
+              radii="Pill"
+              outlined
+              size="300"
+              aria-label="Scroll to Top"
+            >
+              <Icon src={Icons.ChevronTop} size="300" />
+            </IconButton>
+          </ScrollTopContainer>
 
-            <Box className={css.MembersGroup} direction="Column" gap="100">
-              <div
-                style={{
-                  position: 'relative',
-                  height: virtualizer.getTotalSize(),
-                }}
-              >
-                {virtualItems.map((vItem) => {
-                  const item = listItems[vItem.index];
-                  if (isMemberListHeader(item)) {
-                    return (
-                      <Text
-                        style={{
-                          transform: `translateY(${vItem.start}px)`,
-                        }}
-                        data-index={vItem.index}
-                        ref={virtualizer.measureElement}
-                        key={`${roomId}-${vItem.index}`}
-                        className={classNames(css.MembersGroupLabel, css.DrawerVirtualItem)}
-                        size="L400"
-                      >
-                        {`${item.name} — ${item.count}`}
-                      </Text>
-                    );
-                  }
+          {!fetchingMembers && !result && listItems.length === 0 && (
+            <Text style={{ padding: config.space.S300 }} align="Center">
+              {`No "${filter.name}" Members`}
+            </Text>
+          )}
 
+          <Box className={css.MembersGroup} direction="Column" gap="100">
+            <div
+              style={{
+                position: 'relative',
+                height: virtualizer.getTotalSize(),
+              }}
+            >
+              {virtualItems.map((vItem) => {
+                const item = listItems[vItem.index];
+                if (isMemberListHeader(item)) {
                   return (
-                    <div
+                    <Text
                       style={{
                         transform: `translateY(${vItem.start}px)`,
                       }}
-                      className={css.DrawerVirtualItem}
                       data-index={vItem.index}
-                      key={`${roomId}-${item.userId}`}
                       ref={virtualizer.measureElement}
+                      key={`${roomId}-${vItem.index}`}
+                      className={classNames(css.MembersGroupLabel, css.DrawerVirtualItem)}
+                      size="L400"
                     >
-                      <MemberItem
-                        member={item}
-                        presence={presence.get(item.userId)}
-                        noPresence={!showPresence}
-                        onClick={handleMemberClick}
-                        pressed={openProfileUserId === item.userId}
-                        typing={typing.includes(item.userId)}
-                      />
-                    </div>
+                      {`${item.name} — ${item.count}`}
+                    </Text>
                   );
-                })}
-              </div>
-            </Box>
+                }
 
-            {fetchingMembers && (
-              <Box justifyContent="Center">
-                <Spinner />
-              </Box>
-            )}
+                return (
+                  <div
+                    style={{
+                      transform: `translateY(${vItem.start}px)`,
+                    }}
+                    className={css.DrawerVirtualItem}
+                    data-index={vItem.index}
+                    key={`${roomId}-${item.userId}`}
+                    ref={virtualizer.measureElement}
+                  >
+                    <MemberItem
+                      member={item}
+                      presence={presence.get(item.userId)}
+                      noPresence={!showPresence}
+                      onClick={handleMemberClick}
+                      pressed={openProfileUserId === item.userId}
+                      typing={typing.includes(item.userId)}
+                    />
+                  </div>
+                );
+              })}
+            </div>
           </Box>
-        </Scroll>
-      </Box>
+
+          {fetchingMembers && (
+            <Box justifyContent="Center">
+              <Spinner />
+            </Box>
+          )}
+        </Box>
+      </Scroll>
     </Box>
   );
 }

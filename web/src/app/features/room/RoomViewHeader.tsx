@@ -269,19 +269,21 @@ type RoomViewHeaderProps = {
   /** Whether the header is above the room's call rather than its timeline. */
   callView?: boolean;
   /** The room's pinned events, the one pinned first first. */
-  pinnedEventIds: string[];
+  pinnedEventIds?: string[];
   canPinEvent: boolean;
   /** Whether the member list is showing, where it has a place of its own. */
   membersOpen: boolean;
   onMembersToggle: () => void;
 };
+const NO_PINS: string[] = [];
+
 export function RoomViewHeader({
   room,
   direct,
   canInvite,
   canCall,
   callView,
-  pinnedEventIds,
+  pinnedEventIds = NO_PINS,
   canPinEvent,
   membersOpen,
   onMembersToggle,
@@ -293,7 +295,15 @@ export function RoomViewHeader({
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
   const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
 
-  const { name, topic } = room;
+  const [menuRoom, setMenuRoom] = useState(room.roomId);
+  if (menuRoom !== room.roomId) {
+    setMenuRoom(room.roomId);
+    setMenuAnchor(undefined);
+    setPinMenuAnchor(undefined);
+    setMentionsMenuAnchor(undefined);
+  }
+  const name = room.name || room.canonicalAlias || room.roomId;
+  const { topic } = room;
   const avatarUrl = mediaUrl(roomAvatarMxc(room, direct), 96);
 
   const setMobileNavOpen = useSetMobileNavOpen();
@@ -380,7 +390,7 @@ export function RoomViewHeader({
               {name}
             </Text>
             {topic && (
-              <UseStateProvider initial={false}>
+              <UseStateProvider key={roomId} initial={false}>
                 {(viewTopic, setViewTopic) => (
                   <>
                     <DrawerOrModal
@@ -421,7 +431,7 @@ export function RoomViewHeader({
         </Box>
         <Box shrink="No">
           {!callView && !isCallRoom(room) && (
-            <RoomCallButton roomId={room.roomId} direct={direct} canCall={canCall} />
+            <RoomCallButton key={roomId} roomId={room.roomId} direct={direct} canCall={canCall} />
           )}
           {callView && (
             <TooltipProvider

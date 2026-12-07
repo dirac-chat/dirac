@@ -2,6 +2,7 @@ import React, {
   MouseEventHandler,
   forwardRef,
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -237,14 +238,14 @@ const SpaceMenu = forwardRef<HTMLDivElement, SpaceMenuProps>(({ spaceId, request
 function SpaceHeader() {
   const spaceId = useSpaceId();
   const space = useRoomSummary(spaceId);
-  const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [menu, setMenu] = useState<{ spaceId: string; anchor: RectCords }>();
+  const menuAnchor = menu?.spaceId === spaceId ? menu.anchor : undefined;
+  if (menu && !menuAnchor) setMenu(undefined);
+  const closeMenu = () => setMenu(undefined);
 
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
     const cords = evt.currentTarget.getBoundingClientRect();
-    setMenuAnchor((currentState) => {
-      if (currentState) return undefined;
-      return cords;
-    });
+    setMenu(menuAnchor ? undefined : { spaceId, anchor: cords });
   };
 
   return (
@@ -253,7 +254,7 @@ function SpaceHeader() {
         <Box alignItems="Center" grow="Yes" gap="300">
           <Box grow="Yes" alignItems="Center" gap="100">
             <Text size="H4" truncate>
-              {space?.name}
+              {space?.name || spaceId}
             </Text>
             {space?.joinRule !== 'public' && <Icon src={Icons.Lock} size="50" />}
           </Box>
@@ -280,7 +281,7 @@ function SpaceHeader() {
               focusTrapOptions={{
                 initialFocus: false,
                 returnFocusOnDeactivate: false,
-                onDeactivate: () => setMenuAnchor(undefined),
+                onDeactivate: closeMenu,
                 clickOutsideDeactivates: drawerAwareClickOutsideDeactivates,
                 allowOutsideClick: drawerAwareAllowOutsideClick,
                 isKeyForward: (evt: KeyboardEvent) => evt.key === 'ArrowDown',
@@ -288,7 +289,7 @@ function SpaceHeader() {
                 escapeDeactivates: stopPropagation,
               }}
             >
-              <SpaceMenu spaceId={spaceId} requestClose={() => setMenuAnchor(undefined)} />
+              <SpaceMenu spaceId={spaceId} requestClose={closeMenu} />
             </FocusTrap>
           }
         />
@@ -475,6 +476,10 @@ export function Space() {
     overscan: 10,
   });
 
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [spaceId]);
+
   const handleCategoryClick = useCategoryHandler(setClosedCategories, (categoryId) =>
     closedCategories.has(categoryId)
   );
@@ -489,8 +494,8 @@ export function Space() {
   return (
     <PageNav>
       <SpaceHeader />
-      <PageNavContent scrollRef={scrollRef}>
-        <Box direction="Column" gap="300">
+      <PageNavContent scrollRef={scrollRef} data-testid="space-room-list">
+        <Box key={spaceId} direction="Column" gap="300">
           {space?.tombstoned && space.successor && (
             <SpaceTombstone roomId={spaceId} replacementRoomId={space.successor} />
           )}

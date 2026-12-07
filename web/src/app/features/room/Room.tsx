@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Box, Icon, Icons, Line, Spinner, Text, config } from 'folds';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Box, Line, Spinner, config } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
 import { Navigate, useParams } from 'react-router-dom';
 import { isKeyHotkey } from 'is-hotkey';
@@ -10,27 +10,23 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useKeyDown } from '../../hooks/useKeyDown';
 import { PanelErrorBoundary } from '../../components/error-boundary';
-import { Page, PageHeader } from '../../components/page';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { useRooms, useRoomSummary } from '../../hooks/useRooms';
-import { useOwnPermissions, useRoomDetails } from '../../hooks/useRoomDetails';
+import { useRoomDetails } from '../../hooks/useRoomDetails';
 import { useCallEmbed } from '../../hooks/useCallEmbed';
 import { callChatAtom } from '../../state/callEmbed';
 import { aliasOrRoomId, allParents, isCallRoom, roomToParentsOf } from '../../state/rooms';
-import { RoomToParents, StateEvent } from '../../../types/matrix/room';
+import { RoomToParents } from '../../../types/matrix/room';
 import { CallView } from '../call/CallView';
 import {
   NotListedNotice,
   repairsOutsideSpaces,
   unlistedRoomsAtom,
 } from '../../components/create-room';
-import { CallChatView } from './CallChatView';
-import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { useCheckMembership } from '../../hooks/useCheckMembership';
 import { mDirectAtom } from '../../state/mDirectList';
 import { RoomSummary } from '../../../backend/protocol.gen';
-import { BackRouteHandler } from '../../components/BackRouteHandler';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { JoinBeforeNavigate } from '../join-before-navigate';
 import { useSearchParamsViaServers } from '../../hooks/router/useSearchParamsViaServers';
@@ -39,41 +35,7 @@ import { useSelectedThread } from '../../hooks/router/useSelectedThread';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useAccount, useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { getSpacePath } from '../../pages/pathUtils';
-
-/** Shown in place of a room that cannot be shown: its name and why. */
-function RoomNotice({ title, children }: { title: string; children: React.ReactNode }) {
-  const screenSize = useScreenSizeContext();
-  return (
-    <Page>
-      <PageHeader balance>
-        <Box grow="Yes" alignItems="Center" gap="200">
-          {screenSize === ScreenSize.Mobile && (
-            <BackRouteHandler>
-              {(onBack) => (
-                <Box as="button" type="button" onClick={onBack} aria-label="Back">
-                  <Icon src={Icons.ArrowLeft} />
-                </Box>
-              )}
-            </BackRouteHandler>
-          )}
-          <Text size="H4" truncate data-testid="room-title">
-            {title}
-          </Text>
-        </Box>
-      </PageHeader>
-      <Box
-        grow="Yes"
-        direction="Column"
-        alignItems="Center"
-        justifyContent="Center"
-        gap="200"
-        style={{ padding: config.space.S400 }}
-      >
-        {children}
-      </Box>
-    </Page>
-  );
-}
+import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 
 /**
  * The calls repair of a room created in no space whose form was closed
@@ -99,26 +61,31 @@ function OutsideSpaceRepairs({ roomId }: { roomId: string }) {
 function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) {
   const { roomId } = room;
   const details = useRoomDetails(roomId);
-  const permissions = useOwnPermissions(details);
   const direct = useAtomValue(mDirectAtom).has(roomId);
   const markAsRead = useMarkAsRead();
   useCheckMembership(roomId);
+  const closeUserProfile = useCloseUserRoomProfile();
+  useLayoutEffect(() => closeUserProfile, [roomId, closeUserProfile]);
 
   // A call room is its call; another room shows its call while the account
   // is in it here, with the chat beside it or, on a phone, instead of it.
   const callEmbed = useCallEmbed();
   const callView = isCallRoom(room) || callEmbed?.roomId === roomId;
-  const chat = useAtomValue(callChatAtom);
+  const chatOpen = useAtomValue(callChatAtom);
+  const chat = callView && chatOpen;
 
   // A wide window has room for the member list beside the room, and keeps
   // it there from room to room. Elsewhere it opens over the room.
   const desktop = useScreenSizeContext() === ScreenSize.Desktop;
   const [membersBeside, setMembersBeside] = useSetting(settingsAtom, 'isPeopleDrawer');
-  const [membersOver, setMembersOver] = useState(false);
+  const [membersOverlayRoom, setMembersOverlayRoom] = useState<string>();
+  const membersOver = membersOverlayRoom === roomId;
+  if (membersOverlayRoom && !membersOver) setMembersOverlayRoom(undefined);
+  const closeMembersOverlay = () => setMembersOverlayRoom(undefined);
   const membersOpen = desktop ? membersBeside : membersOver;
   const toggleMembers = () => {
     if (desktop) setMembersBeside(!membersBeside);
-    else setMembersOver(!membersOver);
+    else setMembersOverlayRoom(membersOver ? undefined : roomId);
   };
 
   useKeyDown(
@@ -131,82 +98,49 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
     )
   );
 
-  if (!details) {
-    return (
-      <RoomNotice title={room.name}>
-        <Spinner variant="Secondary" size="400" />
-      </RoomNotice>
-    );
-  }
-
-  if (callView) {
-    return (
-      <Box grow="Yes">
-        {(desktop || !chat) && (
-          <Box grow="Yes" direction="Column">
-            <PanelErrorBoundary label="Room header" variant="inline">
-              <RoomViewHeader
-                room={room}
-                direct={direct}
-                canInvite={permissions.action('invite')}
-                canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
-                callView
-                pinnedEventIds={details.pinnedEventIds}
-                canPinEvent={permissions.stateEvent('m.room.pinned_events')}
-                membersOpen={membersOpen}
-                onMembersToggle={toggleMembers}
-              />
-            </PanelErrorBoundary>
-            <OutsideSpaceRepairs roomId={roomId} />
-            <Box grow="Yes">
-              <PanelErrorBoundary label="Call">
-                <CallView details={details} direct={direct} />
-              </PanelErrorBoundary>
-            </Box>
-          </Box>
-        )}
-        {chat && (
-          <>
-            {desktop && <Line variant="Background" direction="Vertical" size="300" />}
-            <PanelErrorBoundary label="Call chat">
-              <CallChatView room={room} details={details} direct={direct} eventId={eventId} />
-            </PanelErrorBoundary>
-          </>
-        )}
-        {desktop && membersBeside && !chat && (
-          <>
-            <Line variant="Background" direction="Vertical" size="300" />
-            <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
-              <MembersDrawer roomId={roomId} onClose={() => setMembersBeside(false)} />
-            </PanelErrorBoundary>
-          </>
-        )}
-        {!desktop && (
-          <DrawerOrModal
-            open={membersOver}
-            scope="room-members"
-            label="Members"
-            mobilePresentation="fullscreen"
-            requestClose={() => setMembersOver(false)}
-          >
-            <MembersDrawer roomId={roomId} onClose={() => setMembersOver(false)} fill />
-          </DrawerOrModal>
-        )}
-      </Box>
-    );
-  }
-
   return (
     <Box grow="Yes">
-      <RoomView
-        room={room}
-        details={details}
-        direct={direct}
-        eventId={eventId}
-        membersOpen={membersOpen}
-        onMembersToggle={toggleMembers}
-      />
-      {desktop && membersBeside && (
+      {callView && (desktop || !chat) && (
+        <RoomView
+          key="call"
+          room={room}
+          details={details}
+          direct={direct}
+          eventId={eventId}
+          membersOpen={membersOpen}
+          onMembersToggle={toggleMembers}
+          callPanel={
+            <>
+              <OutsideSpaceRepairs roomId={roomId} />
+              <Box grow="Yes">
+                <PanelErrorBoundary label="Call" resetKeys={[roomId]}>
+                  {details ? (
+                    <CallView key={roomId} details={details} direct={direct} />
+                  ) : (
+                    <Box grow="Yes" alignItems="Center" justifyContent="Center">
+                      <Spinner variant="Secondary" size="400" />
+                    </Box>
+                  )}
+                </PanelErrorBoundary>
+              </Box>
+            </>
+          }
+        />
+      )}
+      {desktop && chat && <Line variant="Background" direction="Vertical" size="300" />}
+      {(!callView || chat) && (
+        <RoomView
+          key="chat"
+          room={room}
+          details={details}
+          direct={direct}
+          eventId={eventId}
+          membersOpen={!callView && membersOpen}
+          onMembersToggle={toggleMembers}
+          callChat={chat}
+        />
+      )}
+      {desktop && membersBeside && !chat && (
         <>
           <Line variant="Background" direction="Vertical" size="300" />
           <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
@@ -220,9 +154,9 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
           scope="room-members"
           label="Members"
           mobilePresentation="fullscreen"
-          requestClose={() => setMembersOver(false)}
+          requestClose={closeMembersOverlay}
         >
-          <MembersDrawer roomId={roomId} onClose={() => setMembersOver(false)} fill />
+          <MembersDrawer roomId={roomId} onClose={closeMembersOverlay} fill />
         </DrawerOrModal>
       )}
     </Box>
@@ -287,7 +221,7 @@ export function Room({ scope }: { scope: 'home' | 'direct' | 'space' }) {
 
   return (
     <PanelErrorBoundary label="Room" resetKeys={[roomId]}>
-      <JoinedRoom key={roomId} room={room} eventId={eventId} />
+      <JoinedRoom room={room} eventId={eventId} />
     </PanelErrorBoundary>
   );
 }

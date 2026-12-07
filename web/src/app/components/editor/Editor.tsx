@@ -96,11 +96,18 @@ const withInlineVoidDeleteFix = (editor: Editor): Editor => {
   return editor;
 };
 
-export const useEditor = (): Editor => {
-  const [editor] = useState(() =>
-    withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))))
-  );
-  return editor;
+const createRoomEditor = (): Editor =>
+  withInlineVoidDeleteFix(withInline(withVoid(withReact(withHistory(createEditor())))));
+
+export const useEditor = (scope?: string): Editor => {
+  const [state, setState] = useState(() => ({ scope, editor: createRoomEditor() }));
+  if (state.scope !== scope) {
+    // A new scope starts with a fresh document, history and selection.
+    const editor = createRoomEditor();
+    setState({ scope, editor });
+    return editor;
+  }
+  return state.editor;
 };
 
 export type EditorChangeHandler = (value: Descendant[]) => void;

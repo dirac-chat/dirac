@@ -1,6 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { RecipeVariants, recipe } from '@vanilla-extract/recipes';
-import { DefaultReset, config } from 'folds';
+import { DefaultReset, color, config } from 'folds';
 
 export const TimelineFloat = recipe({
   base: [
@@ -46,4 +46,13 @@ globalStyle(`${TimelineScroll}::-webkit-scrollbar`, {
       display: 'none',
     },
   },
+});
+
+export const TimelineHandoff = style({
+  position: 'absolute',
+  inset: 0,
+  overflow: 'hidden',
+  zIndex: 2,
+  background: color.Surface.Container,
+  selectors: { '&:empty': { display: 'none' } },
 });

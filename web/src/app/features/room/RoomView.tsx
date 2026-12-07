@@ -1,10 +1,11 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { Box, Text, config } from 'folds';
+import React, { ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import { Box, Text, config, toRem } from 'folds';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
 import { RoomTimeline } from './RoomTimeline';
+import { RoomTimelineHandoff, RoomTimelinePlaceholder } from './RoomTimelineHandoff';
 import { RoomViewTyping } from './RoomViewTyping';
 import { RoomTombstone } from './RoomTombstone';
 import { RoomInput } from './RoomInput';
@@ -27,6 +28,8 @@ import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/pro
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { StateEvent } from '../../../types/matrix/room';
 import { CallEndedNotice } from '../call/CallEndedNotice';
+import { CallChatHeader } from './CallChatHeader';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 
 const FN_KEYS_REGEX = /^F\d+$/;
 const shouldFocusMessageField = (evt: KeyboardEvent): boolean => {
@@ -71,15 +74,17 @@ export function RoomView({
   membersOpen,
   onMembersToggle,
   callChat,
+  callPanel,
 }: {
   room: RoomSummary;
-  details: RoomDetails;
+  details?: RoomDetails;
   direct: boolean;
   eventId?: string;
   membersOpen: boolean;
   onMembersToggle: () => void;
   /** Shown as the chat beside the room's call, which has the room's header. */
   callChat?: boolean;
+  callPanel?: ReactNode;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const roomViewRef = useRef<HTMLDivElement>(null);
@@ -95,6 +100,7 @@ export function RoomView({
     }, [])
   );
 
+  const desktop = useScreenSizeContext() === ScreenSize.Desktop;
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
 
@@ -102,7 +108,7 @@ export function RoomView({
   useRetainStream('recentEmoji', {}, useAccount());
 
   const { roomId } = room;
-  const editor = useEditor();
+  const editor = useEditor(roomId);
   // Hide the read-receipt bar while the mobile inline emoji board is up (it
   // sits below the board there and would flash into view as the board resizes).
   const [inlineEmojiOpen, setInlineEmojiOpen] = useState(false);
@@ -118,12 +124,17 @@ export function RoomView({
   const threadRootId = useSelectedThread();
   const { openThread, clearThread } = useRoomThreadNavigation();
   const [jump, setJump] = useState<{
+    roomId: string;
     eventId?: string;
     threadRootId?: string;
     targetId?: string;
-  }>({ eventId, threadRootId });
-  const sameRoute = jump.eventId === eventId && jump.threadRootId === threadRootId;
-  if (!sameRoute) setJump({ eventId, threadRootId });
+  }>({ roomId, eventId, threadRootId });
+  const sameRoute =
+    jump.roomId === roomId && jump.eventId === eventId && jump.threadRootId === threadRootId;
+  if (!sameRoute) {
+    setJump({ roomId, eventId, threadRootId });
+    if (jump.roomId !== roomId) setInlineEmojiOpen(false);
+  }
   const aroundEventId = sameRoute ? jump.targetId : undefined;
   const focus = useMemo<Focus>(() => {
     if (threadRootId) return { t: 'thread', rootId: threadRootId };
@@ -152,7 +163,7 @@ export function RoomView({
         return;
       }
       setEditItem(undefined);
-      setJump({ eventId, threadRootId, targetId });
+      setJump({ roomId, eventId, threadRootId, targetId });
       // Back at the newest messages, the address stops naming an event, or
       // the timeline would go looking for it again. The router applies
       // navigations in a transition; flushing keeps the address and the
@@ -190,7 +201,7 @@ export function RoomView({
     window,
     useCallback(
       (evt) => {
-        if (editableActiveElement()) return;
+        if (!roomInputRef.current || editableActiveElement()) return;
         const portalContainer = document.getElementById('portalContainer');
         if (portalContainer && portalContainer.children.length > 0) {
           return;
@@ -204,59 +215,75 @@ export function RoomView({
   );
 
   return (
-    <Page ref={roomViewRef}>
-      {!callChat && (
+    <Page
+      ref={roomViewRef}
+      style={callChat ? { width: desktop ? toRem(456) : '100%', flex: '0 0 auto' } : undefined}
+    >
+      {callChat ? (
+        <CallChatHeader />
+      ) : (
         <PanelErrorBoundary label="Room header" variant="inline">
           <RoomViewHeader
             room={room}
             direct={direct}
             canInvite={permissions.action('invite')}
             canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
-            pinnedEventIds={details.pinnedEventIds}
+            callView={!!callPanel}
+            pinnedEventIds={details?.pinnedEventIds}
             canPinEvent={permissions.stateEvent('m.room.pinned_events')}
             membersOpen={membersOpen}
             onMembersToggle={onMembersToggle}
           />
         </PanelErrorBoundary>
       )}
-      {!callChat && <CallEndedNotice roomId={roomId} />}
-      {/* Above the measured area, as in v1.9.3: the upload board's share is of
-          the timeline itself. */}
-      {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
-      <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
-        <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
-          <PerfProfiler id="RoomTimeline">
-            <RoomTimeline
-              key={`${roomId} ${threadRootId ?? ''} ${aroundEventId ?? ''}`}
-              room={room}
-              details={details}
-              permissions={permissions}
-              direct={direct}
-              focus={focus}
-              showHidden={showHidden}
-              eventId={eventId}
-              onJump={handleJump}
-              onOpenThread={handleOpenThread}
-              roomInputRef={roomInputRef}
-              editor={editor}
-              editId={edit.showHidden === showHidden ? editItem?.id : undefined}
-              onEdit={setEditItem}
-            />
-          </PerfProfiler>
-        </PanelErrorBoundary>
-        <PanelErrorBoundary label="Typing indicator" variant="inline">
-          <RoomViewTyping roomId={roomId} />
-        </PanelErrorBoundary>
-      </Box>
-      <Box shrink="No" direction="Column">
-        <div style={{ padding: `0 ${config.space.S400}` }}>
-          {room.tombstoned ? (
-            <RoomTombstone roomId={roomId} replacementRoomId={room.successor} />
-          ) : (
-            <>
-              {canMessage && (
+      {callPanel ?? (
+        <>
+          {!callChat && <CallEndedNotice key={roomId} roomId={roomId} />}
+          {/* The upload board is sized relative to the timeline, below the thread header. */}
+          {threadRootId && <ThreadRootHeader roomName={room.name} onBack={handleCloseThread} />}
+          <Box ref={timelineAreaRef} grow="Yes" direction="Column" style={{ minHeight: 0 }}>
+            <RoomTimelineHandoff>
+              {(hold, ready) =>
+                details ? (
+                  <PanelErrorBoundary label="Timeline" resetKeys={[roomId, threadRootId]}>
+                    <PerfProfiler id="RoomTimeline">
+                      <RoomTimeline
+                        key={JSON.stringify([roomId, threadRootId, aroundEventId])}
+                        room={room}
+                        details={details}
+                        permissions={permissions}
+                        direct={direct}
+                        focus={focus}
+                        showHidden={showHidden}
+                        eventId={eventId}
+                        onJump={handleJump}
+                        onOpenThread={handleOpenThread}
+                        roomInputRef={roomInputRef}
+                        editor={editor}
+                        editId={edit.showHidden === showHidden ? editItem?.id : undefined}
+                        onEdit={setEditItem}
+                        onHold={hold}
+                        onReady={ready}
+                      />
+                    </PerfProfiler>
+                  </PanelErrorBoundary>
+                ) : (
+                  <RoomTimelinePlaceholder />
+                )
+              }
+            </RoomTimelineHandoff>
+            <PanelErrorBoundary label="Typing indicator" variant="inline">
+              <RoomViewTyping key={roomId} roomId={roomId} />
+            </PanelErrorBoundary>
+          </Box>
+          <Box shrink="No" direction="Column" data-testid="room-composer">
+            <div style={{ padding: `0 ${config.space.S400}` }}>
+              {room.tombstoned ? (
+                <RoomTombstone key={roomId} roomId={roomId} replacementRoomId={room.successor} />
+              ) : canMessage ? (
                 <PanelErrorBoundary label="Message composer" variant="inline" resetKeys={[roomId]}>
                   <RoomInput
+                    key={roomId}
                     editor={editor}
                     fileDropContainerRef={roomViewRef}
                     roomId={roomId}
@@ -274,29 +301,31 @@ export function RoomView({
                     ref={roomInputRef}
                   />
                 </PanelErrorBoundary>
-              )}
-              {!canMessage && (
+              ) : (
                 <RoomInputPlaceholder
                   style={{ padding: config.space.S200 }}
                   alignItems="Center"
                   justifyContent="Center"
+                  aria-busy={details ? undefined : true}
                 >
-                  <Text align="Center">You do not have permission to post in this room</Text>
+                  {details && (
+                    <Text align="Center">You do not have permission to post in this room</Text>
+                  )}
                 </RoomInputPlaceholder>
               )}
-            </>
-          )}
-        </div>
-        <div style={inlineEmojiOpen ? { display: 'none' } : undefined}>
-          {hideActivity ? (
-            <RoomViewFollowingPlaceholder />
-          ) : (
-            <PanelErrorBoundary label="Read receipts" variant="inline">
-              <RoomViewFollowing roomId={roomId} focus={focus} />
-            </PanelErrorBoundary>
-          )}
-        </div>
-      </Box>
+            </div>
+            <div style={inlineEmojiOpen ? { display: 'none' } : undefined}>
+              {hideActivity ? (
+                <RoomViewFollowingPlaceholder />
+              ) : (
+                <PanelErrorBoundary label="Read receipts" variant="inline">
+                  <RoomViewFollowing key={roomId} roomId={roomId} focus={focus} />
+                </PanelErrorBoundary>
+              )}
+            </div>
+          </Box>
+        </>
+      )}
     </Page>
   );
 }

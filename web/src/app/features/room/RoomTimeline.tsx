@@ -163,8 +163,7 @@ const AROUND_ROWS = 40;
 const PAUSED_ROWS = LATEST_ROWS + PAGE_ROWS;
 /** How close to the top, in pixels, loading older events starts. */
 const LOAD_MORE_DISTANCE = 600;
-// How long the timeline has to be done loading before it is decided whether
-// to offer the way to where reading stopped.
+// Let opening history settle before allowing the automatic read receipt.
 const UNREAD_LOOK_DELAY = 800;
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
@@ -841,6 +840,8 @@ type RoomTimelineProps = {
   /** The `id` of the item being edited. */
   editId?: string;
   onEdit: (item?: EventItem) => void;
+  onHold: (scroll: HTMLElement) => void;
+  onReady: () => void;
 };
 
 export function RoomTimeline({
@@ -857,6 +858,8 @@ export function RoomTimeline({
   editor,
   editId,
   onEdit,
+  onHold,
+  onReady,
 }: RoomTimelineProps) {
   const { roomId } = room;
   const openUserRoomProfile = useOpenUserRoomProfile();
@@ -1158,7 +1161,7 @@ export function RoomTimeline({
     window.clearTimeout(markReadTimerRef.current);
     markReadTimerRef.current = window.setTimeout(() => markReadCheckRef.current(), 600);
   }, []);
-  useEffect(() => () => window.clearTimeout(markReadTimerRef.current), []);
+  useLayoutEffect(() => () => window.clearTimeout(markReadTimerRef.current), []);
 
   const setFollowingState = useCallback(
     (value: boolean) => {
@@ -1445,9 +1448,12 @@ export function RoomTimeline({
   // After every change to what is rendered, put the view back where it was.
   useLayoutEffect(() => {
     const scroll = scrollRef.current;
-    if (!scroll || placeLinked()) return;
+    if (!scroll || status !== 'ready') return;
+    if (placeLinked()) {
+      if (positionedRef.current) onReady();
+      return;
+    }
     if (!positionedRef.current) {
-      if (status !== 'ready' || rows.length === 0) return;
       positionedRef.current = true;
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
       scrollToBottom(scroll, 'instant');
@@ -1460,11 +1466,21 @@ export function RoomTimeline({
         }
       }
       recordAnchor();
-      return;
+    } else {
+      restorePosition();
+      recordAnchor();
     }
-    restorePosition();
-    recordAnchor();
-  }, [items, rows, status, placeLinked, restorePosition, recordAnchor, setFollowingState]);
+    onReady();
+  }, [items, rows, status, placeLinked, restorePosition, recordAnchor, setFollowingState, onReady]);
+
+  // The handoff captures only the already positioned viewport. Keyed
+  // teardown cancels this room's listeners, timers and pending UI actions.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current;
+    return () => {
+      if (scroll && positionedRef.current) onHold(scroll);
+    };
+  }, [onHold]);
 
   // Images, previews and the composer change heights without a render here.
   useEffect(() => {
@@ -1560,23 +1576,25 @@ export function RoomTimeline({
     const view = scroll.getBoundingClientRect();
     return element.getBoundingClientRect().bottom > view.top - view.height;
   }, []);
+  const unreadOfferMadeRef = useRef(false);
+  useLayoutEffect(() => {
+    if (focus.t !== 'live' || status !== 'ready' || provisional || unreadOfferMadeRef.current)
+      return;
+    unreadOfferMadeRef.current = true;
+    if (!hasUnread || !fullyReadEventId || dismissedUnread.get(roomId) === fullyReadEventId) return;
+    // The initial position has already been applied in the layout phase.
+    if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
+  }, [focus, status, provisional, hasUnread, fullyReadEventId, roomId, rowNear]);
+
   useEffect(() => {
-    if (focus.t !== 'live' || status !== 'ready' || unreadLookedRef.current) return undefined;
-    // Decided on this run's count only: a count kept from before, or one
-    // not made yet, may say nothing is unread, and a look made on it would
-    // let the room be marked read once the real count comes.
-    if (provisional) return undefined;
-    // A room loads more than it starts with as it opens: the look comes once
-    // the loading has settled.
+    if (focus.t !== 'live' || status !== 'ready' || provisional || unreadLookedRef.current)
+      return undefined;
     const timer = window.setTimeout(() => {
       unreadLookedRef.current = true;
       setUnreadLooked(true);
-      if (!hasUnreadRef.current || !fullyReadEventId) return;
-      if (dismissedUnread.get(roomId) === fullyReadEventId) return;
-      if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
     }, UNREAD_LOOK_DELAY);
     return () => window.clearTimeout(timer);
-  }, [focus, status, items.length, loadingBack, fullyReadEventId, roomId, rowNear, provisional]);
+  }, [focus, status, items.length, loadingBack, provisional]);
   const dismissUnreadTarget = useCallback(() => {
     if (unreadTargetRef.current) dismissedUnread.set(roomId, unreadTargetRef.current);
     setUnreadTarget(undefined);
@@ -2110,6 +2128,7 @@ export function RoomTimeline({
           onScroll={handleScroll}
           style={{ overflowAnchor: 'none' }}
           data-testid="timeline"
+          data-timeline-loading={status !== 'ready' || undefined}
         >
           <Box
             ref={contentRef}
@@ -2117,8 +2136,9 @@ export function RoomTimeline({
             justifyContent="End"
             style={{ minHeight: '100%', padding: `${config.space.S600} 0` }}
           >
-            {!showPlaceholders && atRoomStart && rows.length > 0 && !inThread && (
+            {!showPlaceholders && atRoomStart && !inThread && (
               <div
+                data-room-intro
                 style={{
                   padding: `${config.space.S700} ${config.space.S400} ${config.space.S600} ${
                     messageLayout === MessageLayout.Compact ? config.space.S400 : toRem(64)

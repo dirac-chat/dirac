@@ -15,7 +15,7 @@ export function LobbyHero() {
   const spaceId = useSpaceId();
   const space = useRoomSummary(spaceId);
 
-  const name = space?.name ?? '';
+  const name = space?.name || spaceId;
   const topic = space?.topic;
   const avatarUrl = space?.avatarUrl;
 
@@ -34,7 +34,7 @@ export function LobbyHero() {
       title={name}
       subTitle={
         topic && (
-          <UseStateProvider initial={false}>
+          <UseStateProvider key={spaceId} initial={false}>
             {(viewTopic, setViewTopic) => (
               <>
                 <DrawerOrModal

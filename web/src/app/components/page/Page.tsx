@@ -89,9 +89,11 @@ export const PageNavHeader = as<'header', css.PageNavHeaderVariants>(
 export function PageNavContent({
   scrollRef,
   children,
+  ...props
 }: {
   children: ReactNode;
   scrollRef?: MutableRefObject<HTMLDivElement | null>;
+  'data-testid'?: string;
 }) {
   return (
     <Box grow="Yes" direction="Column">
@@ -103,7 +105,9 @@ export function PageNavContent({
         hideTrack
         visibility="Hover"
       >
-        <div className={css.PageNavContent}>{children}</div>
+        <div className={css.PageNavContent} {...props}>
+          {children}
+        </div>
       </Scroll>
     </Box>
   );

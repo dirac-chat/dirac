@@ -662,7 +662,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // editor and clear it, so text staged while we're mounted (e.g. an Android
     // share) is inserted exactly once and the stager may append to a non-empty
     // atom without duplicating what already reached the editor.
-    useEffect(() => {
+    useLayoutEffect(() => {
       // Restore the normal editor in the layout phase before inserting shares.
       if (msgDraft.length === 0 || editing) return;
       if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
