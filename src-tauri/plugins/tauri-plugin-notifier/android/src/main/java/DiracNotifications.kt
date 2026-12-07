@@ -2,6 +2,7 @@ package chat.dirac.notifications
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -14,6 +15,9 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.annotation.SuppressLint
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
@@ -71,6 +75,24 @@ object DiracNotifications {
   private const val KEEP_MESSAGES = 6
 
   private val lock = Any()
+
+  /** A notification as Dirac last left it: listed by Android, or about to be. */
+  private class Posted(val tag: String, val id: Int, val notification: Notification, val postTime: Long)
+
+  // Android drops the updates of an app that posts more than five a second
+  // ("Shedding"), and lists a post only a moment after it is made. Every post
+  // goes out through this outbox, one each SEND_GAP_MS at most; a newer
+  // version of a notification still waiting there takes the older one's
+  // place, and the next post builds on the newest version.
+  private const val SEND_GAP_MS = 300L
+  /** How long a post that went out is preferred to Android's list. */
+  private const val SETTLE_MS = 2_000L
+  private val outbox = LinkedHashMap<String, Posted>()
+  private val sent = HashMap<String, Posted>()
+  private var lastSend = 0L
+  private var flushing = false
+  private var appContext: Context? = null
+  private val handler by lazy { Handler(Looper.getMainLooper()) }
 
   /** Creates Dirac's notification channels; cheap once they exist. */
   @JvmStatic
@@ -140,7 +162,6 @@ object DiracNotifications {
   @JvmStatic
   fun cancel(context: Context, json: String) {
     val request = JSONObject(json)
-    val manager = NotificationManagerCompat.from(context)
     synchronized(lock) {
       val account = request.optString("account").takeIf { request.has("account") }
       // One event's message, which is not to be told after all.
@@ -156,7 +177,7 @@ object DiracNotifications {
       // Android applies a cancel a moment later: what goes now is counted
       // out of the groups by hand.
       val gone = mutableSetOf<String>()
-      for (shown in active(context)) {
+      for (shown in standing(context)) {
         val extras = shown.notification.extras
         val ofAccount = extras.getString(EXTRA_ACCOUNT)
         if (shown.id == ID_TEST || shown.id == ID_SUMMARY || ofAccount == null) continue
@@ -171,16 +192,16 @@ object DiracNotifications {
           else -> true
         }
         if (goes) {
-          manager.cancel(shown.tag, shown.id)
+          withdraw(context, shown.tag, shown.id)
           gone.add(shown.tag)
         }
       }
-      for (shown in active(context)) {
+      for (shown in standing(context)) {
         if (shown.id != ID_SUMMARY) continue
         val of = shown.notification.extras.getString(EXTRA_ACCOUNT) ?: continue
         if (account != null && of != account) continue
         // A group goes with its last member.
-        if (members(context, of, gone).isEmpty()) manager.cancel(shown.tag, shown.id)
+        if (members(context, of, gone).isEmpty()) withdraw(context, shown.tag, shown.id)
       }
     }
   }
@@ -192,7 +213,7 @@ object DiracNotifications {
    */
   private fun withoutEvent(context: Context, account: String, room: String, event: String): Boolean {
     val tag = roomTag(account, room)
-    val shown = active(context).firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return true
+    val shown = standing(context).firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return true
     val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification)
       ?: return false
     val left = style.messages.filter { it.extras.getString(EXTRA_EVENT_ID) != event }
@@ -206,13 +227,13 @@ object DiracNotifications {
       .setContentText(last.text)
       .setSilent(true)
       .build()
-    NotificationManagerCompat.from(context).notify(tag, ID_ROOM, updated)
+    send(context, tag, ID_ROOM, updated)
     return true
   }
 
   /** The account's notifications besides its summary, less those in `gone`. */
   private fun members(context: Context, account: String, gone: Set<String> = emptySet()) =
-    active(context).filter {
+    standing(context).filter {
       it.id != ID_SUMMARY && it.id != ID_TEST && it.tag !in gone &&
         it.notification.extras.getString(EXTRA_ACCOUNT) == account
     }
@@ -320,6 +341,70 @@ object DiracNotifications {
     }
   }
 
+  private fun key(tag: String, id: Int) = "$id|$tag"
+
+  /** Posts `notification` now, or once the gap since the last post has passed. */
+  private fun send(context: Context, tag: String, id: Int, notification: Notification) {
+    appContext = context.applicationContext
+    val posted = Posted(tag, id, notification, System.currentTimeMillis())
+    val now = SystemClock.elapsedRealtime()
+    if (outbox.isEmpty() && now - lastSend >= SEND_GAP_MS) {
+      deliver(context, posted, now)
+      return
+    }
+    // A newer version keeps the older one's place in line.
+    outbox[key(tag, id)] = posted
+    if (!flushing) {
+      flushing = true
+      handler.postDelayed({ flush() }, (lastSend + SEND_GAP_MS - now).coerceAtLeast(0))
+    }
+  }
+
+  private fun deliver(context: Context, posted: Posted, now: Long) {
+    lastSend = now
+    sent[key(posted.tag, posted.id)] = posted
+    try {
+      NotificationManagerCompat.from(context).notify(posted.tag, posted.id, posted.notification)
+    } catch (error: RuntimeException) {
+      sent.remove(key(posted.tag, posted.id))
+    }
+  }
+
+  private fun flush() {
+    synchronized(lock) {
+      val context = appContext
+      val next = outbox.entries.firstOrNull()
+      if (context == null || next == null) {
+        flushing = false
+        return
+      }
+      outbox.remove(next.key)
+      deliver(context, next.value, SystemClock.elapsedRealtime())
+      if (outbox.isEmpty()) flushing = false else handler.postDelayed({ flush() }, SEND_GAP_MS)
+    }
+  }
+
+  /** Removes a notification, also one still waiting to go out. */
+  private fun withdraw(context: Context, tag: String, id: Int) {
+    outbox.remove(key(tag, id))
+    sent.remove(key(tag, id))
+    NotificationManagerCompat.from(context).cancel(tag, id)
+  }
+
+  /**
+   * Dirac's notifications as they stand: Android's list, with what went out
+   * a moment ago or still waits to in place of what Android lists for them.
+   */
+  private fun standing(context: Context): List<Posted> {
+    val now = System.currentTimeMillis()
+    sent.values.removeAll { now - it.postTime > SETTLE_MS }
+    val mine = LinkedHashMap(sent).apply { putAll(outbox) }
+    val listed = active(context)
+      .map { Posted(it.tag ?: "", it.id, it.notification, it.postTime) }
+      .filter { key(it.tag, it.id) !in mine }
+    return listed + mine.values
+  }
+
   private fun strings(array: JSONArray): Set<String> = (0 until array.length()).map { array.getString(it) }.toSet()
 
   private fun roomTag(account: String, room: String) = "room|$account|$room"
@@ -377,7 +462,7 @@ object DiracNotifications {
     val me = Person.Builder().setName("You").setKey(account).build()
     val sender = Person.Builder().setName(senderName).setKey(request.optString("sender")).build()
     // The messages already shown for the room stay, newest last.
-    val previous = active(context).firstOrNull { it.tag == tag && it.id == ID_ROOM }
+    val previous = standing(context).firstOrNull { it.tag == tag && it.id == ID_ROOM }
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
     style.conversationTitle = if (direct) null else title
@@ -430,7 +515,7 @@ object DiracNotifications {
       .setSilent(replaces)
       .addExtras(extras(account, room, event, title))
       .build()
-    NotificationManagerCompat.from(context).notify(tag, ID_ROOM, notification)
+    send(context, tag, ID_ROOM, notification)
     postSummary(context, account, accountName, channel, tag, title)
     return true
   }
@@ -470,7 +555,7 @@ object DiracNotifications {
       .setAutoCancel(true)
       .addExtras(extras(account, null, null, "Invitations"))
       .build()
-    NotificationManagerCompat.from(context).notify(tag, ID_INVITES, notification)
+    send(context, tag, ID_INVITES, notification)
     postSummary(context, account, accountName, channel, tag, "Invitations")
     return true
   }
@@ -510,7 +595,7 @@ object DiracNotifications {
       .setAutoCancel(true)
       .addExtras(extras(account, null, null))
       .build()
-    NotificationManagerCompat.from(context).notify(tag, ID_SUMMARY, summary)
+    send(context, tag, ID_SUMMARY, summary)
   }
 
   private fun postTest(context: Context, request: JSONObject): Boolean {
@@ -525,7 +610,7 @@ object DiracNotifications {
       .setContentIntent(open)
       .setAutoCancel(true)
       .build()
-    NotificationManagerCompat.from(context).notify("test", ID_TEST, notification)
+    send(context, "test", ID_TEST, notification)
     return true
   }
 
