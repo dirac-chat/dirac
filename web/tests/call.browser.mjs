@@ -344,6 +344,19 @@ const run = async (sessions) => {
   });
   results.powerLevels = 'as the homeserver gives, members join calls';
 
+  const desktopViewport = one.page.viewportSize();
+  await one.page.setViewportSize({ width: 390, height: 844 });
+  await one.page.evaluate((id) => {
+    window.location.hash = `#/home/${encodeURIComponent(id)}/`;
+  }, voiceId);
+  await one.page.getByRole('button', { name: 'Chat', exact: true }).click(PATIENCE);
+  const callChatTitle = one.page.locator('header [aria-live="polite"][aria-atomic="true"]');
+  await callChatTitle.getByText('Voice corner', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await callChatTitle.count(), 1);
+  await one.page.getByRole('button', { name: 'Close chat', exact: true }).click(PATIENCE);
+  await one.page.setViewportSize(desktopViewport);
+  results.phoneChatTitle = 'room name in one atomic polite live region';
+
   const openRoom = async ({ page }) => {
     await page.locator(`[data-room-id="${roomId}"]`).getByText('Call corner').click(PATIENCE);
     await page.getByTestId('timeline').getByText('ready when you are').waitFor(PATIENCE);

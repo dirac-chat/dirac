@@ -147,8 +147,9 @@ async function interactDuringHold(target) {
         const inspect = () => {
           const overlay = document.querySelector('[data-testid="timeline-handoff"]:not(:empty)');
           const editor = document.querySelector('[data-editable-name="RoomInput"]');
+          const send = document.querySelector('button[aria-label="Send"][aria-disabled="false"]');
           const title = document.querySelector('[data-testid="room-title"]')?.textContent;
-          if (!overlay || !editor || title !== 'Switch Cold') {
+          if (!overlay || !editor || !send || title !== 'Switch Cold') {
             if (performance.now() - began < 1500) requestAnimationFrame(inspect);
             else resolve(undefined);
             return;

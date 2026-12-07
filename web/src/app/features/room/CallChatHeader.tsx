@@ -1,17 +1,31 @@
 import React from 'react';
 import { Box, Icon, IconButton, Icons, Text, Tooltip, TooltipProvider } from 'folds';
 import { useSetAtom } from 'jotai';
+import { RoomSummary } from '../../../backend/protocol.gen';
 import { PageHeader } from '../../components/page';
 import { callChatAtom } from '../../state/callEmbed';
 
-export function CallChatHeader() {
+export function CallChatHeader({
+  room,
+}: {
+  room?: Pick<RoomSummary, 'roomId' | 'name' | 'canonicalAlias'>;
+}) {
   const setChat = useSetAtom(callChatAtom);
   return (
     <PageHeader>
       <Box grow="Yes" alignItems="Center" gap="200">
         <Box grow="Yes">
-          <Text size="H5" truncate>
-            Chat
+          <Text
+            size="H5"
+            truncate
+            aria-live={room ? 'polite' : undefined}
+            aria-atomic={room ? true : undefined}
+          >
+            {room ? (
+              <span key={room.roomId}>{room.name || room.canonicalAlias || room.roomId}</span>
+            ) : (
+              'Chat'
+            )}
           </Text>
         </Box>
         <Box shrink="No" alignItems="Center">

@@ -4,6 +4,7 @@ export function installSwitchControls() {
   const queued = new Map();
   const holds = new Set();
   const readRequests = [];
+  const sendRequests = [];
   let paintProbe;
   let history;
   Reflect.set(window, 'switchHold', (key) => holds.add(key));
@@ -14,6 +15,7 @@ export function installSwitchControls() {
     queued.delete(key);
   });
   Reflect.set(window, 'switchReadRequests', readRequests);
+  Reflect.set(window, 'switchSendRequests', sendRequests);
   Reflect.set(window, 'switchWatchPaint', (text) => {
     const probe = { seen: false };
     paintProbe = probe;
@@ -107,7 +109,12 @@ export function installSwitchControls() {
           seen: paintProbe?.seen ?? false,
         });
       }
-      const key = timeline ? message.params.roomId : message?.method;
+      if (message?.t === 'req' && /^timeline\.send/.test(message.method)) {
+        sendRequests.push(message.params.roomId);
+      }
+      let key = message?.method;
+      if (timeline) key = message.params.roomId;
+      if (message?.t === 'sub' && message.stream === 'room') key = `room:${message.params.roomId}`;
       if (holds.has(key)) {
         if (!queued.has(key)) queued.set(key, []);
         queued.get(key).push(() => send.call(this, message, ...rest));

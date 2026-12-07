@@ -162,6 +162,8 @@ interface RoomInputProps {
   showHidden: boolean;
   /** The variant from which the edit item was picked. */
   editShowHidden?: boolean;
+  /** While room details load, the editor accepts drafts but cannot send. */
+  canSend: boolean;
   /** The message being edited, as it was when editing began. */
   editItem?: EventItem;
   /** The timeline the message being edited was picked from; the live one when absent. */
@@ -190,6 +192,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       direct,
       showHidden,
       editShowHidden = showHidden,
+      canSend,
       editItem,
       editFocus = LIVE,
       editScope,
@@ -291,18 +294,22 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const senderLook = useSenderLook(roomId, details, legacyUsernameColor || direct);
     // The homeserver refuses a poll from someone the room does not let start
     // one, after the dialog would have closed; so it is not offered then.
-    const canPoll = useCanStartPoll(roomId);
+    const pollPermission = useCanStartPoll(roomId);
+    const canPoll = canSend && pollPermission;
     const replyUsernameColor = replyUserID ? senderLook(replyUserID).color : undefined;
 
     const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
-    const [autocompleteQuery, setAutocompleteQuery] =
-      useState<AutocompleteQuery<AutocompletePrefix>>();
+    const [draftQuery, setAutocompleteQuery] = useState<AutocompleteQuery<AutocompletePrefix>>();
+    const autocompleteQuery = canSend ? draftQuery : undefined;
 
     const sendTypingStatus = useTypingNotice(roomId);
     const prepareToEncrypt = usePrepareToEncrypt(roomId);
     useLayoutEffect(() => {
-      if (hideActivity) sendTypingStatus(false);
-    }, [hideActivity, sendTypingStatus]);
+      if (canSend && hideActivity) sendTypingStatus(false);
+    }, [canSend, hideActivity, sendTypingStatus]);
+    useEffect(() => {
+      if (canSend && ReactEditor.isFocused(editor)) prepareToEncrypt();
+    }, [canSend, editor, prepareToEncrypt]);
 
     const [uploadBoard, setUploadBoard] = useState(true);
     const [selectedFiles, setSelectedFiles] = useAtom(roomIdToUploadItemsAtomFamily(draftId));
@@ -413,6 +420,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     const handleFiles = useCallback(
       async (files: File[]) => {
+        if (!canSend) return;
         setUploadBoard(true);
         const fileItems = await buildUploadItems(files);
         fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
@@ -421,7 +429,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           item: fileItems,
         });
       },
-      [draftId, setSelectedFiles, buildUploadItems]
+      [canSend, draftId, setSelectedFiles, buildUploadItems]
     );
     const pickFile = useFilePicker(handleFiles, true);
     const handlePaste = useFilePasteHandler(handleFiles);
@@ -758,7 +766,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
       // composer keeps what was typed.
-      if (isInstallingUpdate()) return;
+      if (!canSend || isInstallingUpdate()) return;
       if (editing && editItem) {
         if (editSaveRef.current) return;
         // The edit is what the editor holds now; leaving the edit may put
@@ -1006,6 +1014,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       setReplyDraft(undefined);
       sendTypingStatus(false);
     }, [
+      canSend,
       ownUserId,
       roomId,
       movedTextsRoom,
@@ -1041,7 +1050,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           !isComposing(evt)
         ) {
           evt.preventDefault();
-          submit();
+          if (!evt.repeat) submit();
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
@@ -1067,18 +1076,17 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           return;
         }
 
-        if (!hideActivity) {
-          sendTypingStatus(!isEmptyEditor(editor));
+        if (canSend) {
+          if (!hideActivity) sendTypingStatus(!isEmptyEditor(editor));
+          prepareToEncrypt();
         }
-        prepareToEncrypt();
-
         const prevWordRange = getPrevWorldRange(editor);
         const query = prevWordRange
           ? getAutocompleteQuery<AutocompletePrefix>(editor, prevWordRange, AUTOCOMPLETE_PREFIXES)
           : undefined;
         setAutocompleteQuery(query);
       },
-      [editor, sendTypingStatus, hideActivity, prepareToEncrypt]
+      [canSend, editor, sendTypingStatus, hideActivity, prepareToEncrypt]
     );
 
     const handleCloseAutocomplete = useCallback(() => {
@@ -1133,6 +1141,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       label: string,
       image?: PackImageReader
     ): boolean => {
+      if (!canSend) return false;
       const reply = editing ? undefined : replyDraft;
       const content = buildStickerSend(
         { body: image?.body || label || shortcode, url: mxc, info: image?.info ?? {} },
@@ -1212,13 +1221,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // hand-off, since that tap is already raising the keyboard.
     const handleEditorFocus = useCallback(() => {
       // In an encrypted room, its key goes out while the user writes.
-      prepareToEncrypt();
+      if (canSend) prepareToEncrypt();
       if (inlineEmoji && emojiBoardTab !== undefined && !closingEmojiRef.current) {
         closingEmojiRef.current = true;
         window.clearTimeout(closeFallbackRef.current);
         closeFallbackRef.current = window.setTimeout(unmountEmojiBoard, 500);
       }
-    }, [inlineEmoji, emojiBoardTab, unmountEmojiBoard, prepareToEncrypt]);
+    }, [canSend, inlineEmoji, emojiBoardTab, unmountEmojiBoard, prepareToEncrypt]);
 
     // The board's own search box gaining/losing focus: when it's focused the
     // keyboard should sit *below* the board (both visible), so the panel keeps
@@ -1297,6 +1306,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         {!hideStickerBtn && (
           <IconButton
             aria-label="Stickers"
+            disabled={!canSend}
             aria-pressed={emojiBoardTab === EmojiBoardTab.Sticker}
             onMouseDown={handleEmojiBtnMouseDown}
             onClick={() => onSelect(EmojiBoardTab.Sticker)}
@@ -1310,6 +1320,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         <IconButton
           ref={emojiBtnRef}
           aria-label="Emoji"
+          disabled={!canSend}
           aria-pressed={hideStickerBtn ? !!emojiBoardTab : emojiBoardTab === EmojiBoardTab.Emoji}
           onMouseDown={handleEmojiBtnMouseDown}
           onClick={() => onSelect(EmojiBoardTab.Emoji)}
@@ -1341,12 +1352,14 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     return (
       <div ref={ref}>
-        <RoomOutboxTray
-          roomId={roomId}
-          threadRootId={threadRootId}
-          onRestoreEntry={restoreCancelledEntry}
-        />
-        {selectedFiles.length > 0 && (
+        {canSend && (
+          <RoomOutboxTray
+            roomId={roomId}
+            threadRootId={threadRootId}
+            onRestoreEntry={restoreCancelledEntry}
+          />
+        )}
+        {canSend && selectedFiles.length > 0 && (
           <UploadBoard
             header={
               <UploadBoardHeader
@@ -1384,7 +1397,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           </UploadBoard>
         )}
         <Overlay
-          open={dropZoneVisible}
+          open={canSend && dropZoneVisible}
           backdrop={<OverlayBackdrop />}
           style={{ pointerEvents: 'none' }}
         >
@@ -1451,13 +1464,13 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           ref={composerRef}
           editableName="RoomInput"
           editor={editor}
-          placeholder="Send a message..."
+          placeholder={canSend ? 'Send a message...' : 'Write a draft...'}
           onKeyDown={handleKeyDown}
           onKeyUp={handleKeyUp}
           onPaste={handlePaste}
           before={
             <RoomInputAddButton
-              disabled={editing}
+              disabled={!canSend || editing}
               onPickFile={() => pickFile('*')}
               onPickPhoto={() => pickFile('image/*,video/*')}
               onCreatePoll={canPoll ? () => setPollDialog(true) : undefined}
@@ -1586,7 +1599,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                 // `aria-disabled` rather than `disabled`: a real `disabled`
                 // suppresses mouse events, which would kill the `onMouseDown`
                 // preventDefault below and let the Android soft keyboard close.
-                aria-disabled={editSaving}
+                aria-disabled={!canSend || editSaving}
                 // Keep the soft keyboard up after sending so you can fire off
                 // several messages without re-tapping the field (Discord-style).
                 onMouseDown={(evt: React.MouseEvent) => evt.preventDefault()}

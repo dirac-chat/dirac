@@ -119,6 +119,7 @@ function TouchComposer({ item }: { item: EventTimelineItem }) {
                 roomId={roomId}
                 direct={false}
                 showHidden={timelineParams.showHidden}
+                canSend
                 editItem={editItem}
                 editScope={JSON.stringify([roomId, focus, undefined])}
                 onEdit={setEditItem}

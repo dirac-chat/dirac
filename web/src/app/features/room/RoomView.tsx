@@ -250,7 +250,7 @@ export function RoomView({
       style={callChat ? { width: desktop ? toRem(456) : '100%', flex: '0 0 auto' } : undefined}
     >
       {callChat ? (
-        <CallChatHeader />
+        <CallChatHeader room={desktop ? undefined : room} />
       ) : (
         <PanelErrorBoundary label="Room header" variant="inline">
           <RoomViewHeader
@@ -314,7 +314,9 @@ export function RoomView({
               {room.tombstoned && (
                 <RoomTombstone key={roomId} roomId={roomId} replacementRoomId={room.successor} />
               )}
-              {!room.tombstoned && canMessage && (
+              {/* Start the room's draft before permissions arrive. If posting is denied,
+                  unmounting its editor saves the draft. */}
+              {!room.tombstoned && (!details || canMessage) && (
                 <PanelErrorBoundary label="Message composer" variant="inline" resetKeys={[roomId]}>
                   <RoomInput
                     key={roomId}
@@ -323,6 +325,7 @@ export function RoomView({
                     roomId={roomId}
                     roomName={room.name}
                     direct={direct}
+                    canSend={canMessage}
                     editItem={editItem}
                     showHidden={showHidden}
                     editShowHidden={edit.showHidden}
@@ -336,16 +339,13 @@ export function RoomView({
                   />
                 </PanelErrorBoundary>
               )}
-              {!room.tombstoned && !canMessage && (
+              {!room.tombstoned && details && !canMessage && (
                 <RoomInputPlaceholder
                   style={{ padding: config.space.S200 }}
                   alignItems="Center"
                   justifyContent="Center"
-                  aria-busy={details ? undefined : true}
                 >
-                  {details && (
-                    <Text align="Center">You do not have permission to post in this room</Text>
-                  )}
+                  <Text align="Center">You do not have permission to post in this room</Text>
                 </RoomInputPlaceholder>
               )}
             </div>
