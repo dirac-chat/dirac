@@ -50,6 +50,27 @@ pub(crate) fn android_root(data_dir: &Path) -> PathBuf {
     data_dir.join("backend")
 }
 
+/// Whether the backend dealt with a push, as the platform's push service
+/// hears it: shown, cleared, left to the running sync, or found to need
+/// nothing; not when the account is unknown or the push could not be read.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn handled(outcome: &dirac_core::push::PushOutcome) -> bool {
+    use dirac_core::push::PushOutcome;
+    match outcome {
+        PushOutcome::Notified
+        | PushOutcome::Cleared
+        | PushOutcome::Syncing
+        | PushOutcome::Nothing => true,
+        PushOutcome::UnknownAccount | PushOutcome::Failed(_) => false,
+    }
+}
+
+/// The push platform Kotlin names (`DiracBackend.setPushToken`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn push_platform(name: &str) -> Option<dirac_protocol::push::PushPlatform> {
+    serde_json::from_value(serde_json::Value::String(name.to_owned())).ok()
+}
+
 /// The backend and what it runs on.
 pub(crate) struct Process {
     pub(crate) host: Arc<DirHost>,
@@ -322,6 +343,28 @@ mod tests {
             android_root(Path::new("/data/user/0/chat.dirac")),
             Path::new("/data/user/0/chat.dirac/backend")
         );
+    }
+
+    #[test]
+    fn a_push_is_handled_unless_its_account_is_unknown_or_it_failed() {
+        use dirac_core::push::PushOutcome;
+        for outcome in [
+            PushOutcome::Notified,
+            PushOutcome::Cleared,
+            PushOutcome::Syncing,
+            PushOutcome::Nothing,
+        ] {
+            assert!(handled(&outcome), "{outcome:?}");
+        }
+        assert!(!handled(&PushOutcome::UnknownAccount));
+        assert!(!handled(&PushOutcome::Failed(
+            dirac_protocol::BackendError::internal("lost")
+        )));
+        assert_eq!(
+            push_platform("fcm"),
+            Some(dirac_protocol::push::PushPlatform::Fcm)
+        );
+        assert_eq!(push_platform("apns"), None);
     }
 
     /// A backend started without a window has nothing to open single

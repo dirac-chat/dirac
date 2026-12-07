@@ -221,8 +221,10 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeStart<'local>(
 }
 
 /// `DiracBackend.nativePush(tag, roomId, eventId, unread, highPriority,
-/// done)`: one push for one account. `unread` is -1 when the push gave no
-/// count; `room_id`, `event_id` and `done` may be null.
+/// done)`: one push for one account, handed to the backend
+/// (`Backend::push`) on its own threads. `unread` is -1 when the push gave
+/// no count; `room_id`, `event_id` and `done` may be null. `done` hears once
+/// whether the push was handled.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
     mut env: EnvUnowned<'local>,
@@ -235,37 +237,89 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
     done: JObject<'local>,
 ) {
     env.with_env(|env| -> Result<(), jni::errors::Error> {
-        let _tag = tag.try_to_string(env)?;
-        let _room_id = string(env, &room_id)?;
-        let _event_id = string(env, &event_id)?;
-        let _ = (unread, high_priority);
-        tracing::warn!("pushes are not handled yet");
-        if !done.is_null() {
-            env.call_method(
-                &done,
-                jni::jni_str!("done"),
-                jni::jni_sig!("(Z)V"),
-                &[jni::JValue::Bool(false)],
-            )?;
-        }
+        let push = dirac_core::push::Push {
+            tag: tag.try_to_string(env)?,
+            room_id: string(env, &room_id)?,
+            event_id: string(env, &event_id)?,
+            unread: u64::try_from(unread).ok(),
+            high_priority,
+        };
+        let done = (!done.is_null())
+            .then(|| env.new_global_ref(&done))
+            .transpose()?;
+        tauri::async_runtime::spawn(async move {
+            let handled = match process::current() {
+                Some(process) => match process.backend().await {
+                    Ok(backend) => {
+                        let outcome = backend.push(push).await;
+                        tracing::info!(?outcome, "a push was handled");
+                        process::handled(&outcome)
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "a push came, and the backend did not start");
+                        false
+                    }
+                },
+                None => false,
+            };
+            if let (Some(done), Some(vm)) = (done, vm()) {
+                let told = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                    env.call_method(
+                        &done,
+                        jni::jni_str!("done"),
+                        jni::jni_sig!("(Z)V"),
+                        &[jni::JValue::Bool(handled)],
+                    )?;
+                    Ok(())
+                });
+                if let Err(error) = told {
+                    tracing::error!(%error, "could not say how a push went");
+                }
+            }
+        });
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// `DiracBackend.nativeSetPushToken(platform, token)`: this install's push
-/// token, or null when the platform took it back.
+/// `DiracBackend.nativeSetPushToken(platform, appId, token)`: this
+/// install's push token for every account's pusher, or null when the
+/// platform took it back (`Backend::set_push_token`).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeSetPushToken<'local>(
     mut env: EnvUnowned<'local>,
     _class: JClass<'local>,
     platform: JString<'local>,
+    app_id: JString<'local>,
     token: JString<'local>,
 ) {
     env.with_env(|env| -> Result<(), jni::errors::Error> {
-        let _platform = platform.try_to_string(env)?;
-        let _token = string(env, &token)?;
-        tracing::warn!("push tokens are not handled yet");
+        let platform = platform.try_to_string(env)?;
+        let Some(platform) = process::push_platform(&platform) else {
+            tracing::error!(%platform, "a push token for a platform the backend does not know");
+            return Ok(());
+        };
+        let params = dirac_protocol::push::SetPushTokenParams {
+            platform,
+            app_id: app_id.try_to_string(env)?,
+            token: string(env, &token)?,
+            gateway: None,
+        };
+        tauri::async_runtime::spawn(async move {
+            let Some(process) = process::current() else {
+                return;
+            };
+            let set = match process.backend().await {
+                Ok(backend) => backend
+                    .set_push_token(params)
+                    .await
+                    .map_err(|error| error.message),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = set {
+                tracing::error!(%error, "the push token could not be kept");
+            }
+        });
         Ok(())
     })
     .resolve::<ThrowRuntimeExAndDefault>()

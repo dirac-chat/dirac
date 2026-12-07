@@ -90,7 +90,7 @@ object DiracBackend {
   @JvmStatic
   fun setPushToken(context: Context, platform: String, token: String?) {
     if (!start(context)) return
-    nativeSetPushToken(platform, token)
+    nativeSetPushToken(platform, (context.applicationContext ?: context).packageName, token)
   }
 
   // How many of the app's activities are alive, after one was created or
@@ -114,7 +114,7 @@ object DiracBackend {
     done: PushDone?
   )
 
-  @JvmStatic private external fun nativeSetPushToken(platform: String, token: String?)
+  @JvmStatic private external fun nativeSetPushToken(platform: String, appId: String, token: String?)
 }
 `;
 
