@@ -52,11 +52,18 @@ jobs:
           test -n "$FCM_SERVICE_ACCOUNT_JSON" || { echo "::error::The repository secret FCM_SERVICE_ACCOUNT_JSON is missing or empty, so the push gateway was not deployed. gateway/README.md says how to create it."; exit 1; }
           umask 077
           jq -cn '{FCM_SERVICE_ACCOUNT_JSON: env.FCM_SERVICE_ACCOUNT_JSON}' > "$RUNNER_TEMP/dirac-push-secrets.json"
+      # The edge rules need a token permission the deployment itself does not.
+      # Without it the Worker is still deployed, and the run says what is missing.
       - name: Apply the push gateway edge rules
+        id: edge
+        continue-on-error: true
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: node gateway/push.dirac.chat/edge-rules.mjs
+      - name: Note missing edge rules
+        if: steps.edge.outcome == 'failure'
+        run: echo "::warning::The push gateway is deployed without its edge rules (path filter and rate limit). The error above names what the Cloudflare token lacks."
       - uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
