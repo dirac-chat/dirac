@@ -727,6 +727,9 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         host.remove(&super::unread::rules_key(slot))
             .await
             .context("removing the unread rules")?;
+        host.remove(&super::pushers::record_key(slot))
+            .await
+            .context("removing the push tag")?;
     }
     drop(writer);
     // Nothing waits for an old client to let go of its files: requests the
@@ -2254,6 +2257,9 @@ impl Inner {
             ),
             emoji: Default::default(),
             own_typing: Default::default(),
+            pusher: Default::default(),
+            told: Default::default(),
+            pushes: Default::default(),
             joins: Default::default(),
             profile_asks: Default::default(),
             preparing: Default::default(),
@@ -2311,6 +2317,7 @@ impl Inner {
             &client,
             active.sync.room_list_service().state(),
             active.joins.newest.clone(),
+            active.told.clone(),
         );
         active.keep(spawn(notifications::announce_task(
             active.clone(),
@@ -2327,6 +2334,13 @@ impl Inner {
             active.sync.start().await;
         }
         active.keep(spawn(super::follow_background(active.clone(), background)));
+        active.keep(spawn(super::pushed::unread_task(active.clone())));
+        active.keep(spawn(super::pushers::pusher_task(
+            active.clone(),
+            self.host.clone(),
+            self.slot.clone(),
+            self.push.subscribe(),
+        )));
         // Calls an earlier run left behind (the app was quit, the last tab
         // closed, the network was down) are left now.
         active.keep(spawn(active.clone().leave_recorded()));
@@ -2603,6 +2617,8 @@ impl Inner {
         // homeserver without delayed leaves.
         active.end_calls(super::LEAVE_PATIENCE).await;
         super::stop_sync(&active.sync).await;
+        // Pushes for a device that is gone would only wake this one.
+        super::pushers::sign_out(&active, self.host.as_ref(), &self.slot).await;
         // No preparation runs on into the sign-out: those running are
         // waited for, and none starts after.
         active.close_preparations().await;

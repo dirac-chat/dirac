@@ -68,6 +68,8 @@ struct Inner {
     accounts: Mutex<HashMap<String, AccountBackend>>,
     /// Whether the app is in the background, where no account syncs.
     background: AtomicBool,
+    /// Taken by a change of the push token.
+    push_turn: tokio::sync::Mutex<()>,
 }
 
 /// The registry and every account in one process.
@@ -83,6 +85,17 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 impl Backend {
     /// Loads the registry and starts every account in it.
     pub async fn start(host: Arc<dyn Host>) -> Result<Self> {
+        Self::start_with(host, false).await
+    }
+
+    /// `start`, in the background (`set_background`): no account syncs
+    /// until the app comes to the front. What a host that starts for a
+    /// push, without a window, calls.
+    pub async fn start_in_background(host: Arc<dyn Host>) -> Result<Self> {
+        Self::start_with(host, true).await
+    }
+
+    async fn start_with(host: Arc<dyn Host>, background: bool) -> Result<Self> {
         let app::Loaded {
             app,
             slots,
@@ -94,7 +107,8 @@ impl Backend {
                 host: host.clone(),
                 app,
                 accounts: Mutex::new(HashMap::new()),
-                background: AtomicBool::new(false),
+                background: AtomicBool::new(background),
+                push_turn: tokio::sync::Mutex::new(()),
             }),
         };
         for slot in abandoned {
@@ -377,12 +391,48 @@ impl Backend {
 }
 
 impl Inner {
-    async fn set_push_token(&self, _token: SetPushTokenParams) -> Result<()> {
-        Err(BackendError::unsupported("push is not there yet"))
+    /// The push token every account's pusher carries now.
+    fn push_target(&self) -> Option<Arc<account::pushers::Target>> {
+        let token = self.app.push_token()?;
+        account::pushers::Target::from_params(&token)
+            .ok()
+            .flatten()
+            .map(Arc::new)
     }
 
-    async fn push(&self, _push: push::Push) -> push::PushOutcome {
-        push::PushOutcome::Failed(BackendError::unsupported("push is not there yet"))
+    async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
+        let target = account::pushers::Target::from_params(&token)?.map(Arc::new);
+        // One at a time, so that the accounts follow the token stored last.
+        let _turn = self.push_turn.lock().await;
+        self.app
+            .set_push_token(target.is_some().then_some(token))
+            .await?;
+        for account in self.accounts.lock().unwrap().values() {
+            account.set_push_target(target.clone());
+        }
+        Ok(())
+    }
+
+    async fn push(&self, push: push::Push) -> push::PushOutcome {
+        let accounts: Vec<_> = self
+            .accounts
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(slot, account)| (slot.clone(), account.clone()))
+            .collect();
+        // The tag is read from what each account keeps, so that a push that
+        // started the process finds its account before any is restored.
+        for (slot, account) in accounts {
+            let Some(record) = account::pushers::stored_record(self.host.as_ref(), &slot).await
+            else {
+                continue;
+            };
+            if record.tag == push.tag {
+                return account.push(&record.sign_in, &push).await;
+            }
+        }
+        push::PushOutcome::UnknownAccount
     }
 
     /// Wipes an account whose removal has been recorded and drops it from
@@ -430,6 +480,7 @@ impl Inner {
         }
         let account = AccountBackend::new(self.host.clone(), slot, self.app.clone());
         account.set_background(self.background.load(Ordering::SeqCst));
+        account.set_push_target(self.push_target());
         accounts.insert(slot.to_owned(), account.clone());
 
         let app = self.app.clone();

@@ -16,6 +16,7 @@ use dirac_protocol::{
     accounts::{
         AccountPhase, AccountSummary, AppState, Attention, Cleaning, SessionLeft, UnreadTotals,
     },
+    push::SetPushTokenParams,
     session::SyncState,
 };
 use serde::{Deserialize, Serialize};
@@ -148,6 +149,10 @@ struct Registry {
     /// a slot's name is Dirac's to delete (`unlisted_known`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     known_slots: Vec<String>,
+    /// This device's push token (`push.setToken`), which every account's
+    /// pusher carries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<SetPushTokenParams>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -942,6 +947,20 @@ impl AppBackend {
         Ok(())
     }
 
+    /// This device's push token, when it has one.
+    pub fn push_token(&self) -> Option<SetPushTokenParams> {
+        self.state.lock().unwrap().registry.push.clone()
+    }
+
+    /// Keeps this device's push token for the next start, or forgets it.
+    pub async fn set_push_token(&self, token: Option<SetPushTokenParams>) -> Result<()> {
+        self.commit(|registry| {
+            registry.push = token;
+            Ok(())
+        })
+        .await
+    }
+
     /// Makes an account the one the app opens to. Decided under the
     /// registry's lock: an account removed, or being removed, meanwhile is
     /// refused.
@@ -1580,6 +1599,7 @@ mod tests {
             unended: Vec::new(),
             sessions_left: Vec::new(),
             known_slots: Vec::new(),
+            push: None,
         };
         host.save(REGISTRY_KEY, &serde_json::to_string(&registry).unwrap())
             .await

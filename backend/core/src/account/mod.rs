@@ -32,6 +32,8 @@ mod placement;
 mod presence;
 pub use presence::set_in_background;
 mod profile;
+mod pushed;
+pub(crate) mod pushers;
 mod raw;
 mod readers;
 mod reconcile;
@@ -308,6 +310,12 @@ pub(crate) struct Active {
     pub emoji: emoji::Usage,
     /// The user's own typing notices.
     pub own_typing: typing::OwnTyping,
+    /// The account's pusher on its homeserver.
+    pub pusher: pushers::Pusher,
+    /// What the sync and the pushes told the user about.
+    pub told: Arc<Mutex<notifications::Told>>,
+    /// The pushes for the account, as they are handled.
+    pub pushes: pushed::Pushes,
     /// The joins whose room was read, and the events announced.
     pub joins: joined::Joins,
     /// The asks for the account's own profile.
@@ -458,6 +466,10 @@ impl Active {
 /// without it.
 pub(crate) const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a push waits for its account's session to be restored, at a
+/// start the push caused.
+const PUSH_RESTORE_PATIENCE: Duration = Duration::from_secs(30);
+
 /// How long a logout or a stop waits for a call to be left.
 pub(crate) const LEAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -566,6 +578,8 @@ pub(crate) struct Inner {
     /// Whether the app is in the background, where the account does not
     /// sync.
     background: watch::Sender<bool>,
+    /// This device's push token, which the account's pusher carries.
+    push: pushers::Token,
 }
 
 #[derive(Default)]
@@ -836,6 +850,7 @@ impl AccountBackend {
             edits: Default::default(),
             commands: Default::default(),
             background: watch::channel(false).0,
+            push: watch::channel(None).0,
         });
         let starting = inner.clone();
         spawn_small(async move {
@@ -866,6 +881,42 @@ impl AccountBackend {
         self.inner.background.send_if_modified(|current| {
             let changed = *current != background;
             *current = background;
+            changed
+        });
+    }
+
+    /// Handles a push for the account, if it is still signed in as
+    /// `sign_in`, the sign-in the push's tag is of. Waits a while for a
+    /// restore under way.
+    pub(crate) async fn push(
+        &self,
+        sign_in: &str,
+        push: &crate::push::Push,
+    ) -> crate::push::PushOutcome {
+        use crate::push::PushOutcome;
+        let active =
+            match matrix_sdk::timeout::timeout(self.inner.active(), PUSH_RESTORE_PATIENCE).await {
+                Ok(Ok(active)) => active,
+                Ok(Err(_)) => return PushOutcome::UnknownAccount,
+                Err(_) => {
+                    return PushOutcome::Failed(BackendError::new(
+                        ErrorCode::Timeout,
+                        "the account was not restored in time",
+                    ));
+                }
+            };
+        if active.sign_in != sign_in {
+            return PushOutcome::UnknownAccount;
+        }
+        active.handle_push(push).await
+    }
+
+    /// Hands the account this device's push token: its pusher carries it
+    /// from now on, or, with None, it has none.
+    pub(crate) fn set_push_target(&self, target: Option<Arc<pushers::Target>>) {
+        self.inner.push.send_if_modified(|current| {
+            let changed = *current != target;
+            *current = target;
             changed
         });
     }
@@ -1870,6 +1921,10 @@ impl Inner {
             }
             Subscribe::TypingRooms(_) => work(move || active.typing_rooms_stream(emitter)),
             Subscribe::Notifications(_) => work(move || active.notifications_stream(emitter)),
+            Subscribe::PushStream(_) => work(move || active.push_stream(emitter)),
+            Subscribe::ReadElsewhereStream(_) => {
+                work(move || active.read_elsewhere_stream(emitter))
+            }
             Subscribe::Devices(_) => work(move || active.devices_stream(emitter)),
             Subscribe::SearchIndexStream(_) => work(move || active.search_index_stream(emitter)),
             Subscribe::VerificationStream(_) => work(move || active.verification_stream(emitter)),

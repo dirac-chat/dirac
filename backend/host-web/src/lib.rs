@@ -1515,6 +1515,9 @@ impl Hub {
             Request::AccountsSetActive(p) => {
                 reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
             }
+            Request::PushSetToken(_) => Err(BackendError::unsupported(
+                "pushes do not reach the backend in a browser",
+            )),
             other => Err(BackendError::bad_request(format!(
                 "{} is not an app command",
                 other.name()
