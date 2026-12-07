@@ -47,7 +47,7 @@ const locators = {
   username: ['input[name="usernameInput"]', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[2]'],
   password: ['input[name="passwordInput"]', '//XCUIElementTypeWebView//XCUIElementTypeSecureTextField'],
   composer: ['[data-editable-name="RoomInput"]', `//XCUIElementTypeWebView//XCUIElementTypeTextView | ${nativeText('Send a message...')}`],
-  login: ['button[type="submit"]', nativeButton('Login')],
+  login: ['button[type="submit"]'],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
 };
@@ -157,9 +157,14 @@ async function login(details) {
   }
   checkpoint = 'enter the username and password';
   await type(locators.username, details.account.user);
-  await type(locators.password, details.account.password);
+  const password = await first(locators.password);
+  await session.type(password, details.account.password);
   checkpoint = 'submit the password form';
-  await click(locators.login);
+  if (mac) {
+    await session.execute('macos: keys', { elementId: password, keys: ['XCUIKeyboardKeyReturn'] });
+  } else {
+    await click(locators.login);
+  }
 }
 
 async function openRoom(details) {
