@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
+import { createMacDiscovery, macDiscovery } from './mac-discovery.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
 const mac = platform === 'macos';
@@ -32,6 +34,7 @@ let installedProcess;
 let fixture;
 let checkpoint;
 let livekit;
+let discovery;
 let livekitFailed = false;
 
 // The native Mac2/XCTest driver only sees accessibility elements. Everything
@@ -136,21 +139,8 @@ async function signedOut() {
 async function login(details) {
   checkpoint = 'locate the logged-out homeserver picker';
   await signedOut();
-  checkpoint = 'select the fixture homeserver';
-  if (mac) {
-    // Paste the public fixture address atomically so React receives a real
-    // edit and never tries discovery on a partially typed address.
-    const server = await first(locators.server);
-    await session.click(server);
-    const command = 1 << 4;
-    await session.execute('macos: setClipboard', { content: Buffer.from(details.url).toString('base64') });
-    try {
-      await session.execute('macos: keys', { keys: [{ key: 'a', modifierFlags: command }, { key: 'v', modifierFlags: command }, 'XCUIKeyboardKeyReturn'] });
-    } finally {
-      await session.execute('macos: setClipboard', { content: Buffer.from(' ').toString('base64') });
-    }
-    await first(['', `//XCUIElementTypeWebView//XCUIElementTypeTextField[@value=${JSON.stringify(details.url)}]`]);
-  } else {
+  if (!mac) {
+    checkpoint = 'select the fixture homeserver';
     // Keep the real form and native discovery. Only select its server via
     // the same route as the picker, as the existing desktop suite does.
     await session.execute('location.hash = arguments[0]', `#/login/${encodeURIComponent(details.url)}/`);
@@ -216,6 +206,21 @@ function readFixture() {
   'unexpected fixture address');
   assert.match(lease, /^[0-9a-f]{48}$/);
   return { url: endpoint.origin, lease };
+}
+
+async function prepareMacDiscovery() {
+  if (!mac || discovery) return;
+  checkpoint = 'start loopback fixture discovery';
+  results.macDiscovery = { requests: 0 };
+  const server = createMacDiscovery(fixture.url, () => { results.macDiscovery.requests += 1; });
+  // Only serve delegation. The app talks directly to Synapse over HTTPS.
+  server.listen(macDiscovery);
+  try {
+    await once(server, 'listening');
+  } catch {
+    throw blocked('could not start loopback discovery');
+  }
+  discovery = server.unref();
 }
 
 async function progress(path = '', method = 'GET') {
@@ -313,6 +318,7 @@ await runTier(tiers[1], async () => {
   checkpoint = 'read the run-local Synapse fixture';
   fixture = readFixture();
   const details = { ...await progress(), url: fixture.url };
+  await prepareMacDiscovery();
   checkpoint = 'sign in with a password and open the room';
   await start();
   await login(details);
@@ -339,6 +345,7 @@ await runTier(tiers[2], async () => {
   checkpoint = 'read the run-local MatrixRTC fixture';
   fixture ??= readFixture();
   const details = { ...await progress(), url: fixture.url };
+  await prepareMacDiscovery();
   checkpoint = 'start the runner-local SFU';
   await startSfu(details);
   checkpoint = 'sign in, open the room and click Start Call';
@@ -386,3 +393,4 @@ try {
   await progress('/done', 'POST');
 } catch { /* The fixture expires on its own if it cannot receive completion. */ }
 livekit?.kill();
+discovery?.close();
