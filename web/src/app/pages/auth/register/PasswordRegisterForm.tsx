@@ -143,7 +143,10 @@ export function PasswordRegisterForm({
                   ),
                 { picked: pickStages(flows, formData), given }
               ),
-            (made) => (made?.signedIn && !made.switched ? made.account : undefined)
+            (made) =>
+              made?.signedIn && !made.switched && made.deviceId
+                ? { userId: made.account, deviceId: made.deviceId }
+                : undefined
           );
           if (!registered) return undefined;
           // Without a session, or when it switched to an account this device

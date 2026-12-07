@@ -17,6 +17,7 @@ import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { useAuthFlow } from '../authFlow';
 import { CanceledSignIn, isCanceled, isClaimed, runOnSlot } from '../addAccountAttempt';
+import type { MadeSession } from '../addAccountAttempt';
 import { pathWithoutAddAccount } from '../addAccountPath';
 import { accountSignedIn } from '../../../plugins/message-cache';
 import { markSignIn } from '../../../features/recovery/signInVerification';
@@ -146,9 +147,9 @@ const toLoginFailure = (error: unknown): LoginFailure => {
 /** What a login on an Add Account attempt that ended tells the user. */
 const ENDED = 'This sign-in ended. Start it again.';
 
-/** The account a login's result signed in anew, if it did. */
-export const signedInBy = (result: LoggedIn): string | undefined =>
-  result.switched ? undefined : result.account;
+/** The session a login's result made anew, if it did: its user and device. */
+export const signedInBy = (result: LoggedIn): MadeSession | undefined =>
+  result.switched ? undefined : { userId: result.account, deviceId: result.deviceId };
 
 /**
  * The pending account a login or registration runs on: the page's, unless

@@ -1,3 +1,4 @@
+import type { AccountSummary } from '../../../backend/protocol.gen';
 import type { AppBackend } from '../../state/backend';
 import { isLoggedIn } from '../../state/backend';
 import { CanceledSignIn } from './canceledSignIn';
@@ -8,14 +9,24 @@ export { CanceledSignIn };
  * Add Account signs in on a pending account of its own for each attempt,
  * never on one another tab or another attempt may use. The slots taken so
  * are listed for every tab of the browser (the backend is shared by them),
- * with whether the attempt was canceled: a canceled attempt's sign-in that
- * comes through after all is signed out again, by whichever tab sees it,
- * and the sign-in pages' shared blank login (`pendingAccount`) never picks
- * a listed slot.
+ * with whether the attempt was canceled, and the session its own sign-in
+ * made, if one came back: a canceled attempt's sign-in that comes through
+ * after all is signed out again, by whichever tab sees it, and the sign-in
+ * pages' shared blank login (`pendingAccount`) never picks a listed slot.
+ *
+ * What a canceled attempt ends is only ever what it made itself: its blank
+ * slot, or the session whose user and device its own sign-in returned,
+ * while that very session is what its slot holds. Never an account by its
+ * key, never "whatever is signed in there": an account that was signed in
+ * before the attempt, or that the attempt switched to because it was
+ * signed in already, is never touched.
  */
 const CLAIMS = 'dirac.addAccountClaims';
 
-type Claim = { state: 'open' | 'canceled'; at: number };
+/** The session an attempt's own sign-in made, as the homeserver named it. */
+export type MadeSession = { userId: string; deviceId: string };
+
+type Claim = { state: 'open' | 'canceled'; at: number; made?: MadeSession };
 type Claims = Record<string, Claim>;
 
 /** How long a canceled attempt's blank slot is left before it is removed: past every wait for a sign-in (a sign-on in the system's browser waits five minutes). */
@@ -50,6 +61,9 @@ export const isClaimed = (key: string): boolean => key in readClaims();
 /** Pending keys whose attempt this tab canceled, before the claim list had a word of it. */
 const canceledHere = new Set<string>();
 
+/** Sessions this tab's canceled attempts made, by pending key, should storage fail. */
+const madeHere = new Map<string, MadeSession>();
+
 /** Whether the attempt that took `key` was canceled. */
 export const isCanceled = (key: string): boolean =>
   canceledHere.has(key) || readClaims()[key]?.state === 'canceled';
@@ -64,19 +78,43 @@ const quietly = (backend: AppBackend, account: string): Promise<void> =>
   );
 
 /**
- * Ends what a canceled attempt left on `key`: the session its sign-in made,
- * if one went through (which signs its device out on the homeserver), or
- * the blank slot. Never while a request of this tab is still on its way
- * there: that request's own end does it, once the homeserver answered.
+ * Whether `summary`, the account on an attempt's slot, is exactly the
+ * session that attempt's own sign-in made: the same user and the same
+ * device, a device ID being one session's alone.
+ */
+const isMade = (summary: AccountSummary, made: MadeSession | undefined): boolean =>
+  !!made &&
+  !!made.deviceId &&
+  summary.userId === made.userId &&
+  summary.deviceId === made.deviceId &&
+  summary.account === made.userId;
+
+/**
+ * Ends what a canceled attempt left on `key`: the session its own sign-in
+ * made, if that is what the slot holds (which signs its device out on the
+ * homeserver), or the blank slot. Anything else on the slot stays as it is.
+ * Never while a request of this tab is still on its way there: that
+ * request's own end does it, once the homeserver answered.
  */
 const endCanceled = async (backend: AppBackend, key: string): Promise<void> => {
   if ((inFlight.get(key) ?? 0) > 0) return;
   const slot = key.slice('pending:'.length);
   const summary = backend.accounts.all().find((each) => each.slot === slot);
-  // Only the blank slot is removed. A signed-in account is never signed out
-  // from here, whatever slot it holds: a session is ended by its user alone.
-  if (summary && !isLoggedIn(summary)) await quietly(backend, key);
+  const made = readClaims()[key]?.made ?? madeHere.get(key);
+  if (summary && !isLoggedIn(summary)) {
+    // Still the blank login the attempt took.
+    await quietly(backend, key);
+  } else if (summary && isMade(summary, made)) {
+    // The session the attempt's own sign-in made, on the attempt's own
+    // slot: that slot, by its key, whatever key the account has by now.
+    await quietly(backend, key);
+  } else if (summary && made && summary.phase !== 'ready') {
+    // The session the attempt made is still starting, and does not say
+    // which it is yet: the claim stays, with it, for `settleClaims`.
+    return;
+  }
   // The claim goes; this tab still knows the attempt was canceled.
+  madeHere.delete(key);
   writeClaim(key, undefined);
 };
 
@@ -88,24 +126,30 @@ export const releaseClaim = (key: string): void => {
 /** The attempt on `key` was canceled: what it made, now or when its answer comes, goes again. */
 export const cancelClaim = (backend: AppBackend, key: string): Promise<void> => {
   canceledHere.add(key);
-  writeClaim(key, { state: 'canceled', at: Date.now() });
+  writeClaim(key, { ...readClaims()[key], state: 'canceled', at: Date.now() });
   return endCanceled(backend, key);
+};
+
+/** Records with the claim on `key` the session its own sign-in made. */
+const recordMade = (key: string, made: MadeSession): void => {
+  madeHere.set(key, made);
+  const claim = readClaims()[key];
+  writeClaim(key, { state: claim?.state ?? 'canceled', at: claim?.at ?? Date.now(), made });
 };
 
 /**
  * Runs a sign-in request on the pending account `key`. One whose attempt
  * was canceled before it starts does not start; one canceled while it ran
- * signs out what it made (`created` names the account its result signed in,
- * if any) and ends as `CanceledSignIn`. On a slot no attempt took, it only
- * runs.
+ * signs out the session it made (`made` names it from the request's
+ * result: the user and device of a session the sign-in made anew, nothing
+ * for one that switched to an account signed in already) and ends as
+ * `CanceledSignIn`. On a slot no attempt took, it only runs.
  */
 export const runOnSlot = async <T>(
   backend: AppBackend,
   key: string,
   run: () => Promise<T>,
-  // Kept for callers; a signed-in account is no longer removed here.
-  // eslint-disable-next-line no-unused-vars, @typescript-eslint/no-unused-vars
-  _created?: (result: T) => string | undefined
+  made: (result: T) => MadeSession | undefined
 ): Promise<T> => {
   if (isCanceled(key)) throw new CanceledSignIn();
   inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
@@ -127,7 +171,8 @@ export const runOnSlot = async <T>(
   }
   done();
   if (isCanceled(key)) {
-    // What the sign-in made stays signed in: see `endCanceled`.
+    const session = made(result);
+    if (session) recordMade(key, session);
     await endCanceled(backend, key);
     throw new CanceledSignIn();
   }
@@ -135,8 +180,9 @@ export const runOnSlot = async <T>(
 };
 
 /**
- * Ends what canceled attempts left, in any tab: a session one of them made
- * after all, the blank slot of one long past, the claims of slots gone.
+ * Ends what canceled attempts left, in any tab: a session one of them
+ * recorded as its own, the blank slot of one long past, the claims of
+ * slots gone. A slot holding any other session is left as it is.
  */
 export const settleClaims = (backend: AppBackend): void => {
   const now = Date.now();
@@ -153,8 +199,13 @@ export const settleClaims = (backend: AppBackend): void => {
     }
     if ((inFlight.get(key) ?? 0) > 0) return;
     if (isLoggedIn(summary)) {
-      // A signed-in account on a claimed slot is left alone; the claim goes.
-      writeClaim(key, undefined);
+      if (isMade(summary, claim.made)) {
+        endCanceled(backend, key).catch(() => undefined);
+      } else if (summary.phase === 'ready') {
+        // A session the attempt cannot tell for its own: it stays, and so
+        // does nothing of the claim.
+        writeClaim(key, undefined);
+      }
       return;
     }
     if (now - claim.at > CANCELED_PATIENCE_MS) {

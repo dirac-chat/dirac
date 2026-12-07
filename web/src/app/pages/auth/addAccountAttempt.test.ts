@@ -25,10 +25,13 @@ const stored = new Map<string, string>();
 
 type Summary = Partial<AccountSummary> & { account: string; slot: string };
 
+// Slots are random in the backend, never reused: unique across tests too
+// (this module keeps what a tab canceled for the tab's life).
+let slots = 0;
+
 const fakeBackend = () => {
   const accounts = new Map<string, Summary>();
   const sent: [string, unknown, string | undefined][] = [];
-  let slots = 0;
   const backend = {
     accounts: {
       get: (account: string) => accounts.get(account) as AccountSummary | undefined,
@@ -44,51 +47,158 @@ const fakeBackend = () => {
           return { account: key };
         }
         if (method === 'accounts.remove') {
+          // As the backend: a pending key names its slot, whatever it holds.
           const { account: removed } = params as { account: string };
-          accounts.delete(removed);
+          const slot = removed.startsWith('pending:')
+            ? removed.slice('pending:'.length)
+            : undefined;
+          const listed = Array.from(accounts.values()).find((each) =>
+            slot !== undefined ? each.slot === slot : each.account === removed
+          );
+          if (listed) accounts.delete(listed.account);
           return { sessionEnded: true };
         }
         throw new Error(`unexpected ${method}`);
       },
     },
   } as unknown as AppBackend;
-  /** The login on `key` went through as `mxid`. */
-  const signIn = (key: string, mxid: string) => {
+  /** The login on `key` went through as `mxid`, on the device `deviceId`. */
+  const signIn = (key: string, mxid: string, deviceId = 'NEWDEVICE') => {
     const blank = accounts.get(key);
     assert.ok(blank);
     accounts.delete(key);
-    accounts.set(mxid, { account: mxid, slot: blank.slot, phase: 'ready', userId: mxid });
+    accounts.set(mxid, {
+      account: mxid,
+      slot: blank.slot,
+      phase: 'ready',
+      userId: mxid,
+      deviceId,
+    });
+  };
+  /** An account signed in before any attempt, on a slot of its own. */
+  const signedInBefore = (mxid: string, deviceId: string) => {
+    accounts.set(mxid, { account: mxid, slot: 'mine', phase: 'ready', userId: mxid, deviceId });
   };
   const removals = () => sent.filter(([method]) => method === 'accounts.remove').map(([, p]) => p);
-  return { backend, signIn, removals, accounts };
+  return { backend, signIn, signedInBefore, removals, accounts };
 };
 
-test('a login that goes through after its attempt was canceled is signed out again', { skip: 'held: the cleanup must first tell its own session from the user\'s' }, async () => {
-  stored.clear();
-  const { backend, signIn, removals } = fakeBackend();
-  const attempt = new AddAccountAttempt(backend);
-  const key = await attempt.slot();
-  assert.ok(isClaimed(key));
-  let answer: (value: { account: string; switched: boolean }) => void = () => {};
+type Result = { account: string; deviceId: string; switched: boolean };
+const madeBy = (result: Result) =>
+  result.switched ? undefined : { userId: result.account, deviceId: result.deviceId };
+
+/** A login on `key` whose answer the test gives. */
+const heldLogin = (backend: AppBackend, key: string) => {
+  let answer: (value: Result) => void = () => {};
   const login = runOnSlot(
     backend,
     key,
     () =>
-      new Promise<{ account: string; switched: boolean }>((resolve) => {
+      new Promise<Result>((resolve) => {
         answer = resolve;
       }),
-    (result) => (result.switched ? undefined : result.account)
+    madeBy
   );
+  return { login, answer: (value: Result) => answer(value) };
+};
+
+const settled = () =>
+  new Promise((resolve) => {
+    setTimeout(resolve, 0);
+  });
+
+test('a login that goes through after its attempt was canceled is signed out again', async () => {
+  stored.clear();
+  const { backend, signIn, removals, accounts } = fakeBackend();
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  assert.ok(isClaimed(key));
+  const { login, answer } = heldLogin(backend, key);
   // Canceled while the homeserver's answer is on its way: nothing is
   // removed yet, which would drop the answer and leave its device behind.
   attempt.cancel();
   await Promise.resolve();
   assert.deepEqual(removals(), []);
-  signIn(key, '@new:example.org');
-  answer({ account: '@new:example.org', switched: false });
+  signIn(key, '@new:example.org', 'MADE');
+  answer({ account: '@new:example.org', deviceId: 'MADE', switched: false });
   await assert.rejects(login, CanceledSignIn);
-  assert.deepEqual(removals(), [{ account: '@new:example.org' }]);
+  // The attempt's own slot, which holds the session its sign-in made.
+  assert.deepEqual(removals(), [{ account: key }]);
+  assert.equal(accounts.has('@new:example.org'), false);
   assert.equal(isClaimed(key), false);
+});
+
+test('a canceled sign-in to an account signed in already leaves that account as it was', async () => {
+  stored.clear();
+  const { backend, signedInBefore, removals, accounts } = fakeBackend();
+  signedInBefore('@me:example.org', 'MINE');
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  const { login, answer } = heldLogin(backend, key);
+  attempt.cancel();
+  await Promise.resolve();
+  // The backend switched to the account it has: the slot stays blank.
+  answer({ account: '@me:example.org', deviceId: 'MINE', switched: true });
+  await assert.rejects(login, CanceledSignIn);
+  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(accounts.get('@me:example.org'), {
+    account: '@me:example.org',
+    slot: 'mine',
+    phase: 'ready',
+    userId: '@me:example.org',
+    deviceId: 'MINE',
+  });
+});
+
+test('a canceled login whose session is still starting is signed out once it says which it is', async () => {
+  stored.clear();
+  const { backend, removals, accounts } = fakeBackend();
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  const { login, answer } = heldLogin(backend, key);
+  attempt.cancel();
+  await Promise.resolve();
+  // Listed as its user, not started yet: no device to tell it by.
+  const slot = key.slice('pending:'.length);
+  accounts.delete(key);
+  accounts.set('@new:example.org', {
+    account: '@new:example.org',
+    slot,
+    phase: 'restoring',
+    userId: '@new:example.org',
+  });
+  answer({ account: '@new:example.org', deviceId: 'MADE', switched: false });
+  await assert.rejects(login, CanceledSignIn);
+  assert.deepEqual(removals(), []);
+  assert.ok(isClaimed(key));
+  // Started, as the device the login returned: it goes.
+  accounts.set('@new:example.org', {
+    account: '@new:example.org',
+    slot,
+    phase: 'ready',
+    userId: '@new:example.org',
+    deviceId: 'MADE',
+  });
+  settleClaims(backend);
+  await settled();
+  assert.deepEqual(removals(), [{ account: key }]);
+  assert.equal(isClaimed(key), false);
+});
+
+test('a canceled attempt whose slot holds a session other than its own leaves it', async () => {
+  stored.clear();
+  const { backend, signIn, removals, accounts } = fakeBackend();
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  const { login, answer } = heldLogin(backend, key);
+  attempt.cancel();
+  await Promise.resolve();
+  // Whatever put another session there, the attempt did not make it.
+  signIn(key, '@new:example.org', 'SOMEONE_ELSES');
+  answer({ account: '@new:example.org', deviceId: 'MADE', switched: false });
+  await assert.rejects(login, CanceledSignIn);
+  assert.deepEqual(removals(), []);
+  assert.ok(accounts.has('@new:example.org'));
 });
 
 test('a canceled attempt removes its own blank slot, and a request on it does not start', async () => {
@@ -129,24 +239,64 @@ test("another tab's attempt never runs on a slot an attempt took, nor does a sig
   assert.notEqual(shared, second);
 });
 
-test('a session a canceled attempt made after all is signed out by any tab that sees it', { skip: 'held: the cleanup must first tell its own session from the user\'s' }, async () => {
+test('a session a canceled attempt recorded as its own is signed out by any tab that sees it', async () => {
   stored.clear();
-  const { backend, signIn, removals } = fakeBackend();
+  const { backend, signIn, removals, accounts } = fakeBackend();
   const attempt = new AddAccountAttempt(backend);
   const key = await attempt.slot();
-  // The tab that canceled went away while its login was on its way, which
-  // went through in the shared backend.
+  // The tab that canceled recorded the session its login made, and went
+  // away before it was signed out.
   stored.set(
     'dirac.addAccountClaims',
-    JSON.stringify({ [key]: { state: 'canceled', at: Date.now() } })
+    JSON.stringify({
+      [key]: {
+        state: 'canceled',
+        at: Date.now(),
+        made: { userId: '@late:example.org', deviceId: 'LATE' },
+      },
+    })
   );
-  signIn(key, '@late:example.org');
+  signIn(key, '@late:example.org', 'LATE');
   settleClaims(backend);
-  await new Promise((resolve) => {
-    setTimeout(resolve, 0);
-  });
-  assert.deepEqual(removals(), [{ account: '@late:example.org' }]);
+  await settled();
+  assert.deepEqual(removals(), [{ account: key }]);
+  assert.equal(accounts.has('@late:example.org'), false);
   assert.equal(isClaimed(key), false);
+});
+
+test('no claim, whatever it says, signs out a session it did not record as its own', async () => {
+  stored.clear();
+  const { backend, signIn, signedInBefore, removals, accounts } = fakeBackend();
+  signedInBefore('@me:example.org', 'MINE');
+  const attempt = new AddAccountAttempt(backend);
+  const key = await attempt.slot();
+  signIn(key, '@late:example.org', 'LATE');
+  const long = Date.now() - 7 * 24 * 60 * 60_000;
+  stored.set(
+    'dirac.addAccountClaims',
+    JSON.stringify({
+      // Canceled long ago, nothing recorded: the session stays.
+      [key]: { state: 'canceled', at: long },
+      // Claims naming the slot of an account signed in before, with and
+      // without a session recorded, its own device among them.
+      'pending:mine': {
+        state: 'canceled',
+        at: long,
+        made: { userId: '@me:example.org', deviceId: 'OTHER' },
+      },
+    })
+  );
+  settleClaims(backend);
+  await settled();
+  stored.set(
+    'dirac.addAccountClaims',
+    JSON.stringify({ 'pending:mine': { state: 'open', at: long } })
+  );
+  settleClaims(backend);
+  await settled();
+  assert.deepEqual(removals(), []);
+  assert.ok(accounts.has('@me:example.org'));
+  assert.ok(accounts.has('@late:example.org'));
 });
 
 test('a sign-on returns only to the attempt that waits for it, in time', async () => {
