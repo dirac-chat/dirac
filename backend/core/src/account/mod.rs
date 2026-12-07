@@ -32,7 +32,7 @@ mod placement;
 mod presence;
 pub use presence::set_in_background;
 mod profile;
-mod pushed;
+pub(crate) mod pushed;
 pub(crate) mod pushers;
 mod raw;
 mod readers;
@@ -70,19 +70,19 @@ use dirac_protocol::{
     CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification, CryptoResetIdentity,
     CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey, DevicesDelete, DevicesRename,
     EmojiImportUsage, ErrorCode, EventDecryptionInfo, EventItemGet, EventRaw, HomeserverFeaturesOf,
-    MediaCancelUpload, MediaUpload, NotificationsList, NotificationsLocal, NotificationsMuteRoom,
-    NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar, ProfileSetDisplayName,
-    RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate, RoomEventAt, RoomForget,
-    RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
-    RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
-    RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
-    RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
-    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel,
-    TimelineCancelEdit, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
-    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
-    UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
-    VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
-    VerificationScan, VerificationStartSas,
+    MediaCancelUpload, MediaUpload, NotificationsAck, NotificationsList, NotificationsLocal,
+    NotificationsMuteRoom, NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar,
+    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate,
+    RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick,
+    RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded,
+    RoomPrepareToEncrypt, RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions,
+    RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom,
+    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
+    Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineMarkRead,
+    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
+    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
+    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -466,10 +466,6 @@ impl Active {
 /// without it.
 pub(crate) const STOP_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// How long a push waits for its account's session to be restored, at a
-/// start the push caused.
-const PUSH_RESTORE_PATIENCE: Duration = Duration::from_secs(30);
-
 /// How long a logout or a stop waits for a call to be left.
 pub(crate) const LEAVE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -811,6 +807,17 @@ pub struct AccountBackend {
 impl AccountBackend {
     /// Creates the account and starts restoring its session, if it has one.
     pub fn new(host: Arc<dyn Host>, slot: &str, claims: Arc<dyn Claims>) -> Self {
+        Self::new_with(host, slot, claims, false)
+    }
+
+    /// `new`, in the background or not from the start, before its restore
+    /// can start the sync.
+    pub fn new_with(
+        host: Arc<dyn Host>,
+        slot: &str,
+        claims: Arc<dyn Claims>,
+        background: bool,
+    ) -> Self {
         let summary = AccountSummary {
             account: format!("pending:{slot}"),
             slot: slot.to_owned(),
@@ -849,7 +856,7 @@ impl AccountBackend {
             scans: Default::default(),
             edits: Default::default(),
             commands: Default::default(),
-            background: watch::channel(false).0,
+            background: watch::channel(background).0,
             push: watch::channel(None).0,
         });
         let starting = inner.clone();
@@ -886,29 +893,53 @@ impl AccountBackend {
     }
 
     /// Handles a push for the account, if it is still signed in as
-    /// `sign_in`, the sign-in the push's tag is of. Waits a while for a
-    /// restore under way.
+    /// `sign_in`, the sign-in the push's tag is of, by `deadline`: waits for
+    /// a restore under way, and gives up when the session ends meanwhile.
     pub(crate) async fn push(
         &self,
         sign_in: &str,
         push: &crate::push::Push,
+        deadline: matrix_sdk::ruma::time::Instant,
     ) -> crate::push::PushOutcome {
         use crate::push::PushOutcome;
-        let active =
-            match matrix_sdk::timeout::timeout(self.inner.active(), PUSH_RESTORE_PATIENCE).await {
-                Ok(Ok(active)) => active,
-                Ok(Err(_)) => return PushOutcome::UnknownAccount,
-                Err(_) => {
-                    return PushOutcome::Failed(BackendError::new(
-                        ErrorCode::Timeout,
-                        "the account was not restored in time",
-                    ));
-                }
-            };
+        let remaining = deadline.saturating_duration_since(matrix_sdk::ruma::time::Instant::now());
+        let active = match matrix_sdk::timeout::timeout(self.inner.active(), remaining).await {
+            Ok(Ok(active)) => active,
+            // Signed out: the tag names nobody any more.
+            Ok(Err(error)) if error.code == ErrorCode::NotFound => {
+                return PushOutcome::UnknownAccount;
+            }
+            // A restore that failed may work at the next start.
+            Ok(Err(error)) => return PushOutcome::Failed(error),
+            Err(_) => {
+                return PushOutcome::Failed(BackendError::new(
+                    ErrorCode::Timeout,
+                    "the account was not restored in time",
+                ));
+            }
+        };
         if active.sign_in != sign_in {
             return PushOutcome::UnknownAccount;
         }
-        active.handle_push(push).await
+        // Nothing of an ended session is told.
+        let mut phase = self.inner.phase.subscribe();
+        let ended = async {
+            while matches!(&*phase.borrow_and_update(), Phase::Active(now) if Arc::ptr_eq(now, &active))
+            {
+                if phase.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        let handled = active.handle_push(push, deadline);
+        pin_mut!(ended, handled);
+        match select(handled, ended).await {
+            Either::Left((outcome, _)) => outcome,
+            Either::Right(_) => PushOutcome::Failed(BackendError::new(
+                ErrorCode::Cancelled,
+                "the account's session ended",
+            )),
+        }
     }
 
     /// Hands the account this device's push token: its pusher carries it
@@ -1735,6 +1766,10 @@ impl Inner {
             Request::NotificationsMuteRoom(p) => op!(reply::<NotificationsMuteRoom>(
                 self.bound(bound).await?.mute_room(p).await?
             )),
+            Request::NotificationsAck(p) => op!({
+                self.bound(bound).await?.pushes.ack(p);
+                reply::<NotificationsAck>(())
+            }),
             Request::AccountSetData(p) => op!(reply::<AccountSetData>(
                 self.bound(bound).await?.set_account_data(p).await?
             )),
@@ -1920,7 +1955,7 @@ impl Inner {
                 work(move || active.event_changes_stream(p, emitter))
             }
             Subscribe::TypingRooms(_) => work(move || active.typing_rooms_stream(emitter)),
-            Subscribe::Notifications(_) => work(move || active.notifications_stream(emitter)),
+            Subscribe::Notifications(p) => work(move || active.notifications_stream(p, emitter)),
             Subscribe::PushStream(_) => work(move || active.push_stream(emitter)),
             Subscribe::ReadElsewhereStream(_) => {
                 work(move || active.read_elsewhere_stream(emitter))

@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 37;
+export const PROTOCOL_VERSION = 38;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -128,6 +128,12 @@ order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention,
  * reports.
  */
 cleaning?: Cleaning, };
+
+/**
+ * What a notifier took for good: notifications by event ID, and
+ * `readElsewhere` values by `seq`.
+ */
+export type AckParams = { eventIds: Array<string>, readElsewhere: number[], };
 
 /**
  * App-level state that is not per account.
@@ -1327,7 +1333,18 @@ highlight: boolean,
 /**
  * What in the event matched, when something did.
  */
-matched?: Matched, };
+matched?: Matched,
+/**
+ * When the event was sent (its `origin_server_ts`), in milliseconds
+ * since the epoch, when it says.
+ */
+ts?: number,
+/**
+ * What the timeline would warn about the sender's authenticity, when it
+ * warns: the notification then leaves out what the event says
+ * (`content` is empty), and names only the sender and the room.
+ */
+shield?: Shield, };
 
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 
@@ -1335,6 +1352,18 @@ export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
  * A page of the homeserver's record of notifications, newest first.
  */
 export type NotificationsPage = { notifications: Array<ListedNotification>, nextToken?: string, };
+
+/**
+ * The `notifications` stream's parameters.
+ */
+export type NotificationsParams = {
+/**
+ * This subscriber acknowledges what it takes (`notifications.ack`): a
+ * notifier that keeps a record of what it showed. A push for the
+ * account counts as handled only once such a subscriber acknowledged
+ * what it produced.
+ */
+acknowledges?: boolean, };
 
 /**
  * A message the homeserver notified about: its room, its own event ID
@@ -1574,9 +1603,10 @@ export type ReactionSender = { userId: string, ts: number,
 pending: boolean, };
 
 /**
- * Notifications of the account that were read elsewhere, as a push said:
- * the `readElsewhere` stream. Every new value is news; the value a
- * subscription starts with is `null`.
+ * Notifications of the account to take down: read elsewhere, as a push
+ * said, or told without what the event says and found, once it could be
+ * read, not to notify. The `readElsewhere` stream. Every new value is
+ * news; the value a subscription starts with is `null`.
  */
 export type ReadElsewhere = {
 /**
@@ -1584,6 +1614,12 @@ export type ReadElsewhere = {
  * so that every notification of the account goes.
  */
 roomId?: string,
+/**
+ * The one event whose notification goes, with its `roomId`: one told
+ * without its content (`m.room.encrypted`) that, read now, does not
+ * notify.
+ */
+eventId?: string,
 /**
  * Counts up with every value, so that two alike are still two.
  */
@@ -3058,6 +3094,7 @@ export interface Commands {
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
+  'notifications.ack': { params: AckParams; result: null };
   'room.mentions': { params: MentionsParams; result: Mentions };
   'room.mention': { params: MentionParams; result: Mention };
   'room.mentionNames': { params: RoomParams; result: Array<string> };
@@ -3148,7 +3185,7 @@ export interface Streams {
   'userRooms': { params: UserParams; shape: 'value'; item: UserRooms; snapshot: UserRooms; op: never };
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
-  'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
+  'notifications': { params: NotificationsParams; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
   'readElsewhere': { params: Empty; shape: 'value'; item: ReadElsewhere | null; snapshot: ReadElsewhere | null; op: never };
   'push': { params: Empty; shape: 'value'; item: PushState; snapshot: PushState; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
@@ -3218,6 +3255,7 @@ export const COMMANDS = {
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },
+  'notifications.ack': { scope: 'account' },
   'room.mentions': { scope: 'account' },
   'room.mention': { scope: 'account' },
   'room.mentionNames': { scope: 'account' },

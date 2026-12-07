@@ -6,8 +6,9 @@ use dirac_protocol::{
     BackendError, ErrorCode, RawRequestParams,
     notifications::{
         ListNotificationsParams, ListedNotification, MuteRoomParams, Notification,
-        NotificationsPage, StillUnreadParams,
+        NotificationsPage, NotificationsParams, StillUnreadParams,
     },
+    timeline::Shield,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -17,7 +18,7 @@ use std::{
 
 use matrix_sdk::{
     Room,
-    deserialized_responses::TimelineEvent,
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
     executor::spawn,
     ruma::{
         OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
@@ -93,6 +94,8 @@ struct Event {
     content: serde_json::Value,
     #[serde(default)]
     unsigned: serde_json::Value,
+    #[serde(default)]
+    origin_server_ts: Option<u64>,
 }
 
 /// Passes the events of a sync that notify by the rules on to the feed.
@@ -259,8 +262,9 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             if event_type != ENCRYPTED {
                 super::rings::observe(active, room_id, event.raw());
                 if let Some(notification) = notice(active, &room, event).await {
-                    tell(active, notification, true);
+                    let _ = tell(active, notification, true);
                 }
+                judged(active, event);
                 continue;
             }
             let active = active.clone();
@@ -272,8 +276,9 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                     if let Ok(event) = room.decrypt_event(raw.cast_ref_unchecked(), None).await {
                         super::rings::observe(&active, room.room_id(), event.raw());
                         if let Some(notification) = notice(&active, &room, &event).await {
-                            tell(&active, notification, true);
+                            let _ = tell(&active, notification, true);
                         }
+                        judged(&active, &event);
                         return;
                     }
                 }
@@ -282,11 +287,55 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
     }
 }
 
+/// Notes that the sync judged an event, and wakes the pushes that wait on
+/// it.
+fn judged(active: &Active, event: &TimelineEvent) {
+    if let Some(id) = event.event_id() {
+        active.told.lock().unwrap().judged.insert(id.to_owned());
+    }
+    active.pushes.wake();
+}
+
 /// What to tell the user about an event, if it notifies by the rules.
 pub(super) async fn notice(
     active: &Active,
     room: &Room,
     event: &TimelineEvent,
+) -> Option<Notification> {
+    let info = event.encryption_info().cloned();
+    notice_with(active, room, event, info.as_deref()).await
+}
+
+/// What the timeline warns about the sender of an event, if anything: by
+/// the same lax policy (`timeline::shield`).
+fn shield_of(room: &Room, info: Option<&EncryptionInfo>) -> Option<Shield> {
+    if !room.encryption_state().is_encrypted() {
+        return None;
+    }
+    let Some(info) = info else {
+        return Some(Shield::SentInClear);
+    };
+    use matrix_sdk::deserialized_responses::{ShieldState, ShieldStateCode as Code};
+    let code = match info.verification_state.to_shield_state_lax() {
+        ShieldState::None => return None,
+        ShieldState::Red { code, .. } | ShieldState::Grey { code, .. } => code,
+    };
+    Some(match code {
+        Code::UnknownDevice | Code::UnsignedDevice => Shield::Unsigned,
+        Code::UnverifiedIdentity => Shield::Unverified,
+        Code::AuthenticityNotGuaranteed | Code::VerificationViolation | Code::MismatchedSender => {
+            Shield::Insecure
+        }
+    })
+}
+
+/// `notice`, with how the event was encrypted given apart: what a fetched
+/// event carries beside its JSON.
+pub(super) async fn notice_with(
+    active: &Active,
+    room: &Room,
+    event: &TimelineEvent,
+    info: Option<&EncryptionInfo>,
 ) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     // The creation of a room makes it unread, but tells the user nothing.
@@ -297,6 +346,9 @@ pub(super) async fn notice(
         return None;
     }
     if parsed.unsigned.get("redacted_because").is_some() {
+        return None;
+    }
+    if !eligible(active, room, &parsed.sender).await {
         return None;
     }
     // A reply in a thread belongs to the thread, not to the room, unless it
@@ -360,17 +412,40 @@ pub(super) async fn notice(
         .ok()
         .flatten()
         .and_then(|member| member.display_name().map(str::to_owned));
+    // A message the timeline would warn about says nothing of itself here.
+    let shield = shield_of(room, info);
     Some(Notification {
         room_id: room.room_id().to_string(),
         event_id: parsed.event_id,
         sender: parsed.sender.to_string(),
         sender_name,
         event_type: parsed.event_type,
-        content: parsed.content,
+        content: if shield.is_some() {
+            serde_json::json!({})
+        } else {
+            parsed.content
+        },
         sound: effect.sound,
         highlight: effect.ping,
-        matched: effect.matched,
+        // Which keyword matched would say what the message says.
+        matched: if shield.is_some() {
+            None
+        } else {
+            effect.matched
+        },
+        ts: parsed.origin_server_ts,
+        shield,
     })
+}
+
+/// Whether anything of `sender` in `room` may be told now: the account is
+/// in the room, and does not ignore the sender.
+pub(super) async fn eligible(
+    active: &Active,
+    room: &Room,
+    sender: &matrix_sdk::ruma::UserId,
+) -> bool {
+    room.state() == matrix_sdk::RoomState::Joined && !active.client.is_user_ignored(sender).await
 }
 
 /// How many event IDs each list of `Told` keeps, the newest.
@@ -434,36 +509,92 @@ pub(crate) struct Told {
     /// Events a push named while the sync ran, which the sync is to tell
     /// about: it does even when it takes them in silently.
     pub(crate) awaited: Recent<OwnedEventId>,
+    /// Events the sync judged, notifying or not: once judged, what the sync
+    /// decided stands.
+    pub(crate) judged: Recent<OwnedEventId>,
+    /// The latest notifications that went out, to send again for a push of
+    /// their event that a notifier did not acknowledge yet.
+    sent: std::collections::VecDeque<Notification>,
+    /// Everything sent before this (`origin_server_ts`, ms) was read: a
+    /// count of zero came. By room for a room's.
+    read_before: u64,
 }
+
+/// How many notifications `Told` keeps to send again.
+const SENT_KEPT: usize = 64;
 
 impl Told {
     /// Whether a notification went out for the event.
     pub(crate) fn was_told(&self, id: &OwnedEventId) -> bool {
         self.told.contains(id)
     }
+
+    /// The notification that went out for the event, if it is still kept.
+    pub(crate) fn sent(&self, id: &str) -> Option<Notification> {
+        self.sent.iter().rev().find(|n| n.event_id == id).cloned()
+    }
+
+    /// Notes that everything sent before `ts` was read.
+    pub(crate) fn read_up_to(&mut self, ts: u64) {
+        self.read_before = self.read_before.max(ts);
+    }
+}
+
+/// What `tell` came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Telling {
+    /// It went out.
+    Sent,
+    /// One went out for the event already.
+    Already,
+    /// Nothing listens for the account's notifications: it went nowhere,
+    /// and is not counted as told, so that the event is told again.
+    Nobody,
+    /// The event was read before it could be told (`read_up_to`).
+    Read,
 }
 
 /// Sends a notification on to the UIs that listen, unless one went out for
 /// its event already; `readable` says whether it says what the event says,
 /// in which case it also replaces one that went out unread.
-pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) -> bool {
+pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) -> Telling {
     let Ok(id) = OwnedEventId::try_from(notification.event_id.as_str()) else {
-        return false;
+        return Telling::Already;
     };
-    {
-        let mut told = active.told.lock().unwrap();
-        if told.told.contains(&id) && (!readable || !told.unread.contains(&id)) {
-            return false;
-        }
-        told.told.insert(id.clone());
-        if readable {
-            told.unread.remove(&id);
-        } else {
-            told.unread.insert(id);
-        }
+    let mut told = active.told.lock().unwrap();
+    if told.told.contains(&id) && (!readable || !told.unread.contains(&id)) {
+        return Telling::Already;
     }
-    let _ = active.notifications.send(notification);
-    true
+    // A read that came first wins over a notification of what it read.
+    if notification.ts.is_some_and(|ts| ts < told.read_before) {
+        told.told.insert(id);
+        return Telling::Read;
+    }
+    // Under the lock, so that two tellings of one event never both go out.
+    if active.notifications.send(notification.clone()).is_err() {
+        return Telling::Nobody;
+    }
+    told.sent.push_back(notification);
+    if told.sent.len() > SENT_KEPT {
+        told.sent.pop_front();
+    }
+    told.told.insert(id.clone());
+    if readable {
+        told.unread.remove(&id);
+    } else {
+        told.unread.insert(id);
+    }
+    drop(told);
+    active.pushes.wake();
+    Telling::Sent
+}
+
+/// Notes that an event told unread was read and does not notify: it is
+/// told no more. Says whether it had been told unread.
+pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
+    let mut told = active.told.lock().unwrap();
+    told.told.insert(id.clone());
+    told.unread.remove(id)
 }
 
 /// What to tell the user about an event this device cannot read yet: that
@@ -477,6 +608,9 @@ pub(super) async fn notice_unreadable(
 ) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     if parsed.sender == active.user_id || parsed.event_type != ENCRYPTED {
+        return None;
+    }
+    if !eligible(active, room, &parsed.sender).await {
         return None;
     }
     let rules = active.rules();
@@ -510,6 +644,8 @@ pub(super) async fn notice_unreadable(
         sound: effect.sound,
         highlight: false,
         matched: None,
+        ts: parsed.origin_server_ts,
+        shield: None,
     })
 }
 
@@ -1013,12 +1149,18 @@ impl Active {
         super::unread::listed_reads(&cache, id, target.is_some(), event, ts).await
     }
 
-    pub(super) async fn notifications_stream(&self, emitter: &Emitter) -> Result<()> {
-        emitter.snap(&None::<Notification>);
+    pub(super) async fn notifications_stream(
+        &self,
+        params: NotificationsParams,
+        emitter: &Emitter,
+    ) -> Result<()> {
         // The feed carries nothing of the first sync of a run (see
         // `live_updates`), and what a push brings while the account does not
-        // sync, which no first sync must hold up.
+        // sync, which no first sync must hold up. Listened to before the
+        // first value goes out, so that nothing sent meanwhile is missed.
         let mut feed = self.notifications.subscribe();
+        let _acknowledges = (params.acknowledges == Some(true)).then(|| self.pushes.acknowledger());
+        emitter.snap(&None::<Notification>);
         loop {
             match feed.recv().await {
                 Ok(notification) => emitter.snap(&Some(notification)),

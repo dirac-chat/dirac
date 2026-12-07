@@ -1,22 +1,35 @@
-//! Pushers and pushes, against a real homeserver. The pushers name a
-//! gateway that cannot exist (`.invalid`), so that nothing leaves the rig,
-//! where the homeserver takes such a pusher; Continuwuity resolves the
-//! gateway's host when the pusher is set and refuses one it cannot, which
-//! the tests see as a refusal, and they go on with a host of the project's
-//! own that resolves. They look at what the homeserver holds, and hand
-//! pushes to the backend themselves, as the app's push service would.
+//! Pushers and pushes, against a real homeserver. The pushers name the
+//! rig's fake push gateway (`DIRAC_TEST_PUSH_URL`, a private address the
+//! rig's homeservers are set up to deliver to), or without one a gateway
+//! that cannot exist (`.invalid`), which Synapse and Tuwunel take and
+//! Continuwuity refuses: there the tests check the refusal and say that
+//! they ran without a gateway. No test names a public host. The tests look
+//! at what the homeserver holds, and hand pushes to the backend themselves,
+//! as the app's push service would; with the gateway they hand over what
+//! the homeserver posted to it (`DIRAC_TEST_PUSH_CAPTURE`).
 
 use super::*;
 // The apps' runtime, as for every test here (not the crate of the same name).
 use super::tokio;
 use dirac_core::{
+    host::Host as _,
     protocol::push::{PushPlatform, SetPushTokenParams},
     push::{Push, PushOutcome},
 };
 
 const APP_ID: &str = "chat.dirac.dev";
 const NOWHERE: &str = "https://push.dirac.invalid/_matrix/push/v1/notify";
-const RESOLVES: &str = "https://dirac.chat/_matrix/push/v1/notify";
+
+/// The rig's fake gateway, when it has one.
+fn fake_gateway() -> Option<String> {
+    std::env::var("DIRAC_TEST_PUSH_URL")
+        .ok()
+        .filter(|url| !url.is_empty())
+}
+
+fn gateway() -> String {
+    fake_gateway().unwrap_or_else(|| NOWHERE.to_owned())
+}
 
 fn token_to(token: Option<&str>, gateway: &str) -> SetPushTokenParams {
     SetPushTokenParams {
@@ -27,11 +40,12 @@ fn token_to(token: Option<&str>, gateway: &str) -> SetPushTokenParams {
     }
 }
 
-/// Sets the token with the gateway that cannot exist, and returns it, or,
-/// where the homeserver refuses it (as it must show in the account's push
-/// state), the one that resolves, set in its place.
-async fn set_token(ui: &mut Ui, account: &str, key: &str) -> &'static str {
-    ui.request::<p::PushSetToken>(None, token_to(Some(key), NOWHERE))
+/// Sets the token, and returns the gateway the pushers carry; None where
+/// the homeserver refused them, as it must show in the account's push
+/// state (Continuwuity without the rig's gateway).
+async fn set_token(ui: &mut Ui, account: &str, key: &str) -> Option<String> {
+    let gw = gateway();
+    ui.request::<p::PushSetToken>(None, token_to(Some(key), &gw))
         .await;
     let id = ui.subscribe::<p::PushStream>(Some(account), Empty {}).await;
     let state = ui
@@ -41,7 +55,7 @@ async fn set_token(ui: &mut Ui, account: &str, key: &str) -> &'static str {
         .await;
     ui.unsubscribe(id);
     if state["pusher"] == "set" {
-        return NOWHERE;
+        return Some(gw);
     }
     assert_eq!(state["error"]["code"], "matrix", "{state}");
     assert_eq!(
@@ -49,10 +63,38 @@ async fn set_token(ui: &mut Ui, account: &str, key: &str) -> &'static str {
         "{state}"
     );
     assert!(state["changedAt"].as_u64().is_some(), "{state}");
-    eprintln!("the homeserver refused the pusher: {state}");
-    ui.request::<p::PushSetToken>(None, token_to(Some(key), RESOLVES))
-        .await;
-    RESOLVES
+    eprintln!("ran without a gateway: the homeserver refused the pusher to {gw}: {state}");
+    None
+}
+
+/// An ID as a path segment.
+fn enc(id: &str) -> String {
+    id.replace('!', "%21")
+        .replace(':', "%3A")
+        .replace('$', "%24")
+}
+
+/// The tag the account keeps, set or not on the homeserver.
+async fn kept_tag(ui: &mut Ui, host: &DirHost, account: &str) -> String {
+    let accounts = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    let slot = ui.replica(accounts).keyed[account]["slot"]
+        .as_str()
+        .expect("a slot")
+        .to_owned();
+    ui.unsubscribe(accounts);
+    // Kept as the account sets its pusher, which may not have begun.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        if let Some(record) = host.load(&format!("push/{slot}")).await.unwrap() {
+            let record: Value = serde_json::from_str(&record).unwrap();
+            return record["tag"].as_str().expect("a tag").to_owned();
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the account keeps no tag"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 /// The pushers of the account's user whose push key starts with `prefix`:
@@ -151,7 +193,15 @@ async fn each_account_keeps_a_pusher_with_the_device_s_token() {
 
     // A token: each account sets a pusher with it, with a tag of its own.
     // Both stay, though they share the push key and the homeserver.
-    let gw = set_token(&mut ui, &alice, &first_key).await;
+    let Some(gw) = set_token(&mut ui, &alice, &first_key).await else {
+        ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+            .await;
+        drop(ui);
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    let gw = gw.as_str();
     let listed = until_pushers(&mut ui, &alice, &run, "alice's pusher", |l| {
         l.len() == 1 && l[0]["pushkey"] == first_key.as_str()
     })
@@ -191,7 +241,7 @@ async fn each_account_keeps_a_pusher_with_the_device_s_token() {
     assert_eq!(tag_of(&listed, &second_key, gw), alice_tag);
 
     // No token any more: no pusher.
-    ui.request::<p::PushSetToken>(None, token_to(None, gw))
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;
     for account in [&alice, &bob] {
         until_pushers(&mut ui, account, &run, "no pusher", <[Value]>::is_empty).await;
@@ -206,10 +256,14 @@ async fn each_account_keeps_a_pusher_with_the_device_s_token() {
         l.len() == 1
     })
     .await;
-    until_pushers(&mut ui, &bob, &run, "bob's pusher again", |l| l.len() == 1).await;
+    let listed = until_pushers(&mut ui, &bob, &run, "bob's pusher again", |l| l.len() == 1).await;
+    // A clear gave each account a new tag: a push still on its way under the
+    // old one names nobody.
+    let bob_tag_now = tag_of(&listed, &first_key, gw);
+    assert_ne!(bob_tag_now, bob_tag);
     ui.request::<p::AuthLogout>(Some(&alice), Empty {}).await;
     let listed = until_pushers(&mut ui, &bob, &run, "bob's pusher kept", |l| l.len() == 1).await;
-    assert_eq!(tag_of(&listed, &first_key, gw), bob_tag);
+    assert_eq!(tag_of(&listed, &first_key, gw), bob_tag_now);
     let alice = login(&mut ui, &homeserver, &accounts[0]).await;
     let listed = until_pushers(
         &mut ui,
@@ -222,7 +276,7 @@ async fn each_account_keeps_a_pusher_with_the_device_s_token() {
     assert_ne!(tag_of(&listed, &first_key, gw), alice_tag);
 
     // Nothing of this run is left on the homeserver.
-    ui.request::<p::PushSetToken>(None, token_to(None, gw))
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;
     for account in [&alice, &bob] {
         until_pushers(
@@ -283,15 +337,41 @@ fn encrypted() -> Value {
 
 /// Sends a message and returns its event ID once the homeserver took it.
 async fn send(ui: &mut Ui, account: &str, room_id: &str, content: Value) -> String {
+    send_in(ui, account, room_id, Focus::Live, content).await
+}
+
+/// `send`, in the timeline `focus` names: a thread's, say.
+async fn send_in(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    focus: Focus,
+    content: Value,
+) -> String {
     let body = content["body"].as_str().unwrap().to_owned();
+    // The sender's own device may hear of a room it just made a moment
+    // after the homeserver made it.
+    let rooms = ui.subscribe::<p::Rooms>(Some(account), Empty {}).await;
+    ui.wait(rooms, "the room on the sender's device", |r| {
+        r.keyed.get(room_id).map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(rooms);
     let timeline = ui
-        .subscribe::<p::Timeline>(Some(account), live_timeline(room_id))
+        .subscribe::<p::Timeline>(
+            Some(account),
+            TimelineParams {
+                room_id: room_id.to_owned(),
+                focus: focus.clone(),
+                show_hidden: false,
+            },
+        )
         .await;
     ui.request::<p::TimelineSend>(
         Some(account),
         SendParams {
             room_id: room_id.to_owned(),
-            focus: Focus::Live,
+            focus,
             show_hidden: false,
             content,
             event_type: None,
@@ -331,10 +411,95 @@ async fn until_sync(ui: &mut Ui, account: &str, state: &'static str) {
     ui.unsubscribe(session);
 }
 
-/// The tag of the account's pusher, as the homeserver holds it.
-async fn tag(ui: &mut Ui, account: &str, run: &str, key: &str, gw: &str) -> String {
-    let listed = until_pushers(ui, account, run, "the pusher", |l| l.len() == 1).await;
-    tag_of(&listed, key, gw)
+/// A notifier as the app's: subscribed to an account's notifications and
+/// clears, acknowledging what it takes, as its record of what it showed
+/// would.
+struct Notifier {
+    account: String,
+    told: u32,
+    clears: u32,
+    acked: usize,
+    acked_clears: usize,
+}
+
+async fn notifier(ui: &mut Ui, account: &str) -> Notifier {
+    let told = ui
+        .subscribe::<p::Notifications>(
+            Some(account),
+            p::notifications::NotificationsParams {
+                acknowledges: Some(true),
+            },
+        )
+        .await;
+    let clears = ui
+        .subscribe::<p::ReadElsewhereStream>(Some(account), Empty {})
+        .await;
+    Notifier {
+        account: account.to_owned(),
+        told,
+        clears,
+        acked: 0,
+        acked_clears: 0,
+    }
+}
+
+impl Notifier {
+    /// Acknowledges what came since the last time.
+    async fn ack(&mut self, ui: &mut Ui) {
+        let values = ui.replica(self.told).values.clone();
+        let event_ids: Vec<String> = values[self.acked..]
+            .iter()
+            .filter_map(|v| v["eventId"].as_str().map(str::to_owned))
+            .collect();
+        self.acked = values.len();
+        let clears = ui.replica(self.clears).values.clone();
+        let read_elsewhere: Vec<u64> = clears[self.acked_clears..]
+            .iter()
+            .filter_map(|v| v["seq"].as_u64())
+            .collect();
+        self.acked_clears = clears.len();
+        if !event_ids.is_empty() || !read_elsewhere.is_empty() {
+            ui.request::<p::NotificationsAck>(
+                Some(&self.account),
+                p::notifications::AckParams {
+                    event_ids,
+                    read_elsewhere,
+                },
+            )
+            .await;
+        }
+    }
+}
+
+/// Hands a push over as the app's push service does, while the notifiers
+/// acknowledge as the app's would, and returns what it came to.
+async fn push_through(
+    backend: &Backend,
+    ui: &mut Ui,
+    notifiers: &mut [&mut Notifier],
+    push: Push,
+) -> PushOutcome {
+    let backend = backend.clone();
+    let task = tokio::spawn(async move { backend.push(push).await });
+    loop {
+        if task.is_finished() {
+            return task.await.unwrap();
+        }
+        ui.pump(std::time::Duration::from_millis(50)).await;
+        for notifier in notifiers.iter_mut() {
+            notifier.ack(ui).await;
+        }
+    }
+}
+
+/// Whether a notification shows what its event says, or, where the
+/// timeline would warn about the sender, says nothing of it.
+fn shows(n: &Value, body: &str) -> bool {
+    if n["shield"].is_null() {
+        n["content"]["body"] == body
+    } else {
+        n["content"] == json!({}) && n["matched"].is_null()
+    }
 }
 
 /// The event IDs of the notifications a replica of `notifications` got in
@@ -352,7 +517,13 @@ fn told(replica: &Replica, rooms: &[&str]) -> Vec<String> {
         .iter()
         .filter(ours)
         .filter_map(|v| v["eventId"].as_str().map(str::to_owned))
-        .collect()
+        .fold(Vec::new(), |mut ids, id| {
+            // The same notification sent again for a push is the same.
+            if ids.last() != Some(&id) {
+                ids.push(id);
+            }
+            ids
+        })
 }
 
 /// While the accounts do not sync, as in the background on Android, a push
@@ -368,7 +539,7 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     let run = format!("dirac-test-{}", dirac_core::util::random_id());
     let key = format!("{run}-key");
     let dir = data_dir("push-receive");
-    let backend = start(&dir).await;
+    let (backend, host) = start_with_host(&dir).await;
     let mut ui = Ui::connect(&backend);
     let alice = login(&mut ui, &homeserver, &accounts[2]).await;
     let carol = login(&mut ui, &homeserver, &accounts[3]).await;
@@ -430,21 +601,15 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     )
     .await;
 
-    let gw = set_token(&mut ui, &alice, &key).await;
-    let alice_tag = tag(&mut ui, &alice, &run, &key, gw).await;
-    let carol_tag = tag(&mut ui, &carol, &run, &key, gw).await;
+    set_token(&mut ui, &alice, &key).await;
+    let alice_tag = kept_tag(&mut ui, &host, &alice).await;
+    let carol_tag = kept_tag(&mut ui, &host, &carol).await;
     for account in [&alice, &carol] {
         until_sync(&mut ui, account, "running").await;
     }
-    let alice_told = ui
-        .subscribe::<p::Notifications>(Some(&alice), Empty {})
-        .await;
-    let carol_told = ui
-        .subscribe::<p::Notifications>(Some(&carol), Empty {})
-        .await;
-    let read_elsewhere = ui
-        .subscribe::<p::ReadElsewhereStream>(Some(&alice), Empty {})
-        .await;
+    let mut alice_n = notifier(&mut ui, &alice).await;
+    let mut carol_n = notifier(&mut ui, &carol).await;
+    let (alice_told, carol_told, read_elsewhere) = (alice_n.told, carol_n.told, alice_n.clears);
 
     // The app goes to the background: no account syncs.
     backend.set_background(true);
@@ -455,13 +620,25 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     // A message of a group room: unread, nothing to tell.
     let hello = send(&mut bob_ui, &bob, &plain, text("just saying hello")).await;
     assert_eq!(
-        backend.push(pushed(&alice_tag, &plain, &hello)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &plain, &hello)
+        )
+        .await,
         PushOutcome::Nothing
     );
     // One that mentions Alice is told, as a ping.
     let look = send(&mut bob_ui, &bob, &plain, mention("alice, look", &alice)).await;
     assert_eq!(
-        backend.push(pushed(&alice_tag, &plain, &look)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &plain, &look)
+        )
+        .await,
         PushOutcome::Notified
     );
     ui.wait(alice_told, "the mention", |r| {
@@ -470,8 +647,8 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
             && n["roomId"] == plain.as_str()
             && n["sender"] == bob.as_str()
             && n["highlight"] == true
-            && n["content"]["body"] == "alice, look")
-            .then_some(())
+            && shows(n, "alice, look"))
+        .then_some(())
     })
     .await;
     // In the encrypted room: the keyword is told, decrypted, though the
@@ -479,32 +656,56 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     let toast = send(&mut bob_ui, &bob, &vault, text("toast with marmalade")).await;
     let plain_toast = send(&mut bob_ui, &bob, &vault, text("plain toast")).await;
     assert_eq!(
-        backend.push(pushed(&alice_tag, &vault, &toast)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &vault, &toast)
+        )
+        .await,
         PushOutcome::Notified
     );
     ui.wait(alice_told, "the keyword", |r| {
         let n = &r.value;
         (n["eventId"] == toast.as_str()
             && n["type"] == "m.room.message"
-            && n["content"]["body"] == "toast with marmalade"
-            && n["matched"]["keywords"] == json!(["marmalade"]))
+            && shows(n, "toast with marmalade")
+            && (!n["shield"].is_null() || n["matched"]["keywords"] == json!(["marmalade"])))
         .then_some(())
     })
     .await;
     assert_eq!(
-        backend.push(pushed(&alice_tag, &vault, &plain_toast)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &vault, &plain_toast)
+        )
+        .await,
         PushOutcome::Nothing
     );
     // A push again for what was told tells nothing.
     assert_eq!(
-        backend.push(pushed(&alice_tag, &vault, &toast)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &vault, &toast)
+        )
+        .await,
         PushOutcome::Nothing
     );
 
     // Carol's push goes to Carol.
     let hi = send(&mut bob_ui, &bob, &plain, mention("carol, hi", &carol)).await;
     assert_eq!(
-        backend.push(pushed(&carol_tag, &plain, &hi)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&carol_tag, &plain, &hi)
+        )
+        .await,
         PushOutcome::Notified
     );
     ui.wait(carol_told, "Carol's mention", |r| {
@@ -512,7 +713,13 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     })
     .await;
     assert_eq!(
-        backend.push(pushed(&alice_tag, &plain, &hi)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &plain, &hi)
+        )
+        .await,
         PushOutcome::Nothing
     );
     assert_eq!(
@@ -522,7 +729,13 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
 
     // A tag nobody here has.
     assert_eq!(
-        backend.push(pushed("not-a-tag", &plain, &hi)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed("not-a-tag", &plain, &hi)
+        )
+        .await,
         PushOutcome::UnknownAccount
     );
     // Everything read elsewhere: the account's notifications go.
@@ -533,13 +746,26 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
         unread: Some(0),
         high_priority: false,
     };
-    assert_eq!(backend.push(cleared).await, PushOutcome::Cleared);
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            cleared
+        )
+        .await,
+        PushOutcome::Cleared
+    );
     ui.wait(read_elsewhere, "the clear", |r| {
         (r.value.is_object() && r.value.get("roomId").is_none()).then_some(())
     })
     .await;
-    let state = until_push_state(&mut ui, &alice, "set").await;
-    assert!(state["lastPushAt"].as_u64().is_some());
+    let state = ui.subscribe::<p::PushStream>(Some(&alice), Empty {}).await;
+    ui.wait(state, "the push noted", |r| {
+        r.value["lastPushAt"].as_u64().map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(state);
 
     // Back in front: the sync starts again and tells none of it again.
     // What arrives now is told once, by the sync or, should the sync's first
@@ -550,12 +776,15 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     let mut news = Vec::new();
     for body in ["alice, welcome back", "alice, again"] {
         let event = send(&mut bob_ui, &bob, &plain, mention(body, &alice)).await;
-        let outcome = backend.push(pushed(&alice_tag, &plain, &event)).await;
+        let outcome = push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n, &mut carol_n],
+            pushed(&alice_tag, &plain, &event),
+        )
+        .await;
         assert!(
-            matches!(
-                outcome,
-                PushOutcome::Syncing | PushOutcome::Nothing | PushOutcome::Notified
-            ),
+            matches!(outcome, PushOutcome::Nothing | PushOutcome::Notified),
             "{outcome:?}"
         );
         ui.wait(alice_told, "the notification in front", |r| {
@@ -564,7 +793,13 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
         .await;
         // Told already: a push again tells nothing.
         assert_eq!(
-            backend.push(pushed(&alice_tag, &plain, &event)).await,
+            push_through(
+                &backend,
+                &mut ui,
+                &mut [&mut alice_n, &mut carol_n],
+                pushed(&alice_tag, &plain, &event)
+            )
+            .await,
             PushOutcome::Nothing
         );
         news.push(event);
@@ -586,16 +821,26 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
     drop(ui);
     backend.shutdown().await;
     let wake = send(&mut bob_ui, &bob, &plain, mention("alice, wake up", &alice)).await;
-    let backend = Backend::start_in_background(Arc::new(DirHost::new(&dir, "Dirac test")))
+    let started = std::time::Instant::now();
+    let backend = Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
         .await
         .expect("backend starts");
     let mut ui = Ui::connect(&backend);
-    let alice_told = ui
-        .subscribe::<p::Notifications>(Some(&alice), Empty {})
-        .await;
+    let mut alice_n = notifier(&mut ui, &alice).await;
+    let alice_told = alice_n.told;
     assert_eq!(
-        backend.push(pushed(&alice_tag, &plain, &wake)).await,
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut alice_n],
+            pushed(&alice_tag, &plain, &wake)
+        )
+        .await,
         PushOutcome::Notified
+    );
+    eprintln!(
+        "a cold start for a push of one of two accounts took {:?}",
+        started.elapsed()
     );
     ui.wait(alice_told, "the notification of a cold start", |r| {
         (r.value["eventId"] == wake.as_str()).then_some(())
@@ -606,7 +851,7 @@ async fn a_push_is_told_by_the_device_s_rules_while_the_sync_is_stopped() {
         .await;
     assert_eq!(ui.replica(session).value["sync"], "idle");
 
-    ui.request::<p::PushSetToken>(None, token_to(None, gw))
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;
     drop(ui);
     backend.shutdown().await;
@@ -641,7 +886,9 @@ async fn join(ui: &mut Ui, joiner: &str, room_id: &str) {
 }
 
 /// An encrypted event this device has no key for is told unread, at the
-/// room's level, and told again with what it says once the key arrives.
+/// room's level, and told again with what it says once the key arrives,
+/// also after the process ended in between; one that, read, does not
+/// notify is taken down.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_event_without_its_key_is_told_unread_then_replaced() {
     let Some((homeserver, accounts)) = live() else {
@@ -672,6 +919,19 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         text("the key is under the mat"),
     )
     .await;
+    // A reply in its thread, which tells nothing of its own once read.
+    let aside = send_in(
+        &mut first_ui,
+        &erin,
+        &cellar,
+        Focus::Thread {
+            root_id: secret.clone(),
+        },
+        text("which mat?"),
+    )
+    .await;
+    // And a message its sender takes back before the key comes.
+    let doomed = send(&mut first_ui, &erin, &cellar, text("the code is 1234")).await;
 
     // Dave's second device, where encrypted rooms notify.
     let second_dir = data_dir("push-unread-second");
@@ -683,20 +943,22 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     rules.defaults.encrypted_room = p::notifications::MessageLevel::NotifyLoud;
     ui.request::<p::NotificationsSetRules>(Some(&dave), rules)
         .await;
-    let gw = set_token(&mut ui, &dave, &key).await;
-    // The pushers of both of Dave's devices would match: this device's tag
-    // is the one it keeps.
-    let listed = until_pushers(&mut ui, &dave, &run, "the pusher", |l| l.len() == 1).await;
-    let dave_tag = tag_of(&listed, &key, gw);
+    set_token(&mut ui, &dave, &key).await;
+    let dave_tag = kept_tag(&mut ui, &second_host, &dave).await;
     until_sync(&mut ui, &dave, "running").await;
-    let told_here = ui
-        .subscribe::<p::Notifications>(Some(&dave), Empty {})
-        .await;
+    let mut dave_n = notifier(&mut ui, &dave).await;
+    let told_here = dave_n.told;
     second.set_background(true);
     until_sync(&mut ui, &dave, "idle").await;
 
     assert_eq!(
-        second.push(pushed(&dave_tag, &cellar, &secret)).await,
+        push_through(
+            &second,
+            &mut ui,
+            &mut [&mut dave_n],
+            pushed(&dave_tag, &cellar, &secret)
+        )
+        .await,
         PushOutcome::Notified
     );
     ui.wait(told_here, "the unread notification", |r| {
@@ -708,9 +970,67 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         .then_some(())
     })
     .await;
+    assert_eq!(
+        push_through(
+            &second,
+            &mut ui,
+            &mut [&mut dave_n],
+            pushed(&dave_tag, &cellar, &aside)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    ui.wait(told_here, "the reply told unread", |r| {
+        (r.value["eventId"] == aside.as_str() && r.value["type"] == "m.room.encrypted")
+            .then_some(())
+    })
+    .await;
+    assert_eq!(
+        push_through(
+            &second,
+            &mut ui,
+            &mut [&mut dave_n],
+            pushed(&dave_tag, &cellar, &doomed)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    assert_eq!(
+        told(ui.replica(told_here), &[cellar.as_str()]),
+        [secret.clone(), aside.clone(), doomed.clone()]
+    );
+    first_ui
+        .request::<p::RawRequest>(
+            Some(&erin),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{}/redact/{}/take-back-{}",
+                    enc(&cellar),
+                    enc(&doomed),
+                    dirac_core::util::random_id()
+                ),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
 
-    // The key arrives (here by an export from the first device): the event
-    // is told again, readable, under the same ID.
+    // The process ends before the key comes, and starts again for the next
+    // push, without a window.
+    drop(ui);
+    second.shutdown().await;
+    let second_host = Arc::new(DirHost::new(&second_dir, "Dirac test"));
+    let second = Backend::start_with_background(second_host.clone(), true)
+        .await
+        .expect("backend starts");
+    let mut ui = Ui::connect(&second);
+    let dave_n = notifier(&mut ui, &dave).await;
+    let (told_here, taken_down) = (dave_n.told, dave_n.clears);
+
+    // The key arrives (here by an export from the first device): the
+    // message is told again, readable, under the same ID, and the reply,
+    // read, is taken down.
     let exported = first_ui
         .request::<p::CryptoExportKeys>(
             Some(&dave),
@@ -737,16 +1057,27 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         let n = &r.value;
         (n["eventId"] == secret.as_str()
             && n["type"] == "m.room.message"
-            && n["content"]["body"] == "the key is under the mat")
-            .then_some(())
+            && shows(n, "the key is under the mat"))
+        .then_some(())
     })
     .await;
+    // The reply, read, tells nothing of its own; the message taken back is
+    // not told at all: both are taken down.
+    for gone in [&aside, &doomed] {
+        ui.wait(taken_down, "the notification taken down", |r| {
+            r.values
+                .iter()
+                .any(|v| v["roomId"] == cellar.as_str() && v["eventId"] == gone.as_str())
+                .then_some(())
+        })
+        .await;
+    }
     assert_eq!(
         told(ui.replica(told_here), &[cellar.as_str()]),
-        [secret.clone(), secret.clone()]
+        std::slice::from_ref(&secret)
     );
 
-    ui.request::<p::PushSetToken>(None, token_to(None, gw))
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;
     drop(ui);
     second.shutdown().await;
@@ -754,4 +1085,576 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     first.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// What the homeserver posted to the rig's fake gateway for an event, for
+/// this run's push key: the notify body, once it arrived.
+async fn captured(capture: &str, room_id: &str, event_id: &str, key: &str) -> Value {
+    let url = url::Url::parse_with_params(capture, &[("room_id", room_id), ("event_id", event_id)])
+        .expect("the capture URL");
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let captures = reqwest::get(url.clone())
+            .await
+            .expect("the fake gateway answers")
+            .text()
+            .await
+            .expect("the captures");
+        let captures: Value = serde_json::from_str(&captures).expect("captures as JSON");
+        let ours = captures.as_array().and_then(|all| {
+            all.iter()
+                .find(|body| {
+                    body["notification"]["devices"]
+                        .as_array()
+                        .is_some_and(|d| d.iter().any(|d| d["pushkey"] == key))
+                })
+                .cloned()
+        });
+        if let Some(body) = ours {
+            return body;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the homeserver posted nothing to the gateway for {event_id}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+}
+
+/// The push the app's push service would hand over for a notify body.
+fn push_of(body: &Value, key: &str) -> Push {
+    let notification = &body["notification"];
+    let device = notification["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["pushkey"] == key)
+        .unwrap();
+    let counts = &notification["counts"];
+    Push {
+        tag: device["data"]["tag"].as_str().expect("the tag").to_owned(),
+        room_id: notification["room_id"].as_str().map(str::to_owned),
+        event_id: notification["event_id"].as_str().map(str::to_owned),
+        // The spec leaves a zero count out.
+        unread: counts
+            .is_object()
+            .then(|| counts["unread"].as_u64().unwrap_or(0)),
+        high_priority: notification["prio"] != "low",
+    }
+}
+
+/// End to end on the rig: the homeserver posts each event to the pusher's
+/// gateway, in `event_id_only` form with the account's tag, and what it
+/// posted, handed to the backend, tells the event, in a plain and in an
+/// encrypted room.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_homeserver_pushes_is_told() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let (Some(gateway), Ok(capture)) = (fake_gateway(), std::env::var("DIRAC_TEST_PUSH_CAPTURE"))
+    else {
+        eprintln!(
+            "skipped: no fake push gateway on this rig (DIRAC_TEST_PUSH_URL, DIRAC_TEST_PUSH_CAPTURE)"
+        );
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-gateway");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let judy = login(&mut ui, &homeserver, &accounts[9]).await;
+    let sender_dir = data_dir("push-gateway-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+
+    // Rooms of two, where the homeserver's default rules push every
+    // message; the device's rules tell every message too.
+    let porch = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Gate", "invite": [judy.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut ui, &judy, &porch).await;
+    let mut request = encrypted();
+    request["name"] = json!("Strongroom");
+    request["invite"] = json!([judy.as_str()]);
+    let vault = sender_ui
+        .request::<p::RoomCreate>(Some(&kim), CreateRoomParams { request })
+        .await
+        .room_id;
+    join(&mut ui, &judy, &vault).await;
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifyLoud;
+    rules.defaults.encrypted_room = p::notifications::MessageLevel::NotifyLoud;
+    ui.request::<p::NotificationsSetRules>(Some(&judy), rules)
+        .await;
+    ui.request::<p::PushSetToken>(None, token_to(Some(&key), &gateway))
+        .await;
+    until_push_state(&mut ui, &judy, "set").await;
+    let tag = kept_tag(&mut ui, &host, &judy).await;
+    until_sync(&mut ui, &judy, "running").await;
+    let mut judy_n = notifier(&mut ui, &judy).await;
+    let told_here = judy_n.told;
+    backend.set_background(true);
+    until_sync(&mut ui, &judy, "idle").await;
+
+    for (room, body) in [
+        (&porch, "through the gate"),
+        (&vault, "through the strongroom"),
+    ] {
+        let event = send(&mut sender_ui, &kim, room, text(body)).await;
+        let posted = captured(&capture, room, &event, &key).await;
+        let notification = &posted["notification"];
+        // `event_id_only`: nothing of the sender or the content.
+        assert!(notification.get("sender").is_none(), "{posted}");
+        assert!(notification.get("content").is_none(), "{posted}");
+        let push = push_of(&posted, &key);
+        assert_eq!(push.tag, tag);
+        assert_eq!(push.event_id.as_deref(), Some(event.as_str()));
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut judy_n], push).await,
+            PushOutcome::Notified
+        );
+        ui.wait(told_here, "the pushed notification", |r| {
+            (r.value["eventId"] == event.as_str() && shows(&r.value, body)).then_some(())
+        })
+        .await;
+    }
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
+/// Rules where every message of a room notifies.
+fn every_message() -> p::notifications::UnreadRules {
+    let mut rules = p::notifications::UnreadRules::default();
+    rules.defaults.room = p::notifications::MessageLevel::NotifyLoud;
+    rules.defaults.encrypted_room = p::notifications::MessageLevel::NotifyLoud;
+    rules
+}
+
+async fn until_sync_state(ui: &mut Ui, account: &str, state: &'static str) {
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(account), Empty {})
+        .await;
+    ui.wait(session, "the sync's state", |r| {
+        (r.value["sync"] == state).then_some(())
+    })
+    .await;
+    ui.unsubscribe(session);
+}
+
+/// A push is done with only once a notifier that keeps a record
+/// acknowledged what it produced; a clear wins over a notification of what
+/// was sent before it; and a sync that runs but does not bring the event
+/// leaves it to the push.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_is_done_with_only_once_a_notifier_has_it() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    // The room list's sync hangs while `stalled`, as a sync that runs and
+    // brings nothing.
+    let stalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = {
+        let stalled = stalled.clone();
+        Proxy::start(&homeserver, move |seen| {
+            let sliding = seen.method == "POST" && seen.path.ends_with("/sync");
+            if sliding
+                && seen.body["conn_id"] == "room-list"
+                && stalled.load(std::sync::atomic::Ordering::SeqCst)
+            {
+                Verdict::Hang
+            } else {
+                Verdict::Forward
+            }
+        })
+        .await
+    };
+    let dir = data_dir("push-done");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let gwen = login(&mut ui, &proxy.url, &accounts[8]).await;
+    let sender_dir = data_dir("push-done-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let lookout = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Lookout", "invite": [gwen.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut ui, &gwen, &lookout).await;
+    ui.request::<p::NotificationsSetRules>(Some(&gwen), every_message())
+        .await;
+    set_token(&mut ui, &gwen, &key).await;
+    let tag = kept_tag(&mut ui, &host, &gwen).await;
+    until_sync(&mut ui, &gwen, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &gwen, "idle").await;
+
+    // Only a page listens, which keeps no record: the push is not done.
+    let page = ui
+        .subscribe::<p::Notifications>(
+            Some(&gwen),
+            p::notifications::NotificationsParams::default(),
+        )
+        .await;
+    let first = send(&mut sender_ui, &kim, &lookout, text("first word")).await;
+    let outcome = backend.push(pushed(&tag, &lookout, &first)).await;
+    assert!(
+        matches!(&outcome, PushOutcome::Failed(e) if e.code == ErrorCode::Cancelled),
+        "{outcome:?}"
+    );
+    ui.wait(page, "the page's copy", |r| {
+        (r.value["eventId"] == first.as_str()).then_some(())
+    })
+    .await;
+    // A notifier that does not acknowledge in time: not done either.
+    let mut n = notifier(&mut ui, &gwen).await;
+    let outcome = backend
+        .push_within(
+            pushed(&tag, &lookout, &first),
+            std::time::Duration::from_secs(3),
+        )
+        .await;
+    assert!(
+        matches!(&outcome, PushOutcome::Failed(e) if e.code == ErrorCode::Timeout),
+        "{outcome:?}"
+    );
+    // Handed over again, the same notification goes out again, and once
+    // acknowledged the push is done (`Nothing` when the notifier's
+    // acknowledgment of the copy it got came first), and stays so.
+    let outcome = push_through(
+        &backend,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &lookout, &first),
+    )
+    .await;
+    assert!(
+        matches!(outcome, PushOutcome::Notified | PushOutcome::Nothing),
+        "{outcome:?}"
+    );
+    assert!(told(ui.replica(n.told), &[lookout.as_str()]).contains(&first));
+    assert_eq!(
+        backend.push(pushed(&tag, &lookout, &first)).await,
+        PushOutcome::Nothing
+    );
+
+    // A clear: what was sent before it is read, however late its push.
+    let second = send(&mut sender_ui, &kim, &lookout, text("second word")).await;
+    let cleared = Push {
+        tag: tag.clone(),
+        room_id: None,
+        event_id: None,
+        unread: Some(0),
+        high_priority: false,
+    };
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], cleared).await,
+        PushOutcome::Cleared
+    );
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &lookout, &second)
+        )
+        .await,
+        PushOutcome::Nothing
+    );
+    assert!(!told(ui.replica(n.told), &[lookout.as_str()]).contains(&second));
+
+    // The app comes back, but its sync brings nothing: the push does not
+    // leave the event to it for long.
+    stalled.store(true, std::sync::atomic::Ordering::SeqCst);
+    backend.set_background(false);
+    until_sync_state(&mut ui, &gwen, "running").await;
+    // Sent after the clear, as `origin_server_ts` has it.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let third = send(&mut sender_ui, &kim, &lookout, text("third word")).await;
+    let started = std::time::Instant::now();
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &lookout, &third)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    eprintln!(
+        "a push the stalled sync did not bring took {:?}",
+        started.elapsed()
+    );
+    ui.wait(n.told, "the notification of the third", |r| {
+        (r.value["eventId"] == third.as_str()).then_some(())
+    })
+    .await;
+    stalled.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
+/// A room joined on another device, with many messages since, which this
+/// device's store does not know: its push is told all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_of_a_room_joined_elsewhere_is_told() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-elsewhere");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let hana = login(&mut ui, &homeserver, &accounts[10]).await;
+    ui.request::<p::NotificationsSetRules>(Some(&hana), every_message())
+        .await;
+    set_token(&mut ui, &hana, &key).await;
+    let tag = kept_tag(&mut ui, &host, &hana).await;
+    let mut n = notifier(&mut ui, &hana).await;
+    until_sync(&mut ui, &hana, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &hana, "idle").await;
+
+    // Hana's other device joins a room this one never heard of.
+    let other_dir = data_dir("push-elsewhere-other");
+    let other = start(&other_dir).await;
+    let mut other_ui = Ui::connect(&other);
+    login(&mut other_ui, &homeserver, &accounts[10]).await;
+    let kim = login(&mut other_ui, &homeserver, &accounts[4]).await;
+    let annex = other_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Annex", "invite": [hana.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut other_ui, &hana, &annex).await;
+    let opened = send(&mut other_ui, &kim, &annex, text("the annex is open")).await;
+    for i in 0..20 {
+        send(&mut other_ui, &kim, &annex, text(&format!("filler {i}"))).await;
+    }
+
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &annex, &opened)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    ui.wait(
+        n.told,
+        "the notification of the room joined elsewhere",
+        |r| {
+            (r.value["eventId"] == opened.as_str() && shows(&r.value, "the annex is open"))
+                .then_some(())
+        },
+    )
+    .await;
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(other_ui);
+    other.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
+/// A rotation whose deletion fails leaves the old pusher journaled, and a
+/// later clear deletes it; a pusher request that hangs holds up neither a
+/// clear nor a sign-out.
+#[tokio::test(flavor = "multi_thread")]
+async fn pushers_left_behind_are_deleted_and_never_hold_up_a_sign_out() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let first_key = format!("{run}-first");
+    let second_key = format!("{run}-second");
+    let third_key = format!("{run}-third");
+    let refuse_deletes = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hang_sets = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let proxy = {
+        let (refuse_deletes, hang_sets) = (refuse_deletes.clone(), hang_sets.clone());
+        Proxy::start(&homeserver, move |seen| {
+            use std::sync::atomic::Ordering::SeqCst;
+            if !seen.path.ends_with("/pushers/set") {
+                return Verdict::Forward;
+            }
+            if hang_sets.load(SeqCst) {
+                return Verdict::Hang;
+            }
+            if seen.body["kind"].is_null() && refuse_deletes.load(SeqCst) {
+                return Verdict::Answer(
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "down for the test" }),
+                );
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let dir = data_dir("push-journal");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ivy = login(&mut ui, &proxy.url, &accounts[1]).await;
+    let Some(gw) = set_token(&mut ui, &ivy, &first_key).await else {
+        ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+            .await;
+        drop(ui);
+        backend.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        return;
+    };
+    until_pushers(&mut ui, &ivy, &run, "the first pusher", |l| {
+        l.len() == 1 && l[0]["pushkey"] == first_key.as_str()
+    })
+    .await;
+
+    // A new token, while the homeserver fails every deletion: the new pusher
+    // is set, the old one stays for now.
+    refuse_deletes.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.request::<p::PushSetToken>(None, token_to(Some(&second_key), &gw))
+        .await;
+    until_pushers(&mut ui, &ivy, &run, "both pushers", |l| l.len() == 2).await;
+    // Deletions work again; the token is cleared: neither is left.
+    refuse_deletes.store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.request::<p::PushSetToken>(None, token_to(None, &gw))
+        .await;
+    until_pushers(&mut ui, &ivy, &run, "no pusher left", <[Value]>::is_empty).await;
+
+    // Setting a pusher hangs: the sign-out does not wait for it.
+    hang_sets.store(true, std::sync::atomic::Ordering::SeqCst);
+    ui.request::<p::PushSetToken>(None, token_to(Some(&third_key), &gw))
+        .await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let started = std::time::Instant::now();
+    ui.request::<p::AuthLogout>(Some(&ivy), Empty {}).await;
+    let took = started.elapsed();
+    eprintln!("the sign-out took {took:?} with a pusher request hanging");
+    assert!(
+        took < std::time::Duration::from_secs(12),
+        "the sign-out waited {took:?} for the pusher"
+    );
+    hang_sets.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gw))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A push that starts the process answers within its budget, with one
+/// account and with three.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_start_answers_a_push_within_its_budget() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    for count in [1usize, 3] {
+        let run = format!("dirac-test-{}", dirac_core::util::random_id());
+        let key = format!("{run}-key");
+        let dir = data_dir("push-cold");
+        let (backend, host) = start_with_host(&dir).await;
+        let mut ui = Ui::connect(&backend);
+        // The account pushed for comes last.
+        let mut signed_in = Vec::new();
+        for account in [&accounts[0], &accounts[1], &accounts[3]][3 - count..].iter() {
+            signed_in.push(login(&mut ui, &homeserver, account).await);
+        }
+        let me = signed_in.last().unwrap().clone();
+        ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+            .await;
+        set_token(&mut ui, &me, &key).await;
+        let tag = kept_tag(&mut ui, &host, &me).await;
+        let sender_dir = data_dir("push-cold-sender");
+        let sender = start(&sender_dir).await;
+        let mut sender_ui = Ui::connect(&sender);
+        let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+        let room = sender_ui
+            .request::<p::RoomCreate>(
+                Some(&kim),
+                CreateRoomParams {
+                    request: json!({ "name": "Cold", "invite": [me.as_str()] }),
+                },
+            )
+            .await
+            .room_id;
+        join(&mut ui, &me, &room).await;
+        drop(ui);
+        backend.shutdown().await;
+        let event = send(&mut sender_ui, &kim, &room, text("are you awake?")).await;
+
+        let started = std::time::Instant::now();
+        let backend =
+            Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
+                .await
+                .expect("backend starts");
+        let mut ui = Ui::connect(&backend);
+        let mut n = notifier(&mut ui, &me).await;
+        let outcome = push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &event),
+        )
+        .await;
+        let took = started.elapsed();
+        eprintln!("a cold start with {count} account(s) answered a push in {took:?}");
+        assert_eq!(outcome, PushOutcome::Notified);
+        assert!(took < dirac_core::push::PUSH_BUDGET, "{took:?}");
+
+        ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+            .await;
+        drop(ui);
+        backend.shutdown().await;
+        drop(sender_ui);
+        sender.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&sender_dir);
+    }
 }

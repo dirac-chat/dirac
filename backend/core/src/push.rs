@@ -31,22 +31,30 @@ pub struct Push {
     pub high_priority: bool,
 }
 
-/// What handling a push came to.
+/// How long `Backend::push` takes at most for one push, from the call:
+/// within the Android handoff's own 45 seconds.
+pub const PUSH_BUDGET: std::time::Duration = std::time::Duration::from_secs(40);
+
+/// What handling a push came to. Only `Notified`, `Cleared`, `Nothing` and
+/// `UnknownAccount` mean the push is done with; after `Failed` it is handed
+/// over again later.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PushOutcome {
-    /// A notification went out on the account's `notifications` stream.
+    /// A notification went out on the account's `notifications` stream, and
+    /// a notifier acknowledged it.
     Notified,
     /// The account has nothing unread: its notifications go
-    /// (`readElsewhere`).
+    /// (`readElsewhere`), and a notifier acknowledged that.
     Cleared,
-    /// The account's sync runs and tells about the event itself.
-    Syncing,
-    /// Nothing to tell: the event does not notify by this device's rules,
-    /// or was told about already.
+    /// Nothing to show: the event does not notify by this device's rules,
+    /// was read already, or a notifier acknowledged it already (from the
+    /// sync, or an earlier push).
     Nothing,
     /// No account on this device has the push's tag (one signed out, or a
     /// pusher left behind by an earlier install).
     UnknownAccount,
-    /// The event could not be fetched, or the push could not be read.
+    /// Not handled: the event could not be fetched in time, nothing
+    /// acknowledged what went out, the account was not restored, or the push
+    /// could not be read. Hand the push over again later.
     Failed(BackendError),
 }

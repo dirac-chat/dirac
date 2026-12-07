@@ -38,6 +38,42 @@ pub struct Notification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub matched: Option<Matched>,
+    /// When the event was sent (its `origin_server_ts`), in milliseconds
+    /// since the epoch, when it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub ts: Option<u64>,
+    /// What the timeline would warn about the sender's authenticity, when it
+    /// warns: the notification then leaves out what the event says
+    /// (`content` is empty), and names only the sender and the room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub shield: Option<crate::timeline::Shield>,
+}
+
+/// The `notifications` stream's parameters.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationsParams {
+    /// This subscriber acknowledges what it takes (`notifications.ack`): a
+    /// notifier that keeps a record of what it showed. A push for the
+    /// account counts as handled only once such a subscriber acknowledged
+    /// what it produced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub acknowledges: Option<bool>,
+}
+
+/// What a notifier took for good: notifications by event ID, and
+/// `readElsewhere` values by `seq`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct AckParams {
+    #[serde(default)]
+    pub event_ids: Vec<String>,
+    #[serde(default, rename = "readElsewhere")]
+    #[ts(type = "number[]")]
+    pub read_elsewhere: Vec<u64>,
 }
 
 /// What in an event names the user or matches one of their keywords, as

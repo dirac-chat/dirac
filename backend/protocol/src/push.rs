@@ -85,9 +85,10 @@ pub struct PushState {
     pub last_push_at: Option<u64>,
 }
 
-/// Notifications of the account that were read elsewhere, as a push said:
-/// the `readElsewhere` stream. Every new value is news; the value a
-/// subscription starts with is `null`.
+/// Notifications of the account to take down: read elsewhere, as a push
+/// said, or told without what the event says and found, once it could be
+/// read, not to notify. The `readElsewhere` stream. Every new value is
+/// news; the value a subscription starts with is `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadElsewhere {
@@ -96,6 +97,12 @@ pub struct ReadElsewhere {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub room_id: Option<String>,
+    /// The one event whose notification goes, with its `roomId`: one told
+    /// without its content (`m.room.encrypted`) that, read now, does not
+    /// notify.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub event_id: Option<String>,
     /// Counts up with every value, so that two alike are still two.
     pub seq: u64,
 }

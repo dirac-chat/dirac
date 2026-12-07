@@ -730,6 +730,9 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         host.remove(&super::pushers::record_key(slot))
             .await
             .context("removing the push tag")?;
+        host.remove(&super::pushed::unread_key(slot))
+            .await
+            .context("removing the events told unread")?;
     }
     drop(writer);
     // Nothing waits for an old client to let go of its files: requests the
@@ -2259,7 +2262,7 @@ impl Inner {
             own_typing: Default::default(),
             pusher: Default::default(),
             told: Default::default(),
-            pushes: Default::default(),
+            pushes: super::pushed::Pushes::new(self.host.clone(), self.slot.clone()),
             joins: Default::default(),
             profile_asks: Default::default(),
             preparing: Default::default(),
@@ -2329,12 +2332,13 @@ impl Inner {
             active.rings.clone(),
         )));
         super::search::start(&active, client.subscribe_to_all_room_updates());
+        // Before the sync, which may bring the keys it waits for.
+        active.keep(spawn(super::pushed::unread_task(active.clone())));
         let mut background = self.background.subscribe();
         if !*background.borrow_and_update() {
             active.sync.start().await;
         }
         active.keep(spawn(super::follow_background(active.clone(), background)));
-        active.keep(spawn(super::pushed::unread_task(active.clone())));
         active.keep(spawn(super::pushers::pusher_task(
             active.clone(),
             self.host.clone(),
@@ -3618,7 +3622,7 @@ pub(super) mod tests {
         account.subscribe(
             &connection,
             1,
-            dirac_protocol::Subscribe::Notifications(dirac_protocol::Empty {}),
+            dirac_protocol::Subscribe::Notifications(Default::default()),
             None,
         );
         let first = tokio::time::timeout(std::time::Duration::from_secs(5), incoming.recv())

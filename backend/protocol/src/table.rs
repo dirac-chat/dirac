@@ -370,6 +370,9 @@ commands! {
     /// that matches it and does nothing. Unmuting deletes that rule, and
     /// leaves a rule of the same name that is not a mute alone.
     "notifications.muteRoom" => NotificationsMuteRoom(MuteRoomParams) -> (), Account;
+    /// Acknowledges notifications and `readElsewhere` values the caller,
+    /// subscribed with `acknowledges`, took for good.
+    "notifications.ack" => NotificationsAck(AckParams) -> (), Account;
     /// A page of a room's history, going back from its newest event or from
     /// where the page before ended, looked through for messages of others
     /// that mention the user. It comes straight from the homeserver and
@@ -710,7 +713,7 @@ streams! {
     "searchIndex" => SearchIndexStream(Empty) -> Shape::Value, IndexState, Account;
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
-    "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
+    "notifications" => Notifications(NotificationsParams) -> Shape::Value, Option<Notification>, Account;
     /// The account's notifications that were read elsewhere, as a push said
     /// while the account did not sync; `null` before.
     "readElsewhere" => ReadElsewhereStream(Empty) -> Shape::Value, Option<ReadElsewhere>, Account;

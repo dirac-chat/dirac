@@ -8021,7 +8021,10 @@ async fn the_member_list_follows_moderation() {
     })
     .await;
     let notifications = ui
-        .subscribe::<p::Notifications>(Some(&frank), Empty {})
+        .subscribe::<p::Notifications>(
+            Some(&frank),
+            p::notifications::NotificationsParams::default(),
+        )
         .await;
     assert!(ui.replica(notifications).value.is_null());
     let grace_timeline = ui
@@ -8107,9 +8110,16 @@ async fn the_member_list_follows_moderation() {
     .await;
     ui.wait(notifications, "the notification from the vault", |r| {
         let notification = &r.value;
+        // What it says, unless the timeline would warn about the sender's
+        // device: then nothing of it.
+        let says = if notification["shield"].is_null() {
+            notification["content"]["body"] == "the code is 4-2"
+        } else {
+            notification["content"] == json!({})
+        };
         (notification["roomId"] == vault_id.as_str()
             && notification["type"] == "m.room.message"
-            && notification["content"]["body"] == "the code is 4-2")
+            && says)
             .then_some(())
     })
     .await;
@@ -16854,7 +16864,9 @@ async fn messages_that_name_the_user_follow_the_device_settings() {
         (r.value["roomListLoaded"] == true).then_some(())
     })
     .await;
-    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let notifications = ui
+        .subscribe::<p::Notifications>(Some(&me), p::notifications::NotificationsParams::default())
+        .await;
     let timeline = ui
         .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
         .await;
@@ -17598,7 +17610,9 @@ async fn a_restart_announces_only_what_comes_after_it() {
     };
 
     // While the device is up, a message is announced.
-    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let notifications = ui
+        .subscribe::<p::Notifications>(Some(&me), p::notifications::NotificationsParams::default())
+        .await;
     let before = say(&mut there, "before the night".to_owned()).await;
     ui.wait(notifications, "the message while up", |r| heard(r, &before))
         .await;
@@ -17613,7 +17627,9 @@ async fn a_restart_announces_only_what_comes_after_it() {
     }
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let notifications = ui
+        .subscribe::<p::Notifications>(Some(&me), p::notifications::NotificationsParams::default())
+        .await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     ui.wait(rooms, "what came while away to be counted", |r| {
         // The message from before the restart is unread too.
@@ -17745,7 +17761,9 @@ async fn a_reconnect_announces_nothing_of_what_came_while_down() {
             .any(|n| n["eventId"] == event_id)
             .then_some(())
     };
-    let notifications = ui.subscribe::<p::Notifications>(Some(&me), Empty {}).await;
+    let notifications = ui
+        .subscribe::<p::Notifications>(Some(&me), p::notifications::NotificationsParams::default())
+        .await;
     let before = say(&mut there, "before the outage".to_owned()).await;
     ui.wait(notifications, "the message while connected", |r| {
         heard(r, &before)
@@ -25164,7 +25182,9 @@ async fn what_came_before_a_join_announces_nothing() {
     rules.defaults.dm = p::notifications::MessageLevel::NotifySilent;
     ui.request::<p::NotificationsSetRules>(Some(&bob), rules)
         .await;
-    let notifications = ui.subscribe::<p::Notifications>(Some(&bob), Empty {}).await;
+    let notifications = ui
+        .subscribe::<p::Notifications>(Some(&bob), p::notifications::NotificationsParams::default())
+        .await;
 
     // Messages waiting when Bob joins, one of them naming him, are history:
     // read back after the join, they announce nothing, also once the room is

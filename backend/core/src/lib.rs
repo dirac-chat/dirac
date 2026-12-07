@@ -85,17 +85,14 @@ fn reply<C: Command>(result: C::Result) -> Result<Value> {
 impl Backend {
     /// Loads the registry and starts every account in it.
     pub async fn start(host: Arc<dyn Host>) -> Result<Self> {
-        Self::start_with(host, false).await
+        Self::start_with_background(host, false).await
     }
 
-    /// `start`, in the background (`set_background`): no account syncs
-    /// until the app comes to the front. What a host that starts for a
-    /// push, without a window, calls.
-    pub async fn start_in_background(host: Arc<dyn Host>) -> Result<Self> {
-        Self::start_with(host, true).await
-    }
-
-    async fn start_with(host: Arc<dyn Host>, background: bool) -> Result<Self> {
+    /// `start`, with `background` in force before any account starts: in the
+    /// background (`set_background`) no account syncs until the app comes
+    /// to the front. What a host that starts for a push, without a window,
+    /// calls with `true`.
+    pub async fn start_with_background(host: Arc<dyn Host>, background: bool) -> Result<Self> {
         let app::Loaded {
             app,
             slots,
@@ -371,7 +368,18 @@ impl Backend {
     /// Returns once that is done. Pushes may be handed over at once; those
     /// of one account are handled one after the other.
     pub async fn push(&self, push: push::Push) -> push::PushOutcome {
-        self.inner.push(push).await
+        self.push_within(push, push::PUSH_BUDGET).await
+    }
+
+    /// `push`, answered within `budget` whatever happens: the host's own
+    /// budget for one push, from when it handed it over.
+    pub async fn push_within(
+        &self,
+        push: push::Push,
+        budget: std::time::Duration,
+    ) -> push::PushOutcome {
+        let deadline = matrix_sdk::ruma::time::Instant::now() + budget;
+        self.inner.push(push, deadline).await
     }
 
     /// Stops every account's sync, before the process exits.
@@ -394,10 +402,7 @@ impl Inner {
     /// The push token every account's pusher carries now.
     fn push_target(&self) -> Option<Arc<account::pushers::Target>> {
         let token = self.app.push_token()?;
-        account::pushers::Target::from_params(&token)
-            .ok()
-            .flatten()
-            .map(Arc::new)
+        account::pushers::Target::restored(&token).map(Arc::new)
     }
 
     async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
@@ -413,7 +418,11 @@ impl Inner {
         Ok(())
     }
 
-    async fn push(&self, push: push::Push) -> push::PushOutcome {
+    async fn push(
+        &self,
+        push: push::Push,
+        deadline: matrix_sdk::ruma::time::Instant,
+    ) -> push::PushOutcome {
         let accounts: Vec<_> = self
             .accounts
             .lock()
@@ -424,12 +433,17 @@ impl Inner {
         // The tag is read from what each account keeps, so that a push that
         // started the process finds its account before any is restored.
         for (slot, account) in accounts {
-            let Some(record) = account::pushers::stored_record(self.host.as_ref(), &slot).await
-            else {
-                continue;
+            let record = match account::pushers::stored_record(self.host.as_ref(), &slot).await {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                // Unreadable now, perhaps the one asked for: tried again.
+                Err(error) => {
+                    tracing::warn!(%slot, "could not read an account's push tag");
+                    return push::PushOutcome::Failed(error);
+                }
             };
             if record.tag == push.tag {
-                return account.push(&record.sign_in, &push).await;
+                return account.push(&record.sign_in, &push, deadline).await;
             }
         }
         push::PushOutcome::UnknownAccount
@@ -478,8 +492,12 @@ impl Inner {
         if let Some(account) = accounts.get(slot) {
             return account.clone();
         }
-        let account = AccountBackend::new(self.host.clone(), slot, self.app.clone());
-        account.set_background(self.background.load(Ordering::SeqCst));
+        let account = AccountBackend::new_with(
+            self.host.clone(),
+            slot,
+            self.app.clone(),
+            self.background.load(Ordering::SeqCst),
+        );
         account.set_push_target(self.push_target());
         accounts.insert(slot.to_owned(), account.clone());
 

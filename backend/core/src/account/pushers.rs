@@ -10,9 +10,27 @@
 //!
 //! The tag is kept with the sign-in it belongs to (`push/<slot>`), so that a
 //! push names the account however the process started, and a later sign-in
-//! of the slot gets a tag of its own.
+//! of the slot gets a tag of its own. Beside it the account keeps a journal
+//! of every pusher it may have left on the homeserver, written before each
+//! is set and cleared only once the homeserver confirmed its deletion, so
+//! that a rotation or a clear that stops part way is finished later; and at
+//! each reconcile it looks at the homeserver's own list for pushers of this
+//! install's token or this account's tag that are no longer its own.
+//!
+//! Every request is bounded and made once; the task retries with a delay
+//! that grows, spread at random, or as long as the homeserver asks. A
+//! sign-out never waits on it.
+//!
+//! The gateway is Dirac's own: only a test build may name another
+//! (`overrides_allowed`), and only the app's own IDs are taken as `app_id`.
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
@@ -21,9 +39,10 @@ use dirac_protocol::{
 use eyeball::SharedObservable;
 use matrix_sdk::{
     Client,
+    config::RequestConfig,
     ruma::{
         MilliSecondsSinceUnixEpoch,
-        api::client::push::{PusherIds, PusherInit, PusherKind},
+        api::client::push::{PusherIds, PusherInit, PusherKind, get_pushers, set_pusher},
         push::{HttpPusherData, PushFormat},
     },
     sleep::sleep,
@@ -48,22 +67,45 @@ pub(crate) struct Target {
     pub url: String,
 }
 
-/// The longest `app_id` and `pushkey` the spec allows.
-const APP_ID_MAX: usize = 64;
+/// The longest `pushkey` the spec allows.
 const PUSHKEY_MAX: usize = 512;
 
 /// The path a push gateway's URL must have (the Push Gateway API).
 const NOTIFY_PATH: &str = "/_matrix/push/v1/notify";
 
+/// The app's IDs: the app's, and its test builds'.
+const APP_IDS: [&str; 2] = ["chat.dirac", "chat.dirac.dev"];
+
+/// Whether this build may name a gateway of its own, or an app ID other
+/// than the app's: a test build, never a shipped one.
+pub(crate) fn overrides_allowed() -> bool {
+    cfg!(any(debug_assertions, feature = "test-hooks"))
+}
+
 impl Target {
     /// What `push.setToken` asks for, checked: None when the device has no
     /// token.
     pub(crate) fn from_params(params: &SetPushTokenParams) -> Result<Option<Self>> {
+        Self::checked(params, overrides_allowed())
+    }
+
+    /// What the registry kept, as this build may use it: a gateway a test
+    /// build named is not taken by a shipped one, which pushes through
+    /// Dirac's own.
+    pub(crate) fn restored(params: &SetPushTokenParams) -> Option<Self> {
+        let allowed = overrides_allowed();
+        let params = SetPushTokenParams {
+            gateway: params.gateway.clone().filter(|_| allowed),
+            ..params.clone()
+        };
+        Self::checked(&params, allowed).ok().flatten()
+    }
+
+    fn checked(params: &SetPushTokenParams, overrides: bool) -> Result<Option<Self>> {
         let PushPlatform::Fcm = params.platform;
-        if params.app_id.is_empty() || params.app_id.len() > APP_ID_MAX {
-            return Err(BackendError::bad_request(format!(
-                "an app ID has 1 to {APP_ID_MAX} characters"
-            )));
+        let known = APP_IDS.contains(&params.app_id.as_str());
+        if !known && !(overrides && !params.app_id.is_empty() && params.app_id.len() <= 64) {
+            return Err(BackendError::bad_request("not an app ID of Dirac's"));
         }
         let Some(token) = &params.token else {
             return Ok(None);
@@ -73,22 +115,36 @@ impl Target {
                 "a push token has 1 to {PUSHKEY_MAX} bytes"
             )));
         }
-        let url = params
-            .gateway
-            .clone()
-            .unwrap_or_else(|| crate::push::GATEWAY_URL.to_owned());
-        let parsed = url::Url::parse(&url)
-            .map_err(|_| BackendError::bad_request("the gateway is not a URL"))?;
-        if !matches!(parsed.scheme(), "https" | "http") || parsed.path() != NOTIFY_PATH {
-            return Err(BackendError::bad_request(format!(
-                "a gateway is an HTTPS (or, for a test, HTTP) URL with the path {NOTIFY_PATH}"
-            )));
-        }
+        let url = match &params.gateway {
+            None => crate::push::GATEWAY_URL.to_owned(),
+            Some(_) if !overrides => {
+                return Err(BackendError::bad_request(
+                    "only a test build may name a push gateway",
+                ));
+            }
+            Some(url) => {
+                let parsed = url::Url::parse(url)
+                    .map_err(|_| BackendError::bad_request("the gateway is not a URL"))?;
+                if !matches!(parsed.scheme(), "https" | "http") || parsed.path() != NOTIFY_PATH {
+                    return Err(BackendError::bad_request(format!(
+                        "a gateway is an HTTP(S) URL with the path {NOTIFY_PATH}"
+                    )));
+                }
+                url.clone()
+            }
+        };
         Ok(Some(Self {
             app_id: params.app_id.clone(),
             pushkey: token.clone(),
             url,
         }))
+    }
+
+    fn ids(&self) -> SetWith {
+        SetWith {
+            app_id: self.app_id.clone(),
+            pushkey: self.pushkey.clone(),
+        }
     }
 }
 
@@ -107,10 +163,24 @@ pub(crate) struct Record {
     /// The sign-in the tag is for.
     pub sign_in: String,
     pub tag: String,
-    /// The pusher the homeserver last took, to delete once another token
-    /// replaces it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub set: Option<SetWith>,
+    /// What an earlier version kept: the pusher last set.
+    #[serde(default, skip_serializing)]
+    set: Option<SetWith>,
+    /// Every pusher of this sign-in the homeserver may hold: written before
+    /// one is set, and taken out once its deletion was confirmed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pushers: Vec<SetWith>,
+}
+
+impl Record {
+    fn journal(&mut self) -> &mut Vec<SetWith> {
+        if let Some(set) = self.set.take()
+            && !self.pushers.contains(&set)
+        {
+            self.pushers.push(set);
+        }
+        &mut self.pushers
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,10 +190,24 @@ pub(crate) struct SetWith {
     pub pushkey: String,
 }
 
-/// The record kept for the slot, whatever sign-in it is for.
-pub(crate) async fn stored_record(host: &dyn Host, slot: &str) -> Option<Record> {
-    let json = host.load(&record_key(slot)).await.ok()??;
-    serde_json::from_str(&json).ok()
+fn new_tag() -> String {
+    // About 120 random bits.
+    format!("{}{}", random_id(), random_id())
+}
+
+/// The record kept for the slot, whatever sign-in it is for; None when it
+/// keeps none, an error when what it keeps cannot be read.
+pub(crate) async fn stored_record(host: &dyn Host, slot: &str) -> Result<Option<Record>> {
+    let Some(json) = host
+        .load(&record_key(slot))
+        .await
+        .context("reading the push tag")?
+    else {
+        return Ok(None);
+    };
+    serde_json::from_str(&json)
+        .map(Some)
+        .context("reading the push tag")
 }
 
 async fn store_record(host: &dyn Host, slot: &str, record: &Record) -> Result<()> {
@@ -136,16 +220,16 @@ async fn store_record(host: &dyn Host, slot: &str, record: &Record) -> Result<()
 /// The record of `sign_in`, made with a new tag when the slot keeps none
 /// for it.
 async fn record_for(host: &dyn Host, slot: &str, sign_in: &str) -> Result<Record> {
-    if let Some(record) = stored_record(host, slot).await
+    if let Some(record) = stored_record(host, slot).await?
         && record.sign_in == sign_in
     {
         return Ok(record);
     }
     let record = Record {
         sign_in: sign_in.to_owned(),
-        // About 160 random bits.
-        tag: format!("{}{}", random_id(), random_id()),
+        tag: new_tag(),
         set: None,
+        pushers: Vec::new(),
     };
     store_record(host, slot, &record).await?;
     Ok(record)
@@ -154,9 +238,10 @@ async fn record_for(host: &dyn Host, slot: &str, sign_in: &str) -> Result<Record
 /// The account's pusher, as Settings shows it.
 pub(crate) struct Pusher {
     pub state: SharedObservable<PushState>,
-    /// Held by whoever changes the pusher; true once the account signs out,
-    /// after which nothing sets it again.
-    turn: tokio::sync::Mutex<bool>,
+    /// Held by the reconcile under way.
+    turn: tokio::sync::Mutex<()>,
+    /// Set once the account signs out: nothing sets a pusher after.
+    ended: AtomicBool,
 }
 
 impl Default for Pusher {
@@ -168,7 +253,8 @@ impl Default for Pusher {
                 changed_at: None,
                 last_push_at: None,
             }),
-            turn: tokio::sync::Mutex::new(false),
+            turn: Default::default(),
+            ended: AtomicBool::new(false),
         }
     }
 }
@@ -179,20 +265,33 @@ fn now() -> u64 {
 
 impl Pusher {
     fn show(&self, pusher: PusherState, error: Option<BackendError>) {
-        let mut state = self.state.get();
-        state.pusher = pusher;
-        state.error = error;
-        if pusher != PusherState::Setting {
-            state.changed_at = Some(now());
-        }
-        self.state.set(state);
+        self.state.update(|state| {
+            state.pusher = pusher;
+            state.error = error;
+            if pusher != PusherState::Setting {
+                state.changed_at = Some(now());
+            }
+        });
     }
 
     /// Notes that a push for the account arrived.
     pub(crate) fn pushed(&self) {
-        let mut state = self.state.get();
-        state.last_push_at = Some(now());
-        self.state.set(state);
+        self.state.update(|state| state.last_push_at = Some(now()));
+    }
+}
+
+/// An error as it may be shown and logged: what was done, the status and
+/// the Matrix error code, never the homeserver's own words, which may
+/// quote the token or the tag.
+fn quiet(error: &BackendError, what: &str) -> BackendError {
+    let message = match &error.matrix {
+        Some(matrix) => format!("{what}: HTTP {} {}", matrix.status, matrix.errcode),
+        None => format!("{what}: {:?}", error.code),
+    };
+    BackendError {
+        code: error.code,
+        message,
+        matrix: error.matrix.clone(),
     }
 }
 
@@ -210,13 +309,41 @@ fn passing(error: &BackendError) -> bool {
 }
 
 /// How long a pusher that could not be set waits before it is tried again,
-/// at first; doubled each time up to `RETRY_MAX`.
+/// at first; doubled each time up to `RETRY_MAX`, and spread at random so
+/// that several accounts do not ask together.
 const RETRY_FIRST: Duration = Duration::from_secs(30);
 const RETRY_MAX: Duration = Duration::from_secs(3600);
 
+/// How long one request about pushers may take.
+const REQUEST_PATIENCE: Duration = Duration::from_secs(15);
+
+fn request_config() -> RequestConfig {
+    RequestConfig::new()
+        .disable_retry()
+        .timeout(REQUEST_PATIENCE)
+}
+
+/// `wait`, spread over its last half at random.
+fn jittered(wait: Duration) -> Duration {
+    let spread = wait.as_millis() as u64 / 2;
+    let random = u64::from(MilliSecondsSinceUnixEpoch::now().0)
+        .wrapping_mul(6364136223846793005)
+        .rotate_left(17);
+    wait - Duration::from_millis(if spread == 0 { 0 } else { random % spread })
+}
+
+/// What a reconcile came to.
+enum Reconciled {
+    Done,
+    /// Some of it may pass later: try again after this long at the least.
+    Again(Option<Duration>),
+    /// Refused: tried again at the next start or change of token.
+    Refused,
+}
+
 /// Keeps the account's pusher with the device's token, for as long as the
 /// account runs: sets it now, again whenever the token changes, and again
-/// after a while when the homeserver could not be reached.
+/// after a while when something may pass later.
 pub(super) async fn pusher_task(
     active: Arc<Active>,
     host: Arc<dyn Host>,
@@ -227,16 +354,15 @@ pub(super) async fn pusher_task(
     loop {
         let target = token.borrow_and_update().clone();
         let again = match reconcile(&active, host.as_ref(), &slot, target.as_deref()).await {
-            Ok(()) => {
+            Reconciled::Done | Reconciled::Refused => {
                 wait = RETRY_FIRST;
                 None
             }
-            Err(error) if passing(&error) => {
-                let after = wait;
+            Reconciled::Again(asked) => {
+                let after = jittered(wait).max(asked.unwrap_or_default());
                 wait = (wait * 2).min(RETRY_MAX);
                 Some(after)
             }
-            Err(_) => None,
         };
         let changed = async {
             match again {
@@ -249,71 +375,174 @@ pub(super) async fn pusher_task(
                 None => token.changed().await.is_ok(),
             }
         };
-        if !changed.await {
+        if !changed.await || active.pusher.ended.load(Ordering::SeqCst) {
             return;
         }
     }
 }
 
 /// Makes the homeserver hold the pusher `target` asks for, with the
-/// account's tag, and none with an earlier token; or none at all without a
-/// target. What it comes to shows in the account's push state.
+/// account's tag, and none other of this account's on this install; or
+/// none at all without a target. What it comes to shows in the account's
+/// push state.
 async fn reconcile(
     active: &Active,
     host: &dyn Host,
     slot: &str,
     target: Option<&Target>,
-) -> Result<()> {
-    let ended = active.pusher.turn.lock().await;
-    if *ended {
-        return Ok(());
+) -> Reconciled {
+    let _turn = active.pusher.turn.lock().await;
+    if active.pusher.ended.load(Ordering::SeqCst) {
+        return Reconciled::Done;
     }
+    let failed = |error: BackendError, what: &str| {
+        let shown = quiet(&error, what);
+        tracing::warn!(error = %shown.message, "{what}");
+        tracing::debug!(%error, "{what}");
+        let again = passing(&error);
+        active.pusher.show(PusherState::Failed, Some(shown));
+        if again {
+            Reconciled::Again(
+                error
+                    .matrix
+                    .as_ref()
+                    .and_then(|m| m.retry_after_ms)
+                    .map(|ms| Duration::from_millis(ms.into())),
+            )
+        } else {
+            Reconciled::Refused
+        }
+    };
     let Some(target) = target else {
         // Nothing is written for an account that never had a pusher.
-        if let Some(mut record) = stored_record(host, slot)
-            .await
-            .filter(|record| record.sign_in == active.sign_in)
-            && let Some(set) = record.set.take()
-        {
-            active.pusher.show(PusherState::Setting, None);
-            if let Err(error) = delete(&active.client, &set).await {
-                tracing::warn!(%error, "could not delete the pusher");
-                active.pusher.show(PusherState::Failed, Some(error.clone()));
-                return Err(error);
+        let mut record = match stored_record(host, slot).await {
+            Ok(Some(record)) if record.sign_in == active.sign_in => record,
+            Ok(_) => {
+                active.pusher.show(PusherState::NoToken, None);
+                return Reconciled::Done;
             }
-            store_record(host, slot, &record).await?;
+            Err(error) => return failed(error, "could not read the push tag"),
+        };
+        if !record.journal().is_empty() {
+            active.pusher.show(PusherState::Setting, None);
+        }
+        let mut left = Vec::new();
+        for pusher in record.journal().clone() {
+            if let Err(error) = delete(&active.client, &pusher).await {
+                tracing::debug!(%error, "could not delete a pusher");
+                left.push(pusher);
+            }
+        }
+        // Those of this tag the journal lost track of.
+        let strays = strays(&active.client, &record.tag, None).await;
+        for pusher in strays {
+            if delete(&active.client, &pusher).await.is_err() && !left.contains(&pusher) {
+                left.push(pusher);
+            }
+        }
+        *record.journal() = left.clone();
+        // A push still on its way under the old tag names nobody now.
+        if left.is_empty() {
+            record.tag = new_tag();
+        }
+        if let Err(error) = store_record(host, slot, &record).await {
+            return failed(error, "could not keep the push tag");
+        }
+        if !left.is_empty() {
+            return failed(
+                BackendError::new(ErrorCode::Network, "a pusher is left to delete"),
+                "could not delete the pusher",
+            );
         }
         active.pusher.show(PusherState::NoToken, None);
-        return Ok(());
+        return Reconciled::Done;
     };
     let mut record = match record_for(host, slot, &active.sign_in).await {
         Ok(record) => record,
-        Err(error) => {
-            active.pusher.show(PusherState::Failed, Some(error.clone()));
-            return Err(error);
-        }
+        Err(error) => return failed(error, "could not keep the push tag"),
     };
     active.pusher.show(PusherState::Setting, None);
+    // Journaled before it is asked for: a run that ends now still knows to
+    // delete it.
+    let now_set = target.ids();
+    if !record.journal().contains(&now_set) {
+        record.journal().push(now_set.clone());
+        if let Err(error) = store_record(host, slot, &record).await {
+            return failed(error, "could not keep the push tag");
+        }
+    }
     if let Err(error) = set(&active.client, target, &record.tag).await {
-        tracing::warn!(%error, "the homeserver did not take the pusher");
-        active.pusher.show(PusherState::Failed, Some(error.clone()));
-        return Err(error);
+        return failed(error, "the homeserver did not take the pusher");
     }
-    let now_set = SetWith {
-        app_id: target.app_id.clone(),
-        pushkey: target.pushkey.clone(),
-    };
-    // The pusher of the token this one replaces would push to an install
-    // that no longer listens.
-    if let Some(before) = record.set.as_ref().filter(|before| **before != now_set)
-        && let Err(error) = delete(&active.client, before).await
-    {
-        tracing::warn!(%error, "could not delete the pusher of an earlier token");
+    // Those of earlier tokens, journaled or found on the homeserver: they
+    // would push to an install that no longer listens.
+    let mut left = vec![now_set.clone()];
+    let mut stale: Vec<SetWith> = record
+        .journal()
+        .iter()
+        .filter(|p| **p != now_set)
+        .cloned()
+        .collect();
+    for stray in strays(&active.client, &record.tag, Some(target)).await {
+        if !stale.contains(&stray) {
+            stale.push(stray);
+        }
     }
-    record.set = Some(now_set);
-    let stored = store_record(host, slot, &record).await;
+    let mut all_gone = true;
+    for pusher in stale {
+        if let Err(error) = delete(&active.client, &pusher).await {
+            tracing::debug!(%error, "could not delete an earlier pusher");
+            left.push(pusher);
+            all_gone = false;
+        }
+    }
+    *record.journal() = left;
+    if let Err(error) = store_record(host, slot, &record).await {
+        return failed(error, "could not keep the push tag");
+    }
     active.pusher.show(PusherState::Set, None);
-    stored
+    if all_gone {
+        Reconciled::Done
+    } else {
+        Reconciled::Again(None)
+    }
+}
+
+/// Pushers on the homeserver that are this account's on this install but
+/// not the one it wants: with this install's token (as `target` has it)
+/// under another tag, an earlier sign-in's; or with this account's tag and
+/// another token. Nothing when the list cannot be read.
+async fn strays(client: &Client, tag: &str, target: Option<&Target>) -> Vec<SetWith> {
+    let listed = client
+        .send(get_pushers::v3::Request::new())
+        .with_request_config(request_config())
+        .await;
+    let Ok(listed) = listed else {
+        return Vec::new();
+    };
+    listed
+        .pushers
+        .into_iter()
+        .filter_map(|pusher| {
+            let PusherKind::Http(data) = &pusher.kind else {
+                return None;
+            };
+            let their_tag = data.data.get("tag").and_then(|t| t.as_str());
+            let ids = SetWith {
+                app_id: pusher.ids.app_id.clone(),
+                pushkey: pusher.ids.pushkey.clone(),
+            };
+            let ours = match target {
+                Some(target) => {
+                    let same_token = ids.app_id == target.app_id && ids.pushkey == target.pushkey;
+                    (same_token && their_tag != Some(tag))
+                        || (their_tag == Some(tag) && !same_token)
+                }
+                None => their_tag == Some(tag),
+            };
+            ours.then_some(ids)
+        })
+        .collect()
 }
 
 async fn set(client: &Client, target: &Target, tag: &str) -> Result<()> {
@@ -331,43 +560,57 @@ async fn set(client: &Client, target: &Target, tag: &str) -> Result<()> {
         profile_tag: None,
         lang: "en".to_owned(),
     };
+    let mut request = set_pusher::v3::Request::post(pusher.into());
+    if let set_pusher::v3::PusherAction::Post(data) = &mut request.action {
+        data.append = true;
+    }
     client
-        .pusher()
-        .set(pusher.into(), true)
+        .send(request)
+        .with_request_config(request_config())
         .await
-        .context("setting the pusher")
+        .context("setting the pusher")?;
+    Ok(())
 }
 
 async fn delete(client: &Client, set: &SetWith) -> Result<()> {
     client
-        .pusher()
-        .delete(PusherIds::new(set.pushkey.clone(), set.app_id.clone()))
+        .send(set_pusher::v3::Request::delete(PusherIds::new(
+            set.pushkey.clone(),
+            set.app_id.clone(),
+        )))
+        .with_request_config(request_config())
         .await
-        .context("deleting the pusher")
+        .context("deleting the pusher")?;
+    Ok(())
 }
 
-/// How long a sign-out waits for the homeserver to delete the pusher.
+/// How long a sign-out gives the homeserver to delete the pushers.
 const DELETE_PATIENCE: Duration = Duration::from_secs(5);
 
-/// Deletes the account's pusher as it signs out, while its session still
-/// works, and sets none after. The homeserver drops a device's pushers
-/// with its session in any case (Synapse does); this is for those that may
-/// not, so a failure only shows in the log.
+/// Deletes the account's pushers as it signs out, while its session still
+/// works, and sets none after; never waits on a reconcile under way, nor
+/// past `DELETE_PATIENCE`. What is left goes with the session: the
+/// homeserver drops a device's pushers with it (Synapse does), and an
+/// earlier sign-in's that stayed is deleted by the next sign-in of the
+/// account here.
 pub(super) async fn sign_out(active: &Active, host: &dyn Host, slot: &str) {
-    let mut ended = active.pusher.turn.lock().await;
-    *ended = true;
-    let Some(record) = stored_record(host, slot).await else {
+    active.pusher.ended.store(true, Ordering::SeqCst);
+    let Ok(Some(mut record)) = stored_record(host, slot).await else {
         return;
     };
     if record.sign_in != active.sign_in {
         return;
     }
-    if let Some(set) = &record.set {
-        match matrix_sdk::timeout::timeout(delete(&active.client, set), DELETE_PATIENCE).await {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "could not delete the pusher"),
-            Err(_) => tracing::warn!("the homeserver did not delete the pusher in time"),
-        }
+    let pushers = record.journal().clone();
+    let deleted = matrix_sdk::timeout::timeout(
+        futures_util::future::join_all(pushers.iter().map(|p| delete(&active.client, p))),
+        DELETE_PATIENCE,
+    )
+    .await;
+    match deleted {
+        Ok(results) if results.iter().all(Result::is_ok) => {}
+        Ok(_) => tracing::warn!("the homeserver did not delete every pusher"),
+        Err(_) => tracing::warn!("the homeserver did not delete the pushers in time"),
     }
 }
 
@@ -401,22 +644,42 @@ mod tests {
 
     #[test]
     fn a_token_names_dirac_s_gateway_unless_a_test_build_names_its_own() {
-        let target = Target::from_params(&params(Some("token-1"), None))
+        let target = Target::checked(&params(Some("token-1"), None), false)
             .unwrap()
             .unwrap();
         assert_eq!(target.url, crate::push::GATEWAY_URL);
         assert_eq!(target.pushkey, "token-1");
         assert_eq!(target.app_id, "chat.dirac.dev");
         let own = "http://127.0.0.1:8099/_matrix/push/v1/notify";
-        let target = Target::from_params(&params(Some("token-1"), Some(own)))
+        let target = Target::checked(&params(Some("token-1"), Some(own)), true)
             .unwrap()
             .unwrap();
         assert_eq!(target.url, own);
     }
 
+    /// A shipped build takes no gateway but Dirac's, and no app ID but the
+    /// app's own, from the page or from what a test build kept.
+    #[test]
+    fn a_shipped_build_takes_only_dirac_s_gateway_and_app_ids() {
+        let own = "https://push.example.org/_matrix/push/v1/notify";
+        assert!(Target::checked(&params(Some("t"), Some(own)), false).is_err());
+        let mut other = params(Some("t"), None);
+        other.app_id = "org.example.app".to_owned();
+        assert!(Target::checked(&other, false).is_err());
+        assert!(Target::checked(&other, true).is_ok());
+        // What a test build kept comes back with Dirac's gateway only where
+        // overrides are not allowed.
+        let restored = Target::restored(&params(Some("t"), Some(own))).unwrap();
+        if overrides_allowed() {
+            assert_eq!(restored.url, own);
+        } else {
+            assert_eq!(restored.url, crate::push::GATEWAY_URL);
+        }
+    }
+
     #[test]
     fn no_token_is_no_target() {
-        assert_eq!(Target::from_params(&params(None, None)).unwrap(), None);
+        assert_eq!(Target::checked(&params(None, None), false).unwrap(), None);
     }
 
     #[test]
@@ -426,27 +689,33 @@ mod tests {
             "ftp://push.example.org/_matrix/push/v1/notify",
             "not a url",
         ] {
-            assert!(Target::from_params(&params(Some("t"), Some(gateway))).is_err());
+            assert!(Target::checked(&params(Some("t"), Some(gateway)), true).is_err());
         }
-        assert!(Target::from_params(&params(Some(""), None)).is_err());
-        assert!(Target::from_params(&params(Some(&"x".repeat(513)), None)).is_err());
+        assert!(Target::checked(&params(Some(""), None), false).is_err());
+        assert!(Target::checked(&params(Some(&"x".repeat(513)), None), false).is_err());
         let mut long = params(Some("t"), None);
         long.app_id = "a".repeat(65);
-        assert!(Target::from_params(&long).is_err());
+        assert!(Target::checked(&long, true).is_err());
     }
 
     #[test]
-    fn a_record_reads_back() {
+    fn a_record_reads_back_and_takes_in_what_an_earlier_version_kept() {
         let record = Record {
             sign_in: "s1".to_owned(),
             tag: "t1".to_owned(),
-            set: Some(SetWith {
+            set: None,
+            pushers: vec![SetWith {
                 app_id: "chat.dirac".to_owned(),
                 pushkey: "k".to_owned(),
-            }),
+            }],
         };
         let json = serde_json::to_string(&record).unwrap();
         assert_eq!(serde_json::from_str::<Record>(&json).unwrap(), record);
+        let mut older: Record = serde_json::from_str(
+            r#"{"signIn":"s1","tag":"t1","set":{"appId":"chat.dirac","pushkey":"k"}}"#,
+        )
+        .unwrap();
+        assert_eq!(older.journal().clone(), record.pushers);
     }
 
     #[test]
@@ -461,5 +730,32 @@ mod tests {
         assert!(!passing(&refused));
         refused.matrix.as_mut().unwrap().status = 502;
         assert!(passing(&refused));
+    }
+
+    /// What is shown and logged of a refusal says what was done, the status
+    /// and the code, never the homeserver's own words.
+    #[test]
+    fn a_refusal_is_shown_without_the_homeserver_s_words() {
+        let mut error = BackendError::new(
+            ErrorCode::Matrix,
+            "setting the pusher: pushkey token-secret is not valid for tag abc",
+        );
+        error.matrix = Some(dirac_protocol::MatrixErrorInfo {
+            errcode: "M_INVALID_PARAM".to_owned(),
+            status: 400,
+            retry_after_ms: None,
+        });
+        let shown = quiet(&error, "the homeserver did not take the pusher");
+        assert!(!shown.message.contains("token-secret"), "{}", shown.message);
+        assert!(shown.message.contains("400"));
+        assert!(shown.message.contains("M_INVALID_PARAM"));
+    }
+
+    #[test]
+    fn a_wait_is_spread_over_its_last_half() {
+        for _ in 0..20 {
+            let wait = jittered(Duration::from_secs(60));
+            assert!(wait <= Duration::from_secs(60) && wait >= Duration::from_secs(30));
+        }
     }
 }
