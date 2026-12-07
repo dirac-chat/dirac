@@ -1,0 +1,293 @@
+// A room the user has read to the end opens at its end. Opened with unread
+// messages, scrolled to the bottom, left and opened again: it opens at the
+// bottom with no "New Messages" line, and the homeserver's read marker is on
+// its newest message; the same after a message comes in while the user is at
+// the bottom. Each case is a room in a state found in long-used accounts: the
+// receipt at the end but the read marker behind it (another client, a
+// notification's Mark as Read), the user's own message last, a reaction as
+// the newest event. Every case runs and is reported; the suite fails if any
+// does. It needs what the `app` suite needs; see the README.
+
+import assert from 'node:assert/strict';
+import { chromium, firefox, webkit } from 'playwright-core';
+import { device, eventually } from './support/homeserver.mjs';
+import { installReadControls } from './support/readControls.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+
+const engines = { chromium, firefox, webkit };
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = engines[browserName]
+  ? await engines[browserName].launch({ headless: true })
+  : await chromium.launch({ channel: browserName, headless: true });
+
+const PATIENCE = { timeout: 60_000 };
+// Longer than the timeline waits before it reads and decides on Jump to Unread.
+const SETTLE = 2500;
+const UNREAD = 12;
+const pause = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const me = await device(homeserver, accounts[0]);
+const friend = await device(homeserver, accounts[1]);
+const tall = (text) => [text, 'and a line', 'and another', 'and one more'].join('\n');
+const markers = (roomId, fullyRead, read) =>
+  me.post(`/rooms/${encodeURIComponent(roomId)}/read_markers`, {
+    'm.fully_read': fullyRead,
+    ...(read ? { 'm.read': read } : {}),
+  });
+
+/**
+ * A room read up to a message, with `UNREAD` messages after it: more than a
+ * screen, so that it opens at the first of them. `shape` changes what comes
+ * last or what the receipt says.
+ */
+const room = async (name, shape) => {
+  const roomId = await me.createRoom({ name, preset: 'public_chat' });
+  await friend.join(roomId);
+  const read = await friend.send(roomId, `${name} read`);
+  let latest = read;
+  for (let index = 1; index <= UNREAD; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    latest = await friend.send(roomId, tall(`${name} unread ${index}`));
+  }
+  await markers(roomId, read, read);
+  const target = { roomId, name, read, latest, last: `${name} unread ${UNREAD}` };
+  if (shape === 'receipt ahead') {
+    // Another client sent the receipt only: the room counts as read, the
+    // read marker is where it was.
+    await me.post(
+      `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(latest)}`,
+      {}
+    );
+  }
+  if (shape === 'own last' || shape === 'own last, then a message') {
+    target.latest = await me.send(roomId, `${name} my reply`);
+    target.last = `${name} my reply`;
+  }
+  if (shape === 'receipt ahead, then a message' || shape === 'own last, then a message') {
+    if (shape.startsWith('receipt ahead')) {
+      await me.post(
+        `/rooms/${encodeURIComponent(roomId)}/receipt/m.read/${encodeURIComponent(latest)}`,
+        {}
+      );
+    }
+    target.latest = await friend.send(roomId, `${name} newest`);
+    target.last = `${name} newest`;
+  }
+  if (shape === 'edit last') {
+    target.edit = await friend.sendEvent(roomId, 'm.room.message', {
+      msgtype: 'm.text',
+      body: '* edited',
+      'm.new_content': { msgtype: 'm.text', body: tall(`${name} unread ${UNREAD} edited`) },
+      'm.relates_to': { rel_type: 'm.replace', event_id: latest },
+    });
+  }
+  if (shape === 'hidden state last') {
+    target.hidden = (await me.setState(roomId, 'org.example.hidden', '', { kept: true })).event_id;
+  }
+  if (shape === 'reaction last') {
+    target.reaction = await friend.sendEvent(roomId, 'm.reaction', {
+      'm.relates_to': { rel_type: 'm.annotation', event_id: latest, key: '👍' },
+    });
+  }
+  return target;
+};
+
+const origin = await room('Square');
+await markers(origin.roomId, origin.latest, origin.latest);
+const cases = [
+  { name: 'plain', target: await room('Plain') },
+  { name: 'receipt ahead', target: await room('Ahead', 'receipt ahead') },
+  { name: 'own last', target: await room('Reply', 'own last') },
+  { name: 'reaction last', target: await room('Thumbs', 'reaction last') },
+  { name: 'edit last', target: await room('Edited', 'edit last') },
+  { name: 'hidden state last', target: await room('Quiet', 'hidden state last') },
+  {
+    name: 'receipt ahead, then a message',
+    target: await room('Later', 'receipt ahead, then a message'),
+  },
+  { name: 'own last, then a message', target: await room('Answer', 'own last, then a message') },
+];
+
+const context = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+await context.route('**/config.json', (route) =>
+  route.fulfill({
+    json: {
+      defaultHomeserver: 0,
+      homeserverList: [homeserver],
+      allowCustomHomeservers: false,
+      hashRouter: { enabled: true, basename: '/' },
+    },
+  })
+);
+await context.addInitScript(installReadControls);
+const page = await context.newPage();
+const errors = [];
+page.on('pageerror', (error) => errors.push(error.message));
+const timeline = page.getByTestId('timeline');
+const fullyRead = async ({ roomId }) =>
+  (
+    await me
+      .get(
+        `/user/${encodeURIComponent(me.userId)}/rooms/${encodeURIComponent(
+          roomId
+        )}/account_data/m.fully_read`
+      )
+      .catch(() => undefined)
+  )?.event_id;
+let lastRoom = '';
+const open = async (target) => {
+  lastRoom = target.roomId;
+  await page.locator(`[data-room-id="${target.roomId}"]`).first().click(PATIENCE);
+  await page.getByTestId('room-title').getByText(target.name, { exact: true }).waitFor(PATIENCE);
+  await timeline.locator('[data-item-id]').first().waitFor(PATIENCE);
+  await pause(SETTLE);
+};
+/** Where the open room's view is: at its end or not, and the line shown. */
+const view = () =>
+  timeline.evaluate((scroll) => ({
+    fromBottom: Math.round(scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight),
+    divider: !!scroll.querySelector('[data-new-divider]'),
+    offer: document.body.innerText.includes('Jump to Unread'),
+  }));
+const toBottom = async () => {
+  // As the user does: the wheel, down to the end.
+  await timeline.hover();
+  for (let turn = 0; turn < 40; turn += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.mouse.wheel(0, 1200);
+    // eslint-disable-next-line no-await-in-loop
+    if ((await view()).fromBottom < 4) break;
+  }
+  await pause(SETTLE);
+};
+
+const results = [];
+const check = async (name, body) => {
+  try {
+    await body();
+    results.push(`PASS ${name}`);
+  } catch (error) {
+    // What the page asked for, to tell a read never sent from one refused.
+    const reads = await page
+      .evaluate(() => Reflect.get(window, 'readControls').reads())
+      .catch(() => []);
+    const unread = await page
+      .evaluate((id) => Reflect.get(window, 'readControls').unreadOf(id), lastRoom)
+      .catch(() => undefined);
+    results.push(
+      `FAIL ${name}: ${String(error?.message ?? error).split('\n')[0]} (reads: ${JSON.stringify(
+        reads.filter(({ roomId }) => roomId === lastRoom).slice(-4)
+      )}, unread: ${JSON.stringify(unread)})`
+    );
+  }
+};
+
+try {
+  await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.locator(`[data-room-id="${origin.roomId}"]`).first().waitFor(PATIENCE);
+  await open(origin);
+
+  // eslint-disable-next-line no-restricted-syntax
+  for (const { name, target } of cases) {
+    // eslint-disable-next-line no-await-in-loop
+    await check(`${name}: scrolled to the bottom, the room reopens there`, async () => {
+      await open(target);
+      // Where reading stopped is a screen or more above the view when the
+      // room is placed before its read marker is known (some homeservers):
+      // the room offers to go there, and the user goes, then reads down.
+      const jump = page.getByText('Jump to Unread', { exact: true });
+      if ((await jump.count()) > 0) {
+        await jump.click();
+        await pause(SETTLE);
+      }
+      // It opens at its New Messages line, or, on a homeserver that gives
+      // the read marker after the room is placed, at the bottom.
+      const first = await view();
+      assert.ok(
+        first.divider || first.fromBottom < 40,
+        `the room opens at its New Messages line or its end: ${JSON.stringify(first)}`
+      );
+      await toBottom();
+      for (let round = 1; round <= 3; round += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        await open(origin);
+        // eslint-disable-next-line no-await-in-loop
+        await open(target);
+        // eslint-disable-next-line no-await-in-loop
+        const again = await view();
+        if (again.fromBottom >= 40 || again.divider || again.offer) {
+          // eslint-disable-next-line no-await-in-loop
+          const marker = await fullyRead(target);
+          const named = Object.entries(target).find(([, value]) => value === marker)?.[0];
+          assert.fail(`reopened ${round}: ${JSON.stringify(again)}, marker ${named ?? marker}`);
+        }
+      }
+      const marker = await fullyRead(target);
+      assert.ok(
+        [target.latest, target.reaction, target.edit, target.hidden].includes(marker),
+        `the read marker is on the newest event, not ${
+          marker === target.read ? 'where reading stopped' : marker
+        }`
+      );
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await check(`${name}: a message that comes in at the bottom is read`, async () => {
+      await open(target);
+      await toBottom();
+      const text = `${target.name} while here`;
+      const newest = await friend.send(target.roomId, text);
+      await timeline.locator('[data-item-id]').filter({ hasText: text }).first().waitFor(PATIENCE);
+      await eventually(async () => (await fullyRead(target)) === newest, PATIENCE).catch(async () =>
+        assert.fail(`the read marker stays on ${await fullyRead(target)}`)
+      );
+      await open(origin);
+      await open(target);
+      const again = await view();
+      assert.ok(
+        again.fromBottom < 40 && !again.divider && !again.offer,
+        `reopened: ${JSON.stringify(again)}`
+      );
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await check(`${name}: a message that came in while away is read at the bottom`, async () => {
+      await open(origin);
+      const text = `${target.name} while away`;
+      const newest = await friend.send(target.roomId, text);
+      await pause(1000);
+      await open(target);
+      await toBottom();
+      await eventually(async () => (await fullyRead(target)) === newest, PATIENCE).catch(async () =>
+        assert.fail(`the read marker stays on ${await fullyRead(target)}`)
+      );
+      await open(origin);
+      await open(target);
+      const again = await view();
+      assert.ok(
+        again.fromBottom < 40 && !again.divider && !again.offer,
+        `reopened: ${JSON.stringify(again)}`
+      );
+    });
+  }
+} finally {
+  await browser.close();
+}
+results.forEach((line) => console.log(line));
+assert.deepEqual(errors, []);
+assert.ok(
+  results.every((line) => line.startsWith('PASS')),
+  'every case reopens at the bottom'
+);
+console.log('PASS read position');

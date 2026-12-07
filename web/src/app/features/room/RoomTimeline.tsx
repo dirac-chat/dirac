@@ -110,6 +110,7 @@ import {
   buildRows,
   groupImages,
   reachedStart,
+  readMarkerIndex,
   rowForEvent,
   sentContent,
 } from './timelineRows';
@@ -1709,6 +1710,13 @@ export function RoomTimeline({
     return () => scroll.removeEventListener('scroll', onScroll);
   }, [unreadTarget, rowNear, dismissUnreadTarget]);
 
+  // The read marker is above an event of the timeline.
+  const markerBehindRef = useRef(false);
+  markerBehindRef.current = useMemo(() => {
+    const marker = readMarkerIndex(items);
+    return marker >= 0 && items.slice(marker + 1).some((entry) => entry.kind === 'event');
+  }, [items]);
+
   /** Whether the room's newest row really reaches into the view. */
   const newestShown = useCallback(() => {
     const scroll = scrollRef.current;
@@ -1750,8 +1758,13 @@ export function RoomTimeline({
     if (unreadTargetRef.current) return;
     if (provisionalRef.current) return;
     if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
-    if (markedRef.current === latestEventId && !hasUnreadRef.current) return;
-    if (markedRef.current === undefined && !hasUnreadRef.current) {
+    // The room's count can say read while its read marker, which places
+    // the "New Messages" line and where the room opens, is still behind:
+    // another client sent only a receipt, or the user's own message came
+    // last. Seen to the end, the marker comes along.
+    const behind = markerBehindRef.current;
+    if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
+    if (markedRef.current === undefined && !hasUnreadRef.current && !behind) {
       // Nothing new since the room was last read.
       markedRef.current = latestEventId;
       return;

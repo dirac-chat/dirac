@@ -98,6 +98,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | recent-mentions | `node tests/recent-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | `MENTIONS_TEST_BROWSER` |
 | indexed-mentions | `node tests/indexed-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | `MENTIONS_TEST_BROWSER` |
 | private-storage | `node tests/private-storage.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (uses WebKit) |
+| read-position | `node tests/read-position.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | recovery | `node tests/recovery.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | register | `node tests/register.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER` |
 | room | `node tests/room.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |

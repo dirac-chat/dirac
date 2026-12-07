@@ -1,0 +1,138 @@
+// Runs in the page, before the app. Holds, at the worker boundary, the
+// backend's timeline updates for a room and the page's `timeline.markRead`
+// requests, and lets a suite take the window's focus away and give it back,
+// while the real app, backend and homeserver run on. Everything is reached
+// through `window.readControls`.
+export function installReadControls() {
+  /** Timeline subscriptions by transport: subscription ID to room ID. */
+  const subscriptions = new WeakMap();
+  /** Rooms whose timeline updates are held, with what is held, in order. */
+  const heldRooms = new Map();
+  /** `timeline.markRead` requests waiting while reads are held. */
+  let heldReads;
+  const reads = [];
+  /** The last unread state the page was given for each room. */
+  const unread = new Map();
+  const noteUnread = (value, depth = 0) => {
+    if (!value || typeof value !== 'object' || depth > 6) return;
+    if (Array.isArray(value)) {
+      value.forEach((entry) => noteUnread(entry, depth + 1));
+      return;
+    }
+    if (typeof value.roomId === 'string' && value.unread && typeof value.unread === 'object') {
+      const { messages, provisional, dot } = value.unread;
+      unread.set(value.roomId, { messages, provisional, dot });
+    }
+    Object.values(value).forEach((entry) => noteUnread(entry, depth + 1));
+  };
+  let focused = true;
+
+  const deliverUntil = (roomId, marker) => {
+    const held = heldRooms.get(roomId);
+    if (!held) return;
+    while (held.queue.length > 0) {
+      const next = held.queue[0];
+      if (marker !== undefined && JSON.stringify(next.data).includes(marker)) return;
+      held.queue.shift();
+      next.deliver();
+    }
+  };
+
+  const controls = {
+    /** Hold every timeline update for the room from now on. */
+    holdTimeline: (roomId) => {
+      if (!heldRooms.has(roomId)) heldRooms.set(roomId, { queue: [] });
+    },
+    /** Deliver the held updates that come before the first naming `marker`. */
+    releaseUntil: (roomId, marker) => deliverUntil(roomId, marker),
+    /** Deliver everything held for the room and stop holding it. */
+    releaseTimeline: (roomId) => {
+      deliverUntil(roomId, undefined);
+      heldRooms.delete(roomId);
+    },
+    /** Whether a held update for the room names `marker`. */
+    heldHas: (roomId, marker) =>
+      (heldRooms.get(roomId)?.queue ?? []).some(({ data }) =>
+        JSON.stringify(data).includes(marker)
+      ),
+    heldSnapshots: (roomId) =>
+      (heldRooms.get(roomId)?.queue ?? []).filter(({ data }) => data.t === 'snap').length,
+    holdReads: () => {
+      heldReads ??= [];
+    },
+    releaseReads: () => {
+      const waiting = heldReads ?? [];
+      heldReads = undefined;
+      waiting.forEach((send) => send());
+    },
+    heldReadCount: () => heldReads?.length ?? 0,
+    /** The last unread state the page was given for the room. */
+    unreadOf: (roomId) => unread.get(roomId),
+    /** Every `timeline.markRead` and `room.markRead` the page sent. */
+    reads: () => reads.slice(),
+    /** The window loses or gets back the focus. */
+    setFocus: (value) => {
+      focused = value;
+      window.dispatchEvent(new FocusEvent(value ? 'focus' : 'blur'));
+      document.dispatchEvent(new FocusEvent(value ? 'focusin' : 'focusout'));
+    },
+  };
+  Reflect.set(window, 'readControls', controls);
+  const { hasFocus } = Document.prototype;
+  Document.prototype.hasFocus = function hasFocusUnlessTaken() {
+    return focused && hasFocus.call(this);
+  };
+
+  [Worker, MessagePort].forEach((transport) => {
+    const handler = Object.getOwnPropertyDescriptor(transport.prototype, 'onmessage');
+    Object.defineProperty(transport.prototype, 'onmessage', {
+      ...handler,
+      set(listener) {
+        handler.set.call(
+          this,
+          listener &&
+            ((event) => {
+              const down = event.data;
+              if (down?.t === 'snap' || down?.t === 'diff') noteUnread(down);
+              if (down?.t === 'res') {
+                const read = reads.find(({ id }) => id === down.id);
+                if (read) read.answer = down.ok ? 'ok' : down.error?.message ?? 'failed';
+              }
+              const roomId =
+                down?.t === 'snap' || down?.t === 'diff'
+                  ? subscriptions.get(this)?.get(down.sub)
+                  : undefined;
+              const held = roomId === undefined ? undefined : heldRooms.get(roomId);
+              if (!held) {
+                listener.call(this, event);
+                return;
+              }
+              held.queue.push({ data: down, deliver: () => listener.call(this, event) });
+            })
+        );
+      },
+    });
+
+    const send = transport.prototype.postMessage;
+    // eslint-disable-next-line no-param-reassign
+    transport.prototype.postMessage = function postMessage(message, ...rest) {
+      if (message?.t === 'sub' && message.stream === 'timeline') {
+        if (!subscriptions.has(this)) subscriptions.set(this, new Map());
+        subscriptions.get(this).set(message.id, message.params.roomId);
+      }
+      if (message?.t === 'req' && /^(room|timeline)\.markRead$/.test(message.method)) {
+        reads.push({
+          id: message.id,
+          method: message.method,
+          roomId: message.params.roomId,
+          upTo: message.params.upTo,
+        });
+        if (heldReads && message.method === 'timeline.markRead') {
+          heldReads.push(() => send.call(this, message, ...rest));
+          return undefined;
+        }
+      }
+      return send.call(this, message, ...rest);
+    };
+  });
+}
