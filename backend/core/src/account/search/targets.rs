@@ -152,13 +152,38 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// changes nothing.
     async fn record_many(&self, batch: &[(String, Vec<String>)]) -> Result<(), String>;
 
-    /// Writes, before a fetch of `room_id`'s history is sent, that it was.
-    /// A run that stops before the targets of its answer were recorded
-    /// kept nothing of the answer, and its job did not advance: the next
-    /// start drops the intent, and the page is fetched again. `None` where
-    /// nothing outlasts the run.
-    async fn begin_fetch(&self, _room_id: &str) -> Result<Option<u64>, String> {
+    /// Writes, before a page of `room_id`'s history is asked for from
+    /// `token` (from its newest event without one), that it was, and how
+    /// to ask for the same page again. A run that stops before the targets
+    /// of its answer were recorded leaves the page lost: the next start
+    /// holds the room, keeping what the index has of it, until the page
+    /// was asked for again and its targets recorded (`lost_pages`). `None`
+    /// where nothing outlasts the run.
+    async fn begin_fetch(
+        &self,
+        _room_id: &str,
+        _token: Option<&str>,
+    ) -> Result<Option<u64>, String> {
         Ok(None)
+    }
+
+    /// The pages of history a run that stopped left lost, each holding
+    /// its room until it is `recovered`.
+    async fn lost_pages(&self) -> Result<Vec<LostPage>, String> {
+        Ok(Vec::new())
+    }
+
+    /// The lost page `seq` of `room_id` was asked for again, and says that
+    /// `event_ids` were redacted: written in its place, in one write, which
+    /// lets its room go once nothing else holds it. `None` where the page
+    /// cannot be had again: the room is invalidated in its place.
+    async fn recovered(
+        &self,
+        _seq: u64,
+        _room_id: &str,
+        _event_ids: Option<Vec<String>>,
+    ) -> Result<(), String> {
+        Ok(())
     }
 
     /// Records the targets the fetch begun as `intent` brought, then lets
@@ -235,6 +260,31 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// (`queue_known`), and no room is known to be readable meanwhile.
     fn queue_unknown(&self) {}
 }
+
+/// A page of history a run that stopped asked for and never recorded the
+/// targets of (`TargetStore::lost_pages`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LostPage {
+    /// The intent's place in the SDK's table.
+    pub(crate) seq: u64,
+    pub(crate) room_id: String,
+    /// Where the page started; `None` for a room's newest event, as of
+    /// `at`.
+    pub(crate) token: Option<String>,
+    /// When it was asked for, in milliseconds since the epoch.
+    pub(crate) at: u64,
+}
+
+/// How a page of history is asked for again (`SdkTargets::begin_fetch`),
+/// as the SDK keeps it with the page's intent.
+#[derive(Serialize, Deserialize)]
+struct Replay {
+    from: Option<String>,
+    at: u64,
+}
+
+/// What a page of history's intent is called in the SDK's table.
+const HISTORY: &str = "search history";
 
 /// Where an earlier version kept its targets, in the state store: read
 /// once, moved into the SDK's table, and deleted.
@@ -835,14 +885,70 @@ impl TargetStore for SdkTargets {
         true
     }
 
-    async fn begin_fetch(&self, room_id: &str) -> Result<Option<u64>, String> {
+    async fn begin_fetch(&self, room_id: &str, token: Option<&str>) -> Result<Option<u64>, String> {
         let room_id = OwnedRoomId::try_from(room_id).map_err(|e| e.to_string())?;
+        let replay = serde_json::to_string(&Replay {
+            from: token.map(str::to_owned),
+            at: u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get()),
+        })
+        .map_err(|e| e.to_string())?;
         let intent = self
             .sdk
-            .begin(&room_id, "search history")
+            .begin_replayable(&room_id, HISTORY, replay)
             .await
             .map_err(|e| e.to_string())?;
         Ok(Some(intent))
+    }
+
+    async fn lost_pages(&self) -> Result<Vec<LostPage>, String> {
+        let lost = self.sdk.lost().await.map_err(|e| e.to_string())?;
+        Ok(lost
+            .into_iter()
+            .filter(|lost| lost.operation == HISTORY)
+            .map(|lost| {
+                // One that cannot be read is asked for from the newest
+                // event, as of now, as far back as it takes.
+                let replay = serde_json::from_str::<Replay>(&lost.replay)
+                    .unwrap_or(Replay { from: None, at: 0 });
+                LostPage {
+                    seq: lost.seq,
+                    room_id: lost.room_id.to_string(),
+                    token: replay.from,
+                    at: replay.at,
+                }
+            })
+            .collect())
+    }
+
+    async fn recovered(
+        &self,
+        seq: u64,
+        room_id: &str,
+        event_ids: Option<Vec<String>>,
+    ) -> Result<(), String> {
+        let room_id = OwnedRoomId::try_from(room_id).map_err(|e| e.to_string())?;
+        let mut targets = std::collections::BTreeSet::new();
+        let mut whole = event_ids.is_none();
+        for event_id in event_ids.into_iter().flatten() {
+            match OwnedEventId::try_from(event_id.as_str()) {
+                Ok(event_id) => {
+                    targets.insert(event_id);
+                }
+                Err(_) => whole = true,
+            }
+        }
+        // What cannot be named one by one is named by its room.
+        let mut write = RedactionTargetsWrite {
+            retire: Some(seq),
+            ..Default::default()
+        };
+        if whole {
+            write.rooms.insert(room_id.clone());
+        } else if !targets.is_empty() {
+            write.events.insert(room_id, targets);
+        }
+        let _writing = Box::pin(self.write_lock()).await?;
+        self.sdk.record(write).await.map_err(|e| e.to_string())
     }
 
     async fn finish_fetch(

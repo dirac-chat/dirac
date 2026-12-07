@@ -142,6 +142,9 @@ struct FetchFailure {
     /// The homeserver limited the rate (429, `M_LIMIT_EXCEEDED`): it is
     /// asked for no history at all until the wait is over.
     limited: bool,
+    /// The homeserver refused the request itself (400): asking again gets
+    /// the same answer.
+    refused: bool,
 }
 
 impl From<String> for FetchFailure {
@@ -150,6 +153,7 @@ impl From<String> for FetchFailure {
             message,
             wait_ms: None,
             limited: false,
+            refused: false,
         }
     }
 }
@@ -580,6 +584,20 @@ impl SearchIndex {
         {
             reached.notify_one();
             std::future::pending::<()>().await;
+        }
+    }
+
+    /// For tests: whether writing a page's targets fails here (the step
+    /// `failed`), as a store that refuses the write does.
+    #[cfg(test)]
+    fn fetch_write_fails(&self) -> bool {
+        let stop = self.stop_fetch_at.lock().unwrap().clone();
+        match stop {
+            Some(("failed", reached)) => {
+                reached.notify_one();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2171,6 +2189,7 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
                 Box::pin(history(setup.clone())),
                 Box::pin(keys(setup.clone())),
                 Box::pin(drainer(setup.clone())),
+                Box::pin(recover(setup.clone())),
                 Box::pin(memberships(setup.clone())),
                 Box::pin(unknown_answers(setup.clone(), answered)),
                 Box::pin(forgets(setup.clone()))
@@ -2292,6 +2311,135 @@ async fn drainer(active: Arc<Active>) {
             () = sleep(RETRY_REMOVALS), if !done => {}
         }
     }
+}
+
+/// Asks again for the pages of history a run that stopped left lost
+/// (`TargetStore::lost_pages`), each holding its room, keeping what the
+/// index has of it, until what the page says was redacted is recorded in
+/// its place. Each room on its own, so that one whose homeserver does not
+/// answer holds no other; a stop meanwhile leaves the page lost for the
+/// next start.
+async fn recover(active: Arc<Active>) {
+    let search = &active.search;
+    while let Err(error) = search.targets.load().await {
+        tracing::warn!(%error, "could not read the redactions waiting for the search index; trying again");
+        sleep(RETRY_REMOVALS).await;
+    }
+    let lost = loop {
+        match search.targets.lost_pages().await {
+            Ok(lost) => break lost,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the pages of history a stop left; trying again");
+                sleep(RETRY_REMOVALS).await;
+            }
+        }
+    };
+    futures_util::future::join_all(
+        lost.into_iter()
+            .map(|lost| Box::pin(recover_page(&active, lost))),
+    )
+    .await;
+}
+
+/// How far a lost page asked for from a room's newest event is looked for
+/// again: as many pages back as it takes to reach what was before it, at
+/// most this many.
+const RECOVER_PAGES: usize = 50;
+
+/// How much a homeserver's clock may be off, for a lost page asked for
+/// from a room's newest event.
+const RECOVER_SKEW_MS: u64 = 10 * 60 * 1000;
+
+/// Asks for one lost page again until what it says was redacted is
+/// recorded in its place (`recover`).
+async fn recover_page(active: &Active, lost: targets::LostPage) {
+    let mut pause = Duration::from_secs(1);
+    loop {
+        match recover_once(active, &lost).await {
+            Ok(redacted) => {
+                match active
+                    .search
+                    .targets
+                    .recovered(lost.seq, &lost.room_id, Some(redacted))
+                    .await
+                {
+                    Ok(()) => {
+                        active.search.wake.notify_one();
+                        return;
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, room = %lost.room_id, "could not record a page of history asked for again; trying again");
+                    }
+                }
+            }
+            Err(Some(failure)) if failure.refused => {
+                // The homeserver will not give the page again: what the
+                // room's index holds cannot be told apart from what the
+                // page would have deleted, and the room is made again.
+                tracing::warn!(room = %lost.room_id, error = %failure.message, "a page of history a stop left cannot be asked for again: the room's index is made again");
+                if active
+                    .search
+                    .targets
+                    .recovered(lost.seq, &lost.room_id, None)
+                    .await
+                    .is_ok()
+                {
+                    active.search.wake.notify_one();
+                    return;
+                }
+            }
+            Err(failure) => {
+                if let Some(wait) = failure.as_ref().and_then(|f| f.wait_ms) {
+                    pause = pause.max(Duration::from_millis(wait));
+                }
+                tracing::info!(room = %lost.room_id, error = ?failure.map(|f| f.message), "could not ask again for a page of history a stop left; trying again");
+            }
+        }
+        sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(60));
+    }
+}
+
+/// One try of [`recover_page`]: what the lost page says was redacted, or
+/// why it could not be asked for (`None` while the account is not in the
+/// room, which keeps it held).
+async fn recover_once(
+    active: &Active,
+    lost: &targets::LostPage,
+) -> std::result::Result<Vec<String>, Option<FetchFailure>> {
+    let Some(room) = active.client.get_room(&update_room_id(&lost.room_id)) else {
+        return Err(None);
+    };
+    if not_there(Some(&room)).is_some() {
+        return Err(None);
+    }
+    let mut redacted = Vec::new();
+    let mut token = lost.token.clone();
+    for _ in 0..RECOVER_PAGES {
+        let from_newest = lost.token.is_none();
+        let response = page_of(&active.client, room.room_id(), token.clone())
+            .await
+            .map_err(Some)?;
+        let (_, found) = page_targets(active, &room, &response.chunk).await;
+        redacted.extend(found);
+        // A page from the room's newest event is found again among the
+        // pages back from the newest event now, down to the first that
+        // reaches before it was asked for.
+        let reached = !from_newest
+            || response.end.is_none()
+            || response.chunk.iter().any(|event| {
+                event
+                    .get_field::<u64>("origin_server_ts")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|ts| ts.saturating_add(RECOVER_SKEW_MS) < lost.at)
+            });
+        if reached {
+            return Ok(redacted);
+        }
+        token = response.end;
+    }
+    Ok(redacted)
 }
 
 /// Moves the revision whenever the SDK says the account's membership of a
@@ -2709,9 +2857,39 @@ async fn page_of(
                     .as_ref()
                     .and_then(|m| m.retry_after_ms)
                     .map(u64::from),
+                refused: error.matrix.as_ref().is_some_and(|m| m.status == 400),
                 message: error.message,
             }
         })
+}
+
+/// What a page of history says was redacted, its bundled events' included,
+/// as it came and as it decrypts, with the page as read.
+async fn page_targets(
+    active: &Active,
+    room: &Room,
+    chunk: &[Raw<AnyTimelineEvent>],
+) -> (
+    Vec<(Value, Option<Change>)>,
+    std::collections::BTreeSet<String>,
+) {
+    let rules = room.clone_info().room_version_rules_or_default().redaction;
+    let mut found = std::collections::BTreeSet::new();
+    for raw in chunk {
+        targets_of_json(raw.json(), &rules, &mut found);
+    }
+    let page = read_page(active, room, chunk).await;
+    let mut redacted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for (event, change) in &page {
+        if let Ok(raw) = serde_json::value::to_raw_value(event) {
+            targets_of_json(&raw, &rules, &mut found);
+        }
+        if let Some(Change::Redaction { event_id, .. }) = change {
+            redacted.insert(event_id.clone());
+        }
+    }
+    redacted.extend(found.into_iter().map(|id| id.to_string()));
+    (page, redacted)
 }
 
 /// Fetches one page of a job.
@@ -2742,7 +2920,7 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
     // advance: the next start fetches the same page again. Its intent then
     // stands for nothing, and is dropped.
     let targets = &active.search.targets;
-    let intent = targets.begin_fetch(room_id).await?;
+    let intent = targets.begin_fetch(room_id, token.as_deref()).await?;
     #[cfg(test)]
     active.search.fetch_step("asked").await;
     let response = match page_of(&active.client, room.room_id(), token.clone()).await {
@@ -2754,24 +2932,13 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
     };
     #[cfg(test)]
     active.search.fetch_step("answered").await;
-    let rules = room.clone_info().room_version_rules_or_default().redaction;
-    let mut found = std::collections::BTreeSet::new();
-    for raw in &response.chunk {
-        targets_of_json(raw.json(), &rules, &mut found);
-    }
-    let page = read_page(active, &room, &response.chunk).await;
-    let mut redacted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (event, change) in &page {
-        if let Ok(raw) = serde_json::value::to_raw_value(event) {
-            targets_of_json(&raw, &rules, &mut found);
-        }
-        if let Some(Change::Redaction { event_id, .. }) = change {
-            redacted.insert(event_id.clone());
-        }
-    }
-    redacted.extend(found.into_iter().map(|id| id.to_string()));
+    let (page, redacted) = page_targets(active, &room, &response.chunk).await;
     #[cfg(test)]
     active.search.fetch_step("read").await;
+    #[cfg(test)]
+    if active.search.fetch_write_fails() {
+        return Err("the redactions could not be written".to_owned().into());
+    }
     targets
         .finish_fetch(intent, room_id, redacted.into_iter().collect())
         .await?;
@@ -4161,30 +4328,49 @@ mod tests {
 
     /// A page of history the index fetches itself, with the app stopped at
     /// each of its steps: before it is asked for, while the homeserver
-    /// answers, once the answer is in, once it is read, once what it says
-    /// was deleted is kept, and after it was written. The next start keeps
-    /// everything the index held of the room, and a deletion the page
-    /// carries, of a message the index held before and of an edit it
-    /// bundles, is applied: at once where it was kept, else once the page,
-    /// which nothing went past, is fetched again. Nothing of a page whose
-    /// deletions were not kept was written anywhere: the room is not
-    /// invalidated for it.
+    /// answers, once the answer is in, once it is read (decrypted), when
+    /// writing what it says was deleted fails, once that is written, and
+    /// after the page was written. The page is the first place this device
+    /// learns that a message and an edit it already indexed were deleted.
+    /// The next start never deletes the room's index. Where the page's
+    /// deletions were not written, the room is held from the first moment:
+    /// no search, count or mention card shows anything of it, until the
+    /// page was asked for again and its deletions applied; then everything
+    /// else of the room is there and the deleted text is not. Also with the
+    /// app stopped again while the page is asked for again, and with the
+    /// homeserver out of reach at first.
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_history_page_stopped_at_any_step_loses_nothing_and_keeps_its_deletions() {
-        for step in ["asked", "sent", "answered", "read", "kept", "written"] {
-            history_page_stopped_at(step).await;
+        for step in [
+            "asked", "sent", "answered", "read", "failed", "kept", "written",
+        ] {
+            history_page_stopped_at(step, Again::Plain).await;
         }
+        history_page_stopped_at("answered", Again::Restarted).await;
+        history_page_stopped_at("read", Again::Offline).await;
+    }
+
+    /// How the lost page is asked for again after the stop.
+    #[cfg(not(target_family = "wasm"))]
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Again {
+        Plain,
+        /// The app stops once more while the page is asked for again.
+        Restarted,
+        /// The homeserver cannot be reached for the first tries.
+        Offline,
     }
 
     #[cfg(not(target_family = "wasm"))]
-    async fn history_page_stopped_at(step: &'static str) {
-        use std::sync::atomic::{AtomicBool, Ordering};
+    async fn history_page_stopped_at(step: &'static str, again: Again) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         use matrix_sdk::ruma::RoomId;
         use serde_json::json;
 
         const HALL: &str = "!hall:example.org";
+        let what = format!("{step} ({again:?})");
         let page = json!({
             "chunk": [
                 {
@@ -4210,19 +4396,44 @@ mod tests {
             "start": "s1",
             "end": "s2",
         });
-        // The homeserver holds the first answer while the test stops the
-        // app ("sent"), and gives it once released.
+        // Before the stop the homeserver holds the first answer while the
+        // test stops the app ("sent"). After it, every page is held until
+        // the test lets it go, and fails while the homeserver is out of
+        // reach.
         let arrived = Arc::new(AtomicBool::new(false));
         let release = Arc::new(AtomicBool::new(false));
         let hold = Arc::new(AtomicBool::new(step == "sent"));
+        let restarted = Arc::new(AtomicBool::new(false));
+        let asked_again = Arc::new(AtomicUsize::new(0));
+        let answer_again = Arc::new(AtomicBool::new(step == "written"));
+        let unreachable = Arc::new(AtomicUsize::new(if again == Again::Offline {
+            3
+        } else {
+            0
+        }));
         let (account, active, dir, _) = crate::account::auth::tests::signed_in({
             let (arrived, release, hold) = (arrived.clone(), release.clone(), hold.clone());
+            let (restarted, asked_again, answer_again, unreachable) = (
+                restarted.clone(),
+                asked_again.clone(),
+                answer_again.clone(),
+                unreachable.clone(),
+            );
             move |received| {
                 let path = received.path.as_str();
                 if received.method == "POST" && path.contains("/join") {
                     Some((200, json!({ "room_id": HALL })))
                 } else if received.method == "GET" && path.ends_with("/messages") {
-                    if hold.swap(false, Ordering::SeqCst) {
+                    if restarted.load(Ordering::SeqCst) {
+                        if unreachable.load(Ordering::SeqCst) > 0 {
+                            unreachable.fetch_sub(1, Ordering::SeqCst);
+                            return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "away" })));
+                        }
+                        asked_again.fetch_add(1, Ordering::SeqCst);
+                        while !answer_again.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    } else if hold.swap(false, Ordering::SeqCst) {
                         arrived.store(true, Ordering::SeqCst);
                         while !release.load(Ordering::SeqCst) {
                             std::thread::sleep(Duration::from_millis(10));
@@ -4248,6 +4459,7 @@ mod tests {
                 .apply(
                     vec![
                         said("$old", HALL, "zqxsecret"),
+                        said("$e", HALL, "zqxedited"),
                         said("$keep", HALL, "zqxkept"),
                     ],
                     Vec::new(),
@@ -4265,20 +4477,44 @@ mod tests {
             epoch: 0,
         };
 
-        // The app stops at `step`.
+        // The app stops at `step`. Written: the room is picked, and the
+        // history fetcher takes the job the index hands out and writes it.
         let reached = Arc::new(Notify::new());
         if !matches!(step, "sent" | "written") {
             *active.search.stop_fetch_at.lock().unwrap() = Some((step, reached.clone()));
         }
-        let fetching = tokio::spawn({
-            let (active, job) = (active.clone(), job.clone());
-            async move {
-                let _ = fetch(&active, &job).await;
-            }
-        });
         match step {
-            "written" => fetching.await.unwrap(),
+            "written" => {
+                active
+                    .search_set_indexing(SetIndexingParams {
+                        enabled: true,
+                        only_if_unset: false,
+                    })
+                    .await
+                    .unwrap();
+                active
+                    .search_pick_room(PickRoomParams {
+                        room_id: HALL.to_owned(),
+                        picked: true,
+                    })
+                    .await
+                    .unwrap();
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while count_of(&active.search, &[HALL], "zqxpaged").await == 0 {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "the page was not written"
+                    );
+                    sleep(Duration::from_millis(50)).await;
+                }
+            }
             "sent" => {
+                let fetching = tokio::spawn({
+                    let (active, job) = (active.clone(), job.clone());
+                    async move {
+                        let _ = fetch(&active, &job).await;
+                    }
+                });
                 for _ in 0..400 {
                     if arrived.load(Ordering::SeqCst) {
                         break;
@@ -4289,7 +4525,19 @@ mod tests {
                 fetching.abort();
                 let _ = fetching.await;
             }
+            "failed" => {
+                assert!(
+                    fetch(&active, &job).await.is_err(),
+                    "the write did not fail"
+                );
+            }
             _ => {
+                let fetching = tokio::spawn({
+                    let (active, job) = (active.clone(), job.clone());
+                    async move {
+                        let _ = fetch(&active, &job).await;
+                    }
+                });
                 tokio::time::timeout(Duration::from_secs(20), reached.notified())
                     .await
                     .unwrap_or_else(|_| panic!("the page never got to {step}"));
@@ -4301,43 +4549,146 @@ mod tests {
         release.store(true, Ordering::SeqCst);
         drop(active);
 
-        // The next start: everything the index held of the room is there,
-        // and nothing invalidated it.
-        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        // What a reader of the room may see, from the first moment of a
+        // start: nothing of the deleted text, ever; and nothing at all of
+        // a room held until its lost page is asked for again.
+        let lost = matches!(step, "asked" | "sent" | "answered" | "read" | "failed");
+        async fn readable(active: &Active, terms: &str) -> u64 {
+            let filter = SearchFilter {
+                rooms: vec![HALL.to_owned()],
+                terms: terms.to_owned(),
+                ..SearchFilter::default()
+            };
+            match active.search_count(filter).await {
+                Ok(total) => total.count,
+                // Opening: nothing is shown.
+                Err(_) => 0,
+            }
+        }
+        async fn held(active: &Active, what: &str) {
+            assert!(
+                active
+                    .search
+                    .targets
+                    .pending_rooms()
+                    .is_some_and(|pending| pending.contains(HALL)),
+                "the room was not held ({what})"
+            );
+            assert!(
+                !active.mention_stamp(HALL).0,
+                "a mention card would be read ({what})"
+            );
+            assert_eq!(
+                readable(active, "zqxkept").await,
+                0,
+                "the room was searched ({what})"
+            );
+            assert_eq!(
+                count_of(&active.search, &[HALL], "zqxkept").await,
+                1,
+                "the room's index lost a message ({what})"
+            );
+        }
+        restarted.store(true, Ordering::SeqCst);
+        let (mut account, mut active) = crate::account::auth::tests::restarted(account, &dir).await;
         active.search.known_for_tests().await;
         assert_eq!(
-            count_of(&active.search, &[HALL], "zqxkept").await,
-            1,
-            "the room's index was lost when the app stopped at {step}"
+            readable(&active, "zqxsecret").await,
+            0,
+            "{what}: found at the start"
         );
-        // What was kept is applied; a page that was not kept is fetched
-        // again, as its job did not advance, and then its deletions are.
-        assert!(active.search.drain_targets().await);
-        if matches!(step, "asked" | "sent" | "answered" | "read") {
-            assert_eq!(
-                count_of(&active.search, &[HALL], "zqxsecret").await,
-                1,
-                "the stopped page at {step} took something out"
-            );
-            if let Err(failure) = fetch(&active, &job).await {
-                panic!("not fetched again: {}", failure.message);
+        assert_eq!(
+            readable(&active, "zqxedited").await,
+            0,
+            "{what}: found at the start"
+        );
+        if lost {
+            held(&active, &what).await;
+            // Asked for again, and held throughout; out of reach first.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while asked_again.load(Ordering::SeqCst) == 0 {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "{what}: not asked for again"
+                );
+                held(&active, &what).await;
+                sleep(Duration::from_millis(50)).await;
             }
-            assert!(active.search.drain_targets().await);
+            assert_eq!(unreachable.load(Ordering::SeqCst), 0);
+            held(&active, &what).await;
+            if again == Again::Restarted {
+                (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+                active.search.known_for_tests().await;
+                held(&active, &format!("{what}, started again")).await;
+            }
+            answer_again.store(true, Ordering::SeqCst);
+        }
+        // Let go once the page's deletions are applied, every other
+        // message of the room still there.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while active
+            .search
+            .targets
+            .pending_rooms()
+            .is_none_or(|pending| pending.contains(HALL))
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what}: the room stayed held"
+            );
+            assert_eq!(
+                readable(&active, "zqxsecret").await,
+                0,
+                "{what}: found while held"
+            );
+            sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(
-            count_of(&active.search, &[HALL], "zqxsecret").await,
-            0,
-            "a message the page said was deleted is still found (stopped at {step})"
+            readable(&active, "zqxkept").await,
+            1,
+            "{what}: the room's message is gone"
         );
-        assert_eq!(count_of(&active.search, &[HALL], "zqxkept").await, 1);
+        assert_eq!(
+            readable(&active, "zqxsecret").await,
+            0,
+            "{what}: the deleted message is found"
+        );
+        assert_eq!(
+            readable(&active, "zqxedited").await,
+            0,
+            "{what}: the deleted edit is found"
+        );
+        assert!(
+            active.mention_stamp(HALL).0,
+            "{what}: mention cards stay held"
+        );
         let known = active
             .search_known_redacted(HALL, vec!["$old".to_owned(), "$e".to_owned()])
             .await
             .unwrap_or_default();
         assert!(
             known.contains("$old") && known.contains("$e"),
-            "the index does not know the page's deletions (stopped at {step}): {known:?}"
+            "the index does not know the page's deletions ({what}): {known:?}"
         );
+        if step == "written" {
+            // The page and where the next one starts were written with it.
+            assert_eq!(
+                readable(&active, "zqxpaged").await,
+                1,
+                "{what}: the page is gone"
+            );
+            match active.search.run(Op::State).await {
+                Ok(Reply::State(state)) => {
+                    let room = state.rooms.iter().find(|room| room.room_id == HALL);
+                    assert_eq!(
+                        room.and_then(|room| room.progress.back_token.as_deref()),
+                        Some("s2"),
+                        "{what}: {state:?}"
+                    );
+                }
+                other => panic!("{other:?}"),
+            }
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6112,6 +6463,7 @@ mod tests {
             message: "Too many requests".to_owned(),
             wait_ms,
             limited: true,
+            refused: false,
         };
         let mut hold = Hold::default();
         assert_eq!(hold.left(1_000), None);
