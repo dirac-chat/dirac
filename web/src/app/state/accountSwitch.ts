@@ -160,3 +160,116 @@ export const destinationPath = (view: AccountView, destination: AccountDestinati
       return getHomePath();
   }
 };
+
+/**
+ * A switch to another account on its way to the screen: the switch action
+ * has the account ready and navigates to `path`; the client shows the
+ * account from the first render at that address, never before it.
+ */
+export type PendingSwitch = {
+  seq: number;
+  account: string;
+  path: string;
+  /** The key of the history entry the switch started on. */
+  fromKey: string;
+  /** Called once the account is on the screen, or the switch was dropped. */
+  settle: (shown: boolean) => void;
+};
+
+let pendingSwitch: PendingSwitch | undefined;
+const pendingListeners = new Set<() => void>();
+
+export const getPendingSwitch = (): PendingSwitch | undefined => pendingSwitch;
+
+export const subscribePendingSwitch = (listener: () => void): (() => void) => {
+  pendingListeners.add(listener);
+  return () => {
+    pendingListeners.delete(listener);
+  };
+};
+
+const setPendingSwitch = (next: PendingSwitch | undefined) => {
+  if (pendingSwitch === next) return;
+  pendingSwitch = next;
+  pendingListeners.forEach((listener) => listener());
+};
+
+export const startPendingSwitch = (next: PendingSwitch): void => {
+  pendingSwitch?.settle(false);
+  setPendingSwitch(next);
+};
+
+/** Ends the pending switch `seq`, if it still is the pending one. */
+export const endPendingSwitch = (seq: number, shown: boolean): void => {
+  if (pendingSwitch?.seq !== seq) return;
+  const ended = pendingSwitch;
+  setPendingSwitch(undefined);
+  ended.settle(shown);
+};
+
+/** Drops whatever switch is pending: a newer one takes its place. */
+export const dropPendingSwitch = (): void => {
+  if (pendingSwitch) endPendingSwitch(pendingSwitch.seq, false);
+};
+
+const safeDecode = (value: string): string => {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+};
+
+/** Whether two client addresses are the same, whatever their percent-encoding. */
+export const samePath = (a: string, b: string): boolean => {
+  const norm = (path: string) => {
+    const [pathname] = path.split(/[?#]/, 1);
+    const rest = path.slice(pathname.length);
+    const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+    return safeDecode(trimmed) + safeDecode(rest);
+  };
+  return norm(a) === norm(b);
+};
+
+const ENTRY_ACCOUNTS_KEY = 'dirac-history-accounts';
+const ENTRY_ACCOUNTS_MAX = 300;
+
+const readEntryAccounts = (): Array<[string, string]> => {
+  try {
+    const stored = JSON.parse(window.sessionStorage.getItem(ENTRY_ACCOUNTS_KEY) ?? '[]');
+    return Array.isArray(stored) ? stored : [];
+  } catch {
+    return [];
+  }
+};
+
+let entryAccounts: Map<string, string> | undefined;
+
+/**
+ * Which account a history entry of this tab was shown under, so that Back
+ * and Forward across a switch open each address in its own account. Kept
+ * for the tab's session, as the history itself is.
+ */
+export const entryAccount = (key: string): string | undefined => {
+  entryAccounts ??= new Map(readEntryAccounts());
+  return entryAccounts.get(key);
+};
+
+export const rememberEntryAccount = (key: string, account: string): void => {
+  // The first entry of a page load has no key of its own.
+  if (key === 'default') return;
+  entryAccounts ??= new Map(readEntryAccounts());
+  if (entryAccounts.get(key) === account) return;
+  entryAccounts.delete(key);
+  entryAccounts.set(key, account);
+  while (entryAccounts.size > ENTRY_ACCOUNTS_MAX) {
+    const oldest = entryAccounts.keys().next().value;
+    if (oldest === undefined) break;
+    entryAccounts.delete(oldest);
+  }
+  try {
+    window.sessionStorage.setItem(ENTRY_ACCOUNTS_KEY, JSON.stringify([...entryAccounts]));
+  } catch {
+    // Without session storage, Back keeps the open account.
+  }
+};

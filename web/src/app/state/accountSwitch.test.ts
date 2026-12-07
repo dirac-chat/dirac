@@ -2,7 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Path } from 'react-router-dom';
 import type { RoomSummary, SpaceNode } from '../../backend/protocol.gen';
-import { AccountView, destinationPath } from './accountSwitch';
+import {
+  AccountView,
+  destinationPath,
+  dropPendingSwitch,
+  endPendingSwitch,
+  getPendingSwitch,
+  samePath,
+  startPendingSwitch,
+  subscribePendingSwitch,
+} from './accountSwitch';
 import {
   getDirectRoomPath,
   getHomeRoomPath,
@@ -154,4 +163,43 @@ test('a room in a space the account left opens in Home', () => {
     destinationPath(v, { kind: 'room', roomId: art.roomId }),
     getHomeRoomPath(art.roomId)
   );
+});
+
+test('addresses compare equal whatever their encoding and trailing slash', () => {
+  assert.ok(samePath('/home/!a%3Aexample.org/', '/home/!a:example.org'));
+  assert.ok(samePath('/home/?thread=%24t', '/home?thread=$t'));
+  assert.ok(!samePath('/home/!a:example.org/', '/home/!b:example.org/'));
+  assert.ok(samePath('/', '/'));
+});
+
+test('a pending switch ends once, and a newer one drops the older', () => {
+  const ended: Array<[number, boolean]> = [];
+  const make = (seq: number) => ({
+    seq,
+    account: `@${seq}:example.org`,
+    path: '/home/',
+    fromKey: 'k',
+    settle: (shown: boolean) => ended.push([seq, shown]),
+  });
+  let heard = 0;
+  const stop = subscribePendingSwitch(() => {
+    heard += 1;
+  });
+  startPendingSwitch(make(1));
+  startPendingSwitch(make(2));
+  assert.deepEqual(ended, [[1, false]]);
+  assert.equal(getPendingSwitch()?.seq, 2);
+  endPendingSwitch(1, true);
+  assert.equal(getPendingSwitch()?.seq, 2);
+  endPendingSwitch(2, true);
+  assert.equal(getPendingSwitch(), undefined);
+  assert.deepEqual(ended, [
+    [1, false],
+    [2, true],
+  ]);
+  startPendingSwitch(make(3));
+  dropPendingSwitch();
+  assert.deepEqual(ended[ended.length - 1], [3, false]);
+  assert.ok(heard >= 4);
+  stop();
 });

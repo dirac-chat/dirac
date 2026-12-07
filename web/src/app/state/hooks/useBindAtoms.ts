@@ -1,5 +1,5 @@
-import { useEffect } from 'react';
-import { useSetAtom, useStore } from 'jotai';
+import { useLayoutEffect } from 'react';
+import { atom, useSetAtom, useStore } from 'jotai';
 import { useAccount, useReplica, useSignIn } from '../../../backend/hooks';
 import { allInvitesAtom } from '../room-list/inviteList';
 import { allRoomsAtom } from '../room-list/roomList';
@@ -11,6 +11,16 @@ import { roomToParentsOf, roomToUnreadOf, sameRoomToParents, sameRoomToUnread } 
 
 const sameSet = (a: Set<string>, b: Set<string>): boolean =>
   a.size === b.size && Array.from(a).every((item) => b.has(item));
+
+/**
+ * The sign-in the room list atoms below hold the rooms of. They are shared
+ * by every account's client, so a client that just mounted for another
+ * account must not show them until they hold its own rooms.
+ */
+export const boundAtomsOwnerAtom = atom<string | undefined>(undefined);
+
+export const atomsOwnerKey = (account: string, signIn: string | undefined): string =>
+  `${account}\n${signIn ?? ''}`;
 
 /**
  * Keeps the room list atoms equal to what the backend streams: which rooms
@@ -28,8 +38,11 @@ export const useBindAtoms = () => {
   const setDirects = useSetAtom(mDirectAtom);
   const setRoomToParents = useSetAtom(roomToParentsAtom);
   const setRoomToUnread = useSetAtom(roomToUnreadAtom);
+  const setOwner = useSetAtom(boundAtomsOwnerAtom);
 
-  useEffect(() => {
+  // Before the screen is painted: a client mounted for another account
+  // re-renders with its own rooms before anyone sees the last account's.
+  useLayoutEffect(() => {
     const rooms = replica.store('rooms', {}, account, signIn);
     const spaces = replica.store('spaces', {}, account, signIn);
     // Who is typing where is known from the moment the stream opens; it
@@ -72,6 +85,7 @@ export const useBindAtoms = () => {
     };
 
     update();
+    setOwner(atomsOwnerKey(account, signIn));
     const stopRooms = rooms.subscribe(update);
     const stopSpaces = spaces.subscribe(update);
     return () => {
@@ -91,5 +105,6 @@ export const useBindAtoms = () => {
     setDirects,
     setRoomToParents,
     setRoomToUnread,
+    setOwner,
   ]);
 };

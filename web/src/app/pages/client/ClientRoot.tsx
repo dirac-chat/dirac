@@ -22,6 +22,7 @@ import React, {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react';
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
@@ -46,18 +47,21 @@ import {
   useStreamValue,
   useReplica,
 } from '../../../backend/hooks';
-import { pickActiveAccount } from '../../state/backend';
+import { isLoggedIn, pickActiveAccount } from '../../state/backend';
+import {
+  endPendingSwitch,
+  entryAccount,
+  getPendingSwitch,
+  rememberEntryAccount,
+  subscribePendingSwitch,
+} from '../../state/accountSwitch';
+import { useSwitchAccount, useWarmAccounts } from '../../hooks/useSwitchAccount';
 import { removeAccount } from '../../utils/accountRemoval';
 import { clearCacheAndReload } from '../../utils/clearCache';
 import { forgetAccountMessages, openMessageCache } from '../../plugins/message-cache';
 import { makeMediaClient } from '../../utils/media/mediaClient';
 import { MediaClientProvider } from '../../hooks/useMediaClient';
-import {
-  getHomePath,
-  getInboxInvitesPath,
-  getInboxNotificationsPath,
-  getLoginPath,
-} from '../pathUtils';
+import { getHomePath, getLoginPath } from '../pathUtils';
 import { getLastActivePath } from '../lastActivePath';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -65,7 +69,6 @@ import {
   onShellNotificationClick,
   setShellNotificationsEnabled,
   shellNotifications,
-  type ShellNotificationClick,
 } from '../../utils/desktop';
 import { deleteAfterLoginRedirectPath } from '../afterLoginRedirectPath';
 import { clearSsoHistory } from '../auth/authHistory';
@@ -418,6 +421,21 @@ function ClientSession({ children }: { children: ReactNode }) {
   const [ran, setRan] = useState(false);
   if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);
 
+  // Which account the page shows, and at which address, for the browser
+  // suites: what the screen shows, not the address bar, which the router
+  // changes a moment before.
+  const { pathname, search, hash } = useLocation();
+  useLayoutEffect(() => {
+    if (!ran) return undefined;
+    document.documentElement.dataset.account = account;
+    document.documentElement.dataset.path = pathname + search + hash;
+    return () => {
+      if (document.documentElement.dataset.account === account) {
+        delete document.documentElement.dataset.account;
+      }
+    };
+  }, [ran, account, pathname, search, hash]);
+
   if (!ran || !mediaClient) {
     return (
       <>
@@ -448,11 +466,13 @@ function reportNotificationError(error: unknown) {
   console.error('could not use a system notification:', error);
 }
 
-function useShellNotifications(active: AccountSummary | undefined) {
-  const backend = useAppBackend();
+/**
+ * Notifications the Linux shell shows itself: a click opens its account at
+ * the view the page's own notification of the kind opens.
+ */
+function useShellNotifications() {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
-  const [clicked, setClicked] = useState<ShellNotificationClick>();
-  const account = active?.account;
+  const switchTo = useSwitchAccount();
 
   useEffect(() => {
     if (!shellNotifications()) return;
@@ -461,27 +481,27 @@ function useShellNotifications(active: AccountSummary | undefined) {
 
   useEffect(() => {
     if (!shellNotifications()) return undefined;
-    let latest = 0;
-    const unlisten = onShellNotificationClick((click) => {
-      latest += 1;
-      const attempt = latest;
-      const select =
-        account === click.account
-          ? Promise.resolve()
-          : backend.client.request('accounts.setActive', { account: click.account });
-      select.then(() => {
-        if (attempt !== latest) return;
-        backend.lastActive = click.account;
-        setClicked(click);
+    return onShellNotificationClick((click) => {
+      switchTo(click.account, {
+        kind: click.opens === 'invites' ? 'invites' : 'notifications',
+      }).then((outcome) => {
+        if (outcome.status === 'failed') reportNotificationError(outcome.message);
       }, reportNotificationError);
     });
-    return () => {
-      latest += 1;
-      unlisten();
-    };
-  }, [account, backend]);
+  }, [switchTo]);
+}
 
-  return [clicked, setClicked] as const;
+/** Lets the browser suites of a development build switch accounts. */
+function useSwitchForTests() {
+  const switchTo = useSwitchAccount();
+  useEffect(() => {
+    if (!import.meta.env.DEV) return undefined;
+    const target = window as unknown as { diracSwitchAccount?: typeof switchTo };
+    target.diracSwitchAccount = switchTo;
+    return () => {
+      if (target.diracSwitchAccount === switchTo) delete target.diracSwitchAccount;
+    };
+  }, [switchTo]);
 }
 
 type ClientRootProps = {
@@ -532,9 +552,36 @@ function LeaveForLogin() {
 export function ClientRoot({ children }: ClientRootProps) {
   const backend = useAppBackend();
   const accounts = useStreamItems('accounts', {}, undefined);
-  const active = pickActiveAccount(accounts, backend.lastActive);
-  const [clicked, setClicked] = useShellNotifications(active);
-  const navigate = useNavigate();
+  const pending = useSyncExternalStore(subscribePendingSwitch, getPendingSwitch);
+  const { key: locationKey } = useLocation();
+  const current = pickActiveAccount(accounts, backend.lastActive);
+
+  // Which account this address is for. A switch on its way shows its
+  // account from the first render at its own address, never at the old
+  // one. An address of this tab's history that was shown under another
+  // account (Back or Forward across a switch) opens in that account.
+  let preferred = backend.lastActive;
+  let arrived = false;
+  if (pending) {
+    if (locationKey !== pending.fromKey) {
+      preferred = pending.account;
+      arrived = true;
+    }
+  } else {
+    const owner = entryAccount(locationKey);
+    if (
+      owner !== undefined &&
+      owner !== current?.account &&
+      accounts.some((summary) => summary.account === owner && isLoggedIn(summary))
+    ) {
+      preferred = owner;
+      arrived = true;
+    }
+  }
+  const active = pickActiveAccount(accounts, preferred);
+  useWarmAccounts(accounts, active?.account);
+  useShellNotifications();
+  useSwitchForTests();
   // A session ended elsewhere, as when a lost device is signed out from
   // another one: the texts of deleted messages it kept go at once, not when
   // someone gets to "Log in again".
@@ -556,7 +603,6 @@ export function ClientRoot({ children }: ClientRootProps) {
     listed.current = now;
   }, [accounts, accountsStatus]);
 
-  const { key: locationKey } = useLocation();
   const stale = isStaleClientEntry();
   useLayoutEffect(() => {
     if (active && !stale) markClientEntry();
@@ -576,34 +622,40 @@ export function ClientRoot({ children }: ClientRootProps) {
       document.removeEventListener('visibilitychange', show);
     };
   }, [account, backend]);
+  // The account on the screen is the one the app opens to next time, and
+  // the one this history entry belongs to.
+  useLayoutEffect(() => {
+    if (!account) return;
+    if (backend.lastActive !== account) {
+      backend.lastActive = account;
+      // A switch made the choice already; Back or Forward did not.
+      if (pending?.account !== account) {
+        backend.client.request('accounts.setActive', { account }).catch(reportNotificationError);
+      }
+    }
+    if (pending?.account === account && locationKey !== pending.fromKey) {
+      endPendingSwitch(pending.seq, true);
+    }
+    rememberEntryAccount(locationKey, account);
+  }, [backend, account, pending, locationKey]);
+
   const [accountRoute, setAccountRoute] = useState<{ account?: string; previousKey?: string }>({
     account,
   });
-  const activeClick = clicked?.account === account ? clicked : undefined;
-  const notificationPath =
-    activeClick &&
-    (activeClick.opens === 'invites' ? getInboxInvitesPath() : getInboxNotificationsPath());
-  useEffect(() => {
-    // An account switch uses the notification in its route replacement.
-    if (accountRoute.previousKey !== undefined || !notificationPath) return;
-    navigate(notificationPath);
-    setClicked(undefined);
-  }, [accountRoute.previousKey, navigate, notificationPath, setClicked]);
 
-  // On an account change, wait for the router to replace the old address
-  // before the new account's section can save it. A fresh mount uses its URL.
+  // On an account change that came with no address of its own (the open
+  // account was removed, or chosen by a login), wait for the router to
+  // replace the old address before the new account's section can save it.
+  // A switch arrives at its own address; a fresh mount uses its URL.
   if (accountRoute.account !== account) {
     setAccountRoute({
       account,
-      previousKey: accountRoute.account && account ? locationKey : undefined,
+      previousKey: !arrived && accountRoute.account && account ? locationKey : undefined,
     });
   } else if (account && accountRoute.previousKey !== undefined) {
     if (accountRoute.previousKey === locationKey) {
-      return (
-        <Navigate to={notificationPath ?? getLastActivePath(account) ?? getHomePath()} replace />
-      );
+      return <Navigate to={getLastActivePath(account) ?? getHomePath()} replace />;
     }
-    if (notificationPath) setClicked(undefined);
     setAccountRoute({ account });
   }
 

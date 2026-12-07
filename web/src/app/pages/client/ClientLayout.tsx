@@ -120,10 +120,12 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
 
   return (
     <MobileNavPortalContext.Provider value={pageNavPortal}>
-      <div ref={rootRef} className={css.mobileLayoutRoot}>
+      <div ref={rootRef} className={css.mobileLayoutRoot} data-testid="client-layout">
         {/* Nav layer: SidebarNav + page nav portal target */}
         <div className={css.mobileNavLayer}>
-          <Box shrink="No">{nav}</Box>
+          <Box shrink="No" data-testid="client-rail">
+            {nav}
+          </Box>
           <div ref={pageNavPortalRef} className={css.mobilePageNavPortal} />
         </div>
 
@@ -165,8 +167,10 @@ function WideClientLayout({ nav, children }: ClientLayoutProps) {
   );
 
   return (
-    <Box grow="Yes">
-      <Box shrink="No">{nav}</Box>
+    <Box grow="Yes" data-testid="client-layout">
+      <Box shrink="No" data-testid="client-rail">
+        {nav}
+      </Box>
       <Box grow="Yes">{children}</Box>
     </Box>
   );

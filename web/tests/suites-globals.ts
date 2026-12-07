@@ -49,6 +49,11 @@ declare global {
   }
 
   interface Window {
+    /**
+     * The switch action of a development build (`useSwitchAccount`), for
+     * the account-switch suite.
+     */
+    diracSwitchAccount: import('../src/app/hooks/useSwitchAccount').SwitchAccount;
     /** The bundles suite's handle on the `accounts` stream. */
     accountsHandle?: number;
     answerTakeover: any;
