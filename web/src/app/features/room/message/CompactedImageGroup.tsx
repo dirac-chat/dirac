@@ -36,6 +36,7 @@ import {
 } from './Message';
 import { Reactions } from './Reactions';
 import * as css from './CompactedImageGroup.css';
+import { MessageMenuItemText } from './styles.css';
 
 type GroupActions = {
   roomId: string;
@@ -208,7 +209,7 @@ function CompactedImageTile({
                       radii="300"
                       onClick={handleAddReactions}
                     >
-                      <Text as="span" size="T300" truncate>
+                      <Text className={MessageMenuItemText} as="span" size="T300" truncate>
                         Add Reaction
                       </Text>
                     </MenuItem>
@@ -226,7 +227,7 @@ function CompactedImageTile({
                         closeMenu();
                       }}
                     >
-                      <Text as="span" size="T300" truncate>
+                      <Text className={MessageMenuItemText} as="span" size="T300" truncate>
                         Reply
                       </Text>
                     </MenuItem>
@@ -241,7 +242,7 @@ function CompactedImageTile({
                         closeMenu();
                       }}
                     >
-                      <Text as="span" size="T300" truncate>
+                      <Text className={MessageMenuItemText} as="span" size="T300" truncate>
                         Reply in Thread
                       </Text>
                     </MenuItem>
@@ -256,7 +257,7 @@ function CompactedImageTile({
                         setTimeout(() => onEditId?.(item.id), 100);
                       }}
                     >
-                      <Text as="span" size="T300" truncate>
+                      <Text className={MessageMenuItemText} as="span" size="T300" truncate>
                         Edit Message
                       </Text>
                     </MenuItem>
