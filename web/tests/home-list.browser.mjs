@@ -1,0 +1,162 @@
+// Home's list in the real app, against a real homeserver: long People and
+// Rooms sections scrolled end to end with a row wherever a row belongs, the
+// menu marking the direct chats read apart from the rooms, a focused row that
+// moves to another section taking its focus along instead of handing it to
+// the next room, and the Invites entry with no invites. It needs what the
+// `app` suite needs; see the README.
+import assert from 'node:assert/strict';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const PATIENCE = { timeout: 60_000 };
+const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'chromium');
+const errors = [];
+const PEOPLE = 60;
+const ROOMS = 80;
+
+try {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  const pad = (n) => String(n).padStart(3, '0');
+  const pals = [];
+  // eslint-disable-next-line no-restricted-syntax
+  for (let i = 1; i <= PEOPLE; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    pals.push(await me.createRoom({ name: `List Pal ${pad(i)}`, preset: 'private_chat' }));
+  }
+  // eslint-disable-next-line no-restricted-syntax
+  for (let i = 1; i <= ROOMS; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.createRoom({ name: `List Room ${pad(i)}`, preset: 'private_chat' });
+  }
+  const unreadChat = await me.createRoom({
+    name: 'List Unread Chat',
+    preset: 'trusted_private_chat',
+    is_direct: true,
+    invite: [friend.userId],
+  });
+  const unreadRoom = await me.createRoom({ name: 'List Unread Room', preset: 'public_chat' });
+  await friend.join(unreadChat);
+  await friend.join(unreadRoom);
+  // Two rooms that sort first among the rooms, for the focus step.
+  const first = await me.createRoom({ name: 'Aaaa Focus One', preset: 'private_chat' });
+  const second = await me.createRoom({ name: 'Aaaa Focus Two', preset: 'private_chat' });
+  const pal = `@list-pal:${me.server}`;
+  const direct = (await me.getAccountData('m.direct').catch(() => null)) ?? {};
+  await me.setAccountData('m.direct', {
+    ...direct,
+    [pal]: pals,
+    [friend.userId]: [...(direct[friend.userId] ?? []), unreadChat],
+  });
+  await friend.send(unreadChat, 'unread in the chat');
+  await friend.send(unreadRoom, 'unread in the room');
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  await keepLinkPreviewsOff(page);
+  await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  const list = page.getByTestId('home-room-list');
+  const row = (roomId) => list.locator(`[data-room-id="${roomId}"]`);
+  await row(pals[0]).waitFor(PATIENCE);
+  await page.goto(`${base}/#/home/`);
+  await row(first).waitFor(PATIENCE);
+
+  // The whole list, top to bottom: at each step the middle of the list's
+  // window holds a row or a section's header, never an empty gap.
+  const gaps = await list.evaluate(async (content) => {
+    const scroll = /** @type {HTMLElement} */ (content.parentElement);
+    const frames = (n) =>
+      new Promise((resolve) => {
+        const step = (left) =>
+          left === 0 ? resolve(undefined) : requestAnimationFrame(() => step(left - 1));
+        step(n);
+      });
+    const found = [];
+    for (let top = 0; top <= scroll.scrollHeight; top += 150) {
+      scroll.scrollTop = top;
+      // eslint-disable-next-line no-await-in-loop
+      await frames(6);
+      const box = scroll.getBoundingClientRect();
+      [0.3, 0.5, 0.7].forEach((at) => {
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height * at);
+        const filled = hit?.closest('[data-room-id], header, a, button, [data-category-id]');
+        if (!filled && scroll.scrollTop + box.height * at < content.scrollHeight - 200) {
+          found.push(Math.round(scroll.scrollTop + box.height * at));
+        }
+      });
+    }
+    scroll.scrollTop = 0;
+    return found;
+  });
+  assert.deepEqual(gaps, [], `empty places in the list, from its top in px: ${gaps}`);
+
+  // The Invites entry is there with no invites.
+  await list.getByRole('link', { name: /^Invites/ }).waitFor(PATIENCE);
+
+  // Marking the people read leaves the rooms unread.
+  await row(unreadChat).and(page.locator('[data-highlight="true"]')).waitFor(PATIENCE);
+  await row(unreadRoom).and(page.locator('[data-highlight="true"]')).waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'Home options' }).click();
+  await page.getByRole('button', { name: 'Mark People as Read' }).click();
+  await row(unreadChat).and(page.locator('[data-highlight="false"]')).waitFor(PATIENCE);
+  await page.waitForTimeout(2000);
+  assert.equal(await row(unreadRoom).getAttribute('data-highlight'), 'true');
+  await page.getByRole('button', { name: 'Home options' }).click();
+  await page.getByRole('button', { name: 'Mark Rooms as Read' }).click();
+  await row(unreadRoom).and(page.locator('[data-highlight="false"]')).waitFor(PATIENCE);
+
+  // A focused room that becomes a direct chat moves to People; the room that
+  // takes its place in Rooms does not get its focus, and Enter opens nothing.
+  const firstLink = row(first).locator('a').first();
+  await firstLink.focus();
+  assert.ok(await firstLink.evaluate((element) => element === document.activeElement));
+  const now = (await me.getAccountData('m.direct').catch(() => null)) ?? {};
+  await me.setAccountData('m.direct', { ...now, [pal]: [...(now[pal] ?? []), first] });
+  await eventually(
+    async () =>
+      (await page
+        .locator('[data-category-id="direct|direct"]')
+        .locator('xpath=ancestor::header/following-sibling::div[1]')
+        .locator(`[data-room-id="${first}"]`)
+        .count()) > 0,
+    PATIENCE
+  );
+  const focused = await page.evaluate(
+    () => document.activeElement?.closest('[data-room-id]')?.getAttribute('data-room-id') ?? null
+  );
+  assert.notEqual(focused, second, 'the focus moved to the next room');
+  const before = page.url();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(1500);
+  assert.ok(!page.url().includes(encodeURIComponent(second)), `Enter opened ${page.url()}`);
+  assert.ok(page.url() === before || page.url().includes(encodeURIComponent(first)), page.url());
+
+  assert.deepEqual(errors, []);
+  console.log(
+    JSON.stringify({ people: PEOPLE, rooms: ROOMS, gaps: 0, markRead: true, focus: true })
+  );
+  await context.close();
+} finally {
+  await browser.close();
+}
