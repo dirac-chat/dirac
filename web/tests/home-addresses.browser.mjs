@@ -196,6 +196,101 @@ try {
   const wrong = results.filter((result) => !result.arrived || !result.settled || !result.left);
   assert.deepEqual(wrong, [], 'old addresses that did not arrive, settle or let Back leave');
 
+  // An old address with Add Account in its query: the dialog opens over the
+  // Home page it leads to, and Cancel leaves that page, not the old address.
+  /** @type {[string, RegExp, RegExp, () => import('playwright-core').Locator][]} */
+  const withDialog = [
+    ['#/direct/?addAccount=1', at('#/home/?addAccount=1'), at('#/home/'), () => list()],
+    [
+      `#/direct/${enc(chat)}/?addAccount=1`,
+      at(`#/home/${enc(chat)}/?addAccount=1`),
+      at(`#/home/${enc(chat)}/`),
+      timelineText('Chat for old addresses'),
+    ],
+    [
+      '#/inbox/?addAccount=1',
+      at('#/home/notifications/?addAccount=1'),
+      at('#/home/notifications/'),
+      () => page.getByText('Notification Messages'),
+    ],
+  ];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [address, open, under, shown] of withDialog) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.close();
+    // eslint-disable-next-line no-await-in-loop
+    page = await context.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto('about:blank');
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto(`${base}/${address}`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL(open, PATIENCE);
+    const dialog = page.getByTestId('add-account');
+    // eslint-disable-next-line no-await-in-loop
+    await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await shown()
+      .first()
+      .waitFor({ state: 'attached', ...PATIENCE });
+    // eslint-disable-next-line no-await-in-loop
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    // eslint-disable-next-line no-await-in-loop
+    await dialog.waitFor({ state: 'detached', ...PATIENCE });
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL(under, PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await shown().first().waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(500);
+    assert.match(page.url(), under, `${address}: Cancel left ${page.url()}`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.goBack({ waitUntil: 'commit' });
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL('about:blank', PATIENCE);
+  }
+
+  // An old address that carries a login token: the token is taken out of the
+  // address before anything reads it and signs nobody in; the address still
+  // leads to its place in Home, in the account that is open.
+  /** @type {[string, RegExp, () => import('playwright-core').Locator][]} */
+  const withToken = [
+    [
+      `?loginToken=forged-token-for-test#/direct/${enc(chat)}/`,
+      at(`#/home/${enc(chat)}/`),
+      timelineText('Chat for old addresses'),
+    ],
+    [
+      '#/inbox/?loginToken=forged-token-for-test',
+      at('#/home/notifications/'),
+      () => page.getByText('Notification Messages'),
+    ],
+  ];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const [address, target, shown] of withToken) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.close();
+    // eslint-disable-next-line no-await-in-loop
+    page = await context.newPage();
+    page.on('pageerror', (error) => errors.push(error.message));
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto('about:blank');
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto(`${base}/${address}`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForURL(target, PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await shown().first().waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(1000);
+    assert.match(page.url(), target, `${address}: moved on to ${page.url()}`);
+    assert.ok(!page.url().includes('loginToken'), `${address}: the token stayed in the address`);
+    // The account that was open is still the one shown.
+    // eslint-disable-next-line no-await-in-loop
+    await list().locator(`[data-room-id="${chat}"]`).waitFor(PATIENCE);
+  }
+
   // Followed inside the app, an old address arrives at its place, and Back
   // returns to the page before it.
   await page.goto(`${base}/#/home/${enc(lounge)}/`);
@@ -225,7 +320,15 @@ try {
   await page.waitForURL(urlOf(`#/home/${enc(lounge)}/`), PATIENCE);
 
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ cold: results.length, inApp: true, history: true }));
+  console.log(
+    JSON.stringify({
+      cold: results.length,
+      addAccount: withDialog.length,
+      loginToken: withToken.length,
+      inApp: true,
+      history: true,
+    })
+  );
   await context.close();
 } finally {
   await browser.close();
