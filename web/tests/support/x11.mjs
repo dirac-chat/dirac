@@ -7,7 +7,7 @@ import { createConnection } from 'node:net';
 import { readFileSync } from 'node:fs';
 
 /** The MIT-MAGIC-COOKIE-1 for display `number` in the Xauthority file, if any. */
-const cookieFor = (number) => {
+export const cookieFor = (number) => {
   const file = process.env.XAUTHORITY;
   if (!file) return undefined;
   let data;
@@ -34,7 +34,7 @@ const cookieFor = (number) => {
   return undefined;
 };
 
-const padded = (bytes) => Buffer.concat([bytes, Buffer.alloc((4 - (bytes.length % 4)) % 4)]);
+export const padded = (bytes) => Buffer.concat([bytes, Buffer.alloc((4 - (bytes.length % 4)) % 4)]);
 
 /** Sends `windowId` (a number) WM_DELETE_WINDOW on the display `DISPLAY` names. */
 export const askWindowToClose = async (windowId, display = process.env.DISPLAY) => {

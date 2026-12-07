@@ -8,8 +8,10 @@ import {
 } from '../hooks/useTheme';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
+import { useShellAppearance } from '../utils/shellAppearance';
 
 function useDocumentTheme(themeKind: ThemeKind, monochrome: boolean) {
+  useShellAppearance(themeKind);
   useLayoutEffect(() => {
     const { classList } = document.documentElement;
     const dark = themeKind === ThemeKind.Dark;

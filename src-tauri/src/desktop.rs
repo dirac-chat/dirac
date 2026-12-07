@@ -1395,8 +1395,11 @@ async fn open_private_window(
     );
     #[cfg(not(target_os = "macos"))]
     let (first, then) = (WebviewUrl::External(url), None::<Url>);
+    let (theme, background) = crate::appearance::for_new_window(app);
     let window = WebviewWindowBuilder::new(app, SSO_WINDOW_LABEL, first)
         .title(title)
+        .theme(theme)
+        .background_color(background)
         .inner_size(520.0, 720.0)
         .incognito(true)
         .proxy_url(proxy)

@@ -42,6 +42,7 @@ import { scrubber } from './support/scrub.mjs';
 import { elementId, eventually, webdriver } from './support/webdriver.mjs';
 import { startNotificationServer } from './support/notificationServer.mjs';
 import { askWindowToClose } from './support/x11.mjs';
+import { checkStarts } from './support/desktopStart.mjs';
 
 const app = process.env.DIRAC_APP;
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -153,8 +154,10 @@ const startSession = () =>
     browserName: 'wry',
     'tauri:options': { application: app },
   });
-// A later step starts the app again.
-let session = await startSession();
+// The first frames of a start in each theme (support/desktopStart.mjs). The
+// last start goes on, with no theme chosen and the system's light. A later
+// step starts the app again.
+let session = await checkStarts({ startSession, app, shots });
 
 const js = (script, ...args) => session.execute(script, ...args);
 const exists = (css) => js('return !!document.querySelector(arguments[0])', css);

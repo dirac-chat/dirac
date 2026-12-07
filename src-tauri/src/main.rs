@@ -3,6 +3,8 @@
     windows_subsystem = "windows"
 )]
 
+#[cfg(desktop)]
+mod appearance;
 #[cfg(all(feature = "capture-probe", target_os = "macos"))]
 mod capture_probe;
 #[cfg(desktop)]
@@ -51,6 +53,7 @@ fn main() {
         if let Some(proxy_url) = proxy_url {
             context.config_mut().app.windows[0].proxy_url = Some(proxy_url);
         }
+        appearance::prepare(context.config_mut());
     }
 
     // On Windows the main window opens on a blank page, and goes to the app
@@ -78,6 +81,7 @@ fn main() {
     #[cfg(desktop)]
     let builder = builder
         .invoke_handler(tauri::generate_handler![
+            appearance::set_appearance,
             desktop::get_desktop_settings,
             desktop::set_close_to_tray_enabled,
             desktop::set_unread_badge,
@@ -153,6 +157,8 @@ fn main() {
 
     let app = builder
         .setup(|app| {
+            #[cfg(desktop)]
+            appearance::setup(app);
             #[cfg(desktop)]
             desktop::setup(app)?;
 
