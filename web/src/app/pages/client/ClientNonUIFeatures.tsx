@@ -1,5 +1,5 @@
 import { useAtomValue } from 'jotai';
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/cinny.svg';
@@ -22,7 +22,7 @@ import { allInvitesAtom } from '../../state/room-list/inviteList';
 
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
 import { mDirectAtom } from '../../state/mDirectList';
-import { NotificationDeliveryLedger } from '../../notifications/delivery';
+import { accountDeliveryLedger } from '../../notifications/delivery';
 import { claimNotification } from '../../notifications/backend';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
 import { Notification as BackendNotification } from '../../../backend/protocol.gen';
@@ -219,8 +219,10 @@ function MessageNotifications() {
     },
     []
   );
-  const deliveryLedgerRef = useRef(new NotificationDeliveryLedger());
   const account = useAccount();
+  // Kept on the device: an event told before a reload, or before another
+  // account was on the screen, is not told again.
+  const deliveryLedger = useMemo(() => accountDeliveryLedger(account), [account]);
   const mediaClient = useMediaClient();
   const rooms = useRooms();
   const latest = useStreamValue('notifications', {}, account);
@@ -322,23 +324,15 @@ function MessageNotifications() {
         return;
       }
 
-      if (
-        now.showNotifications &&
-        mayNotify() &&
-        deliveryLedgerRef.current.markDesktopDelivered(eventId)
-      ) {
+      if (now.showNotifications && mayNotify() && deliveryLedger.markDesktopDelivered(eventId)) {
         notify(latest, room.name, roomAvatarMxc(room, now.directRooms.has(roomId)));
       }
 
-      if (
-        latest.sound &&
-        now.notificationSound &&
-        deliveryLedgerRef.current.markSoundDelivered(eventId)
-      ) {
+      if (latest.sound && now.notificationSound && deliveryLedger.markSoundDelivered(eventId)) {
         playSound();
       }
     });
-  }, [latest, notify, playSound, account, alive]);
+  }, [latest, notify, playSound, account, alive, deliveryLedger]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

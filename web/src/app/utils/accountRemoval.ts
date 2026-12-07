@@ -15,6 +15,7 @@ import { dropSearchCache } from '../features/message-search/searchKeys';
 import { deleteLastActivePath } from '../pages/lastActivePath';
 import { announceSessionLeft } from './sessionLeft';
 import { forgetEncUrlPreview } from '../state/encUrlPreview';
+import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { retireSignIn } from '../state/signIns';
 import { broadcastAvatarCacheClear } from './media/avatarSession';
@@ -71,6 +72,8 @@ export const removeAccount = async (
   forgetAccountMessages(account);
   // Its answer about link previews in encrypted rooms.
   forgetEncUrlPreview(account);
+  // Which events it was told about.
+  forgetNotificationDeliveries(account);
   // What came of its invites' history keys.
   forgetHistoryShares(account);
   if (!removed.sessionEnded || options.ended) {

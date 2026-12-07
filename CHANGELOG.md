@@ -57,6 +57,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In a browser that colors its toolbar to match the page, the toolbar follows Dirac's theme instead of staying black.
 - Message search results name the people a message mentions, and in encrypted rooms its sender, as Dirac knows them instead of by their user ID.
 - A message in Home's Notifications stays listed while the list is checked, instead of disappearing for a moment and coming back.
+- The notification sound plays only for a message or invitation that arrives while Dirac is open, once, and no longer for messages that were already there when Dirac starts, reloads or opens an account.
+### Changed
+
+- Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 
