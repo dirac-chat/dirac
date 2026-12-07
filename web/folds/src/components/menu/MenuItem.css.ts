@@ -1,3 +1,4 @@
+// Modified for Dirac.
 import { ComplexStyleRule, createVar } from "@vanilla-extract/css";
 import { recipe, RecipeVariants } from "@vanilla-extract/recipes";
 import { color } from "../../theme/color.css";
@@ -7,6 +8,7 @@ import { DefaultReset } from "../reset.css";
 import { Disabled, FocusOutline } from "../selectorPreset.css";
 import { ContainerColor } from "../types";
 import { RadiiVariant } from "../variant.css";
+import { softColor } from "../softColor";
 
 const Container = createVar();
 const ContainerHover = createVar();
@@ -20,8 +22,8 @@ const getVariant = (variant: ContainerColor): ComplexStyleRule => ({
     [Container]: color[variant].Container,
     [ContainerHover]: color[variant].ContainerHover,
     [ContainerActive]: color[variant].ContainerActive,
-    [ContainerLine]: color[variant].ContainerLine,
-    [OnContainer]: color[variant].OnContainer,
+    [ContainerLine]: softColor(variant).ContainerLine,
+    [OnContainer]: softColor(variant).OnContainer,
   },
 });
 
