@@ -5,7 +5,13 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import {
+  device,
+  eventually,
+  continueForNow,
+  keepLinkPreviewsOff,
+  png,
+} from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -1316,6 +1322,9 @@ const run = async (page) => {
     window.unloadReplyOf = eventId;
   }, farNotice);
   await login(mobile, accounts[0]);
+  // A further device of the account: it goes on unverified from the prompt
+  // its sign-in opens, before anything else is opened over it.
+  await continueForNow(mobile, { timeout: 60_000 });
   await mobile
     .locator(`[data-room-id="${workshop}"]`)
     .getByText('Workshop', { exact: true })

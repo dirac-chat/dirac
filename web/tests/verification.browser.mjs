@@ -13,7 +13,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { holdRequests, matrixProxy } from './support/matrixProxy.mjs';
-import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
+import {
+  continueForNow,
+  device,
+  eventually,
+  keepLinkPreviewsOff,
+  png,
+  say,
+  signInPrompt,
+} from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -150,17 +158,19 @@ const toEmoji = async (page) => {
 };
 
 /**
- * Asks from a new device until a verified one shows the request. A device
- * that has only just logged in can ask before the others have heard of it,
- * and such a request is dropped: the user asks again, and so does this.
+ * Asks from a new device until a verified one shows the request: from the
+ * prompt its sign-in opens, or, `fromSidebar`, from the sidebar after the
+ * prompt was left. A device that has only just logged in can ask before the
+ * others have heard of it, and such a request is dropped: the user asks
+ * again, and so does this.
  */
-const ask = async (from, to) => {
-  await from.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
-  await from.getByTestId('recovery-tab').click();
-  await from
-    .getByTestId('recovery-dialog')
-    .getByRole('button', { name: 'Use Another Device' })
-    .click();
+const ask = async (from, to, { fromSidebar = false } = {}) => {
+  if (fromSidebar) {
+    await from.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+    await from.getByTestId('recovery-tab').click();
+  }
+  const dialog = fromSidebar ? from.getByTestId('recovery-dialog') : signInPrompt(from);
+  await dialog.getByRole('button', { name: 'Use Another Device' }).click(PATIENCE);
   await inPhase(from, 'requested').getByText('Waiting for your other device').waitFor(PATIENCE);
   let asked = 1;
   await eventually(async () => {
@@ -255,11 +265,12 @@ const run = async () => {
   // A second device cannot read the message. Instead of the recovery key it
   // asks the first device.
   const second = await newDevice();
+  await continueForNow(second, PATIENCE);
   await openVault(second);
   const timeline = second.getByTestId('timeline');
   await timeline.getByText('Verify this device', { exact: false }).waitFor(PATIENCE);
   assert.equal(await timeline.getByText(SECRET).count(), 0);
-  asked = await ask(second, first);
+  asked = await ask(second, first, { fromSidebar: true });
 
   // The first device says who asks, and accepts. Both show the same seven
   // emoji.

@@ -16,6 +16,7 @@ import { inAppUnavailable, ssoInApp } from '../../../utils/desktop';
 import { tellAlreadySignedIn } from '../../../utils/alreadySignedIn';
 import { finishSsoDeparture, leaveAuthHistory } from '../authHistory';
 import { accountSignedIn } from '../../../plugins/message-cache';
+import { markSignIn } from '../../../features/recovery/signInVerification';
 import {
   attemptToUse,
   pendingAccount,
@@ -165,6 +166,7 @@ const loggedIn = (result: LoggedIn): LoggedIn => {
     pendingAccountUsed();
     // A new session: the texts of an account removed before are kept again.
     accountSignedIn(result.account);
+    markSignIn(result.account, result.deviceId);
   }
   return result;
 };

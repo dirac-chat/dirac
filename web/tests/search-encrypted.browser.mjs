@@ -281,14 +281,13 @@ const run = async () => {
   console.log(`Sampled ${readings.length} room index states during backfetch`);
   await settings.close();
 
-  // A second device opens the account's recovery. Its index starts empty:
-  // the messages were sent before it existed. Its first sync brings them
-  // too, and once it is verified their keys come from the backup, but they
-  // are the room's history all the same.
+  // A second device opens the account's recovery from the prompt its
+  // sign-in opens. Its index starts empty: the messages were sent before it
+  // existed. Its first sync brings them too, and once it is verified their
+  // keys come from the backup, but they are the room's history all the same.
   const second = await newDevice();
-  await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
-  await second.getByTestId('recovery-tab').click();
   const verify = second.getByTestId('recovery-dialog');
+  await verify.getByTestId('verify-later').waitFor(PATIENCE);
   await verify.locator('input[name="keyInput"]').fill(recoveryKey);
   await verify.getByRole('button', { name: 'Verify', exact: true }).click();
   await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);

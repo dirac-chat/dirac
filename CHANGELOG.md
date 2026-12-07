@@ -7,6 +7,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Added
 
 - Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
+- After you sign in on a device that is not verified, Dirac asks you to verify it right away, with your Recovery Key or passphrase or with another of your devices. Choose "Continue for now" to skip; the reminder in the sidebar stays. An account without device verification is offered to set it up. Dirac asks once per sign-in, not each time it starts.
 
 ### Changed
 

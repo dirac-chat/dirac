@@ -238,3 +238,37 @@ export const keepLinkPreviewsOff = (page) =>
       if (await question.isVisible()) throw error;
     });
   });
+
+/**
+ * The dialog a sign-in opens to verify the new device: the one the sidebar
+ * opens for the same need, with "Continue for now".
+ */
+export const signInPrompt = (page) =>
+  page
+    .locator('[data-testid="recovery-dialog"], [data-testid="first-setup"]')
+    .filter({ has: page.getByTestId('verify-later') });
+
+/** Goes on from the sign-in's prompt with the device unverified. */
+export const continueForNow = async (page, options) => {
+  const prompt = signInPrompt(page);
+  await prompt.getByTestId('verify-later').click(options);
+  await prompt.waitFor({ state: 'detached', ...options });
+};
+
+/** The sign-ins of this browser still to be asked to verify, as the app keeps them. */
+export const signInsToAsk = (page) =>
+  page.evaluate(() => JSON.parse(localStorage.getItem('dirac-verify-sign-ins') ?? '{}'));
+
+/**
+ * For the suites that are not about it: goes on unverified from the prompt
+ * a sign-in of a further device opens, whenever it is in the way of a step.
+ */
+export const goOnUnverified = (page) =>
+  page.addLocatorHandler(page.getByTestId('verify-later'), async () => {
+    await page
+      .getByTestId('verify-later')
+      .click({ timeout: 10_000 })
+      .catch(async (error) => {
+        if (await page.getByTestId('verify-later').isVisible()) throw error;
+      });
+  });

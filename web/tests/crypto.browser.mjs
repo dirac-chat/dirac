@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import { continueForNow, device, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -233,6 +233,7 @@ const run = async () => {
 
   // A second device, with no way to open recovery, cannot read the message.
   const second = await newDevice();
+  await continueForNow(second, PATIENCE);
   await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
   await openVault(second, vault);
   const timeline = second.getByTestId('timeline');

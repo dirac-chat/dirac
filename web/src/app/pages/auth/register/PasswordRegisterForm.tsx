@@ -35,6 +35,7 @@ import {
   toRegisterFailure,
 } from './registerUtil';
 import { accountSignedIn } from '../../../plugins/message-cache';
+import { markSignIn } from '../../../features/recovery/signInVerification';
 
 const TOKEN = 'm.login.registration_token';
 const TERMS = 'm.login.terms';
@@ -144,6 +145,7 @@ export function PasswordRegisterForm({
           if (registered.signedIn && !registered.switched) {
             pendingAccountUsed();
             accountSignedIn(registered.account);
+            markSignIn(registered.account, registered.deviceId);
           }
           return registered;
         } catch (error) {

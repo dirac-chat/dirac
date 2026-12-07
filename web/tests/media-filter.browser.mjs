@@ -11,7 +11,7 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -65,6 +65,8 @@ const newDevice = async (name, init, profileDir, server = homeserver) => {
   );
   if (init) await context.addInitScript(init.script, init.arg);
   const page = context.pages()[0] ?? (await context.newPage());
+  // Each device after the first signs in unverified.
+  await goOnUnverified(page);
   page.on('pageerror', (error) => errors.push(`${name}: ${error.message}`));
   page.on('console', (message) =>
     consoleLines.push(`${name} ${message.type()}: ${message.text()}`)

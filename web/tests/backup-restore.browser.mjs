@@ -14,7 +14,13 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { holdRequests } from './support/matrixProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import {
+  device,
+  eventually,
+  keepLinkPreviewsOff,
+  say,
+  signInPrompt,
+} from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -194,11 +200,10 @@ const run = async () => {
   // The second device reaches the homeserver through the gate.
   const second = await newDevice(gated);
 
-  // It opens recovery and starts restoring the whole backup before the
-  // room is opened.
-  await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
-  await second.getByTestId('recovery-tab').click();
-  const verify = second.getByTestId('recovery-dialog');
+  // It opens recovery from the prompt its sign-in opens, and starts
+  // restoring the whole backup before the room is opened.
+  const verify = signInPrompt(second);
+  await verify.locator('input[name="keyInput"]').waitFor(PATIENCE);
   await verify.locator('input[name="keyInput"]').fill(recoveryKey);
   await verify.getByRole('button', { name: 'Verify', exact: true }).click();
   await eventually(async () => secretStarted !== undefined, PATIENCE);
@@ -210,7 +215,8 @@ const run = async () => {
     'Recovery Key: verified rail after the backup secret was requested (ms)',
     Date.now() - secretStarted
   );
-  await verify.getByRole('button', { name: 'Done', exact: true }).click();
+  // The prompt is the dialog that says so, without "Continue for now".
+  await completed.getByRole('button', { name: 'Done', exact: true }).click();
   await keysTab.click();
   const status = second.getByTestId('message-keys-dialog');
   await status.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
@@ -364,12 +370,13 @@ const run = async () => {
   secret = holdRequests();
   refuseSecret = true;
   const third = await newDevice(gated);
-  await third.locator('[data-testid="recovery-tab"][data-need="verify"]').click(PATIENCE);
-  const thirdVerify = third.getByTestId('recovery-dialog');
+  const thirdVerify = signInPrompt(third);
+  await thirdVerify.locator('input[name="keyInput"]').waitFor(PATIENCE);
   await thirdVerify.locator('input[name="keyInput"]').fill(recoveryKey);
   await thirdVerify.getByRole('button', { name: 'Verify', exact: true }).click();
-  await third.locator('[data-testid="recovery-dialog"][data-phase="done"]').waitFor(PATIENCE);
-  await thirdVerify.getByRole('button', { name: 'Done', exact: true }).click();
+  const thirdDone = third.locator('[data-testid="recovery-dialog"][data-phase="done"]');
+  await thirdDone.waitFor(PATIENCE);
+  await thirdDone.getByRole('button', { name: 'Done', exact: true }).click();
   secret.release();
   await third.locator('[data-testid="recovery-tab"][data-keys="failed"]').click(PATIENCE);
   const failed = third.getByTestId('message-keys-dialog');
@@ -379,12 +386,13 @@ const run = async () => {
   await failed.getByRole('button', { name: 'Enter Recovery Key', exact: true }).click(PATIENCE);
   const previousRequests = secretRequests;
   secret = holdRequests();
-  await thirdVerify.locator('input[name="keyInput"]').fill(recoveryKey);
-  await thirdVerify.getByRole('button', { name: 'Recover', exact: true }).click();
+  const thirdRecover = third.getByTestId('recovery-dialog');
+  await thirdRecover.locator('input[name="keyInput"]').fill(recoveryKey);
+  await thirdRecover.getByRole('button', { name: 'Recover', exact: true }).click();
   await eventually(async () => secretRequests > previousRequests, PATIENCE);
   refuseBackupInfo = true;
   secret.release();
-  await thirdVerify.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
+  await thirdRecover.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
   const errorRail = third.locator('[data-testid="recovery-tab"][data-keys="failed"]');
   await errorRail.waitFor(PATIENCE);
   await eventually(async () => refusedBackupInfo > 0, PATIENCE);

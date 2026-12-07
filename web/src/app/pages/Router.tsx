@@ -64,6 +64,7 @@ import { OwnPresence } from '../features/presence/OwnPresence';
 import { ShareTargetManager } from '../features/share/ShareTargetManager';
 import { SearchModalRenderer } from '../features/search';
 import { DeviceVerification } from '../features/verification/DeviceVerification';
+import { SignInVerification } from '../features/recovery/SignInVerification';
 import { OldSearchIndex } from '../features/message-search/OldSearchIndex';
 import { ConnectionStateBinder } from '../state/hooks/connectionState';
 import { CreateSpaceModalRenderer } from '../features/create-space';
@@ -211,6 +212,9 @@ export const createRouter = (
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Device verification">
                         <DeviceVerification />
+                      </FeatureErrorBoundary>
+                      <FeatureErrorBoundary label="Sign-in verification">
+                        <SignInVerification />
                       </FeatureErrorBoundary>
                       <FeatureErrorBoundary label="Search index">
                         <OldSearchIndex />

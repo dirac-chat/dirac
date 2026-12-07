@@ -9,7 +9,15 @@
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign as signWith } from 'node:crypto';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
+import {
+  continueForNow,
+  device,
+  eventually,
+  keepLinkPreviewsOff,
+  say,
+  signInPrompt,
+  signInsToAsk,
+} from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -150,6 +158,9 @@ const run = async () => {
   const first = await newDevice();
   const firstTab = first.getByTestId('recovery-tab');
   await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
+  // Verified from its sign-in on, it is not asked to verify.
+  assert.deepEqual(await signInsToAsk(first), {});
+  assert.equal(await signInPrompt(first).count(), 0);
   await firstTab.click();
   const dialog = first.getByTestId('recovery-dialog');
   await dialog.getByRole('button', { name: 'Continue' }).click();
@@ -195,11 +206,27 @@ const run = async () => {
     return version && version.count > 0;
   }, PATIENCE);
 
-  // A second device is told that it is not verified, and cannot read the
-  // message.
+  // A second device is asked at its sign-in to verify itself, with the
+  // dialog the sidebar opens, and asked again after a reload before it
+  // answered.
   const second = await newDevice();
+  const prompt = signInPrompt(second);
+  await prompt.getByText('Verify This Device', { exact: true }).waitFor(PATIENCE);
+  await prompt.locator('input[name="keyInput"]').waitFor(PATIENCE);
+  await prompt.getByRole('button', { name: 'Use Another Device' }).waitFor(PATIENCE);
+  await second.reload();
+  await prompt.getByText('Verify This Device', { exact: true }).waitFor(PATIENCE);
+  // It goes on unverified: the sidebar keeps saying so, and the sign-in is
+  // not asked again, also after a reload.
+  await continueForNow(second, PATIENCE);
   const secondTab = second.getByTestId('recovery-tab');
   await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+  assert.deepEqual(await signInsToAsk(second), {});
+  await second.reload();
+  await second.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
+  assert.equal(await prompt.count(), 0);
+
+  // It is told that it is not verified, and cannot read the message.
   await openVault(second, vault);
   const timeline = second.getByTestId('timeline');
   await timeline.getByText('Verify this device', { exact: false }).waitFor(PATIENCE);
@@ -538,7 +565,12 @@ const damaged = async () => {
       await route.fulfill({ response, json: body });
     });
   });
-  // Told once a second answer, half a minute later, still serves it.
+  // Told once a second answer, half a minute later, still serves it: the
+  // sign-in's prompt says so too, and is left for the sidebar.
+  const prompt = signInPrompt(page);
+  await prompt.getByText(DAMAGED, { exact: false }).waitFor({ timeout: 150_000 });
+  await prompt.getByRole('button', { name: 'Reset', exact: true }).waitFor(PATIENCE);
+  await continueForNow(page, PATIENCE);
   const tab = page.locator('[data-testid="recovery-tab"][data-need="damaged"]');
   await tab.waitFor({ timeout: 150_000 });
   await tab.click();

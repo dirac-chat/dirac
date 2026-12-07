@@ -177,12 +177,44 @@ function UseAnotherDevice({ onAsked, disabled }: UseAnotherDeviceProps) {
   );
 }
 
+/**
+ * Leaves the prompt a sign-in opens with the device unverified: the sidebar
+ * keeps offering the verification.
+ */
+export const CONTINUE_FOR_NOW = 'Continue for now';
+
+function ContinueForNow({ onClick, disabled }: { onClick: () => void; disabled?: boolean }) {
+  return (
+    <Box direction="Column" gap="100">
+      <Button
+        type="button"
+        variant="Secondary"
+        fill="None"
+        disabled={disabled}
+        onClick={onClick}
+        data-testid="verify-later"
+      >
+        <Text size="B400">{CONTINUE_FOR_NOW}</Text>
+      </Button>
+      <Text size="T200" priority="300" align="Center">
+        You can do this later from the shield in the sidebar.
+      </Text>
+    </Box>
+  );
+}
+
 type VerifyWithRecoveryProps = {
   onClose: () => void;
   recoverKeys?: boolean;
+  /** Shown at sign-in: offers to go on unverified. */
+  onLater?: () => void;
 };
 /** Asks for the recovery key and opens the account's recovery with it. */
-export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithRecoveryProps) {
+export function VerifyWithRecovery({
+  onClose,
+  recoverKeys = false,
+  onLater,
+}: VerifyWithRecoveryProps) {
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   const account = useAccount();
@@ -291,6 +323,7 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
             <UseAnotherDevice onAsked={onClose} disabled={loading} />
           </>
         )}
+        {onLater && !onlyKeys && <ContinueForNow onClick={onLater} disabled={recovering} />}
       </Box>
     </RecoveryDialog>
   );
@@ -1435,12 +1468,14 @@ export function ResetIdentity({ onClose, onlyIfDamaged, firstSetup = false }: Re
 
 type DamagedIdentityNoticeProps = {
   onClose: () => void;
+  /** Shown at sign-in: closing goes on with the device unverified. */
+  atSignIn?: boolean;
 };
 /**
  * Tells the user that the identity their homeserver serves does not
  * validate, and offers the reset, the one way on from there.
  */
-export function DamagedIdentityNotice({ onClose }: DamagedIdentityNoticeProps) {
+export function DamagedIdentityNotice({ onClose, atSignIn = false }: DamagedIdentityNoticeProps) {
   const account = useAccount();
   const damaged = useStreamValue('session', {}, account)?.identityDamaged === true;
   const [resetting, setResetting] = useState(false);
@@ -1459,22 +1494,30 @@ export function DamagedIdentityNotice({ onClose }: DamagedIdentityNoticeProps) {
       <Button onClick={() => setResetting(true)} variant="Critical" fill="Soft">
         <Text size="B400">Reset</Text>
       </Button>
-      <Button onClick={onClose} variant="Secondary" fill="Soft">
-        <Text size="B400">Close</Text>
-      </Button>
+      {atSignIn ? (
+        <ContinueForNow onClick={onClose} />
+      ) : (
+        <Button onClick={onClose} variant="Secondary" fill="Soft">
+          <Text size="B400">Close</Text>
+        </Button>
+      )}
     </RecoveryDialog>
   );
 }
 
 type UnverifiedNoticeProps = {
   onClose: () => void;
+  /** Shown at sign-in: closing goes on with the device unverified. */
+  atSignIn?: boolean;
+  /** Told when the user starts the first setup. */
+  onSetUp?: () => void;
 };
 /**
  * For a device that is not verified on an account without recovery. An
  * account with no identity at all, as when its first setup did not go
  * through, is offered to set it up here, as v1.9.3's Enable did.
  */
-export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
+export function UnverifiedNotice({ onClose, atSignIn = false, onSetUp }: UnverifiedNoticeProps) {
   const account = useAccount();
   const missing = useStreamValue('session', {}, account)?.identityMissing === true;
   const [settingUp, setSettingUp] = useState(false);
@@ -1491,14 +1534,21 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
         </Text>
         <Button
           variant="Primary"
-          onClick={() => setSettingUp(true)}
+          onClick={() => {
+            onSetUp?.();
+            setSettingUp(true);
+          }}
           data-testid="first-setup-start"
         >
           <Text size="B400">Set Up</Text>
         </Button>
-        <Button onClick={onClose} variant="Secondary" fill="Soft">
-          <Text size="B400">Close</Text>
-        </Button>
+        {atSignIn ? (
+          <ContinueForNow onClick={onClose} />
+        ) : (
+          <Button onClick={onClose} variant="Secondary" fill="Soft">
+            <Text size="B400">Close</Text>
+          </Button>
+        )}
       </RecoveryDialog>
     );
   }
@@ -1513,9 +1563,13 @@ export function UnverifiedNotice({ onClose }: UnverifiedNoticeProps) {
         say whether they are the same.
       </Text>
       <UseAnotherDevice onAsked={onClose} />
-      <Button onClick={onClose} variant="Secondary" fill="Soft">
-        <Text size="B400">Close</Text>
-      </Button>
+      {atSignIn ? (
+        <ContinueForNow onClick={onClose} />
+      ) : (
+        <Button onClick={onClose} variant="Secondary" fill="Soft">
+          <Text size="B400">Close</Text>
+        </Button>
+      )}
     </RecoveryDialog>
   );
 }
