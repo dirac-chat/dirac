@@ -137,6 +137,10 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
     'animator_duration_scale',
   ];
   const kept = scales.map((name) => adb('shell', 'settings', 'get', 'global', name).trim());
+  const rotationSettings = ['accelerometer_rotation', 'user_rotation'];
+  const rotation = rotationSettings.map((name) =>
+    adb('shell', 'settings', 'get', 'system', name).trim()
+  );
   const work = mkdtempSync(join(tmpdir(), 'dirac-start-'));
   const phones = await android.devices();
   const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
@@ -150,6 +154,9 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
   };
   scales.forEach((name) => adb('shell', 'settings', 'put', 'global', name, '0'));
   try {
+    // Keep the launcher and the activity in portrait. If they use different
+    // orientations, screenrecord pads the activity with black bars.
+    rotationSettings.forEach((name) => adb('shell', 'settings', 'put', 'system', name, '0'));
     // A first start, so that none of the recorded ones waits for what only
     // the first start after an install does.
     adb('shell', 'am', 'start', '-n', `${pkg}/.MainActivity`);
@@ -286,6 +293,10 @@ export const checkAndroidStarts = async ({ adb, android, serial, pkg, shots, rec
     scales.forEach((name, i) =>
       adb('shell', 'settings', 'put', 'global', name, kept[i] === 'null' ? '1' : kept[i])
     );
+    rotationSettings.forEach((name, i) => {
+      if (rotation[i] === 'null') adb('shell', 'settings', 'delete', 'system', name);
+      else adb('shell', 'settings', 'put', 'system', name, rotation[i]);
+    });
     const was = /: (yes|no|auto|custom)/.exec(night)?.[1];
     if (was) adb('shell', 'cmd', 'uimode', 'night', was);
     adb('shell', 'rm', '-f', RECORDED);
