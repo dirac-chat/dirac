@@ -254,14 +254,15 @@ const run = async (page) => {
 
   // The emoji the account reacts with most lead the message toolbar and the
   // top of a message's menu; joining someone else's reaction counted too.
-  const reactedWith = (eventId, key) =>
+  const reactedWith = (eventId, key, shortcode) =>
     eventually(async () =>
       (await friend.latest(talk, 30)).some(
         (event) =>
           event.type === 'm.reaction' &&
           event.sender === me.userId &&
           event.content['m.relates_to']?.event_id === eventId &&
-          event.content['m.relates_to']?.key === key
+          event.content['m.relates_to']?.key === key &&
+          (shortcode === undefined || event.content.shortcode === shortcode)
       )
     );
   await message('morning').hover();
@@ -489,6 +490,11 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'tada', exact: true }).click(PATIENCE);
   await imageMenuLink.waitFor({ state: 'hidden', ...PATIENCE });
   await reactedWith(secondPicture, '🎉');
+  await secondTile.getByRole('button', { name: 'Image options' }).click();
+  await page.getByText('Add Reaction', { exact: true }).click();
+  await page.getByPlaceholder('Search or Text Reaction').fill('thumbsup');
+  await page.locator('[data-emoji-data="👍"]').first().click(PATIENCE);
+  await reactedWith(secondPicture, '👍', 'thumbsup');
   await requested('thumbnail', 'pier.png', 'width=300&height=400');
   await secondTile.locator('img[alt="pier.png"]').click();
   await closeViewer.waitFor(PATIENCE);
@@ -621,6 +627,16 @@ const run = async (page) => {
   const threadChip = timeline.locator(`[data-thread-root="${question}"]`);
   await threadChip.getByText('2 replies').waitFor(PATIENCE);
   assert.equal(await message('only the tests are left').count(), 0);
+  await page.evaluate(() => {
+    window.copies = [];
+  });
+  await starter.hover();
+  await starter.getByRole('button', { name: 'Message options' }).click();
+  await page.getByRole('button', { name: 'Copy Link', exact: true }).click();
+  const threadLink = await eventually(() => page.evaluate(() => window.copies[0]?.text));
+  assert.ok(threadLink.startsWith(`https://matrix.to/#/${talk}/${question}?`));
+  assert.equal(new URLSearchParams(threadLink.split('?')[1]).get('thread'), question);
+  assert.equal(await page.evaluate(() => window.copies[0].inClick), true);
   // The summary opens the thread again.
   await threadChip.click();
   await message('only the tests are left').waitFor(PATIENCE);

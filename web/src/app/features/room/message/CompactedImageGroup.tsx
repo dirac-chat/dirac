@@ -346,8 +346,8 @@ function CompactedImageTile({
               roomId={roomId}
               returnFocusOnDeactivate={false}
               allowTextCustomEmoji
-              onEmojiSelect={(key) => {
-                onReactionToggle(item.id, key);
+              onEmojiSelect={(key, shortcode) => {
+                onReactionToggle(item.id, key, shortcode);
                 closeEmojiBoard();
               }}
               onCustomEmojiSelect={(mxc, shortcode) => {

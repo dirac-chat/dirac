@@ -51,7 +51,7 @@ import { EncryptionHeld } from './EncryptionHeld';
 import { EmojiBoard } from '../../../components/emoji-board';
 import { MessageEditor } from './MessageEditor';
 import { UserAvatar } from '../../../components/user-avatar';
-import { copyToClipboard } from '../../../utils/dom';
+import { copyToClipboard, copyToClipboardWhenReady } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoomEvent } from '../../../plugins/matrix-to';
 import { useSetting } from '../../../state/hooks/settings';
@@ -278,11 +278,11 @@ export const MessageCopyLinkItem = as<'button', ItemProps>(
       const { eventId } = item;
       onClose?.();
       if (!eventId) return;
-      command('room.via', { roomId })
+      const threadRoot = item.threadRoot ?? (item.threadSummary ? eventId : undefined);
+      const link = command('room.via', { roomId })
         .catch(() => [] as string[])
-        .then((via) =>
-          copyToClipboard(getMatrixToRoomEvent(roomId, eventId, via, item.threadRoot))
-        );
+        .then((via) => getMatrixToRoomEvent(roomId, eventId, via, threadRoot));
+      copyToClipboardWhenReady(link);
     };
 
     return (
