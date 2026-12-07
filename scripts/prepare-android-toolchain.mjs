@@ -10,7 +10,23 @@ import { fileURLToPath } from 'node:url';
 // template asks; Android's table of minimum tool versions gives AGP 9.1.1 for
 // API 37.0. It still targets 36: Android 17's rules for apps that target it
 // (local network access first) come with their own change.
-export const versions = { agp: '9.5.3', gradle: '9.9.3', kotlin: '2.2.10 (AGP built-in)', compileSdk: 37, targetSdk: 36 };
+// The NDK is the one that builds the Rust library (NDK_HOME in the workflows
+// and the build scripts). Gradle strips the library's symbols with it.
+export const versions = { agp: '9.5.3', gradle: '9.9.3', kotlin: '2.2.10 (AGP built-in)', compileSdk: 37, targetSdk: 36, ndk: '27.2.12479018' };
+
+// Tauri's template keeps the native library's symbols inside its debug build
+// type, but `packaging` there is the whole app's: release builds kept them
+// too, and shipped about 55 MB of symbol tables per ABI. They stay in debug
+// builds only, through the variant API.
+export const debugSymbolsGradle = `
+// Native libraries keep their symbols in debug builds only; release builds
+// are stripped (scripts/prepare-android-toolchain.mjs).
+androidComponents {
+    onVariants(selector().withBuildType("debug")) { variant ->
+        variant.packaging.jniLibs.keepDebugSymbols.add("**/*.so")
+    }
+}
+`;
 const gradleSha256 = '4f2135b741f272acc88c168a52202a0a63fceee0cd61ee753da79694cd2b1e4b';
 
 export function prepareAndroidToolchain(genDir) {
@@ -89,11 +105,18 @@ export function prepareAndroidToolchain(genDir) {
     if (!text.includes('apply(from = "tauri-dependencies.gradle")')) {
       throw new Error('Cannot update Android tooling: app Tauri dependency script missing');
     }
+    // The template's `packaging { jniLibs.keepDebugSymbols.add(...) }` in its
+    // debug build type (see debugSymbolsGradle).
+    text = text.replace(/^[ \t]*packaging[ \t]*\{\s*(?:jniLibs\.keepDebugSymbols\.add\("[^"\r\n]*"\)\s*)*\}[ \t]*\r?\n/m, '');
+    if (!text.includes('variant.packaging.jniLibs.keepDebugSymbols')) text = `${text.trimEnd()}\n${debugSymbolsGradle}`;
+    if (text.split('keepDebugSymbols').length !== 2) throw new Error('Cannot update Android tooling: unrecognized keepDebugSymbols configuration');
     text = replaceDeclaration(text, 'compileSdk', versions.compileSdk);
     text = replaceDeclaration(text, 'targetSdk', versions.targetSdk);
     if (!text.includes('compileOptions {')) {
       text = replaceRequired(text, /android\s*\{/, `android {\n    compileOptions {\n        sourceCompatibility = JavaVersion.VERSION_1_8\n        targetCompatibility = JavaVersion.VERSION_1_8\n    }`, 'app Android block');
     }
+    text = text.replace(/^[ \t]*ndkVersion[ \t]*=[^\r\n]*\r?\n/gm, '');
+    text = replaceRequired(text, /android\s*\{(\r?\n)/, (_, eol) => `android {${eol}    ndkVersion = "${versions.ndk}"${eol}`, 'app Android block');
     return text;
   });
   edit('settings.gradle', (text) => {

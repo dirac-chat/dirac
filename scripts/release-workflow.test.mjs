@@ -217,3 +217,13 @@ test('test builds refuse anything but a manual run of master', { skip: process.p
     assert.equal(result.status === 0, accepted, JSON.stringify(inputs));
   }
 });
+
+test('both Android builds check the signed APK for stripped libraries and size', () => {
+  for (const [name, apk] of [['release', 'out/Dirac.apk'], ['test-builds', '"$OUT"']]) {
+    const step = shellStep(jobs(workflow(name)).get('android'), 'Check and sign the universal APK');
+    const check = step.indexOf(`node scripts/check-android-size.mjs ${apk}\n`);
+    assert.ok(check > step.indexOf('apksigner" sign'), name);
+  }
+  const android = jobs(workflow('test-builds')).get('android');
+  assert.match(android, /^          name: dirac-test-android-symbols\n          path: \|\n            src-tauri\/target\/aarch64-linux-android\/release\/libdirac_lib\.so\n            src-tauri\/target\/armv7-linux-androideabi\/release\/libdirac_lib\.so\n          if-no-files-found: error\n          retention-days: 7$/m);
+});

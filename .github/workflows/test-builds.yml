@@ -223,6 +223,8 @@ jobs:
           fi
           node scripts/check-android-page-size.mjs "$OUT" "$TOOLS/zipalign" \
             "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          # Stripped native libraries, and nothing grown past its bound.
+          node scripts/check-android-size.mjs "$OUT"
           sha="$(sha256sum "$OUT" | cut -d' ' -f1)"
           {
             echo "### Android test app"
@@ -231,10 +233,22 @@ jobs:
             echo "It installs beside the production app and over earlier test builds."
             echo
             echo "\`${OUT#out/}\` SHA-256: \`$sha\`"
+            echo
+            echo "The unstripped native libraries, for symbolizing a crash of this build, are in \`dirac-test-android-symbols\`."
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         with:
           name: dirac-test-android
           path: out/dirac-test-*.apk
+          if-no-files-found: error
+          retention-days: 7
+      # The APK's libraries are stripped. Cargo's own output keeps the symbols, which turn the
+      # offsets of a crash report into function names (llvm-symbolizer, ndk-stack).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dirac-test-android-symbols
+          path: |
+            src-tauri/target/aarch64-linux-android/release/libdirac_lib.so
+            src-tauri/target/armv7-linux-androideabi/release/libdirac_lib.so
           if-no-files-found: error
           retention-days: 7

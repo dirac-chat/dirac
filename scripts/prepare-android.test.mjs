@@ -229,6 +229,50 @@ test('takes the Tauri 2.12 template, which applies its dependency script through
   assert.equal(readFileSync(app, 'utf8'), updated);
 });
 
+test('release builds strip the native library, with the NDK that built it', (t) => {
+  const f = fixture(t);
+  const app = join(f.root, 'app/build.gradle.kts');
+  // Tauri 2.12's debug build type, whose packaging block is the whole app's.
+  const template = readFileSync(app, 'utf8').replace('    defaultConfig {', [
+    '    ndkVersion = "26.1.10909125"',
+    '    buildTypes {',
+    '        getByName("debug") {',
+    '            isJniDebuggable = true',
+    '            packaging {',
+    '                jniLibs.keepDebugSymbols.add("*/arm64-v8a/*.so")',
+    '                jniLibs.keepDebugSymbols.add("*/armeabi-v7a/*.so")',
+    '            }',
+    '        }',
+    '    }',
+    '    defaultConfig {',
+  ].join('\r\n'));
+  writeFileSync(app, template);
+  prepareAndroidToolchain(f.root);
+  const updated = readFileSync(app, 'utf8');
+  assert.ok(!updated.includes('jniLibs.keepDebugSymbols.add("*/'));
+  assert.ok(updated.includes('isJniDebuggable = true'));
+  assert.equal(updated.split('keepDebugSymbols').length, 2);
+  assert.ok(updated.includes('onVariants(selector().withBuildType("debug")) { variant ->\n        variant.packaging.jniLibs.keepDebugSymbols.add("**/*.so")'));
+  assert.deepEqual(updated.match(/ndkVersion = "[^"]*"/g), [`ndkVersion = "${versions.ndk}"`]);
+  assert.match(updated, /android \{\r?\n    ndkVersion = /);
+  prepareAndroidToolchain(f.root);
+  assert.equal(readFileSync(app, 'utf8'), updated);
+
+  // A symbols setting this script does not know stops the build.
+  writeFileSync(app, template.replace('isJniDebuggable = true', 'packaging.jniLibs.keepDebugSymbols += "**"'));
+  assert.throws(() => prepareAndroidToolchain(f.root), /unrecognized keepDebugSymbols/);
+});
+
+test('every Android build uses the NDK that Gradle strips with', () => {
+  const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
+  for (const workflow of ['release', 'test-builds']) {
+    assert.ok(read(`.github/workflows/${workflow}.yml`).includes(`      NDK_VERSION: ${versions.ndk}\n`), workflow);
+  }
+  assert.ok(read('scripts/build-android.ps1').includes(`/ndk/${versions.ndk}"`));
+  assert.ok(read('scripts/build-android.sh').includes(`/ndk/${versions.ndk}}"`));
+  assert.ok(read('scripts/setup-android.ps1').includes(`'ndk;${versions.ndk}'`));
+});
+
 // A level other than the one the app uses, so that a change shows.
 const other = versions.compileSdk + 1;
 
