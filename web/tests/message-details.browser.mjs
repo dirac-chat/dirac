@@ -8,6 +8,12 @@ import { readFile } from 'node:fs/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually, say } from './support/homeserver.mjs';
 
+/** Home's notifications: Home from the rail, then its Notifications row. */
+const openHomeNotifications = async (tab) => {
+  await tab.getByTestId('home-tab').click();
+  await tab.getByTestId('home-notifications').click();
+};
+
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -456,7 +462,7 @@ const run = async () => {
     const found = await listedIn(where, text).locator('mark').allInnerTexts();
     assert.ok(found.includes(myName) && found.includes('lighthouse'), JSON.stringify(found));
   };
-  await page.getByTestId('inbox-tab').click();
+  await openHomeNotifications(page);
   const inboxList = page.getByTestId('inbox-notifications');
   await inboxList.waitFor(PATIENCE);
   // Written while the room is not open, so that it stays unread: some
@@ -473,7 +479,7 @@ const run = async () => {
     );
   await eventually(async () => {
     await page.getByTestId('search-tab').click();
-    await page.getByTestId('inbox-tab').click();
+    await openHomeNotifications(page);
     return (await shows(listedIn(inboxList, called))) || shows(noList);
   }, PATIENCE);
   if ((await noList.count()) === 0) await markedIn(inboxList, called);
@@ -658,10 +664,10 @@ const run = async () => {
   });
   await friendPage.keyboard.press('Escape');
 
-  // The inbox opens on its invites once this device has heard of one.
-  const inboxTab = page.getByTestId('inbox-tab');
+  // Home's Invites row lists the invite once this device has heard of it.
   await eventually(async () => {
-    await inboxTab.click();
+    await page.getByTestId('home-tab').click();
+    await page.getByTestId('home-invites').click();
     return shows(page.getByText('Field notes', { exact: true }));
   }, PATIENCE);
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
@@ -718,13 +724,13 @@ const run = async () => {
   const gauge = 'the creek gauge reads high';
   // Written while the inbox is open, so that both are unread there. Both
   // name the account: this device lists the encrypted one only then.
-  await page.getByTestId('inbox-tab').click();
+  await openHomeNotifications(page);
   await inboxList.waitFor(PATIENCE);
   await friend.send(details, `${myName}, ${board} ${boardLink}`);
   await say(friendPage, `${myName}, ${gauge} ${gaugeLink}`);
   await eventually(async () => {
     await page.getByTestId('search-tab').click();
-    await page.getByTestId('inbox-tab').click();
+    await openHomeNotifications(page);
     return (await shows(listedIn(inboxList, board))) && shows(listedIn(inboxList, gauge));
   }, PATIENCE);
   await previews(listedIn(inboxList, board)).waitFor(SHOWN);

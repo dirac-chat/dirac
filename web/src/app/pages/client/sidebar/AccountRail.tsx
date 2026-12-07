@@ -39,8 +39,6 @@ import {
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
 import type { InCinnySpacesContent } from '../../../hooks/useSidebarItems';
 import { HomeTab } from './HomeTab';
-import { DirectTab } from './DirectTab';
-import { InboxTab } from './InboxTab';
 import { SpaceTabs } from './SpaceTabs';
 import { CreateTab } from './CreateTab';
 import { AccountShieldMark, UnverifiedTab } from './UnverifiedTab';
@@ -187,10 +185,6 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
         </>
       }
     >
-      <SidebarStack className={css.SpacesStack}>
-        <DirectTab />
-        <InboxTab />
-      </SidebarStack>
       <SpaceTabs scrollRef={scrollRef} embedded />
       <SidebarStack className={css.AddStack}>
         <CreateTab />

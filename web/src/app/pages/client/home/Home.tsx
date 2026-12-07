@@ -193,7 +193,12 @@ function HomeHeader() {
 function NotificationsNavItem() {
   const selected = useInboxNotificationsSelected();
   return (
-    <NavItem variant="Background" radii="400" aria-selected={selected}>
+    <NavItem
+      variant="Background"
+      radii="400"
+      aria-selected={selected}
+      data-testid="home-notifications"
+    >
       <NavLink to={getHomeNotificationsPath()}>
         <NavItemContent>
           <Box as="span" grow="Yes" alignItems="Center" gap="200">
@@ -223,7 +228,13 @@ function InvitesNavItem() {
   const inviteCount = useAtomValue(allInvitesAtom).length;
 
   return (
-    <NavItem variant="Background" radii="400" highlight={inviteCount > 0} aria-selected={selected}>
+    <NavItem
+      variant="Background"
+      radii="400"
+      highlight={inviteCount > 0}
+      aria-selected={selected}
+      data-testid="home-invites"
+    >
       <NavLink to={getHomeInvitesPath()}>
         <NavItemContent>
           <Box as="span" grow="Yes" alignItems="Center" gap="200">

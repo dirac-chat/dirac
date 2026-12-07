@@ -10,6 +10,12 @@ import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 
+/** Home's notifications: Home from the rail, then its Notifications row. */
+const openHomeNotifications = async (tab) => {
+  await tab.getByTestId('home-tab').click();
+  await tab.getByTestId('home-notifications').click();
+};
+
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -142,7 +148,7 @@ const checkGroupActions = async (me, friend) => {
   // the earlier check of the homeserver's own notifications list.
   await page.reload();
   await navRow(page, room).waitFor(PATIENCE);
-  await page.getByTestId('inbox-tab').click();
+  await openHomeNotifications(page);
   const list = page.getByTestId('inbox-notifications');
   await list.waitFor(PATIENCE);
   const group = roomGroup(list, room);
@@ -189,7 +195,7 @@ const checkGroupActions = async (me, friend) => {
     assert.ok(decodeURIComponent(path).includes(thread));
     assert.equal(new URLSearchParams(query).has('thread'), false);
     await page.getByTestId('thread-header').waitFor({ state: 'hidden', ...PATIENCE });
-    await page.getByTestId('inbox-tab').click();
+    await openHomeNotifications(page);
     await list.waitFor(PATIENCE);
   };
   await checkQuotedRoot(row(reply).getByRole('button', { name: 'Thread', exact: true }));
@@ -296,7 +302,7 @@ const checkColdQuote = async (me, friend) => {
       },
     });
 
-    await page.getByTestId('inbox-tab').click();
+    await openHomeNotifications(page);
     await page.getByRole('button', { name: 'Refresh' }).click();
     const group = roomGroup(page.getByTestId('inbox-notifications'), room);
     await group.getByRole('button', { name: /The old dock is closed/ }).waitFor(PATIENCE);
@@ -371,7 +377,7 @@ const checkReadScope = async (me, friend) => {
   await navRow(page, room).waitFor(PATIENCE);
   // Let the device sync the reaction before the group is read.
   await delay(2000);
-  await page.getByTestId('inbox-tab').click();
+  await openHomeNotifications(page);
   const list = page.getByTestId('inbox-notifications');
   await page.getByRole('button', { name: 'Refresh' }).click();
   const group = roomGroup(list, room);
@@ -443,7 +449,7 @@ const checkFreshQuote = async (me, friend) => {
         })),
       },
     });
-    await page.getByTestId('inbox-tab').click();
+    await openHomeNotifications(page);
     const list = page.getByTestId('inbox-notifications');
     await page.getByRole('button', { name: 'Refresh' }).click();
     const group = roomGroup(list, room);
@@ -483,7 +489,7 @@ const checkLocalReceipts = async (me, friend) => {
 
   const first = await notify('A local notification before a delayed sync');
   await nav.getByText('1', { exact: true }).waitFor(PATIENCE);
-  await page.getByTestId('inbox-tab').click();
+  await openHomeNotifications(page);
   const list = page.getByTestId('inbox-notifications');
   await page.getByRole('button', { name: 'Refresh' }).click();
   await list.getByText('does not keep a list of notifications').waitFor(PATIENCE);
@@ -531,7 +537,7 @@ const checkSharedInviter = async (me, neighbor) => {
 
   // The inbox, through the app's own navigation, once the invitation has
   // come: its count shows on the Invites item.
-  await page.getByTestId('inbox-tab').click();
+  await openHomeNotifications(page);
   const invitesItem = page.getByText('Invites', { exact: true }).first();
   await invitesItem.waitFor(PATIENCE);
   await invitesItem.click();
@@ -605,8 +611,8 @@ const run = async () => {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
   await navRow(page, harbor).waitFor(PATIENCE);
 
-  // Without invites, the inbox opens on the notifications.
-  await page.getByTestId('inbox-tab').click();
+  // Home's Notifications row opens the notifications.
+  await openHomeNotifications(page);
   const list = page.getByTestId('inbox-notifications');
   await list.waitFor(PATIENCE);
   const unsupported = list.getByText('does not keep a list of notifications');

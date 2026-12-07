@@ -126,25 +126,26 @@ const run = async (page) => {
   await page.getByTestId('timeline').getByText('welcome').waitFor(PATIENCE);
   await row(openHouse).waitFor(PATIENCE);
 
-  // An invite from someone the account shares a room with is announced on
-  // the inbox tab and listed first; accepting it opens the room.
+  // An invite from someone the account shares a room with is counted on
+  // Home's Invites row and listed first; accepting it opens the room.
   const invitation = await friend.createRoom({ name: 'Planning', preset: 'private_chat' });
   await friend.invite(invitation, me.userId);
   // One from a stranger goes to the list of the others, and can be declined.
   const cold = await stranger.createRoom({ name: 'Cold call', preset: 'private_chat' });
   await stranger.invite(cold, me.userId);
 
-  const inboxTab = page.getByTestId('inbox-tab');
-  await eventually(async () => (await inboxTab.locator('xpath=..').innerText()).includes('2'), {
+  // Home's Invites row counts them.
+  const invitesRow = page.getByTestId('home-invites');
+  await eventually(async () => (await invitesRow.innerText()).includes('2'), {
     timeout: 60_000,
   });
-  await inboxTab.click();
+  await invitesRow.click();
   await page.getByText('Planning', { exact: true }).waitFor(PATIENCE);
   assert.equal(await page.getByText('Cold call', { exact: true }).count(), 0);
   await page.getByRole('button', { name: 'Accept', exact: true }).click();
   await title.getByText('Planning', { exact: true }).waitFor(PATIENCE);
 
-  await inboxTab.click();
+  await invitesRow.click();
   await page.getByText('Public', { exact: true }).first().click();
   await page.getByText('Cold call', { exact: true }).waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Decline', exact: true }).click();

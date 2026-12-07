@@ -39,6 +39,7 @@ import {
   getSpaceLobbyPath,
 } from './pathUtils';
 import { LEGACY_ROUTE_PATHS, toCurrentAppPath } from './pathCompat';
+import { EntryOwner, switchState, switchedOwner } from '../state/accountSwitch';
 import { ClientBindAtoms, ClientLayout, ClientRoot } from './client';
 import { Home } from './client/home';
 import { HomeCreateRoom } from './client/home/CreateRoom';
@@ -113,6 +114,7 @@ export const createRouter = (
   // already on it: at the start, and on Back or Forward to an entry saved
   // before. A link followed inside the app arrives at the new address.
   let committedHref = window.location.href;
+  let carriedOwner: EntryOwner | undefined;
   const appBase = hashRouter?.enabled ? hashRouter.basename : import.meta.env.BASE_URL;
   // The fragment of the address being opened, which never reaches the
   // request. A navigation inside the app carries it in its location; one the
@@ -134,6 +136,9 @@ export const createRouter = (
         ? url.pathname.slice(base.length)
         : url.pathname;
     const arrived = !started || window.location.href !== committedHref;
+    // The entry the browser is on belongs to an account; the one the
+    // redirect puts in its place belongs to the same one.
+    if (arrived) carriedOwner = switchedOwner(window.history.state);
     const path = `${pathname || '/'}${url.search}${aliasFragment(arrived)}`;
     const target = toCurrentAppPath(path);
     // Only old addresses reach this loader, and each has a new one; never
@@ -407,7 +412,19 @@ export const createRouter = (
     if (state.initialized) started = true;
     // Only a settled navigation: on Back the browser shows the old entry's
     // address before the router starts loading it.
-    if (state.navigation.state === 'idle') committedHref = window.location.href;
+    if (state.navigation.state !== 'idle') return;
+    committedHref = window.location.href;
+    // Before the client reads whose entry this is.
+    if (carriedOwner) {
+      const entry = (window.history.state ?? {}) as Record<string, unknown>;
+      if (!switchedOwner(entry)) {
+        window.history.replaceState(
+          { ...entry, ...switchState(carriedOwner.account, carriedOwner.signIn) },
+          ''
+        );
+      }
+      carriedOwner = undefined;
+    }
   });
   return router;
 };
