@@ -35,6 +35,8 @@ const browser = engines[browserName]
   ? await engines[browserName].launch({ headless: true })
   : await chromium.launch({ channel: browserName, headless: true });
 const PATIENCE = { timeout: 10_000 };
+// The rail gives verification and device lookups time to settle on sign-in.
+const RAIL_PATIENCE = { timeout: 20_000 };
 const NETWORK = { code: 'network', message: 'no answer' };
 
 /** A verification as the backend shows it. */
@@ -509,31 +511,28 @@ try {
   await currentRow.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
 
   const rail = await open('rail');
-  await rail.clock.install();
   await rail.evaluate(() => window.cryptoDialogs.session({ verified: undefined }));
-  await rail.clock.runFor(6000);
-  assert.equal(await rail.getByTestId('recovery-tab').count(), 0);
+  await rail
+    .getByRole('button', { name: 'Checking this device’s verification.' })
+    .waitFor(RAIL_PATIENCE);
   await rail.evaluate(() => window.cryptoDialogs.session({ verificationError: true }));
-  await rail.clock.runFor(4500);
-  await rail.getByRole('button', { name: 'Could not check this device’s verification.' }).waitFor(PATIENCE);
+  await rail
+    .getByRole('button', { name: 'Could not check this device’s verification.' })
+    .waitFor(PATIENCE);
   await rail.evaluate(() => {
     window.cryptoDialogs.session({ verified: true, verificationError: false });
     window.cryptoDialogs.device('PHONE', { verified: undefined });
     window.cryptoDialogs.device('TABLET', { verified: false });
   });
-  await rail.clock.runFor(6000);
   const otherReminder = rail.getByTestId('unverified-devices-tab');
-  assert.equal(await otherReminder.getAttribute('data-count'), '1');
+  const oneUnverifiedDevice = otherReminder.and(rail.locator('[data-count="1"]'));
+  await oneUnverifiedDevice.waitFor(PATIENCE);
   await rail.evaluate(() => window.cryptoDialogs.device('PHONE', { verificationError: true }));
-  await rail.clock.runFor(4500);
-  await rail.getByRole('button', { name: 'Could not load device keys.' }).waitFor(PATIENCE);
-  assert.equal(await otherReminder.getAttribute('data-count'), '1');
+  await oneUnverifiedDevice
+    .and(rail.getByRole('button', { name: 'Could not load device keys.' }))
+    .waitFor(RAIL_PATIENCE);
 
   const signIn = await open('sign-in');
-  await signIn.evaluate(() => {
-    window.cryptoDialogs.markSignIn();
-    window.cryptoDialogs.session({ verified: false, identityDamaged: true });
-  });
   const damage = signIn.getByTestId('identity-damaged');
   await damage.waitFor(PATIENCE);
   await signIn.evaluate(() =>

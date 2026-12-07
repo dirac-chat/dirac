@@ -62,7 +62,13 @@ const baseSession: Session = {
   identityDamaged: false,
   identityMissing: false,
 };
-const session = backend.value('session', {}, baseSession);
+// The sign-in prompt and its first session snapshot must describe the same login.
+if (view === 'sign-in') markSignIn(baseSession.userId, baseSession.deviceId);
+const session = backend.value(
+  'session',
+  {},
+  view === 'sign-in' ? { ...baseSession, verified: false, identityDamaged: true } : baseSession
+);
 const verification = backend.value('verification', {}, null);
 // The account's backup setting, which the backup dialogs read: on.
 backend.value('accountData', { type: KEY_BACKUP_EVENT }, { enabled: true });
@@ -160,9 +166,6 @@ const api = {
   /** Changes the session, as the backend's stream would. */
   session(fields: Partial<Session>) {
     session.set({ ...session.get(), ...fields });
-  },
-  markSignIn() {
-    markSignIn(baseSession.userId, baseSession.deviceId);
   },
   signInPending() {
     return signInToAsk(baseSession.userId, baseSession.deviceId);
