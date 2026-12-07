@@ -114,7 +114,12 @@ function AccountGroup({
 }: GroupProps) {
   const name = nameOf(summary);
   return (
-    <div data-testid="account-group" data-account={summary.account} data-active={active}>
+    <div
+      className={css.Group}
+      data-testid="account-group"
+      data-account={summary.account}
+      data-active={active}
+    >
       <div className={css.Head} data-active-group={active} data-collapsed={collapsed}>
         {head}
       </div>

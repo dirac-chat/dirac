@@ -7,6 +7,16 @@ const reducedMotion = '(prefers-reduced-motion: reduce)';
 // The spaces of an account slide shut and open over 150 ms, easing out.
 const slide = '150ms cubic-bezier(0, 0, 0.2, 1)';
 
+// An account's group. The first one keeps the rail's distance from the top
+// of the window.
+export const Group = style({
+  selectors: {
+    '&:first-child': {
+      paddingTop: config.space.S200,
+    },
+  },
+});
+
 // An account's avatar row: the avatar opens the account's Home.
 export const Head = style({
   position: 'relative',
