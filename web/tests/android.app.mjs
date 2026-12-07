@@ -36,6 +36,7 @@ import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './suppo
 import { within } from './support/bounded.mjs';
 import { checkAndroidStarts } from './support/androidStart.mjs';
 import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
+import { checkAndroidPushWake, checkAndroidPushWithoutNotifier } from './support/androidPushWake.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
 const DIAGNOSTIC_WAIT = 15_000;
@@ -54,6 +55,11 @@ const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
 const pushGateway = process.env.DIRAC_TEST_PUSH_URL;
 const pushCapture = process.env.DIRAC_TEST_PUSH_CAPTURE;
+const pushWake = process.env.ANDROID_TEST_PUSH_WAKE === '1';
+const pushWithoutNotifier = process.env.ANDROID_TEST_PUSH_NO_NOTIFIER === '1';
+if ((pushWake || pushWithoutNotifier) && !pushGateway) {
+  throw new Error('The Android push wake tests require the gateway and capture URLs');
+}
 if (Boolean(pushGateway) !== Boolean(pushCapture)) {
   throw new Error(
     'Set both DIRAC_TEST_PUSH_URL and DIRAC_TEST_PUSH_CAPTURE for the Android push step'
@@ -572,35 +578,61 @@ const checkClosedAppPush = async (webPage) => {
       'the gateway received the registered account tag'
     );
     const unread = notification.counts ? notification.counts.unread ?? 0 : undefined;
-    const unreadArg = Number.isInteger(unread) ? ` --ei unread ${unread}` : '';
+    const inject = async (eventId, highPriority, unreadCount) => {
+      const unreadArg = Number.isInteger(unreadCount) ? ` --ei unread ${unreadCount}` : '';
+      const eventArgs = eventId == null
+        ? ''
+        : ` --es room_id ${shellArg(room)} --es event_id ${shellArg(eventId)}`;
+      const result = await phone.shell(
+        `am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.DiracDebugPushReceiver -a chat.dirac.DEBUG_PUSH` +
+          ` --es tag ${shellArg(target.data.tag)}${eventArgs}${unreadArg} --ez high_priority ${highPriority}`
+      );
+      assert.match(
+        result.toString().match(/Broadcast completed: result=-?\d+/)?.[0] ?? '',
+        /result=-1$/,
+        'the debug receiver durably recorded the push'
+      );
+    };
+    const shown = (text, matchRoom = false) =>
+      eventually(async () => {
+        const dump = (await phone.shell('dumpsys notification --noredact')).toString();
+        const active =
+          dump.split('Notification List:')[1]?.split('Enqueued Notification List:')[0] ?? '';
+        return active
+          .split('NotificationRecord(')
+          .some(
+            (record) =>
+              record.includes(`pkg=${pkg} `) &&
+              (record.includes(text) || (matchRoom && record.includes(roomName)))
+          );
+      }, PATIENCE);
     assert.equal(
       (await phone.shell(`pidof ${pkg}`)).toString().trim(),
       '',
       'Dirac is still closed'
     );
-    const result = await phone.shell(
-      `am broadcast -n ${pkg}/chat.dirac.DiracDebugPushReceiver -a chat.dirac.DEBUG_PUSH` +
-        ` --es tag ${shellArg(target.data.tag)} --es room_id ${shellArg(notification.room_id)}` +
-        ` --es event_id ${shellArg(notification.event_id)}${unreadArg}` +
-        ` --ez high_priority ${notification.prio !== 'low'}`
-    );
-    assert.match(
-      result.toString().match(/Broadcast completed: result=-?\d+/)?.[0] ?? '',
-      /result=-1$/,
-      'the debug receiver handed the push to the backend'
-    );
-    await eventually(async () => {
-      const dump = (await phone.shell('dumpsys notification --noredact')).toString();
-      const active =
-        dump.split('Notification List:')[1]?.split('Enqueued Notification List:')[0] ?? '';
-      return active
-        .split('NotificationRecord(')
-        .some(
-          (record) =>
-            record.includes(`pkg=${pkg} `) && (record.includes(body) || record.includes(roomName))
-        );
-    }, PATIENCE);
+    const send = (text) =>
+      friend.sendEvent(room, 'm.room.message', {
+        msgtype: 'm.text',
+        body: text,
+        'm.mentions': { user_ids: [me.userId] },
+      });
+    if (pushWithoutNotifier) {
+      await checkAndroidPushWithoutNotifier({ phone, pkg, event, send, inject });
+      return;
+    }
+    await inject(event, notification.prio !== 'low', unread);
+    await shown(body, true);
     console.log('app closed, message arrives, notification shown');
+    if (pushWake) {
+      await checkAndroidPushWake({
+        phone,
+        pkg,
+        send,
+        inject: (id, high) => inject(id, high, 1),
+        shown,
+      });
+    }
   } finally {
     await me.post('/pushers/set', { app_id: pkg, pushkey: token, kind: null }).catch(() => {
       console.warn('the throwaway test pusher could not be removed');
@@ -722,6 +754,11 @@ const run = async () => {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 
   const row = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
+  if (pushWithoutNotifier) {
+    await row.waitFor(PATIENCE);
+    await checkClosedAppPush(page);
+    return;
+  }
   const showRoomList = async () => {
     await page.evaluate(() => {
       window.location.hash = '#/home/';
@@ -2467,11 +2504,9 @@ const run = async () => {
 
 try {
   await run();
-  console.log(
-    tlsStep
-      ? 'android app: ok'
-      : 'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
-  );
+  if (pushWithoutNotifier) console.log('android push without notifier: ok');
+  else if (tlsStep) console.log('android app: ok');
+  else console.log('android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)');
 } catch (error) {
   // The page may have stopped answering: each step has a while, and the
   // cleanup below runs whatever they do.

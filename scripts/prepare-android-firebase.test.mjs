@@ -11,6 +11,9 @@ const manifest = 'app/src/main/AndroidManifest.xml';
 const config = 'app/google-services.json';
 const service = 'app/src/main/java/chat/dirac/DiracFirebaseMessagingService.kt';
 const payload = 'app/src/main/java/chat/dirac/DiracPushPayload.kt';
+const debug = 'app/src/debug/AndroidManifest.xml';
+const wake = 'app/src/push-work/java/chat/dirac/DiracPushWakeService.kt';
+const workerRules = 'app/proguard-dirac-push-work.pro';
 const startup = 'app/src/main/java/chat/dirac/DiracFirebaseStartup.kt';
 
 function fixture(t, id) {
@@ -40,7 +43,15 @@ for (const id of ['chat.dirac', 'chat.dirac.dev']) {
     const { project, files, read, has, file } = fixture(t, id);
     const suppliedConfig = file('fixture-google-services.json');
     prepareAndroidFirebase(project, suppliedConfig);
-    for (const [name, original] of Object.entries(files)) assert.equal(read(name), original);
+    assert.equal(read(rootGradle), files[rootGradle]);
+    assert.equal(read(manifest), files[manifest]);
+    assert.match(read(appGradle), /debugImplementation\("androidx\.work:work-runtime:/);
+    assert.match(read(debug), /android:foregroundServiceType="shortService"/);
+    assert.match(read(debug), /android\.permission\.WAKE_LOCK/);
+    assert.match(read(appGradle), /sourceSets.named\("debug"\)/);
+    assert.equal(has(wake), true);
+    assert.equal(has(workerRules), false);
+    const disabledGradle = read(appGradle);
     assert.equal(has(service), false);
     assert.equal(has(payload), false);
     assert.equal(has(startup), false);
@@ -58,6 +69,14 @@ for (const id of ['chat.dirac', 'chat.dirac.dev']) {
     assert.ok(read(appGradle).includes(`applicationId = "${id}"`));
     assert.match(read(manifest), /android:name="chat.dirac.DiracFirebaseMessagingService" android:exported="false"/);
     assert.match(read(manifest), /android:name="chat.dirac.DiracFirebaseStartup"/);
+    assert.match(read(manifest), /android:foregroundServiceType="shortService"/);
+    assert.match(read(manifest), /android:exported="false"/);
+    assert.doesNotMatch(read(debug), /android:foregroundServiceType/);
+    assert.equal(has(wake), true);
+    assert.match(read(workerRules), /-keep class chat\.dirac\.DiracPushWorker/);
+    assert.match(read(workerRules), /serviceNotification\(android\.content\.Context\)/);
+    assert.match(read(appGradle), /sourceSets.named\("main"\)/);
+    assert.doesNotMatch(read(appGradle), /debugImplementation\("androidx\.work:/);
     assert.ok(read(manifest).includes('android:authorities="${applicationId}.dirac-firebase-startup"'));
     assert.match(read(startup), /FirebaseMessaging\.getInstance\(\)\.token\.addOnSuccessListener/);
     assert.match(read(startup), /DiracBackend\.setPushToken\(app, "fcm", token\)/);
@@ -68,7 +87,12 @@ for (const id of ['chat.dirac', 'chat.dirac.dev']) {
     assert.deepEqual([rootGradle, appGradle, manifest, config, service, payload, startup].map(read), enabled);
     rmSync(suppliedConfig);
     prepareAndroidFirebase(project, suppliedConfig);
-    for (const [name, original] of Object.entries(files)) assert.equal(read(name), original);
+    assert.equal(read(rootGradle), files[rootGradle]);
+    assert.equal(read(manifest), files[manifest]);
+    assert.equal(read(appGradle), disabledGradle);
+    assert.match(read(appGradle), /sourceSets.named\("debug"\)/);
+    assert.equal(has(wake), true);
+    assert.equal(has(workerRules), false);
     for (const name of [service, payload, startup, config]) assert.equal(has(name), false);
   });
 }

@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import chat.dirac.backend.DiracBackend
 
 class DiracDebugPushReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -15,13 +14,9 @@ class DiracDebugPushReceiver : BroadcastReceiver() {
             intent.getStringExtra("event_id"),
             if (intent.hasExtra("unread")) intent.getIntExtra("unread", -1) else null,
         ) ?: return
-        val pending = goAsync()
-        DiracBackend.push(
-            context.applicationContext, push.tag, push.roomId, push.eventId, push.unread ?: -1,
-            intent.getBooleanExtra("high_priority", true),
-        ) { handled ->
-            pending.resultCode = if (handled) Activity.RESULT_OK else Activity.RESULT_CANCELED
-            pending.finish()
-        }
+        val recorded = DiracPushWork.receive(
+            context.applicationContext, push, intent.getBooleanExtra("high_priority", true),
+        )
+        resultCode = if (recorded) Activity.RESULT_OK else Activity.RESULT_CANCELED
     }
 }

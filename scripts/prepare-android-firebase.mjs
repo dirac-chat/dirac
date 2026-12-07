@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareAndroidDebugPush } from './prepare-android-debug-push.mjs';
+import { prepareAndroidPushWork } from './prepare-android-push-work.mjs';
 
 const config = fileURLToPath(new URL('../src-tauri/google-services.json', import.meta.url));
 const sources = fileURLToPath(new URL('./android-push/', import.meta.url));
@@ -86,4 +87,5 @@ export function prepareAndroidFirebase(genDir, configPath = config) {
     else rmSync(target, { force: true });
   }
   prepareAndroidDebugPush(genDir, enabled);
+  prepareAndroidPushWork(genDir, enabled);
 }

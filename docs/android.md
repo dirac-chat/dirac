@@ -25,6 +25,35 @@ debug APK built without Firebase so that Firebase startup will not replace the
 throwaway test token. Android's adb shell hands the captured event to the debug
 receiver. The suite then checks Android's active notifications.
 
+With `ANDROID_TEST_PUSH_WAKE=1`, the same suite adds a 30-push burst, a push
+during forced Doze, and process death with a batch pending. The debug transport
+temporarily grants the app the wake exemption that Android supplies for a
+high-priority FCM delivery. The suite reports receipt-to-handover and wake
+service elapsed times from debug logs with opaque queue keys.
+
+While the native notifier is absent, `ANDROID_TEST_PUSH_NO_NOTIFIER=1`
+runs the push cases after login. It checks that the real backend reports
+`Failed` for the missing notifier and keeps the failed push on disk. A native
+`Failed` leaves later pushes for that account queued behind it.
+
+The app durably records pushes before handing them to WorkManager. A drain
+runs for at most 130 seconds and hands one event per account to the backend at
+a time, with up to four accounts in flight. A delivered high-priority message
+can start the `Receiving messages` short service and hold a wake lock for up to
+150 seconds. The worker releases the service when it finishes or needs to
+retry. Normal-priority messages only schedule the worker. Until the notifier
+is available, Android 12 and later use expedited WorkManager alone. Android
+10 and 11 use regular work in that case because their expedited workers need
+the notifier's foreground notification.
+
+A successful backend callback removes a queue entry. The worker keeps failures
+for a later batch and logs how many entries it drops after five failed handovers
+or callback timeouts. After process death, unacknowledged entries can be handed
+over again, so the join relies on the core's event deduplication and the
+notifier's persisted account/event ledger.
+The startup recovery provider reschedules durable entries if the process
+died before WorkManager committed the work request.
+
 ## App identities
 
 | | Production | Development |
