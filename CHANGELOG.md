@@ -32,6 +32,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The rail on the left shows each signed-in account as a group: its picture opens its Home and counts its direct chats, rooms and invitations, and below it are its spaces and folders and an add button. One click on any of them opens that account where you left off. A group collapses to its picture. Explore Community is in the add button's menu, and Search Messages, Find Rooms and Settings sit at the bottom of the rail. The reminder to verify or set up recovery is a small shield on the account's picture.
 - Switching accounts keeps the window and the rail on screen, with no loading screen, and Back returns to the account you came from.
 - Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
+- In the Android app on a phone, the rail, the room list and the page reach under the status bar and the navigation bar in their own colors, and menus that open from the bottom reach the screen's edge.
+- On a touch screen, a tile on the rail takes taps across the rail's whole width, and tapping it no longer leaves its name in a bubble over the room list.
 
 ### Fixed
 

@@ -1,6 +1,7 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color } from 'folds';
 import { MOBILE_NAV_PEEK_PX } from '../../state/mobileNav';
+import { diracColor } from '../../../colors.css';
 
 /**
  * Mobile layered layout styles.
@@ -32,6 +33,24 @@ export const mobileLayoutRoot = style({
   flexGrow: 1,
 });
 
+/*
+ * The phone's layers reach under the system bars and the display cutout
+ * (Android draws the app edge to edge), each padding its own content clear of
+ * them: the strip above and below the rail is the rail's color, the list's
+ * is the list's, and the page's is the page's, sliding with it. The root
+ * element keeps its own insets everywhere else.
+ */
+globalStyle(`:root body > #root:has(${mobileLayoutRoot})`, {
+  padding: 0,
+});
+
+export const mobileRail = style({
+  paddingTop: 'var(--safe-area-top)',
+  paddingBottom: 'var(--safe-area-bottom)',
+  paddingLeft: 'var(--safe-area-left)',
+  backgroundColor: diracColor.Rail,
+});
+
 export const mobileNavLayer = style({
   position: 'absolute',
   top: 0,
@@ -56,6 +75,8 @@ export const mobileContentLayer = style({
   flexDirection: 'column',
   backgroundColor: color.Surface.Container,
   boxShadow: '-4px 0 16px rgba(0, 0, 0, 0.15)',
+  padding:
+    'var(--safe-area-top) var(--safe-area-right) var(--safe-area-bottom) var(--safe-area-left)',
 });
 
 /**
@@ -63,6 +84,8 @@ export const mobileContentLayer = style({
  * Fills the remaining space next to the SidebarNav in the nav layer.
  */
 export const mobilePageNavPortal = style({
+  paddingTop: 'var(--safe-area-top)',
+  paddingBottom: 'var(--safe-area-bottom)',
   display: 'flex',
   flexDirection: 'column',
   flexGrow: 1,

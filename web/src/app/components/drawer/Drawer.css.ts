@@ -19,7 +19,10 @@ export const DrawerContent = style({
   position: 'fixed',
   left: 'var(--safe-area-left)',
   right: 'var(--safe-area-right)',
-  bottom: 'var(--safe-area-bottom)',
+  // Down to the screen's edge, under the system's navigation bar, with its
+  // content kept clear of it: the sheet, not the page, shows below it.
+  bottom: 0,
+  paddingBottom: 'var(--safe-area-bottom)',
   zIndex: DRAWER_Z_INDEX,
   display: 'flex',
   flexDirection: 'column',
@@ -33,9 +36,9 @@ export const DrawerContent = style({
   borderTop: `${config.borderWidth.B300} solid ${color.Surface.ContainerLine}`,
   boxShadow: `0 ${toRem(-8)} ${toRem(48)} rgb(0 0 0 / 28%)`,
 
-  // Bottom sheet should never exceed the visible viewport, and should sit
-  // above the Android safe-area inset at the bottom of the screen.
-  maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top) - var(--safe-area-bottom))`,
+  // Bottom sheet should never exceed the visible viewport; its padding keeps
+  // its content above the Android safe-area inset at the bottom.
+  maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top))`,
 });
 
 // vaul injects its own geometry for [data-vaul-handle] (32x5px bar, centered,

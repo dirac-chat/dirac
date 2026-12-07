@@ -126,7 +126,7 @@ function MobileClientLayout({ nav, children }: ClientLayoutProps) {
             hidden list cannot be tabbed into, and a room slid aside lets go
             of the keyboard. */}
         <div className={css.mobileNavLayer} inert={!isNavOpen}>
-          <Box shrink="No" data-testid="client-rail">
+          <Box shrink="No" className={css.mobileRail} data-testid="client-rail">
             {nav}
           </Box>
           <div ref={pageNavPortalRef} className={css.mobilePageNavPortal} />

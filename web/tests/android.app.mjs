@@ -898,10 +898,14 @@ const run = async () => {
   const composerEdges = () =>
     composer.evaluate((editor) => {
       const { bottom } = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      // The phone's page reaches under the navigation bar and pads itself
+      // clear of it.
+      const page = document.querySelector('[data-testid="client-content"]');
+      const inset = page ? parseFloat(getComputedStyle(page).paddingBottom) : 0;
       return {
         bottom,
         height: window.innerHeight,
-        gap: bottom - editor.getBoundingClientRect().bottom,
+        gap: bottom - inset - editor.getBoundingClientRect().bottom,
       };
     });
   const beforeKeyboard = await composerEdges();
@@ -989,7 +993,23 @@ const run = async () => {
         left: parseFloat(padding.paddingLeft),
       };
       probe.remove();
-      const app = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      // What the app draws its content in. On a phone the layers reach
+      // under the bars and pad themselves clear of them: the rail's padding
+      // box gives the top, the bottom and the left, the page's the right.
+      const whole = document.getElementById('root').firstElementChild.getBoundingClientRect();
+      const rail = document.querySelector('[data-testid="client-rail"]');
+      const page = document.querySelector('[data-testid="client-content"]');
+      let app = { top: whole.top, bottom: whole.bottom, left: whole.left, right: whole.right };
+      if (rail && page) {
+        const box = rail.getBoundingClientRect();
+        const pad = getComputedStyle(rail);
+        app = {
+          top: box.top + parseFloat(pad.paddingTop),
+          bottom: box.bottom - parseFloat(pad.paddingBottom),
+          left: box.left + parseFloat(pad.paddingLeft),
+          right: whole.right - parseFloat(getComputedStyle(page).paddingRight),
+        };
+      }
       const header = Array.from(document.querySelectorAll('header')).find(
         (element) => element.getBoundingClientRect().height > 0
       );
@@ -1112,9 +1132,15 @@ const run = async () => {
     });
     const drawer = page.locator('[data-vaul-drawer][data-state="open"]');
     await drawer.waitFor(PATIENCE);
+    // The sheet reaches the screen's bottom edge; its padding keeps its
+    // content above the navigation bar.
     const padding = await drawer.evaluate((el) => {
-      const { left, right, bottom } = getComputedStyle(el);
-      return { left: parseFloat(left), right: parseFloat(right), bottom: parseFloat(bottom) };
+      const { left, right, bottom, paddingBottom } = getComputedStyle(el);
+      return {
+        left: parseFloat(left),
+        right: parseFloat(right),
+        bottom: parseFloat(bottom) + parseFloat(paddingBottom),
+      };
     });
     assert.ok(padding.left >= Math.max(reloaded.reported.left, reloaded.env.left) - 0.5);
     assert.ok(padding.right >= Math.max(reloaded.reported.right, reloaded.env.right) - 0.5);

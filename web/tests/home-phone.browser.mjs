@@ -309,6 +309,41 @@ try {
     'nothing in the layout scrolled sideways'
   );
 
+  // In the Android app, drawn edge to edge, the layers reach under the
+  // system bars and pad themselves clear of them: the rail in its color.
+  const edges = await page.evaluate(() => {
+    const { body } = document;
+    const { platform } = body.dataset;
+    const root = document.documentElement.style;
+    body.dataset.platform = 'android';
+    root.setProperty('--android-inset-top', '24px');
+    root.setProperty('--android-inset-bottom', '20px');
+    const layout = document.querySelector('[data-testid="client-layout"]').getBoundingClientRect();
+    const rail = getComputedStyle(document.querySelector('[data-testid="client-rail"]'));
+    const app = getComputedStyle(document.getElementById('root'));
+    const measured = {
+      appTop: app.paddingTop,
+      appBottom: app.paddingBottom,
+      railTop: rail.paddingTop,
+      railBottom: rail.paddingBottom,
+      layoutTop: layout.top,
+      layoutBottom: window.innerHeight - layout.bottom,
+    };
+    if (platform === undefined) delete body.dataset.platform;
+    else body.dataset.platform = platform;
+    root.removeProperty('--android-inset-top');
+    root.removeProperty('--android-inset-bottom');
+    return measured;
+  });
+  assert.deepEqual(edges, {
+    appTop: '0px',
+    appBottom: '0px',
+    railTop: '24px',
+    railBottom: '20px',
+    layoutTop: 0,
+    layoutBottom: 0,
+  });
+
   // Create Room from the Rooms "+" on a phone: its menu is a drawer with a
   // history entry of its own, which is gone once the page opens. Back returns
   // to Home once, and Back again leaves the app.
