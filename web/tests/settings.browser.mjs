@@ -62,7 +62,7 @@ const run = async (page) => {
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 
-  // The account at the bottom of the sidebar opens the settings.
+  // The gear at the bottom of the sidebar opens the settings.
   const accountTab = page.getByTestId('account-tab');
   await accountTab.waitFor(PATIENCE);
   await accountTab.click();
@@ -96,7 +96,10 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await eventually(async () => (await profile()).displayname === 'Captain Example');
 
-  // So does its picture: it is uploaded, set, and shown on the account tab.
+  // So does its picture: it is uploaded, set, and shown on the account's Home tile.
+  const accountAvatar = page.getByTestId('home-tab').locator('img');
+  const avatarLoaded = () =>
+    accountAvatar.evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false);
   const chooser = page.waitForEvent('filechooser');
   await page.getByRole('button', { name: 'Upload', exact: true }).click();
   await (
@@ -108,14 +111,7 @@ const run = async (page) => {
   });
   const avatarUrl = await eventually(async () => (await profile()).avatar_url, PATIENCE);
   assert.match(avatarUrl, /^mxc:\/\//);
-  await eventually(
-    () =>
-      accountTab
-        .locator('img')
-        .evaluate((img) => img.complete && img.naturalWidth > 0)
-        .catch(() => false),
-    PATIENCE
-  );
+  await eventually(avatarLoaded, PATIENCE);
 
   // And it can be removed again.
   await page.getByRole('button', { name: 'Remove', exact: true }).click();
@@ -155,17 +151,10 @@ const run = async (page) => {
     displayname: 'Captain Elsewhere',
   });
   await eventually(async () => (await nameInput.inputValue()) === 'Captain Elsewhere', PATIENCE);
-  // The picture was removed above, so a picture on the tab is the new one.
-  assert.equal(await accountTab.locator('img').count(), 0);
+  // The picture was removed above, so a picture on the tile is the new one.
+  assert.equal(await accountAvatar.count(), 0);
   await me.setAvatar(await me.upload(png(64, [40, 160, 80])));
-  await eventually(
-    () =>
-      accountTab
-        .locator('img')
-        .evaluate((img) => img.complete && img.naturalWidth > 0)
-        .catch(() => false),
-    PATIENCE
-  );
+  await eventually(avatarLoaded, PATIENCE);
 
   // Clear Cache & Reload on the About page: the account syncs again from
   // nothing on the same device, and what it wrote in an encrypted room
