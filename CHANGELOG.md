@@ -51,6 +51,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
 - The startup screen says “Loading.”
+- After you verify a new sign-in, messages in the rooms you open are readable as soon as their keys come from your key backup, also with a large backup, instead of showing "no key on this device" until you reload or open the room again.
+- Right after you delete your key backup, changing your Recovery Key works, where it could fail until Dirac was restarted.
 - Settings > About lists Cinny and its license in Credits.
 - The desktop app opens in your theme from its first frame, with no white or gray window before Dirac appears, and so does the single sign-on window.
 - On Android, the splash screen, the window before Dirac appears and the status and navigation bar icons follow your theme, also when it differs from the system's and when you change it while Dirac is open.
