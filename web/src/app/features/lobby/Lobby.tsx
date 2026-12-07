@@ -169,37 +169,6 @@ const useCanDropLobbyItem = (
   return canDrop;
 };
 
-/**
- * A space's lobby: everything the space and the spaces below it hold,
- * joined or not, and the means to arrange it for those who may.
- */
-export function Lobby() {
-  const spaceId = useSpaceId();
-  const details = useRoomDetails(spaceId);
-  const permissions = useMemo(() => details && roomPermissions(details), [details]);
-  const [isDrawer, setDrawer] = useSetting(settingsAtom, 'isPeopleDrawer');
-  const screenSize = useScreenSizeContext();
-  const [scroll, setScroll] = useState({ spaceId, onTop: true });
-  const showProfile = scroll.spaceId === spaceId && !scroll.onTop;
-  if (scroll.spaceId !== spaceId) setScroll({ spaceId, onTop: true });
-  const onTopChange = useCallback((onTop: boolean) => setScroll({ spaceId, onTop }), [spaceId]);
-
-  return (
-    <Box grow="Yes">
-      <Page>
-        <LobbyHeader showProfile={showProfile} permissions={permissions} />
-        <LobbyContent key={spaceId} onTopChange={onTopChange} />
-      </Page>
-      {screenSize === ScreenSize.Desktop && isDrawer && (
-        <>
-          <Line variant="Background" direction="Vertical" size="300" />
-          <MembersDrawer roomId={spaceId} onClose={() => setDrawer(false)} />
-        </>
-      )}
-    </Box>
-  );
-}
-
 function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }) {
   const navigate = useNavigate();
   const userId = useAccount();
@@ -643,6 +612,37 @@ function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }
           </PageContentCenter>
         </PageContent>
       </Scroll>
+    </Box>
+  );
+}
+
+/**
+ * A space's lobby: everything the space and the spaces below it hold,
+ * joined or not, and the means to arrange it for those who may.
+ */
+export function Lobby() {
+  const spaceId = useSpaceId();
+  const details = useRoomDetails(spaceId);
+  const permissions = useMemo(() => details && roomPermissions(details), [details]);
+  const [isDrawer, setDrawer] = useSetting(settingsAtom, 'isPeopleDrawer');
+  const screenSize = useScreenSizeContext();
+  const [scroll, setScroll] = useState({ spaceId, onTop: true });
+  const showProfile = scroll.spaceId === spaceId && !scroll.onTop;
+  if (scroll.spaceId !== spaceId) setScroll({ spaceId, onTop: true });
+  const onTopChange = useCallback((onTop: boolean) => setScroll({ spaceId, onTop }), [spaceId]);
+
+  return (
+    <Box grow="Yes">
+      <Page>
+        <LobbyHeader showProfile={showProfile} permissions={permissions} />
+        <LobbyContent key={spaceId} onTopChange={onTopChange} />
+      </Page>
+      {screenSize === ScreenSize.Desktop && isDrawer && (
+        <>
+          <Line variant="Background" direction="Vertical" size="300" />
+          <MembersDrawer roomId={spaceId} onClose={() => setDrawer(false)} />
+        </>
+      )}
     </Box>
   );
 }

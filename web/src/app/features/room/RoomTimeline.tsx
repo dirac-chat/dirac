@@ -1578,10 +1578,18 @@ export function RoomTimeline({
   }, []);
   const unreadOfferMadeRef = useRef(false);
   useLayoutEffect(() => {
-    if (focus.t !== 'live' || status !== 'ready' || provisional || unreadOfferMadeRef.current)
+    if (
+      focus.t !== 'live' ||
+      status !== 'ready' ||
+      provisional ||
+      unreadLookedRef.current ||
+      unreadOfferMadeRef.current ||
+      !hasUnread ||
+      !fullyReadEventId
+    )
       return;
     unreadOfferMadeRef.current = true;
-    if (!hasUnread || !fullyReadEventId || dismissedUnread.get(roomId) === fullyReadEventId) return;
+    if (dismissedUnread.get(roomId) === fullyReadEventId) return;
     // The initial position has already been applied in the layout phase.
     if (!rowNear(fullyReadEventId)) setUnreadTarget(fullyReadEventId);
   }, [focus, status, provisional, hasUnread, fullyReadEventId, roomId, rowNear]);

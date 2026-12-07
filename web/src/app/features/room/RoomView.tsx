@@ -278,9 +278,10 @@ export function RoomView({
           </Box>
           <Box shrink="No" direction="Column" data-testid="room-composer">
             <div style={{ padding: `0 ${config.space.S400}` }}>
-              {room.tombstoned ? (
+              {room.tombstoned && (
                 <RoomTombstone key={roomId} roomId={roomId} replacementRoomId={room.successor} />
-              ) : canMessage ? (
+              )}
+              {!room.tombstoned && canMessage && (
                 <PanelErrorBoundary label="Message composer" variant="inline" resetKeys={[roomId]}>
                   <RoomInput
                     key={roomId}
@@ -301,7 +302,8 @@ export function RoomView({
                     ref={roomInputRef}
                   />
                 </PanelErrorBoundary>
-              ) : (
+              )}
+              {!room.tombstoned && !canMessage && (
                 <RoomInputPlaceholder
                   style={{ padding: config.space.S200 }}
                   alignItems="Center"

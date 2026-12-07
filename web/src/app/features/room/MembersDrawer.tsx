@@ -179,33 +179,6 @@ type MembersDrawerProps = {
   /** Takes the width it is given instead of the width of a side panel. */
   fill?: boolean;
 };
-/**
- * The members of a room under their power tags. It opens its own streams,
- * so membership and power level changes re-render the list and not the
- * room beside it.
- */
-export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
-  const summary = useRoomSummary(roomId);
-  const details = useRoomDetails(roomId);
-  const joinedCount = details?.summary.joinedCount || summary?.joinedCount;
-
-  return (
-    <Box
-      className={classNames(
-        { [css.MembersDrawer]: !fill },
-        ContainerColor({ variant: 'Background' })
-      )}
-      shrink="No"
-      grow={fill ? 'Yes' : undefined}
-      direction="Column"
-      data-testid="members-drawer"
-    >
-      <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
-      <MemberList key={roomId} roomId={roomId} details={details} />
-    </Box>
-  );
-}
-
 function MemberList({ roomId, details }: { roomId: string; details?: RoomDetails }) {
   const members = useMembers(roomId);
   const typing = useTypingUsers(roomId);
@@ -530,6 +503,33 @@ function MemberList({ roomId, details }: { roomId: string; details?: RoomDetails
           )}
         </Box>
       </Scroll>
+    </Box>
+  );
+}
+
+/**
+ * The members of a room under their power tags. It opens its own streams,
+ * so membership and power level changes re-render the list and not the
+ * room beside it.
+ */
+export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
+  const summary = useRoomSummary(roomId);
+  const details = useRoomDetails(roomId);
+  const joinedCount = details?.summary.joinedCount || summary?.joinedCount;
+
+  return (
+    <Box
+      className={classNames(
+        { [css.MembersDrawer]: !fill },
+        ContainerColor({ variant: 'Background' })
+      )}
+      shrink="No"
+      grow={fill ? 'Yes' : undefined}
+      direction="Column"
+      data-testid="members-drawer"
+    >
+      <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
+      <MemberList key={roomId} roomId={roomId} details={details} />
     </Box>
   );
 }

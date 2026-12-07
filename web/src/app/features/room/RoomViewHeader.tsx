@@ -330,7 +330,7 @@ export function RoomViewHeader({
     undefined
   );
   const lookUpVia = useCallback((): Promise<string[]> => {
-    const current = viaRef.current;
+    const { current } = viaRef;
     if (current?.roomId === roomId && current.pending) return current.pending;
     const pending = command('room.via', { roomId });
     viaRef.current = { roomId, pending };

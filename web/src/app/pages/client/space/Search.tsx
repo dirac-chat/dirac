@@ -12,11 +12,6 @@ import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetMobileNavOpen } from '../../../state/mobileNav';
 
-export function SpaceSearch() {
-  const spaceId = useSpaceId();
-  return <SpaceSearchContent key={spaceId} spaceId={spaceId} />;
-}
-
 function SpaceSearchContent({ spaceId }: { spaceId: string }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const space = useRoomSummary(spaceId);
@@ -68,4 +63,9 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
       </Box>
     </Page>
   );
+}
+
+export function SpaceSearch() {
+  const spaceId = useSpaceId();
+  return <SpaceSearchContent key={spaceId} spaceId={spaceId} />;
 }
