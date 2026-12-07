@@ -614,11 +614,79 @@ const damaged = async () => {
   assert.deepEqual(errors, []);
 };
 
+/**
+ * An account whose identity was not set up at its first sign-in (the
+ * homeserver refused that upload) sets it up from the sidebar: the dialog
+ * shows the new Recovery Key and stays until the user says it is saved,
+ * although the device is verified as soon as the identity is in place.
+ */
+const firstSetupFromSidebar = async () => {
+  const account = accounts[2];
+  let refused = 0;
+  const page = await newDevice(account, async (context) => {
+    // The backend in a dedicated worker, whose requests the browser lets the
+    // suite see; a shared worker's it does not.
+    await context.addInitScript(() => {
+      delete window.SharedWorker;
+    });
+    await context.route('**/_matrix/client/v3/keys/device_signing/upload', async (route) => {
+      if (refused > 0) {
+        await route.continue();
+        return;
+      }
+      refused += 1;
+      await route.fulfill({
+        status: 403,
+        json: { errcode: 'M_FORBIDDEN', error: 'refused by the test' },
+      });
+    });
+  });
+  // The sign-in's prompt offers the setup too; it is left for the sidebar.
+  await signInPrompt(page).getByTestId('first-setup-start').waitFor({ timeout: 90_000 });
+  assert.equal(refused, 1, 'the sign-in tried to set the identity up');
+  await continueForNow(page, PATIENCE);
+  const tab = page.locator('[data-testid="recovery-tab"][data-need="unverified"]');
+  await tab.click(PATIENCE);
+  await page.getByTestId('first-setup').getByTestId('first-setup-start').click();
+  const dialog = page.getByTestId('reset-dialog');
+  await dialog.getByRole('button', { name: 'Continue', exact: true }).click(PATIENCE);
+  // Where the homeserver asks for the password, it is given.
+  const keyPhase = page.locator('[data-testid="reset-dialog"][data-phase="key"]');
+  const passwordPhase = page.locator('[data-testid="reset-dialog"][data-phase="password"]');
+  const messageKeys = page.getByTestId('message-keys-dialog');
+  await keyPhase.or(passwordPhase).or(messageKeys).first().waitFor(PATIENCE);
+  assert.equal(
+    await messageKeys.count(),
+    0,
+    'the setup dialog went before it showed the new key, and Message Keys took its place'
+  );
+  if (await passwordPhase.isVisible()) {
+    await passwordPhase.locator('input[name="passwordInput"]').fill(account.password);
+    await passwordPhase.getByRole('button', { name: 'Reset', exact: true }).click();
+  }
+  // The device is verified once the identity is in place, and the dialog
+  // still shows the new key.
+  await keyPhase.getByTestId('recovery-key').waitFor(PATIENCE);
+  await page.locator('[data-testid="recovery-tab"][data-need="unverified"]').waitFor({
+    state: 'detached',
+    ...PATIENCE,
+  });
+  await page.waitForTimeout(2_000);
+  assert.equal(await page.getByTestId('message-keys-dialog').count(), 0);
+  await keyPhase.getByText('Show', { exact: true }).click();
+  assertKeyShape((await keyPhase.getByTestId('recovery-key').innerText()).trim(), 'the new key');
+  await keyPhase.getByRole('button', { name: 'I Have Saved It' }).click(PATIENCE);
+  await keyPhase.waitFor({ state: 'detached', ...PATIENCE });
+  assert.deepEqual(errors, []);
+};
+
 try {
   try {
     await run();
     if (accounts.length > 1) await damaged();
     else console.log('note: one account only; the damaged identity step was skipped');
+    if (accounts.length > 2) await firstSetupFromSidebar();
+    else console.log('note: fewer than three accounts; the first setup step was skipped');
   } catch (error) {
     // What the pages showed when a step failed says more than the failure.
     const texts = await Promise.all(
@@ -649,6 +717,7 @@ try {
       deleteBackup: true,
       password: asked,
       damaged: accounts.length > 1,
+      firstSetup: accounts.length > 2,
     })
   );
 } finally {

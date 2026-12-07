@@ -105,7 +105,13 @@ export function UnverifiedTab() {
   // The dialog outlives the need: setting recovery up ends the need while
   // the dialog is still showing the key.
   const [dialog, setDialog] = useState<RecoveryNeed | 'keys' | 'devices'>();
-  const close = () => setDialog(undefined);
+  // The first setup makes the device verified while its dialog still has
+  // the new key to show: it stays until the user is done with it.
+  const [settingUp, setSettingUp] = useState(false);
+  const close = () => {
+    setDialog(undefined);
+    setSettingUp(false);
+  };
 
   const critical = need !== 'setup' && need !== 'keys';
   let label = need && need !== 'keys' ? TOOLTIP[need] : undefined;
@@ -152,9 +158,11 @@ export function UnverifiedTab() {
       )}
       {dialog === 'verify' && <VerifyWithRecovery onClose={close} />}
       {dialog === 'setup' && <SetUpRecovery onClose={close} />}
-      {dialog === 'unverified' && !session?.verified && <UnverifiedNotice onClose={close} />}
+      {dialog === 'unverified' && (!session?.verified || settingUp) && (
+        <UnverifiedNotice onClose={close} onSetUp={() => setSettingUp(true)} />
+      )}
       {dialog === 'damaged' && <DamagedIdentityNotice onClose={close} />}
-      {(dialog === 'keys' || (dialog === 'unverified' && session?.verified)) && (
+      {(dialog === 'keys' || (dialog === 'unverified' && session?.verified && !settingUp)) && (
         <MessageKeysDialog onClose={close} openDevices={() => setDialog('devices')} />
       )}
       {dialog === 'devices' && (
