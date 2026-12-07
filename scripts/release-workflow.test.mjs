@@ -227,3 +227,15 @@ test('both Android builds check the signed APK for stripped libraries and size',
   const android = jobs(workflow('test-builds')).get('android');
   assert.match(android, /^          name: dirac-test-android-symbols\n          path: \|\n            src-tauri\/target\/aarch64-linux-android\/release\/libdirac_lib\.so\n            src-tauri\/target\/armv7-linux-androideabi\/release\/libdirac_lib\.so\n          if-no-files-found: error\n          retention-days: 7$/m);
 });
+
+test('no CI build opens the webview to an attached computer', () => {
+  // webview_inspectable in src-tauri/src/lib.rs: only a build made with the flag.
+  for (const name of ['release', 'test-builds', 'checks', 'web', 'desktop-smoke']) {
+    assert.doesNotMatch(workflow(name), /DIRAC_WEBVIEW_INSPECTION/, name);
+  }
+  const lib = readFileSync(new URL('../src-tauri/src/lib.rs', import.meta.url), 'utf8');
+  assert.match(lib, /option_env!\("DIRAC_WEBVIEW_INSPECTION"\)/);
+  assert.match(lib, /identifier == TEST_IDENTIFIER && \(debug \|\| requested == Some\("1"\)\)/);
+  const local = readFileSync(new URL('./build-android.ps1', import.meta.url), 'utf8');
+  assert.match(local, /^  \$env:DIRAC_WEBVIEW_INSPECTION = '1'$/m);
+});

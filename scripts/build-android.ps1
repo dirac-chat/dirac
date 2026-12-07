@@ -49,7 +49,7 @@ function Find-VersionDirectory {
 }
 
 # Environment changes apply only to this invocation and its child processes.
-$envNames = @('JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'NDK_HOME', 'PATH', 'GRADLE_USER_HOME', 'DIRAC_DEV_URL', 'ADB_USB_LEGACY')
+$envNames = @('JAVA_HOME', 'ANDROID_HOME', 'ANDROID_SDK_ROOT', 'NDK_HOME', 'PATH', 'GRADLE_USER_HOME', 'DIRAC_DEV_URL', 'DIRAC_WEBVIEW_INSPECTION', 'ADB_USB_LEGACY')
 $previousEnv = @{}
 foreach ($name in $envNames) { $previousEnv[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 Push-Location $repoRoot
@@ -86,6 +86,9 @@ try {
   if ($missing.Count) { throw "Missing prerequisites: $($missing -join ', '). See README.md, Android development on Windows." }
   $env:PATH = "$env:JAVA_HOME/bin;$env:ANDROID_HOME/platform-tools;$env:PATH"
   if (-not $env:GRADLE_USER_HOME) { $env:GRADLE_USER_HOME = "$toolRoot/gradle" }
+  # A computer may attach to this build's webview, as Chrome's inspector and the
+  # Android suite do (webview_inspectable in src-tauri/src/lib.rs).
+  $env:DIRAC_WEBVIEW_INSPECTION = '1'
   Write-Host "Java: $env:JAVA_HOME"
   Write-Host "Android SDK: $env:ANDROID_HOME"
   Write-Host "NDK: $env:NDK_HOME"

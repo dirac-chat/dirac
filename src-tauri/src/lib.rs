@@ -20,7 +20,11 @@ pub fn run() {
     // Production builds load the UI from Tauri's own protocol, as on
     // desktop; the backend runs in this process (see main.rs).
     let mut context = tauri::generate_context!();
-    let inspectable = webview_inspectable(&context.config().identifier);
+    let inspectable = webview_inspectable(
+        &context.config().identifier,
+        cfg!(debug_assertions),
+        option_env!("DIRAC_WEBVIEW_INSPECTION"),
+    );
     context.config_mut().app.windows[0].devtools = Some(inspectable);
 
     let builder = tauri::Builder::default()
@@ -97,12 +101,16 @@ fn dev_server_capability(dev_url: &str) -> String {
 const TEST_IDENTIFIER: &str = "chat.dirac.dev";
 
 /// Whether a computer the phone is connected to (USB or wireless debugging)
-/// may attach to the app's webview, as the Android suite does. Only the test
-/// build may: whoever attaches can do all the page can, with every account's
-/// session and keys, so any other build, whatever it is called, keeps it shut.
+/// may attach to the app's webview, as the Android suite does. Whoever
+/// attaches can do all the page can, with every account's session and keys,
+/// so only the test build may, and only when its build asks for it: a debug
+/// build, or a release build made with `DIRAC_WEBVIEW_INSPECTION=1` (the
+/// Android suite's, and `scripts/build-android.ps1`). The test builds from CI,
+/// which people sign in to with their real accounts, never set it; any other
+/// build, whatever it is called, keeps it shut.
 #[cfg_attr(not(mobile), allow(dead_code))]
-fn webview_inspectable(identifier: &str) -> bool {
-    identifier == TEST_IDENTIFIER
+fn webview_inspectable(identifier: &str, debug: bool, requested: Option<&str>) -> bool {
+    identifier == TEST_IDENTIFIER && (debug || requested == Some("1"))
 }
 
 #[cfg(test)]
@@ -110,8 +118,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_test_builds_let_a_computer_attach_to_the_webview() {
-        assert!(webview_inspectable("chat.dirac.dev"));
+    fn only_test_builds_that_ask_let_a_computer_attach_to_the_webview() {
+        // A debug build, or a release build made with the flag.
+        assert!(webview_inspectable("chat.dirac.dev", true, None));
+        assert!(webview_inspectable("chat.dirac.dev", false, Some("1")));
+        // A release build without it, as CI makes them, or with anything else.
+        for requested in [
+            None,
+            Some("0"),
+            Some(""),
+            Some("true"),
+            Some("1 "),
+            Some("yes"),
+        ] {
+            assert!(
+                !webview_inspectable("chat.dirac.dev", false, requested),
+                "{requested:?}"
+            );
+        }
         for other in [
             "chat.dirac",
             "chat.dirac.beta",
@@ -119,14 +143,18 @@ mod tests {
             "Chat.Dirac.Dev",
             "",
         ] {
-            assert!(!webview_inspectable(other), "{other}");
+            for debug in [false, true] {
+                assert!(!webview_inspectable(other, debug, Some("1")), "{other}");
+            }
         }
         // The app users install is not the test build, which is the one the
         // dev configuration builds.
         let config = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
         let production = config(include_str!("../tauri.conf.json"));
         assert!(!webview_inspectable(
-            production["identifier"].as_str().unwrap()
+            production["identifier"].as_str().unwrap(),
+            true,
+            Some("1")
         ));
         let test = config(include_str!("../tauri.dev.conf.json"));
         assert_eq!(test["identifier"], TEST_IDENTIFIER);
