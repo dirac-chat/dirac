@@ -21,6 +21,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The room header shows a plain room icon for rooms without a picture, and headers have a soft shadow.
 - Settings group the rows of each section into one card with dividers.
 - The message composer has no border.
+- Emoji are always shown as Twemoji, avatars are always rounded squares, the people following the conversation always show as small avatars under the composer, names always take their role's color (each person has a color of their own in direct chats), and messages use the Modern or Compact layout: the Twitter Emoji, Round Avatars, Avatar Following Indicator and Legacy Username Color settings and the Bubble layout are gone.
 
 ### Fixed
 

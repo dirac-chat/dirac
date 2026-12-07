@@ -178,15 +178,6 @@ function SelectMessageSpacing() {
 }
 
 function Layout() {
-  const [legacyUsernameColor, setLegacyUsernameColor] = useSetting(
-    settingsAtom,
-    'legacyUsernameColor'
-  );
-  const [followingConversationAvatarStack, setFollowingConversationAvatarStack] = useSetting(
-    settingsAtom,
-    'followingConversationAvatarStack'
-  );
-
   return (
     <Box direction="Column" gap="100">
       <Text size="L400">Layout</Text>
@@ -195,31 +186,6 @@ function Layout() {
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile title="Message Spacing" after={<SelectMessageSpacing />} />
-      </SequenceCard>
-      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
-        <SettingTile
-          title="Avatar Following Indicator"
-          description="Show tiny overlapping reader avatars instead of the following-conversation text."
-          after={
-            <Switch
-              variant="Primary"
-              value={followingConversationAvatarStack}
-              onChange={setFollowingConversationAvatarStack}
-            />
-          }
-        />
-      </SequenceCard>
-      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
-        <SettingTile
-          title="Legacy Username Color"
-          after={
-            <Switch
-              variant="Primary"
-              value={legacyUsernameColor}
-              onChange={setLegacyUsernameColor}
-            />
-          }
-        />
       </SequenceCard>
     </Box>
   );

@@ -25,10 +25,6 @@ export const MessageBase = style({
     },
   },
 });
-export const MessageBaseBubbleCollapsed = style({
-  paddingTop: 0,
-});
-
 // Signal the first CSS hover even if layout changes under a stationary pointer
 // and no pointerenter reaches React. The invisible pseudo-element lets the
 // message's own highlight animation run independently.
@@ -121,10 +117,6 @@ export const MessageHoverSenderId = style({
       },
     },
   },
-});
-
-export const BubbleAvatarBase = style({
-  paddingTop: 0,
 });
 
 export const MessageAvatar = style({

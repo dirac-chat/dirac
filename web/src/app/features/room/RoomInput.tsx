@@ -215,7 +215,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [enterForNewline] = useSetting(settingsAtom, 'enterForNewline');
     const [isMarkdown] = useSetting(settingsAtom, 'isMarkdown');
     const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
-    const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
     const emojiBtnRef = useRef<HTMLButtonElement>(null);
     const pushNotice = usePushNotice();
 
@@ -293,7 +292,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
 
     // The same color the timeline gives the name.
     const details = useRoomDetails(roomId);
-    const senderLook = useSenderLook(roomId, details, legacyUsernameColor || direct);
+    const senderLook = useSenderLook(roomId, details, direct);
     // The homeserver refuses a poll from someone the room does not let start
     // one, after the dialog would have closed; so it is not offered then.
     const pollPermission = useCanStartPoll(roomId);

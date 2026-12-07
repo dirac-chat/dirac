@@ -6,7 +6,7 @@
 }
 
 :root {
-  --font-emoji: 'Twemoji_DISABLED';
+  --font-emoji: 'Twemoji';
   --font-secondary: 'Onest Variable', var(--font-emoji), sans-serif;
 }
 

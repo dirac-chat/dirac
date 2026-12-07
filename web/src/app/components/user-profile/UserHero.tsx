@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Avatar, Box, color, config, Icon, Icons, Text } from 'folds';
+import { Avatar, Box, color, Icon, Icons, Text } from 'folds';
 import classNames from 'classnames';
 import * as css from './styles.css';
 import { UserAvatar } from '../user-avatar';
@@ -8,8 +8,6 @@ import { getMxIdLocalPart } from '../../utils/matrix';
 import { BreakWord, LineClamp3 } from '../../styles/Text.css';
 import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
-import { useSetting } from '../../state/hooks/settings';
-import { settingsAtom } from '../../state/settings';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import { AvatarViewer } from '../avatar/AvatarViewer';
 
@@ -20,9 +18,7 @@ type UserHeroProps = {
 };
 export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
   const [viewAvatar, setViewAvatar] = useState(false);
-  const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
   const preview = useAvatarMedia(avatarUrl, { size: 128, eager: true });
-  const avatarRadii = roundAvatars ? 'Pill' : '400';
 
   return (
     <Box direction="Column" className={css.UserHero}>
@@ -48,7 +44,8 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
           className={css.UserAvatarContainer}
           style={{
             backgroundColor: color.Surface.Container,
-            borderRadius: roundAvatars ? config.radii.Pill : config.radii.R400,
+            // The avatars' shared square-ish corner (Folds' Avatar radii 400).
+            borderRadius: '25%',
           }}
           badge={
             presence && <PresenceBadge presence={presence.presence} status={presence.status} />
@@ -59,7 +56,6 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
             onClick={avatarUrl ? () => setViewAvatar(true) : undefined}
             className={css.UserHeroAvatar}
             size="500"
-            radii={avatarRadii}
           >
             <UserAvatar
               className={css.UserHeroAvatarImg}

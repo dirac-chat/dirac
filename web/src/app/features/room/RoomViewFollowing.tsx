@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Avatar, Box, Icon, Icons, Text, as, config } from 'folds';
+import { Avatar, Box, Icon, Icons, as } from 'folds';
 import classNames from 'classnames';
 
 import * as css from './RoomViewFollowing.css';
@@ -36,10 +36,6 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
   ({ className, roomId, focus, ...props }, ref) => {
     const account = useAccount();
     const mediaUrl = useMediaUrl();
-    const [followingConversationAvatarStack] = useSetting(
-      settingsAtom,
-      'followingConversationAvatarStack'
-    );
     const [showHiddenEvents] = useSetting(settingsAtom, 'showHiddenEvents');
     const [open, setOpen] = useState(false);
     // The same stream the timeline shows, so nothing is loaded twice.
@@ -126,103 +122,37 @@ export const RoomViewFollowing = as<'div', RoomViewFollowingProps>(
           className={classNames(
             css.RoomViewFollowing({
               clickable: names.length > 0,
-              avatarStack: followingConversationAvatarStack,
             }),
             className
           )}
           alignItems="Center"
-          justifyContent={followingConversationAvatarStack ? 'Center' : 'End'}
-          gap={followingConversationAvatarStack ? '0' : '200'}
+          justifyContent="Center"
           title={names.length > 0 ? 'Show read receipts' : undefined}
           aria-label={names.length > 0 ? 'Show users following the conversation' : undefined}
           {...props}
           ref={ref}
         >
-          {names.length > 0 &&
-            (followingConversationAvatarStack ? (
-              <Box className={css.ReadersAvatarStack} alignItems="Center">
-                {avatarReaders.map((reader, index) => (
-                  <Avatar
-                    key={reader.readerId}
-                    className={css.ReaderAvatar}
-                    size="200"
-                    radii="Pill"
-                    style={{ zIndex: avatarReaders.length - index }}
-                    title={reader.name}
-                    data-user-id={reader.readerId}
-                  >
-                    <UserAvatar
-                      userId={reader.readerId}
-                      src={reader.avatarUrl}
-                      alt={reader.name}
-                      renderFallback={() => <Icon size="50" src={Icons.User} filled />}
-                    />
-                  </Avatar>
-                ))}
-              </Box>
-            ) : (
-              <>
-                <Icon style={{ opacity: config.opacity.P300 }} size="100" src={Icons.CheckTwice} />
-                <Text size="T300" truncate>
-                  {names.length === 1 && (
-                    <>
-                      <b>{names[0]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' is following the conversation.'}
-                      </Text>
-                    </>
-                  )}
-                  {names.length === 2 && (
-                    <>
-                      <b>{names[0]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' and '}
-                      </Text>
-                      <b>{names[1]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' are following the conversation.'}
-                      </Text>
-                    </>
-                  )}
-                  {names.length === 3 && (
-                    <>
-                      <b>{names[0]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {', '}
-                      </Text>
-                      <b>{names[1]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' and '}
-                      </Text>
-                      <b>{names[2]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' are following the conversation.'}
-                      </Text>
-                    </>
-                  )}
-                  {names.length > 3 && (
-                    <>
-                      <b>{names[0]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {', '}
-                      </Text>
-                      <b>{names[1]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {', '}
-                      </Text>
-                      <b>{names[2]}</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' and '}
-                      </Text>
-                      <b>{names.length - 3} others</b>
-                      <Text as="span" size="Inherit" priority="300">
-                        {' are following the conversation.'}
-                      </Text>
-                    </>
-                  )}
-                </Text>
-              </>
-            ))}
+          {names.length > 0 && (
+            <Box className={css.ReadersAvatarStack} alignItems="Center">
+              {avatarReaders.map((reader, index) => (
+                <Avatar
+                  key={reader.readerId}
+                  className={css.ReaderAvatar}
+                  size="200"
+                  style={{ zIndex: avatarReaders.length - index }}
+                  title={reader.name}
+                  data-user-id={reader.readerId}
+                >
+                  <UserAvatar
+                    userId={reader.readerId}
+                    src={reader.avatarUrl}
+                    alt={reader.name}
+                    renderFallback={() => <Icon size="50" src={Icons.User} filled />}
+                  />
+                </Avatar>
+              ))}
+            </Box>
+          )}
         </Box>
       </>
     );

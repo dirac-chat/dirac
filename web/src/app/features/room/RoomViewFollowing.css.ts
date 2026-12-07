@@ -14,7 +14,7 @@ export const RoomViewFollowing = recipe({
     DefaultReset,
     {
       minHeight: toRem(28),
-      padding: `0 ${config.space.S400}`,
+      padding: `0 ${config.space.S300}`,
       width: '100%',
       backgroundColor: color.Surface.Container,
       color: color.Surface.OnContainer,
@@ -33,11 +33,6 @@ export const RoomViewFollowing = recipe({
             color: color.Primary.Main,
           },
         },
-      },
-    },
-    avatarStack: {
-      true: {
-        padding: `0 ${config.space.S300}`,
       },
     },
   },

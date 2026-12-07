@@ -83,6 +83,7 @@ type SearchResultGroupProps = {
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   headerAction?: ReactNode;
   showReplyContext?: boolean;
+  /** Every sender in a color of their own, from their user ID, as in direct chats. */
   legacyUsernameColor?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;

@@ -34,7 +34,6 @@ import { useSetAtom } from 'jotai';
 import { BackendError } from '../../../../backend/client';
 import {
   AvatarBase,
-  BubbleLayout,
   CompactLayout,
   MessageBase,
   ModernLayout,
@@ -44,7 +43,7 @@ import {
 } from '../../../components/message';
 import { trimReplyFromBody } from '../../../utils/room';
 import { FALLBACK_MIMETYPE } from '../../../utils/mimeTypes';
-import { MessageLayout, MessageSpacing, settingsAtom } from '../../../state/settings';
+import { MessageLayout, MessageSpacing } from '../../../state/settings';
 import * as css from './styles.css';
 import { useMessageViewerAtom } from './messageViewer';
 import { readEventSource } from './eventSource';
@@ -55,7 +54,6 @@ import { UserAvatar } from '../../../components/user-avatar';
 import { copyToClipboard, copyToClipboardWhenReady } from '../../../utils/dom';
 import { stopPropagation } from '../../../utils/keyboard';
 import { getMatrixToRoomEvent } from '../../../plugins/matrix-to';
-import { useSetting } from '../../../state/hooks/settings';
 import { MATRIX_SPOILER_PROPERTY_NAME } from '../../../../types/matrix/common';
 import {
   HIDE_USER_MEDIA_TITLE,
@@ -912,8 +910,6 @@ export const Message = as<'div', MessageProps>(
     ref
   ) => {
     const mediaUrl = useMediaUrl();
-    const [roundAvatars] = useSetting(settingsAtom, 'roundAvatars');
-    const avatarRadii = roundAvatars ? 'Pill' : '400';
     const senderId = item.sender;
     const redacted = item.body.t === 'redacted';
 
@@ -1026,11 +1022,7 @@ export const Message = as<'div', MessageProps>(
             onContextMenu={onUserClick}
             onClick={onUsernameClick}
           >
-            <Text
-              as="span"
-              size={messageLayout === MessageLayout.Bubble ? 'T300' : 'T400'}
-              truncate
-            >
+            <Text as="span" size="T400" truncate>
               <UsernameBold>{senderDisplayName}</UsernameBold>
             </Text>
           </Username>
@@ -1058,14 +1050,11 @@ export const Message = as<'div', MessageProps>(
     );
 
     const avatarJSX = !collapse && messageLayout !== MessageLayout.Compact && (
-      <AvatarBase
-        className={messageLayout === MessageLayout.Bubble ? css.BubbleAvatarBase : undefined}
-      >
+      <AvatarBase>
         <Avatar
           className={css.MessageAvatar}
           as="button"
           size="300"
-          radii={avatarRadii}
           data-user-id={senderId}
           onClick={onUserClick}
         >
@@ -1179,7 +1168,6 @@ export const Message = as<'div', MessageProps>(
     return (
       <MessageBase
         className={classNames(css.MessageBase, className, {
-          [css.MessageBaseBubbleCollapsed]: messageLayout === MessageLayout.Bubble && collapse,
           [css.MessageToolbarPending]: !everInteracted,
         })}
         tabIndex={0}
@@ -1547,17 +1535,7 @@ export const Message = as<'div', MessageProps>(
             {msgContentJSX}
           </CompactLayout>
         )}
-        {messageLayout === MessageLayout.Bubble && (
-          <BubbleLayout
-            before={avatarJSX}
-            header={headerJSX}
-            onContextMenu={handleContextMenu}
-            {...longPressHandlers}
-          >
-            {msgContentJSX}
-          </BubbleLayout>
-        )}
-        {messageLayout !== MessageLayout.Compact && messageLayout !== MessageLayout.Bubble && (
+        {messageLayout !== MessageLayout.Compact && (
           <ModernLayout before={avatarJSX} onContextMenu={handleContextMenu} {...longPressHandlers}>
             {headerJSX}
             {msgContentJSX}

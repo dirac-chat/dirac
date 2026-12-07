@@ -82,11 +82,10 @@ export function useRoomEventSummaryRenderer(
   const { linkifyOpts, htmlReactParserOptions } = useMessageParsing(roomId, memberOf);
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
   const urlPreview = useLinkPreviews(useRoomSummary(roomId));
-  const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   // Names in the color of their power tag, with its icon, as in the timeline.
-  const senderLook = useSenderLook(roomId, useRoomDetails(roomId), legacyUsernameColor || direct);
+  const senderLook = useSenderLook(roomId, useRoomDetails(roomId), direct);
   const senderColor = useCallback((userId: string) => senderLook(userId).color, [senderLook]);
 
   return {

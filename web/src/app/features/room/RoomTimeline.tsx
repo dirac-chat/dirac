@@ -401,7 +401,6 @@ const renderMessageBody = (
           }
           imageThumbnailPreference={ctx.thumbnailPreference}
           showDeveloperTools={ctx.showDeveloperTools}
-          outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
         />
       </>
     );
@@ -642,7 +641,6 @@ function TimelineRowInner({
           onReactionToggle={ctx.onReactionToggle}
           onEdit={ctx.onEdit}
           onPinToggle={ctx.onPinToggle}
-          outlineAttachment={ctx.messageLayout === MessageLayout.Bubble}
           onImageViewerRequest={ctx.onImageViewerRequest}
           thumbnailPreference={ctx.thumbnailPreference}
           mediaAutoLoad={ctx.mediaAutoLoad}
@@ -886,7 +884,6 @@ export function RoomTimeline({
   const [hideActivity] = useSetting(settingsAtom, 'hideActivity');
   const [messageLayout] = useSetting(settingsAtom, 'messageLayout');
   const [messageSpacing] = useSetting(settingsAtom, 'messageSpacing');
-  const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hideMembershipEvents] = useSetting(settingsAtom, 'hideMembershipEvents');
   const [hideNickAvatarEvents] = useSetting(settingsAtom, 'hideNickAvatarEvents');
   const mediaAutoLoad = useRoomMediaAutoLoad(roomId);
@@ -911,7 +908,7 @@ export function RoomTimeline({
   const canPinEvent = permissions.stateEvent('m.room.pinned_events');
   // Names in the color of their power tag; in a direct chat, and with the
   // legacy setting, in a color of each user's own.
-  const senderLook = useSenderLook(roomId, details, legacyUsernameColor || direct);
+  const senderLook = useSenderLook(roomId, details, direct);
   const senderColor = useCallback((userId: string) => senderLook(userId).color, [senderLook]);
 
   // ---- what the room holds

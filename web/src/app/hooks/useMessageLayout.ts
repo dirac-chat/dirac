@@ -17,10 +17,6 @@ export const useMessageLayoutItems = (): MessageLayoutItem[] =>
         layout: MessageLayout.Compact,
         name: 'Compact',
       },
-      {
-        layout: MessageLayout.Bubble,
-        name: 'Bubble',
-      },
     ],
     []
   );

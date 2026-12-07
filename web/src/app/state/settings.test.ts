@@ -100,3 +100,34 @@ test('avatar optimization defaults on and keeps an independent opt-out', async (
   assert.equal(settings.optimizeAvatars, false);
   assert.equal(settings.optimizePackImages, true);
 });
+
+test('drops the retired display choices from stored settings and never writes them back', async () => {
+  const mod = await import('./settings');
+  const stored = {
+    twitterEmoji: false,
+    roundAvatars: true,
+    followingConversationAvatarStack: false,
+    legacyUsernameColor: true,
+    hour24Clock: true,
+    messageSpacing: '200',
+  };
+  const settings = await loadSettings(stored);
+  mod.RETIRED_SETTINGS.forEach((key) => assert.equal(key in settings, false, key));
+  // The other choices are kept as they were.
+  assert.equal(settings.hour24Clock, true);
+  assert.equal(settings.messageSpacing, '200');
+  mod.setSettings(settings);
+  const written = JSON.parse(store.get('settings') ?? '{}') as Record<string, unknown>;
+  mod.RETIRED_SETTINGS.forEach((key) => assert.equal(key in written, false, key));
+  assert.equal(written.hour24Clock, true);
+});
+
+test('reads a stored Bubble layout, or any unknown one, as Modern and keeps Compact', async () => {
+  const { MessageLayout } = await import('./settings');
+  assert.equal((await loadSettings({ messageLayout: 2 })).messageLayout, MessageLayout.Modern);
+  assert.equal((await loadSettings({ messageLayout: 7 })).messageLayout, MessageLayout.Modern);
+  assert.equal((await loadSettings({ messageLayout: '1' })).messageLayout, MessageLayout.Modern);
+  assert.equal((await loadSettings({ messageLayout: 1 })).messageLayout, MessageLayout.Compact);
+  assert.equal((await loadSettings({ messageLayout: 0 })).messageLayout, MessageLayout.Modern);
+  assert.equal((await loadSettings()).messageLayout, MessageLayout.Modern);
+});

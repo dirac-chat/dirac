@@ -31,18 +31,6 @@ import { useMediaClient } from '../../hooks/useMediaClient';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { userIdName } from '../../hooks/useMembers';
 
-function SystemEmojiFeature() {
-  const [twitterEmoji] = useSetting(settingsAtom, 'twitterEmoji');
-
-  if (twitterEmoji) {
-    document.documentElement.style.setProperty('--font-emoji', 'Twemoji');
-  } else {
-    document.documentElement.style.setProperty('--font-emoji', 'Twemoji_DISABLED');
-  }
-
-  return null;
-}
-
 function PageZoomFeature() {
   const [pageZoom] = useSetting(settingsAtom, 'pageZoom');
 
@@ -353,7 +341,6 @@ function MessageNotifications() {
 export function ClientNonUIFeatures() {
   return (
     <>
-      <SystemEmojiFeature />
       <PageZoomFeature />
       <ImageHoverFitFeature />
       <FaviconUpdater />

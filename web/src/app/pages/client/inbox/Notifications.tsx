@@ -104,7 +104,6 @@ export function Notifications() {
   const setMobileNavOpen = useSetMobileNavOpen();
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
-  const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
 
@@ -397,7 +396,7 @@ export function Notifications() {
                             onOpen={(roomId, eventId, threadRootId) =>
                               navigateRoom(roomId, eventId, undefined, threadRootId)
                             }
-                            legacyUsernameColor={legacyUsernameColor || mDirects.has(group.roomId)}
+                            legacyUsernameColor={mDirects.has(group.roomId)}
                             hour24Clock={hour24Clock}
                             dateFormatString={dateFormatString}
                           />

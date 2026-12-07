@@ -35,6 +35,29 @@ const run = async (page) => {
   const tile = (title) => page.getByText(title, { exact: true }).locator('xpath=../..');
 
   await page.goto(loginUrl);
+  // Settings stored by a build that still offered the retired display
+  // choices, with the Bubble layout: they are ignored, not shown, and dropped
+  // from what is written back.
+  const retired = [
+    'twitterEmoji',
+    'roundAvatars',
+    'followingConversationAvatarStack',
+    'legacyUsernameColor',
+  ];
+  await page.evaluate(() =>
+    localStorage.setItem(
+      'settings',
+      JSON.stringify({
+        twitterEmoji: false,
+        roundAvatars: true,
+        followingConversationAvatarStack: false,
+        legacyUsernameColor: true,
+        messageLayout: 2,
+        hour24Clock: false,
+      })
+    )
+  );
+  await page.reload();
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -50,6 +73,20 @@ const run = async (page) => {
   assert.equal(await hour24.getAttribute('aria-checked'), 'false');
   await hour24.click();
   assert.equal(await hour24.getAttribute('aria-checked'), 'true');
+  for (const gone of ['Twitter Emoji', 'Round Avatars']) {
+    assert.equal(await page.getByText(gone, { exact: true }).count(), 0, gone);
+  }
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('settings') ?? '{}'));
+  assert.equal(stored.hour24Clock, true);
+  retired.forEach((key) => assert.equal(key in stored, false, `${key} was written back`));
+  assert.equal(stored.messageLayout, 0, 'a stored Bubble layout is read as Modern');
+  await menu('Messages').click();
+  await tile('Message Layout').getByText('Modern', { exact: true }).waitFor(PATIENCE);
+  for (const gone of ['Avatar Following Indicator', 'Legacy Username Color']) {
+    assert.equal(await page.getByText(gone, { exact: true }).count(), 0, gone);
+  }
+  await menu('General').click();
+  await hour24.waitFor(PATIENCE);
 
   // The account's name changes for everyone.
   await menu('Account').click();

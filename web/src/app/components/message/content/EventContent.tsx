@@ -1,6 +1,6 @@
 import { Box, Icon, IconSrc } from 'folds';
 import React, { ReactNode } from 'react';
-import { BubbleLayout, CompactLayout, ModernLayout } from '..';
+import { CompactLayout, ModernLayout } from '..';
 import { MessageLayout } from '../../../state/settings';
 
 export type EventContentProps = {
@@ -32,13 +32,6 @@ export function EventContent({ messageLayout, time, iconSrc, content }: EventCon
 
   if (messageLayout === MessageLayout.Compact) {
     return <CompactLayout before={beforeJSX}>{msgContentJSX}</CompactLayout>;
-  }
-  if (messageLayout === MessageLayout.Bubble) {
-    return (
-      <BubbleLayout hideBubble before={beforeJSX}>
-        {msgContentJSX}
-      </BubbleLayout>
-    );
   }
   return <ModernLayout before={beforeJSX}>{msgContentJSX}</ModernLayout>;
 }

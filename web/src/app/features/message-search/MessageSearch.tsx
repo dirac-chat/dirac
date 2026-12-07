@@ -345,7 +345,6 @@ export function MessageSearch({
       }),
     [joinedRooms, roomKinds, mDirects]
   );
-  const [legacyUsernameColor] = useSetting(settingsAtom, 'legacyUsernameColor');
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const {
@@ -1236,7 +1235,7 @@ export function MessageSearch({
                     onOpen={(roomId, eventId, threadRootId) =>
                       navigateRoom(roomId, eventId, undefined, threadRootId)
                     }
-                    legacyUsernameColor={legacyUsernameColor || mDirects.has(groupRoom.roomId)}
+                    legacyUsernameColor={mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}
                     dateFormatString={dateFormatString}
                   />

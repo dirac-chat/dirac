@@ -31,10 +31,11 @@ export type ImageViewerMetadataPanelTab = 'metadata' | 'character-card' | 'gener
  * as `always`.
  */
 export type MediaAutoLoadMode = 'always' | 'unmetered' | 'never';
+// The stored values are kept: 2 was the Bubble layout, which is gone and is
+// read as Modern (`readMessageLayout`).
 export enum MessageLayout {
   Modern = 0,
   Compact = 1,
-  Bubble = 2,
 }
 
 export interface Settings {
@@ -45,14 +46,11 @@ export interface Settings {
   monochromeMode?: boolean;
   isMarkdown: boolean;
   editorToolbar: boolean;
-  twitterEmoji: boolean;
-  roundAvatars: boolean;
   pageZoom: number;
   hideActivity: boolean;
   // Whether member lists and profiles show presence. Turned off, nothing is
   // asked about anyone's presence. Per-device.
   showPresence: boolean;
-  followingConversationAvatarStack: boolean;
 
   isPeopleDrawer: boolean;
   memberSortFilterIndex: number;
@@ -71,7 +69,6 @@ export interface Settings {
   urlPreview: boolean;
   showHiddenEvents: boolean;
   showRedactedContent: boolean;
-  legacyUsernameColor: boolean;
   compactImageAttachmentMessages: boolean;
   wrapCompactImageAttachmentMessages: boolean;
   timelineImageThumbnails: boolean;
@@ -138,12 +135,9 @@ const defaultSettings: Settings = {
   monochromeMode: false,
   isMarkdown: true,
   editorToolbar: false,
-  twitterEmoji: true,
-  roundAvatars: true,
   pageZoom: 100,
   hideActivity: false,
   showPresence: true,
-  followingConversationAvatarStack: true,
 
   isPeopleDrawer: true,
   memberSortFilterIndex: 0,
@@ -157,7 +151,6 @@ const defaultSettings: Settings = {
   urlPreview: true,
   showHiddenEvents: false,
   showRedactedContent: false,
-  legacyUsernameColor: false,
   compactImageAttachmentMessages: true,
   wrapCompactImageAttachmentMessages: false,
   timelineImageThumbnails: true,
@@ -212,10 +205,31 @@ export const migrateMediaAutoLoad = (stored: unknown): MediaAutoLoadMode => {
   return defaultSettings.mediaAutoLoad;
 };
 
-export const getSettings = () => {
+/**
+ * Display choices that are no longer offered: what they chose is now simply
+ * what the app does (Twemoji, square-ish avatars, the avatar stack of who
+ * follows the conversation, names in their role's color). A stored value is
+ * dropped when the settings are read, so it is never applied and never
+ * written back.
+ */
+export const RETIRED_SETTINGS = [
+  'twitterEmoji',
+  'roundAvatars',
+  'followingConversationAvatarStack',
+  'legacyUsernameColor',
+] as const;
+
+/** A stored message layout; anything but Compact (Bubble, or unknown) is Modern. */
+export const readMessageLayout = (stored: unknown): MessageLayout =>
+  stored === MessageLayout.Compact ? MessageLayout.Compact : MessageLayout.Modern;
+
+export const getSettings = (): Settings => {
   const settings = localStorage.getItem(STORAGE_KEY);
   if (settings === null) return defaultSettings;
   const parsed = JSON.parse(settings) as Partial<Settings>;
+  RETIRED_SETTINGS.forEach((key) => {
+    delete (parsed as Record<string, unknown>)[key];
+  });
   // Migration: `mediaAutoLoad` was a boolean before it grew the unmetered
   // state. Its `Partial<Settings>` type is a lie for storage written by an
   // older build, so the raw value is what gets migrated.
@@ -248,6 +262,7 @@ export const getSettings = () => {
   return {
     ...defaultSettings,
     ...parsed,
+    messageLayout: readMessageLayout(parsed.messageLayout),
     mediaAutoLoad,
     mediaAutoLoadDecided,
     imageCompression,
