@@ -14696,10 +14696,14 @@ async fn single_sign_on_goes_through_the_homeserver_page() {
         return;
     };
     const SESSION: &str = "sso-session-for-the-test";
+    const DEVICE: &str = "sso-device-for-the-test";
     let sent_auth = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
     let proxy = {
         let sent_auth = sent_auth.clone();
         Proxy::start(&homeserver, move |seen| {
+            if seen.method == "GET" && seen.path.ends_with("/devices") {
+                return Verdict::Answer(200, json!({ "devices": [{ "device_id": DEVICE }] }));
+            }
             if !(seen.method == "POST" && seen.path.ends_with("/delete_devices")) {
                 return Verdict::Forward;
             }
@@ -14744,7 +14748,7 @@ async fn single_sign_on_goes_through_the_homeserver_page() {
     ui.try_request_answering::<p::DevicesDelete>(
         Some(&mxid),
         DeleteDevicesParams {
-            device_ids: vec!["NOSUCHDEVICE".to_owned()],
+            device_ids: vec![DEVICE.to_owned()],
         },
         |kind, data| {
             assert_eq!(kind, p::AskKind::Uia);
