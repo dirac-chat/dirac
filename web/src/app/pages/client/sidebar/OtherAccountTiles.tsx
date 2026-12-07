@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, ReactNode, useCallback, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, Ref, useCallback, useState } from 'react';
 import {
   Box,
   Icon,
@@ -107,10 +107,11 @@ type TileMenuProps = {
   space?: RoomSummary;
   close: () => void;
   mobile: boolean;
+  ref?: Ref<HTMLDivElement>;
 };
 
 /** The menu of another account's space or Home: as that account. */
-export function OtherTileMenu({ rooms, unread, space, close, mobile }: TileMenuProps) {
+export function OtherTileMenu({ rooms, unread, space, close, mobile, ref }: TileMenuProps) {
   const command = useCommand();
   const copyLink = async () => {
     if (!space) return;
@@ -124,7 +125,7 @@ export function OtherTileMenu({ rooms, unread, space, close, mobile }: TileMenuP
     close();
   };
   return (
-    <Menu style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
+    <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
       <Box
         direction="Column"
         gap="100"

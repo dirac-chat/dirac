@@ -1,7 +1,8 @@
 // What is opened under one account never acts as another, against a test
 // homeserver with two accounts signed in in one tab: another account's
 // space that it never visited and Join with Address from its add button open
-// in that account; Back from a switch, from the tab's first page, returns to
+// in that account, and the space's menu dismisses and acts in that account;
+// Back from a switch, from the tab's first page, returns to
 // the first account; a settings dialog open on a phone closes when another
 // account is switched to; a page notification opens its own account; and
 // Back after Add Account returns to the first account. Switches go through
@@ -169,6 +170,62 @@ const run = async (context, page) => {
       assert.match(decodeURIComponent(now.path), /\/lobby\/?/);
     });
     await page.getByText('Morgan Shed').first().waitFor(PATIENCE);
+  });
+
+  await step('foreign space menu', async () => {
+    await page.evaluate(
+      (account) => window.diracSwitchAccount(account, { kind: 'home' }),
+      a.userId
+    );
+    await showsAccount(page, a.userId);
+    const tile = page.locator(`${group(b)} button[data-id="${yard}"]`);
+    const markRead = page.getByRole('button', { name: 'Mark as Read', exact: true });
+    const copyLink = page.getByRole('button', { name: 'Copy Link', exact: true });
+    const row = page.locator(`[data-room-id="${notes}"]`).first();
+    const openMenu = async () => {
+      await tile.click({ button: 'right', ...PATIENCE });
+      await copyLink.waitFor(PATIENCE);
+    };
+    const roomOpens = async () => {
+      await copyLink.waitFor({ state: 'detached', timeout: 5000 });
+      await row.click(PATIENCE);
+      await page.getByTestId('room-title').getByText('Avery Notes').waitFor(PATIENCE);
+      await showsAccount(page, a.userId);
+    };
+
+    await openMenu();
+    assert.equal(await markRead.getAttribute('aria-disabled'), 'true');
+    // Click the popout's backdrop as a user would, then click the room row.
+    await page.mouse.click(1000, 400);
+    await roomOpens();
+
+    await page.locator(`${group(a)} [data-testid="home-tab"]`).click(PATIENCE);
+    await openMenu();
+    await page.keyboard.press('Escape');
+    await roomOpens();
+
+    // Observe the text at the clipboard boundary in all three browser engines.
+    await page.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (text) => Reflect.set(window, 'copiedSpace', text) },
+      });
+    });
+    await openMenu();
+    await copyLink.click(PATIENCE);
+    await copyLink.waitFor({ state: 'detached', ...PATIENCE });
+    const copied = await page.evaluate(() => Reflect.get(window, 'copiedSpace'));
+    assert.equal(copied?.split('?')[0], `https://matrix.to/#/${yard}`);
+    await showsAccount(page, a.userId);
+
+    await outsider.join(shed);
+    await outsider.send(shed, 'Unread in the other account');
+    const unread = tile.getByTestId('unread-badge');
+    await unread.waitFor(PATIENCE);
+    await openMenu();
+    await markRead.click(PATIENCE);
+    await copyLink.waitFor({ state: 'detached', ...PATIENCE });
+    await unread.waitFor({ state: 'detached', ...PATIENCE });
+    await showsAccount(page, a.userId);
   });
 
   await step('join with address', async () => {
