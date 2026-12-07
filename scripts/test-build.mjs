@@ -11,6 +11,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isVersion } from './version.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -30,15 +31,16 @@ export function appVersion() {
 }
 
 /**
- * `base` with `-test.` and the first seven characters of `commit`. A short
- * commit of digits alone gets a `g` before it (as in `git describe`): a
- * number with a leading zero is not a valid semver identifier.
+ * `base` with `-test.` and the first seven characters of `commit`, or with
+ * `.test.` after a pre-release (2.0.0-alpha.1.test.abc1234). A short commit of
+ * digits alone gets a `g` before it (as in `git describe`): a number with a
+ * leading zero is not a valid semver identifier.
  */
 export function testVersion(base, commit) {
-  if (!/^\d+\.\d+\.\d+$/.test(base)) throw new Error(`not a release version: ${base}`);
+  if (!isVersion(base)) throw new Error(`not a release version: ${base}`);
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`not a full commit hash: ${commit}`);
   const short = commit.slice(0, 7);
-  return `${base}-test.${/^\d+$/.test(short) ? `g${short}` : short}`;
+  return `${base}${base.includes('-') ? '.' : '-'}test.${/^\d+$/.test(short) ? `g${short}` : short}`;
 }
 
 /** The Android version code of the workflow's run `runNumber`. */

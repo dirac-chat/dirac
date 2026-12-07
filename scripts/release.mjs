@@ -2,7 +2,8 @@
 // Release bookkeeping: one command to prepare a release, one to check that a tag is releasable.
 //
 //   npm run release:prepare <x.y.z>   sets the version in every file and turns the changelog's
-//                                     [Unreleased] section into that version's section
+//                                     [Unreleased] section into that version's section; a
+//                                     pre-release is x.y.z-alpha.N, -beta.N or -rc.N (scripts/version.mjs)
 //   npm run release:check <tag>       fails unless every version field and the changelog match the tag
 //                                     (CI runs this first for every release tag)
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -10,9 +11,9 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { ChangelogError, extract, parse, release } from './changelog.mjs';
+import { isTag, isVersion } from './version.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)$/;
 
 const read = (rel, base = root) => readFileSync(join(base, rel), 'utf8');
 const json = (rel, base) => JSON.parse(read(rel, base));
@@ -34,14 +35,14 @@ export function versions(base = root) {
 
 // Returns the release notes for the tag, or throws listing everything that does not match it.
 export function check(tag, base = root) {
-  const match = /^v(\d+\.\d+\.\d+)$/.exec(tag);
-  if (!match) throw new ChangelogError(`not a release tag (expected vX.Y.Z): ${tag}`);
+  if (!isTag(tag)) throw new ChangelogError(`not a release tag (expected vX.Y.Z or vX.Y.Z-alpha.N, -beta.N, -rc.N): ${tag}`);
+  const wanted = tag.slice(1);
   const wrong = Object.entries(versions(base))
-    .filter(([, version]) => version !== match[1])
+    .filter(([, version]) => version !== wanted)
     .map(([file, version]) => `${file} says ${version ?? 'nothing'}`);
   for (const lock of ['package-lock.json', 'web/package-lock.json']) {
     const version = json(lock, base).packages?.['']?.version;
-    if (version !== match[1]) wrong.push(`${lock} root package says ${version ?? 'nothing'}`);
+    if (version !== wanted) wrong.push(`${lock} root package says ${version ?? 'nothing'}`);
   }
   if (wrong.length) throw new ChangelogError(`version fields do not match ${tag}: ${wrong.join('; ')}`);
   const changelog = read('CHANGELOG.md', base);
@@ -55,7 +56,7 @@ export function check(tag, base = root) {
 }
 
 function prepare(version) {
-  if (!SEMVER.test(version ?? '')) throw new ChangelogError('usage: npm run release:prepare <x.y.z>');
+  if (!isVersion(version)) throw new ChangelogError('usage: npm run release:prepare <x.y.z | x.y.z-alpha.N | x.y.z-beta.N | x.y.z-rc.N>');
   const file = join(root, 'CHANGELOG.md');
   const changelog = release(readFileSync(file, 'utf8'), version); // throws before anything is written
   const result = spawnSync(process.execPath, [join(root, 'scripts', 'set-version.mjs'), version], { stdio: 'inherit' });

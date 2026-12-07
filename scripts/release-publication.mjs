@@ -5,11 +5,10 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, createReadStream, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareReleaseTags } from './changelog.mjs';
 import { ASSETS } from './release-assets.mjs';
+import { compareVersions, isTag } from './version.mjs';
 
 const expectedFiles = [...ASSETS.map(({ name }) => name), 'latest.json'].sort();
-const tagPattern = /^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const sha = /^[a-f0-9]{40}$/;
 const id = /^[1-9]\d*$/;
 const digest = /^[a-f0-9]{64}$/;
@@ -78,8 +77,10 @@ function checkLatest(repository, tag, publishing = false) {
     throw new Error('GitHub returned an unexpected latest release status');
   }
   const { tag_name: tagName } = JSON.parse(body.exec(response)?.[1]);
-  if (typeof tagName !== 'string' || tagName !== tagName.trim() || !tagPattern.test(tagName) ||
-      (publishing ? compareReleaseTags(tag, tagName) < 0 : tag !== tagName)) {
+  // Pre-releases are published as normal releases that become latest, so the in-app updater
+  // (which reads releases/latest) carries testers from one to the next and to the release.
+  if (typeof tagName !== 'string' || tagName !== tagName.trim() || !isTag(tagName) ||
+      (publishing ? compareVersions(tag, tagName) < 0 : tag !== tagName)) {
     throw new Error('Latest does not permit this release');
   }
 }
@@ -154,8 +155,8 @@ async function main([operation, dir, notes], env) {
   const rehearsal = operation === 'preflight' && event === 'workflow_dispatch';
   const tag = rehearsal ? `v${env.VERSION_INPUT ?? ''}` : refName;
   if ((!rehearsal && (event !== 'push' || refType !== 'tag')) ||
-      typeof tag !== 'string' || tag !== tag.trim() || !tagPattern.test(tag) || !sha.test(commit ?? '')) {
-    throw new Error('Expected a numeric release version and commit');
+      typeof tag !== 'string' || tag !== tag.trim() || !isTag(tag) || !sha.test(commit ?? '')) {
+    throw new Error('Expected a release version and commit');
   }
   if (!rehearsal) checkTag(tag, commit);
   let state = readRelease(repository, tag);

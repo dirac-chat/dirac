@@ -3,15 +3,22 @@ name: Release
 # Pushing a vX.Y.Z tag is the release: it builds every platform, publishes the GitHub
 # release with the installers, the signed updater payloads and latest.json (the feed the
 # in-app updater reads), and deploys the web client to production.
+# A pre-release (vX.Y.Z-alpha.N, -beta.N, -rc.N; scripts/version.mjs) is released the same
+# way, as a normal release that becomes latest, so the updater carries testers to the next.
 # A manual rehearsal builds and validates those same files and leaves them in Actions artifacts.
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    # scripts/version.mjs checks the exact form before anything is built.
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'
   workflow_dispatch:
     inputs:
       version:
-        description: Prepared release version (X.Y.Z)
+        description: Prepared release version (X.Y.Z, or X.Y.Z-alpha.N, -beta.N, -rc.N)
         type: string
         required: true
 
@@ -284,7 +291,12 @@ jobs:
       - name: Build the APK
         env:
           NODE_OPTIONS: --max_old_space_size=4096
-        run: npx tauri android build --apk --target aarch64 --target armv7
+          RELEASE_TAG: ${{ needs.check.outputs.tag }}
+        # The versionCode is set, not Tauri's default: that one gives every pre-release of a
+        # version the version's own code (scripts/version.mjs, androidVersionCode).
+        run: |
+          node scripts/version.mjs android-config "$RELEASE_TAG" "$RUNNER_TEMP/version-code.conf.json"
+          npx tauri android build --apk --target aarch64 --target armv7 --config "$RUNNER_TEMP/version-code.conf.json"
       - name: Check and sign the universal APK
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
@@ -315,8 +327,7 @@ jobs:
             echo "::error::The APK versionName does not match the release version"
             exit 1
           }
-          IFS=. read -r major minor patch <<< "${RELEASE_TAG#v}"
-          version_code=$((10#$major * 1000000 + 10#$minor * 1000 + 10#$patch))
+          version_code="$(node scripts/version.mjs android-code "$RELEASE_TAG")"
           grep -Fq " versionCode='$version_code'" <<< "$package_badging" || {
             echo "::error::The APK versionCode does not match the release version"
             exit 1

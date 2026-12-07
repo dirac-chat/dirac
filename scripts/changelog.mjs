@@ -7,26 +7,28 @@
 //                                                              turns [Unreleased] into that version's section
 //
 // Layout: "# Changelog", an intro, "## [Unreleased]", then "## [vX.Y.Z] - YYYY-MM-DD" sections, newest first.
+// A pre-release (vX.Y.Z-alpha.N, -beta.N, -rc.N) has a section of its own like any release: what
+// [Unreleased] held when it was prepared. Later versions never merge or rewrite it.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
+import { VERSION_SOURCE, compareVersions, versionOf } from './version.mjs';
 
 const TITLE = '# Changelog';
 const UNRELEASED = '## [Unreleased]';
-const RELEASE_HEADING = /^## \[v(\d+)\.(\d+)\.(\d+)\] - (\d{4})-(\d{2})-(\d{2})$/;
-const VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/;
+const RELEASE_HEADING = new RegExp(`^## \\[v(${VERSION_SOURCE})\\] - (\\d{4})-(\\d{2})-(\\d{2})$`);
 
 export class ChangelogError extends Error {}
 
-const compare = (a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2];
+/** The version of `text` (a version, or a tag with its `v`), or a ChangelogError. */
+function wanted(text, what = 'a release tag') {
+  const version = versionOf(text);
+  if (!version) throw new ChangelogError(`not ${what}: ${text}`);
+  return version;
+}
 
 export function compareReleaseTags(first, second) {
-  const versionOf = (tag) => {
-    const version = VERSION.exec(tag);
-    if (!version) throw new ChangelogError(`not a release tag: ${tag}`);
-    return { parts: version.slice(1).map(Number) };
-  };
-  return compare(versionOf(first), versionOf(second));
+  return compareVersions(wanted(first), wanted(second));
 }
 
 function isRealDate(year, month, day) {
@@ -34,7 +36,7 @@ function isRealDate(year, month, day) {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-// Returns { intro, unreleased, releases: [{ tag, parts, date, notes }] } or throws ChangelogError.
+// Returns { intro, unreleased, releases: [{ tag, date, notes }] } or throws ChangelogError.
 export function parse(text) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   if (lines[0] !== TITLE) throw new ChangelogError(`the first line must be "${TITLE}"`);
@@ -58,14 +60,14 @@ export function parse(text) {
     const heading = lines[headings[position]];
     const match = RELEASE_HEADING.exec(heading);
     if (!match) throw new ChangelogError(`malformed release heading: ${heading}`);
-    const [major, minor, patch, year, month, day] = match.slice(1).map(Number);
+    const [year, month, day] = match.slice(2).map(Number);
     if (!isRealDate(year, month, day)) throw new ChangelogError(`not a real date: ${heading}`);
-    const tag = `v${major}.${minor}.${patch}`;
+    const tag = `v${match[1]}`;
     const notes = body(position);
     if (!notes) throw new ChangelogError(`${tag} has no notes`);
-    const release = { tag, parts: [major, minor, patch], date: heading.slice(-10), notes };
+    const release = { tag, date: heading.slice(-10), notes };
     const previous = releases[releases.length - 1];
-    if (previous && compare(previous, release) <= 0) {
+    if (previous && compareVersions(previous.tag, release.tag) <= 0) {
       throw new ChangelogError(`${tag} must come before ${previous.tag}: sections go newest first, without repeats`);
     }
     releases.push(release);
@@ -75,9 +77,7 @@ export function parse(text) {
 }
 
 export function extract(text, tag) {
-  const wanted = VERSION.exec(tag);
-  if (!wanted) throw new ChangelogError(`not a release tag: ${tag}`);
-  const name = `v${Number(wanted[1])}.${Number(wanted[2])}.${Number(wanted[3])}`;
+  const name = `v${wanted(tag)}`;
   const release = parse(text).releases.find((entry) => entry.tag === name);
   if (!release) throw new ChangelogError(`CHANGELOG.md has no section for ${name}`);
   return `${release.notes}\n`;
@@ -100,16 +100,13 @@ export function today(now = new Date()) {
 }
 
 export function release(text, version, date = today()) {
-  const wanted = VERSION.exec(version);
-  if (!wanted) throw new ChangelogError(`not a version: ${version}`);
-  const parts = wanted.slice(1).map(Number);
-  const tag = `v${parts.join('.')}`;
+  const tag = `v${wanted(version, 'a version')}`;
   const heading = `## [${tag}] - ${date}`;
   if (!RELEASE_HEADING.test(heading)) throw new ChangelogError(`not a date (YYYY-MM-DD): ${date}`);
 
   const { unreleased, releases } = parse(text);
   if (!unreleased) throw new ChangelogError('nothing to release: [Unreleased] is empty');
-  if (releases[0] && compare({ parts }, releases[0]) <= 0) {
+  if (releases[0] && compareVersions(tag, releases[0].tag) <= 0) {
     throw new ChangelogError(`${tag} is not newer than ${releases[0].tag}`);
   }
 

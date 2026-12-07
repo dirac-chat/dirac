@@ -22,7 +22,10 @@ test('a test version is the app version, test and the short commit', () => {
   // Digits alone would be a number, and with a leading zero no semver at all.
   assert.equal(testVersion('2.0.0', `0123456${commit.slice(7)}`), '2.0.0-test.g0123456');
   assert.equal(testVersion('2.0.0', `1234567${commit.slice(7)}`), '2.0.0-test.g1234567');
+  assert.equal(testVersion('2.0.0-alpha.1', commit), '2.0.0-alpha.1.test.c0ffee1');
+  assert.equal(testVersion('2.0.0-rc.12', `0123456${commit.slice(7)}`), '2.0.0-rc.12.test.g0123456');
   assert.throws(() => testVersion('1.9.3-test.c0ffee1', commit), /not a release version/);
+  assert.throws(() => testVersion('2.0.0-alpha.01', commit), /not a release version/);
   assert.throws(() => testVersion('1.9.3', 'c0ffee1'), /not a full commit hash/);
   assert.throws(() => testVersion('1.9.3', commit.toUpperCase()), /not a full commit hash/);
 });

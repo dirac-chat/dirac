@@ -98,3 +98,19 @@ test('refuses anything that is not a plain release tag and writes nothing', (t) 
   assert.throws(() => run(dirs, { tag: 'main' }), /not a release tag/);
   assert.equal(existsSync(dirs.output), false);
 });
+
+test('a pre-release keeps the stable asset names and gives the updater its version', (t) => {
+  // The names Tauri gives the bundles of 2.0.0-alpha.1.
+  const prerelease = Object.fromEntries(Object.entries(built).map(([file, content]) => [file.replace('1.10.0', '2.0.0-alpha.1'), content]));
+  assert.ok(Object.keys(prerelease).includes('desktop-linux/rpm/Dirac-2.0.0-alpha.1-1.x86_64.rpm'));
+  const dirs = workspace(t, prerelease);
+  const manifest = run(dirs, { tag: 'v2.0.0-alpha.1' });
+  assert.deepEqual(readdirSync(dirs.output).sort(), [...ASSETS.map((asset) => asset.name), 'latest.json'].sort());
+  assert.equal(manifest.version, '2.0.0-alpha.1');
+  assert.equal(manifest.notes, 'Release notes: https://github.com/dirac-chat/dirac/releases/tag/v2.0.0-alpha.1');
+  assert.equal(manifest.platforms['windows-x86_64'].url,
+    'https://github.com/dirac-chat/dirac/releases/download/v2.0.0-alpha.1/Dirac_x64-setup.exe');
+  for (const tag of ['v2.0.0-preview.1', 'v2.0.0-alpha.01', '2.0.0-alpha.1', 'v2.0.0+1']) {
+    assert.throws(() => run(workspace(t, prerelease), { tag }), /not a release tag/, tag);
+  }
+});

@@ -32,7 +32,10 @@ test('orders release tags numerically and rejects invalid tags', () => {
   assert.ok(compareReleaseTags('v2.0.0', 'v1.10.0') > 0);
   assert.ok(compareReleaseTags('v2.0.10', 'v2.0.9') > 0);
   assert.equal(compareReleaseTags('v2.0.0', 'v2.0.0'), 0);
-  assert.throws(() => compareReleaseTags('v2.0.0', 'v2.0.0-rc.1'), /not a release tag/);
+  assert.ok(compareReleaseTags('v2.0.0', 'v2.0.0-rc.1') > 0);
+  assert.ok(compareReleaseTags('v2.0.0-alpha.9', 'v2.0.0-alpha.10') < 0);
+  assert.throws(() => compareReleaseTags('v2.0.0', 'v2.0.0-preview.1'), /not a release tag/);
+  assert.throws(() => compareReleaseTags('v2.0.0', 'v02.0.0'), /not a release tag/);
 });
 
 test('parses the intro, the unreleased notes and every release', () => {
@@ -98,4 +101,37 @@ test('release refuses an empty section, an old version and a bad date', () => {
 test('the default release date is the Pacific calendar day', () => {
   assert.equal(today(new Date('2026-10-02T03:00:00Z')), '2026-10-01');
   assert.equal(today(new Date('2026-10-02T08:00:00Z')), '2026-10-02');
+});
+
+test('each pre-release gets its own section, and the release one of its own after them', () => {
+  const unreleased = (text, line) => text.replace('## [Unreleased]\n', `## [Unreleased]\n\n${line}\n`);
+  let text = release(sample, '2.0.0-alpha.1', '2026-12-07');
+  for (const [version, line, date] of [
+    ['2.0.0-alpha.2', '- Second alpha.', '2026-12-09'], ['2.0.0-alpha.10', '- Tenth alpha.', '2026-12-20'],
+    ['2.0.0-beta.1', '- First beta.', '2026-12-28'], ['2.0.0-rc.1', '- Candidate.', '2027-01-04'],
+    ['2.0.0', '- The release.', '2027-01-11'],
+  ]) {
+    text = release(unreleased(text, line), version, date);
+  }
+  const { releases } = parse(text);
+  assert.deepEqual(releases.map(({ tag }) => tag), [
+    'v2.0.0', 'v2.0.0-rc.1', 'v2.0.0-beta.1', 'v2.0.0-alpha.10', 'v2.0.0-alpha.2', 'v2.0.0-alpha.1', 'v1.2.0', 'v1.1.3',
+  ]);
+  // Nothing is merged or rewritten: every section keeps the notes it was prepared with.
+  assert.equal(extract(text, 'v2.0.0-alpha.1'), '### Fixed\n\n- A pending fix.\n');
+  assert.equal(extract(text, '2.0.0-alpha.2'), '- Second alpha.\n');
+  assert.equal(extract(text, 'v2.0.0'), '- The release.\n');
+  assert.match(text, /^## \[v2\.0\.0-alpha\.10\] - 2026-12-20$/m);
+
+  // An older or repeated version is refused, as are versions the release tooling does not take.
+  const pending = unreleased(text, '- More.');
+  for (const version of ['2.0.0-rc.2', '2.0.0', '2.0.0-alpha.11']) {
+    assert.throws(() => release(pending, version, '2027-01-12'), /not newer/, version);
+  }
+  for (const version of ['2.0.1-preview.1', '2.0.1-alpha.01', '2.0.1+1']) {
+    assert.throws(() => release(pending, version, '2027-01-12'), /not a version/, version);
+  }
+  assert.equal(parse(release(pending, '2.0.1-alpha.1', '2027-01-12')).releases[0].tag, 'v2.0.1-alpha.1');
+  assert.throws(() => parse(text.replace('[v2.0.0-alpha.2]', '[v2.0.0-alpha.20]')), /newest first/);
+  assert.throws(() => parse(text.replace('[v2.0.0-alpha.2]', '[v2.0.0-preview.2]')), /malformed release heading/);
 });

@@ -44,8 +44,8 @@ function publicationFixture(t) {
   writeFileSync(join(cwd, 'notes.md'), 'Release notes\n');
   for (const name of names) writeFileSync(join(cwd, 'release', name), name);
   writeFileSync(join(bin, 'git'), `#!/bin/sh
-printf '%s\trefs/tags/v2.0.0^{}\n' "$MOCK_TAG_COMMIT"
-printf 'annotation\trefs/tags/v2.0.0\n'
+printf '%s\trefs/tags/%s^{}\n' "$MOCK_TAG_COMMIT" "\${MOCK_TAG:-v2.0.0}"
+printf 'annotation\trefs/tags/%s\n' "\${MOCK_TAG:-v2.0.0}"
 `);
   writeFileSync(join(bin, 'gh'), `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -127,7 +127,7 @@ test('only the original run can finish publication or retry the original web dep
     VERSION_INPUT: '2.0.0' };
   assert.deepEqual(call('preflight'), { output: 'build=true\n' });
   assert.deepEqual(call('preflight', dispatch), { output: 'build=true\n' });
-  assert.match(call('preflight', { ...dispatch, VERSION_INPUT: '2.0.0 ' }).error, /numeric release version/);
+  assert.match(call('preflight', { ...dispatch, VERSION_INPUT: '2.0.0 ' }).error, /Expected a release version/);
   assert.match(call('preflight', { MOCK_TAG_COMMIT: other }).error, /no longer points/);
   assert.match(call('preflight', { MOCK_LOOKUP_ERROR: 'yes' }).error, /fixture network error/);
   assert.match(call('preflight', { MOCK_LATEST: 'v2.1.0' }).error, /Latest does not permit/);
@@ -176,4 +176,37 @@ test('the first release can publish and must be latest before deployment', { ski
   assert.match(call('deploy', empty).error, /fixture HTTP 404/);
   assert.match(call('deploy', { MOCK_LATEST: 'v1.9.3' }).error, /Latest does not permit/);
   assert.deepEqual(call('deploy', { MOCK_LATEST: 'v2.0.0' }), { output: 'deploy=true\n' });
+});
+
+test('pre-releases publish as normal latest releases in version order', { skip: process.platform === 'win32' }, (t) => {
+  const tag = (name) => ({ GITHUB_REF_NAME: name, MOCK_TAG: name });
+  {
+    const { call } = publicationFixture(t);
+    const dispatch = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF_TYPE: 'branch', GITHUB_REF_NAME: 'master' };
+    assert.deepEqual(call('preflight', { ...dispatch, VERSION_INPUT: '2.0.0-alpha.1' }), { output: 'build=true\n' });
+    for (const version of ['2.0.0-alpha.01', '2.0.0-alpha.0', '2.0.0-preview.1', '2.0.0+7', '2.0.0-alpha', '2.0.0-rc.1.1']) {
+      assert.match(call('preflight', { ...dispatch, VERSION_INPUT: version }).error, /Expected a release version/, version);
+    }
+    for (const [name, latest] of [
+      ['v2.0.0-alpha.2', 'v2.0.0-alpha.1'], ['v2.0.0-alpha.10', 'v2.0.0-alpha.9'], ['v2.0.0-beta.1', 'v2.0.0-alpha.10'],
+      ['v2.0.0-rc.1', 'v2.0.0-beta.3'], ['v2.0.0', 'v2.0.0-rc.2'], ['v2.0.0-alpha.1', 'v1.9.3'], ['v2.1.0-alpha.1', 'v2.0.0'],
+    ]) {
+      assert.deepEqual(call('preflight', { ...tag(name), MOCK_LATEST: latest }), { output: 'build=true\n' }, `${name} after ${latest}`);
+    }
+    for (const [name, latest] of [
+      ['v2.0.0-alpha.9', 'v2.0.0-alpha.10'], ['v2.0.0-rc.1', 'v2.0.0'], ['v2.0.0-alpha.3', 'v2.0.0-beta.1'],
+      ['v2.0.0-beta.1', 'v2.0.0-rc.1'], ['v2.0.0', 'v2.0.1-alpha.1'],
+    ]) {
+      assert.match(call('preflight', { ...tag(name), MOCK_LATEST: latest }).error, /Latest does not permit/, `${name} after ${latest}`);
+    }
+  }
+  // The first release of all is a pre-release; it becomes latest, and only then deploys.
+  const { cwd, call } = publicationFixture(t);
+  const first = { ...tag('v2.0.0-alpha.1'), MOCK_LATEST: '' };
+  assert.deepEqual(call('preflight', first), { output: 'build=true\n' });
+  assert.deepEqual(call('publish', first), { output: '' });
+  assert.equal(readFileSync(join(cwd, 'writes.log'), 'utf8'), 'create\nupload\nedit\n');
+  assert.equal(JSON.parse(readFileSync(join(cwd, 'state.json'), 'utf8')).prerelease, false);
+  assert.deepEqual(call('deploy', { ...first, MOCK_LATEST: 'v2.0.0-alpha.1' }), { output: 'deploy=true\n' });
+  assert.match(call('deploy', { ...first, MOCK_LATEST: 'v2.0.0-alpha.2' }).error, /Latest does not permit/);
 });

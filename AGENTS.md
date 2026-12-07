@@ -41,6 +41,8 @@ The browser suites in `web/tests/` need a running dev server and do not run in C
 
 Pushing a `vX.Y.Z` tag **is** the release. CI builds Windows, Linux, macOS and Android, publishes the GitHub release (which the in-app updater reads) and deploys the web client to production. It is public at once and cannot be taken back, so the tag is pushed only after the maintainer has explicitly said so.
 
+A pre-release is `X.Y.Z-alpha.N`, `X.Y.Z-beta.N` or `X.Y.Z-rc.N` (`scripts/version.mjs` orders them and gives each a rising Android versionCode); it goes through these same steps with that version and becomes a normal, latest GitHub release with its own changelog section, so the in-app updater carries testers to the next pre-release and to `X.Y.Z`.
+
 1. Everything for the release is on `master`, and the Checks workflow is green there.
 2. `[Unreleased]` in `CHANGELOG.md` covers every user-visible change since the last release.
 3. Run the browser suites for the areas this release touches.

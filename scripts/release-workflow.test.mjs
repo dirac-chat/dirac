@@ -32,7 +32,11 @@ function scratch(t) {
 test('a rehearsal and a tag use the same gated builds, with publication reserved for the tag', () => {
   const release = workflow('release');
   assert.match(release, /^  workflow_dispatch:\n    inputs:\n      version:/m);
-  assert.match(release, /^  push:\n    tags: \['v\[0-9\]\+\.\[0-9\]\+\.\[0-9\]\+'\]$/m);
+  assert.ok(release.includes([
+    '  push:', '    # scripts/version.mjs checks the exact form before anything is built.', '    tags:',
+    "      - 'v[0-9]+.[0-9]+.[0-9]+'", "      - 'v[0-9]+.[0-9]+.[0-9]+-alpha.[0-9]+'",
+    "      - 'v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+'", "      - 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+'", '',
+  ].join('\n')));
   assert.doesNotMatch(release, /^  pull_request(?:_target)?:/m);
 
   const releaseJobs = jobs(release);
@@ -141,6 +145,12 @@ test('the reusable workflow fails closed on malformed deploy requests', { skip: 
     [{ ...stage, GITHUB_EVENT_NAME: 'pull_request' }], [{ ...stage, GITHUB_REF: 'refs/heads/side' }],
     [{ ...production, REQUESTED_TARGET: 'production\n' }], [{ ...production, REQUESTED_TARGET: 'Production' }],
     [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0 ' }], [{ ...production, WEB_ARTIFACT_ID: '123,124' }],
+    [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-alpha.1' }, 'production'],
+    [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-beta.12' }, 'production'],
+    [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-rc.3' }, 'production'],
+    [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-alpha.01' }], [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-alpha' }],
+    [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-preview.1' }], [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0+1' }],
+    [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0-rc.1.1' }],
   ];
 
   for (const [inputs, target] of cases) {
@@ -238,4 +248,16 @@ test('no CI build opens the webview to an attached computer', () => {
   assert.match(lib, /identifier == TEST_IDENTIFIER && \(debug \|\| requested == Some\("1"\)\)/);
   const local = readFileSync(new URL('./build-android.ps1', import.meta.url), 'utf8');
   assert.match(local, /^  \$env:DIRAC_WEBVIEW_INSPECTION = '1'$/m);
+});
+
+test('the release APK carries the versionCode of its version, pre-releases included', () => {
+  const android = jobs(workflow('release')).get('android');
+  const build = shellStep(android, 'Build the APK');
+  assert.ok(build.includes('node scripts/version.mjs android-config "$RELEASE_TAG" "$RUNNER_TEMP/version-code.conf.json"\n'));
+  assert.ok(build.includes('npx tauri android build --apk --target aarch64 --target armv7 --config "$RUNNER_TEMP/version-code.conf.json"\n'));
+  const check = shellStep(android, 'Check and sign the universal APK');
+  assert.ok(check.includes('version_code="$(node scripts/version.mjs android-code "$RELEASE_TAG")"\n'));
+  assert.ok(check.includes(`grep -Fq " versionCode='$version_code'" <<< "$package_badging"`));
+  assert.ok(check.includes(`grep -Fq " versionName='\${RELEASE_TAG#v}'" <<< "$package_badging"`));
+  assert.doesNotMatch(android, /1000000/);
 });

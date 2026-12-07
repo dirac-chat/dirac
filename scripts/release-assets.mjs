@@ -8,6 +8,7 @@ import { copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } fro
 import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import { updateWarning } from './changelog.mjs';
+import { isTag } from './version.mjs';
 
 // What each platform must deliver. `updater` names the keys of latest.json served by that file.
 // Debian and RPM installations need their own signed payloads.
@@ -28,7 +29,7 @@ function walk(dir) {
 }
 
 export function assemble({ input, output, tag, repository, fullNotes = '', now = new Date() }) {
-  if (!/^v\d+\.\d+\.\d+$/.test(tag)) throw new Error(`not a release tag: ${tag}`);
+  if (!isTag(tag)) throw new Error(`not a release tag: ${tag}`);
   // Both the v1.9.3 and current desktop clients show this in a plain-text native dialog.
   const notesLink = `Release notes: https://github.com/${repository}/releases/tag/${tag}`;
   const warning = updateWarning(fullNotes);
