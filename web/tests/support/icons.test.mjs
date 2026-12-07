@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import { Icon, Icons } from 'folds';
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
 import { Icons as sourceIcons } from '../../folds/src/components/icon/Icons.tsx';
 
 // Fingerprints of the 131 keys and the SVG paths in the original Folds catalog.
@@ -52,13 +52,19 @@ test('Folds distributes the current icon paths', () => {
   }
 });
 
-test('icon components retain the view box, labels and locator attributes', () => {
+test('icon components retain the view box, labels and locator attributes', async () => {
   // The app passes these through on several icons (labels, test locators).
   const props = {
     src: Icons.MessageSearch,
     'aria-label': 'Search Messages',
     'data-testid': 'search-icon',
   };
+  // Render with the React the built bundle resolves: Folds' own copy when
+  // web/folds/node_modules exists (after a Folds rebuild), else the web client's.
+  const fromBundle = createRequire(createRequire(import.meta.url).resolve('folds'));
+  const load = (name) => import(pathToFileURL(fromBundle.resolve(name)).href);
+  const { createElement } = await load('react');
+  const { renderToStaticMarkup } = await load('react-dom/server');
   const markup = renderToStaticMarkup(createElement(Icon, props));
   assert.match(markup, /viewBox="0 0 24 24"/);
   assert.match(markup, /aria-label="Search Messages"/);
