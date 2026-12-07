@@ -6,6 +6,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Added
 
+- Settings > About shows the build’s short commit hash next to the version and links to the commit on GitHub.
 - After resetting device verification, "Not Now" leaves the new Recovery Key waiting: Settings > Devices offers to finish setting up recovery, and shows the same key in another window while Dirac stays open. "Discard the New Key" keeps your old Recovery Key working for your old key backup only. Before you reset, and again before you save the new key, Dirac says that the old key stops working and that messages whose keys could not be carried over may be unreadable on new devices.
 - Start or join a call with the phone button in a room or direct chat. The phone button shows how many devices have joined. The room list shows who is in the call. Use Chat to show the conversation alongside the call. A person using two devices appears twice and has no speaking outline. Rooms you create let all members join calls. Elsewhere, the button tells you if you lack permission. If adding a new room to a space or setting up its call permissions fails, you can retry either action from the dialog or later from the lobby or room.
 - Hang Up ends a call within four seconds. Reconnect starts a new call with your microphone and camera choices. Calls can still connect to older call servers. A participant whose server refuses the connection shows as “Waiting for media…” The experimental “Matrix 2.0” call setting has been removed.

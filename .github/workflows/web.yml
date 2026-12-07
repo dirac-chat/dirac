@@ -87,9 +87,6 @@ jobs:
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
-          # Staging shows which commit it was built from.
-          version="$(node -p "require('./web/package.json').version")"
-          export DIRAC_APP_VERSION="$version+${GITHUB_SHA::8}"
           npm run build --prefix web
           # Files under assets/ carry a hash of their content in their name,
           # so browsers may keep them for good instead of asking every time.

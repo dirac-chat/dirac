@@ -4,6 +4,7 @@ import { wasm } from '@rollup/plugin-wasm';
 import { viteStaticCopy } from 'vite-plugin-static-copy';
 import { vanillaExtractPlugin } from '@vanilla-extract/vite-plugin';
 import { VitePWA } from 'vite-plugin-pwa';
+import { execFileSync } from 'node:child_process';
 import fs from 'fs';
 import path from 'path';
 import buildConfig from './build.config.ts';
@@ -93,10 +94,23 @@ const copyFiles = {
 
 const webPackageJsonPath = new URL('./package.json', import.meta.url);
 const webPackageVersion = JSON.parse(fs.readFileSync(webPackageJsonPath, 'utf8')).version;
-// Build-time override: desktop releases inject the discrete release version and
-// the web CI deploy injects "<package version>+<short sha>". Falls back to the
-// package.json version for plain local builds.
+// Builds can override the version supplied by package.json.
 const appVersion = process.env.DIRAC_APP_VERSION || webPackageVersion;
+
+function getBuildCommit() {
+  if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
+  try {
+    return execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: new URL('.', webPackageJsonPath),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
+}
+
+const buildCommit = getBuildCommit();
 // When this build was made. Tabs of different builds can be open at once;
 // the backend workers of the older one stop for the newer (see
 // `src/backend/worker.ts`).
@@ -260,6 +274,7 @@ export default defineConfig(({ mode }) => ({
   base: buildConfig.base,
   define: {
     __APP_VERSION__: JSON.stringify(appVersion),
+    __APP_COMMIT__: JSON.stringify(buildCommit),
   },
   server: {
     port: 8080,

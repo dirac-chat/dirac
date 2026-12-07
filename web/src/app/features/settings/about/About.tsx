@@ -13,6 +13,7 @@ import { pwaInstallAtom } from '../../../state/pwaInstall';
 import { useAccount, useBackend, useSignIn } from '../../../../backend/hooks';
 import { useMediaClient } from '../../../hooks/useMediaClient';
 import { clearCacheAndReload } from '../../../utils/clearCache';
+import { VersionLabel } from './VersionLabel';
 
 type AboutProps = {
   requestClose: () => void;
@@ -114,7 +115,13 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                   <Box direction="Column" gap="100">
                     <Box gap="100" alignItems="End">
                       <Text size="H3">{displayName}</Text>
-                      <Text size="T200">v{appVersion}</Text>
+                      <Text size="T200" style={{ userSelect: 'text' }}>
+                        <VersionLabel
+                          version={appVersion}
+                          commit={__APP_COMMIT__}
+                          sourceUrl={SOURCE_CODE_URL}
+                        />
+                      </Text>
                     </Box>
                     <Text>A Matrix chat client, built on Cinny.</Text>
                     <Text size="T200">
