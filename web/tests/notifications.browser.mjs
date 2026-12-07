@@ -45,6 +45,7 @@ const run = async (context, page) => {
   const friend = await device(homeserver, accounts[1]);
   const stranger = await device(homeserver, accounts[2]);
   const localpart = (userId) => userId.slice(1).split(':')[0];
+  const hasTag = (eventId) => ({ tag }) => tag === `${me.userId}:${eventId}`;
 
   // A direct chat, and an ordinary room with three people in it.
   const chat = await friend.createRoom({
@@ -78,7 +79,7 @@ const run = async (context, page) => {
   const hello = await friend.send(chat, 'are you there?');
   const first = await eventually(async () => {
     const { notifications } = await recorded(page);
-    return notifications.find((notification) => notification.tag === hello);
+    return notifications.find(hasTag(hello));
   }, PATIENCE);
   assert.match(first.body, new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`));
   assert.ok(!JSON.stringify(first).includes('are you there'));
@@ -96,11 +97,7 @@ const run = async (context, page) => {
   const quiet = await friend.send(chat, 'ah, there you are');
   await page.getByTestId('timeline').getByText('ah, there you are').waitFor(PATIENCE);
   await page.waitForTimeout(1500);
-  assert.equal(
-    (await recorded(page)).notifications.filter((notification) => notification.tag === quiet)
-      .length,
-    0
-  );
+  assert.equal((await recorded(page)).notifications.filter(hasTag(quiet)).length, 0);
 
   // An ordinary room only marks itself unread for a plain message, and
   // announces one that names the user.
@@ -112,7 +109,7 @@ const run = async (context, page) => {
   });
   const mention = await eventually(async () => {
     const { notifications } = await recorded(page);
-    return notifications.find((notification) => notification.tag === naming);
+    return notifications.find(hasTag(naming));
   }, PATIENCE);
   assert.equal(mention.title, 'Lounge');
   assert.match(
@@ -121,11 +118,7 @@ const run = async (context, page) => {
   );
   // And the icon now says that something names the user.
   await eventually(async () => /highlight/.test(await icon()), PATIENCE);
-  assert.equal(
-    (await recorded(page)).notifications.filter((notification) => notification.tag === plain)
-      .length,
-    0
-  );
+  assert.equal((await recorded(page)).notifications.filter(hasTag(plain)).length, 0);
 
   // A poll that names the user gets the same generic Inbox notification.
   const question = 'Which finish?';
@@ -144,7 +137,7 @@ const run = async (context, page) => {
   });
   const pollNotification = await eventually(async () => {
     const { notifications } = await recorded(page);
-    return notifications.find((notification) => notification.tag === poll);
+    return notifications.find(hasTag(poll));
   }, PATIENCE);
   assert.equal(pollNotification.title, 'Lounge');
   assert.match(
@@ -186,8 +179,7 @@ const run = async (context, page) => {
     .click(PATIENCE);
   await page.getByTestId('timeline').getByText('anyone home?').waitFor(PATIENCE);
   const announced = async (eventId) =>
-    (await recorded(page)).notifications.filter((notification) => notification.tag === eventId)
-      .length;
+    (await recorded(page)).notifications.filter(hasTag(eventId)).length;
   await page.waitForTimeout(5000);
   assert.equal(await announced(knock), 0);
   const welcome = await friend.send(doorstep, 'come in');
@@ -217,9 +209,7 @@ const run = async (context, page) => {
   });
   const announcements = async () => {
     const both = await Promise.all([recorded(page), recorded(second)]);
-    return both.flatMap(({ notifications }) =>
-      notifications.filter((notification) => notification.tag === again)
-    ).length;
+    return both.flatMap(({ notifications }) => notifications.filter(hasTag(again))).length;
   };
   await eventually(async () => (await announcements()) > 0, PATIENCE);
   // Long enough for the slower tab to have asked, and to have been refused.
