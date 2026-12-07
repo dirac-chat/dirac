@@ -177,6 +177,9 @@ const BOTTOM_SLACK = 48;
 /** How soon a covered timeline is looked at again, at first and at most. */
 const COVERED_LOOK_MS = 600;
 const COVERED_LOOK_MAX_MS = 5000;
+/** How soon a read that failed is tried again, at first and at most. */
+const FAILED_READ_MS = 1000;
+const FAILED_READ_MAX_MS = 30_000;
 /** How long after the user's own scroll input a scroll counts as theirs. */
 const SCROLL_INPUT_MS = 800;
 /**
@@ -1813,6 +1816,11 @@ export function RoomTimeline({
   }, []);
   newestSeenRef.current = () => lookAtNewest() === 'seen';
 
+  const readingRef = useRef<string>(undefined);
+  const failedDelayRef = useRef(FAILED_READ_MS);
+  const failedTimerRef = useRef<number>(undefined);
+  useLayoutEffect(() => () => window.clearTimeout(failedTimerRef.current), []);
+
   // The room is read, without the user asking, only when its newest message
   // is seen (`lookAtNewest`), and still is a frame later: it was painted.
   const markSeen = useCallback(() => {
@@ -1856,11 +1864,28 @@ export function RoomTimeline({
     // backend writes nothing when neither the receipt nor the marker would
     // move.
     if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
-    markedRef.current = latestEventId;
-    if (offered) setUnreadTarget(undefined);
-    command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
-      console.error('[RoomTimeline] Failed to mark the room as read:', error);
-    });
+    // One read at a time; the event counts as read, and the offer goes,
+    // only once the read went through. A failed one is tried again, less
+    // and less often, while the newest message stays in view.
+    if (readingRef.current === latestEventId) return;
+    const reading = latestEventId;
+    readingRef.current = reading;
+    command('timeline.markRead', { ...params, private: hideActivity })
+      .then(() => {
+        markedRef.current = reading;
+        failedDelayRef.current = FAILED_READ_MS;
+        if (offered && unreadTargetRef.current) setUnreadTarget(undefined);
+      })
+      .catch((error) => {
+        console.error('[RoomTimeline] Failed to mark the room as read:', error);
+        const delay = failedDelayRef.current;
+        failedDelayRef.current = Math.min(delay * 2, FAILED_READ_MAX_MS);
+        window.clearTimeout(failedTimerRef.current);
+        failedTimerRef.current = window.setTimeout(() => markReadCheckRef.current(), delay);
+      })
+      .finally(() => {
+        if (readingRef.current === reading) readingRef.current = undefined;
+      });
   }, [inThread, command, params, focus, hideActivity, latestEventId]);
 
   // While something stays over the timeline, it is looked at again less and
@@ -1941,6 +1966,8 @@ export function RoomTimeline({
     provisional,
     unreadTarget,
     unreadLooked,
+    // The room's read marker moved (or came): it may be behind now.
+    fullyReadEventId,
   ]);
 
   const handleMarkAsRead = () => {

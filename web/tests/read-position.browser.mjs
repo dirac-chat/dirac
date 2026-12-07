@@ -148,6 +148,7 @@ const origin = await room('Square');
 const covered = await room('Covered');
 await markers(covered.roomId, covered.latest, covered.latest);
 const escaped = await room('Escaped');
+const refused = await room('Refused', 'marker not loaded');
 const sliver = await room('Sliver');
 await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
@@ -462,6 +463,26 @@ try {
     await page.mouse.click(4, 4);
     await reason.waitFor({ state: 'detached', ...PATIENCE });
     await controls('releaseReads');
+  });
+
+  // A read the homeserver refuses leaves the room unread and its offer up,
+  // and is tried again: the room ends up read.
+  await check('a refused read is tried again', async () => {
+    await page.evaluate(() => Reflect.get(window, 'readControls').failReads(1));
+    await open(refused);
+    await eventually(async () => (await fullyRead(refused)) === refused.latest, PATIENCE).catch(
+      async () =>
+        assert.fail(`not read after a refusal: the marker is on ${await fullyRead(refused)}`)
+    );
+    const tries = await page.evaluate(
+      (id) =>
+        Reflect.get(window, 'readControls')
+          .reads()
+          .filter(({ roomId, method }) => roomId === id && method === 'timeline.markRead'),
+      refused.roomId
+    );
+    assert.ok(tries.length >= 2, `tried once only: ${JSON.stringify(tries)}`);
+    assert.equal(tries[0].answer, 'refused for the test');
   });
 } finally {
   await browser.close();

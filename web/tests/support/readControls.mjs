@@ -10,6 +10,9 @@ export function installReadControls() {
   const heldRooms = new Map();
   /** `timeline.markRead` requests waiting while reads are held. */
   let heldReads;
+  let failing = 0;
+  /** The page's own listener of each transport, to answer it. */
+  const listeners = new WeakMap();
   const reads = [];
   /** The last unread state the page was given for each room. */
   const unread = new Map();
@@ -66,6 +69,10 @@ export function installReadControls() {
       waiting.forEach((send) => send());
     },
     heldReadCount: () => heldReads?.length ?? 0,
+    /** The next `count` page reads of a room fail, as a homeserver refusing them. */
+    failReads: (count) => {
+      failing = count;
+    },
     /** The last unread state the page was given for the room. */
     unreadOf: (roomId) => unread.get(roomId),
     /** Every `timeline.markRead` and `room.markRead` the page sent. */
@@ -88,28 +95,28 @@ export function installReadControls() {
     Object.defineProperty(transport.prototype, 'onmessage', {
       ...handler,
       set(listener) {
-        handler.set.call(
-          this,
+        const wrapped =
           listener &&
-            ((event) => {
-              const down = event.data;
-              if (down?.t === 'snap' || down?.t === 'diff') noteUnread(down);
-              if (down?.t === 'res') {
-                const read = reads.find(({ id }) => id === down.id);
-                if (read) read.answer = down.ok ? 'ok' : down.error?.message ?? 'failed';
-              }
-              const roomId =
-                down?.t === 'snap' || down?.t === 'diff'
-                  ? subscriptions.get(this)?.get(down.sub)
-                  : undefined;
-              const held = roomId === undefined ? undefined : heldRooms.get(roomId);
-              if (!held) {
-                listener.call(this, event);
-                return;
-              }
-              held.queue.push({ data: down, deliver: () => listener.call(this, event) });
-            })
-        );
+          ((event) => {
+            const down = event.data;
+            if (down?.t === 'snap' || down?.t === 'diff') noteUnread(down);
+            if (down?.t === 'res') {
+              const read = reads.find(({ id }) => id === down.id);
+              if (read) read.answer = down.ok ? 'ok' : down.error?.message ?? 'failed';
+            }
+            const roomId =
+              down?.t === 'snap' || down?.t === 'diff'
+                ? subscriptions.get(this)?.get(down.sub)
+                : undefined;
+            const held = roomId === undefined ? undefined : heldRooms.get(roomId);
+            if (!held) {
+              listener.call(this, event);
+              return;
+            }
+            held.queue.push({ data: down, deliver: () => listener.call(this, event) });
+          });
+        listeners.set(this, wrapped);
+        handler.set.call(this, wrapped);
       },
     });
 
@@ -127,6 +134,20 @@ export function installReadControls() {
           roomId: message.params.roomId,
           upTo: message.params.upTo,
         });
+        if (failing > 0 && message.method === 'timeline.markRead') {
+          failing -= 1;
+          const answer = {
+            t: 'res',
+            id: message.id,
+            ok: false,
+            error: { code: 'unknown', message: 'refused for the test' },
+          };
+          setTimeout(
+            () => listeners.get(this)?.call(this, new MessageEvent('message', { data: answer })),
+            50
+          );
+          return undefined;
+        }
         if (heldReads && message.method === 'timeline.markRead') {
           heldReads.push(() => send.call(this, message, ...rest));
           return undefined;
