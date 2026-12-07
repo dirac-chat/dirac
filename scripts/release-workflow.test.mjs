@@ -132,10 +132,13 @@ test('the reusable workflow fails closed on malformed deploy requests', { skip: 
     REQUESTED_TARGET: 'production', WEB_ARTIFACT_ID: '123' };
   const cases = [
     [stage, 'staging'], [{ ...stage, REQUESTED_TARGET: 'staging' }, 'staging'], [production, 'production'],
+    [{ ...stage, GITHUB_EVENT_NAME: 'workflow_dispatch' }, 'staging'],
+    [{ ...stage, GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/side' }],
+    [{ ...production, GITHUB_EVENT_NAME: 'workflow_dispatch' }],
     [{ ...stage, REQUESTED_TARGET: 'production ' }], [{ ...stage, REQUESTED_TARGET: 'production' }],
     [{ ...stage, REQUESTED_TARGET: 'staging ' }], [{ ...stage, REQUESTED_TARGET: 'unexpected' }],
     [{ ...stage, GITHUB_WORKFLOW_REF: `${repository}/.github/workflows/other.yml@refs/heads/master` }],
-    [{ ...stage, GITHUB_EVENT_NAME: 'workflow_dispatch' }], [{ ...stage, GITHUB_REF: 'refs/heads/side' }],
+    [{ ...stage, GITHUB_EVENT_NAME: 'pull_request' }], [{ ...stage, GITHUB_REF: 'refs/heads/side' }],
     [{ ...production, REQUESTED_TARGET: 'production\n' }], [{ ...production, REQUESTED_TARGET: 'Production' }],
     [{ ...production, GITHUB_REF: 'refs/tags/v2.0.0 ' }], [{ ...production, WEB_ARTIFACT_ID: '123,124' }],
   ];

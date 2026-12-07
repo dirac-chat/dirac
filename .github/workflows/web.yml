@@ -5,6 +5,8 @@ name: Web
 #   production  is the latest release, at app.dirac.chat (called by release.yml)
 
 on:
+  # Redeploys staging from master by hand.
+  workflow_dispatch:
   push:
     branches: [master]
     paths:
@@ -46,7 +48,8 @@ jobs:
           WEB_ARTIFACT_ID: ${{ inputs.web_artifact_id }}
         run: |
           direct_staging="$GITHUB_REPOSITORY/.github/workflows/web.yml@refs/heads/master"
-          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == branch &&
+          if [[ ( "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ) &&
+                "$GITHUB_REF_TYPE" == branch &&
                 "$GITHUB_REF" == refs/heads/master && -z "$WEB_ARTIFACT_ID" &&
                 ( "$REQUESTED_TARGET" == staging ||
                   ( -z "$REQUESTED_TARGET" && "$GITHUB_WORKFLOW_REF" == "$direct_staging" ) ) ]]; then
