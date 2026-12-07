@@ -9,8 +9,19 @@ const enabled = { state: 'enabled', restoreFailed: false } as const;
 test('verification can finish before the account secrets reach this device', () => {
   assert.equal(messageKeysStatus(undefined, enabled), undefined);
   assert.equal(messageKeysStatus({ ...waiting, verified: false }, enabled), undefined);
-  assert.equal(messageKeysStatus(waiting, undefined), 'waiting');
-  assert.equal(messageKeysStatus(waiting, undefined, true), 'stalled');
+  const available = { ...enabled, state: 'unknown', backupAvailable: true } as const;
+  assert.equal(messageKeysStatus(waiting, available), 'waiting');
+  assert.equal(messageKeysStatus(waiting, available, true), 'stalled');
+  assert.equal(messageKeysStatus(waiting, undefined, true), undefined);
+  assert.equal(
+    messageKeysStatus(waiting, { ...available, backupAvailable: false }, true),
+    undefined
+  );
+  assert.equal(messageKeysStatus(waiting, available, true, true), undefined);
+  assert.equal(
+    messageKeysStatus(recovered, { ...enabled, recoveryError: 'Could not open recovery' }),
+    'failed'
+  );
 });
 
 test('backup restore has its own status during download, import, and failure', () => {

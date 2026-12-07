@@ -580,7 +580,7 @@ type DevicesProps = {
 export function Devices({ requestClose }: DevicesProps) {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
-  const { status: messageKeys } = useMessageKeys();
+  const { status: messageKeys, error: recoveryError } = useMessageKeys();
   const devices = useStreamItems('devices', {}, account);
   const status = useStreamStatus('devices', {}, account);
   const [picked, setPicked] = useState<string[]>([]);
@@ -656,7 +656,7 @@ export function Devices({ requestClose }: DevicesProps) {
                   <SettingTile
                     title="Device Verification"
                     description={
-                      (verified && messageKeysDescription(messageKeys)) ||
+                      (verified && messageKeysDescription(messageKeys, recoveryError)) ||
                       (need === 'damaged' && (
                         <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
                       )) ||

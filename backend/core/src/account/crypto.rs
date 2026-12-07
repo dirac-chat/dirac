@@ -639,12 +639,27 @@ impl Active {
         // Under the lock a reset's commands hold, from the import on: a reset
         // is never finished for an identity this recovery puts in use.
         let _resetting = self.resetting.lock().await;
+        let verified_before = self.own_device_verified().await;
+        self.restoring.recovery_error.set_if_not_eq(None);
+        let result = self.open_recovery(&params.key, verified_before).await;
+        if let Err(error) = &result
+            && !verified_before
+            && self.own_device_verified().await
+        {
+            self.restoring
+                .recovery_error
+                .set_if_not_eq(Some(error.message.clone()));
+        }
+        result
+    }
+
+    async fn open_recovery(&self, key: &str, verified_before: bool) -> Result<()> {
         self.client
             .encryption()
             .recovery()
             // As typed: a passphrase is taken verbatim, and the SDK ignores
             // the spaces in a recovery key itself.
-            .recover(&params.key)
+            .recover(key)
             .await
             .map_err(|error| match error {
                 // The key opens recovery, whose identity keys a reset has
@@ -672,12 +687,13 @@ impl Active {
                 }
                 other => recovery_error(other),
             })?;
-        if !self
-            .client
-            .encryption()
-            .cross_signing_status()
-            .await
-            .is_some_and(|status| status.has_self_signing)
+        if !verified_before
+            && !self
+                .client
+                .encryption()
+                .cross_signing_status()
+                .await
+                .is_some_and(|status| status.has_self_signing)
         {
             return Err(BackendError::new(
                 ErrorCode::NotFound,
@@ -691,7 +707,7 @@ impl Active {
                 .client
                 .encryption()
                 .secret_storage()
-                .open_secret_store(&params.key)
+                .open_secret_store(key)
                 .await
             {
                 Ok(store) => self.emoji.secret_storage_opened(store),

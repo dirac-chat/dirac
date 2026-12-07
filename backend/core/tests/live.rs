@@ -3318,6 +3318,57 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let _ = std::fs::remove_dir_all(&second_dir);
 }
 
+/// The crypto store can take a replacement identity before the SDK's
+/// recovery check returns from secret storage. That wait must never keep
+/// the session showing the signature of the previous identity.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_identity_invalidates_the_session_before_recovery_answers() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let gate = UploadGate::start(&homeserver).await;
+
+    let first_dir = data_dir("replaced-identity-first");
+    let first_backend = start(&first_dir).await;
+    let mut first = Ui::connect(&first_backend);
+    let me = login(&mut first, &gate.url, account).await;
+    hold_recovery(&mut first, &me, &account.password).await;
+    diary(&mut first, &me).await;
+    let session = first
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    first
+        .wait(session, "the current device to be verified", |r| {
+            (r.value["verified"] == true).then_some(())
+        })
+        .await;
+
+    let other_dir = data_dir("replaced-identity-other");
+    let other_backend = start(&other_dir).await;
+    let mut other = Ui::connect(&other_backend);
+    assert_eq!(login(&mut other, &homeserver, account).await, me);
+    gate.default_secret_held.send_replace(true);
+    hold_recovery(&mut other, &me, &account.password).await;
+    first
+        .wait(
+            session,
+            "the old signature to stop counting while recovery is held",
+            |r| (r.value["verified"] == false && r.value["identityDamaged"] == false).then_some(()),
+        )
+        .await;
+    gate.default_secret_held.send_replace(false);
+
+    drop(first);
+    drop(other);
+    first_backend.shutdown().await;
+    other_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
 /// The Devices screen opens the account's devices, or the removal of one,
 /// at the identity provider the homeserver's account management metadata
 /// names: only an `https` page of the issuer. Of the test homeservers only
@@ -19211,6 +19262,7 @@ struct UploadGate {
     /// recovery.
     backup_key_refused: Arc<std::sync::atomic::AtomicBool>,
     backup_secret_held: tokio::sync::watch::Sender<bool>,
+    default_secret_held: tokio::sync::watch::Sender<bool>,
     /// Whether verification messages to devices wait before they are
     /// passed, and how many waited so far.
     verification_held: tokio::sync::watch::Sender<bool>,
@@ -19256,6 +19308,7 @@ impl UploadGate {
             sends_held: tokio::sync::watch::channel(false).0,
             backup_key_refused: Default::default(),
             backup_secret_held: tokio::sync::watch::channel(false).0,
+            default_secret_held: tokio::sync::watch::channel(false).0,
             verification_held: tokio::sync::watch::channel(false).0,
             verification_waited: tokio::sync::watch::channel(0).0,
             keys_kept: Default::default(),
@@ -19537,6 +19590,12 @@ impl UploadGate {
         }
         if line.starts_with(b"GET ") && has(b"/account_data/m.megolm_backup.v1") {
             let mut held = self.backup_secret_held.subscribe();
+            if held.wait_for(|held| !*held).await.is_err() {
+                return Ok(());
+            }
+        }
+        if line.starts_with(b"GET ") && has(b"/account_data/m.secret_storage.default_key") {
+            let mut held = self.default_secret_held.subscribe();
             if held.wait_for(|held| !*held).await.is_err() {
                 return Ok(());
             }

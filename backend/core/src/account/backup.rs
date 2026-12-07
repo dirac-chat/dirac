@@ -92,6 +92,7 @@ impl Upload {
 enum Change {
     Upload(UploadState),
     Other,
+    Availability(Option<bool>),
 }
 
 /// The one restore of the key backup that runs at a time, and the outcome of
@@ -100,6 +101,8 @@ pub struct Restoring {
     lock: tokio::sync::Mutex<()>,
     done: tokio::sync::watch::Sender<Option<Result<RestoredBackup>>>,
     status: SharedObservable<RestoreStatus>,
+    pub(super) recovery_error: SharedObservable<Option<String>>,
+    availability_changed: Arc<tokio::sync::Notify>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -116,6 +119,8 @@ impl Default for Restoring {
             lock: Default::default(),
             done: tokio::sync::watch::channel(None).0,
             status: SharedObservable::new(RestoreStatus::Idle),
+            recovery_error: SharedObservable::new(None),
+            availability_changed: Default::default(),
         }
     }
 }
@@ -203,12 +208,56 @@ impl Active {
             .wait_for_steady_state()
             .subscribe_to_progress()
             .filter_map(|state| async move { state.ok().map(Change::Upload) });
+        let recovery = self.client.encryption().recovery();
+        let availability_changed = self.restoring.availability_changed.clone();
+        let checks = futures_util::stream::unfold(
+            (true, backups.state_stream(), recovery.state_stream()),
+            {
+                let backups = backups.clone();
+                let client = self.client.clone();
+                move |(initial, mut states, mut recovery_states)| {
+                    let backups = backups.clone();
+                    let client = client.clone();
+                    let availability_changed = availability_changed.clone();
+                    async move {
+                        if !initial {
+                            let possibly_waiting = backups.state() != BackupState::Enabled
+                                && client.encryption().recovery().state()
+                                    == RecoveryState::Incomplete;
+                            tokio::select! {
+                                _ = states.next() => {},
+                                _ = recovery_states.next() => {},
+                                () = availability_changed.notified() => {},
+                                () = sleep(Duration::from_secs(30)), if possibly_waiting => {},
+                            }
+                        }
+                        let available = if backups.state() == BackupState::Enabled {
+                            Some(true)
+                        } else {
+                            backups.fetch_exists_on_server().await.ok()
+                        };
+                        Some((
+                            Change::Availability(available),
+                            (false, states, recovery_states),
+                        ))
+                    }
+                }
+            },
+        );
         let mut changes = select_all([
             boxed(uploads),
+            boxed(checks),
+            boxed(
+                self.restoring
+                    .recovery_error
+                    .subscribe()
+                    .map(|_| Change::Other),
+            ),
             boxed(backups.state_stream().map(|_| Change::Other)),
             boxed(self.restoring.status.subscribe().map(|_| Change::Other)),
         ]);
         let mut upload = Upload::default();
+        let mut available = None;
         let mut last = None;
         loop {
             let restore = self.restoring.status.get();
@@ -221,6 +270,8 @@ impl Active {
                     _ => None,
                 },
                 restore_failed: restore == RestoreStatus::Failed,
+                backup_available: available,
+                recovery_error: self.restoring.recovery_error.get(),
             };
             if last.as_ref() != Some(&value) {
                 emitter.snap(&value);
@@ -229,6 +280,7 @@ impl Active {
             match changes.next().await {
                 Some(Change::Upload(state)) => upload.update(&state),
                 Some(Change::Other) => {}
+                Some(Change::Availability(value)) => available = value,
                 None => return Ok(()),
             }
         }
@@ -621,7 +673,10 @@ impl Active {
             .await
             .context("could not delete the key backup")?;
         Ok(match deletion {
-            SdkDeletion::Deleted => BackupDeletion::Deleted,
+            SdkDeletion::Deleted => {
+                self.restoring.availability_changed.notify_one();
+                BackupDeletion::Deleted
+            }
             SdkDeletion::Changed(now) => BackupDeletion::Changed {
                 now: deletion_plan(now),
             },

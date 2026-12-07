@@ -12,8 +12,9 @@ export const recoveryNeed = (
   // The homeserver serves an identity that does not validate: neither the
   // recovery key nor another device can verify this one with it, only a
   // reset can.
-  if (session.identityDamaged && !session.verified) return 'damaged';
-  if (session.recovery === 'incomplete' && !session.verified) return 'verify';
+  if (session.identityDamaged) return 'damaged';
+  if ((session.recovery === 'incomplete' || session.recovery === 'enabled') && !session.verified)
+    return 'verify';
   // Without recovery, a verified device can set it up. One that is not
   // verified has nothing to be verified with.
   if (session.recovery === 'disabled') return session.verified ? 'setup' : 'unverified';

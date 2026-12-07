@@ -923,7 +923,15 @@ restore?: RestoreProgress,
 /**
  * The last restore or check for a restorable backup failed.
  */
-restoreFailed: boolean, };
+restoreFailed: boolean,
+/**
+ * Whether the homeserver currently has a backup, once checked.
+ */
+backupAvailable?: boolean,
+/**
+ * An error after a Recovery Key already verified this device.
+ */
+recoveryError?: string, };
 
 /**
  * Where this device stands with the key backup.

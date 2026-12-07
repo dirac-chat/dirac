@@ -179,6 +179,14 @@ pub struct KeyBackup {
     /// The last restore or check for a restorable backup failed.
     #[serde(default)]
     pub restore_failed: bool,
+    /// Whether the homeserver currently has a backup, once checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub backup_available: Option<bool>,
+    /// An error after a Recovery Key already verified this device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recovery_error: Option<String>,
 }
 
 /// Where this device stands with the key backup.

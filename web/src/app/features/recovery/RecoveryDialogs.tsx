@@ -211,10 +211,10 @@ export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithR
     return (
       <RecoveryDialog title="Device Verified" phase="done" onClose={onClose}>
         <Text size="T300" role="status">
-          {messageKeysDescription(keys.status)}
+          {messageKeysDescription(keys.status, keys.error)}
         </Text>
         {keys.progress && <BackupProgress {...keys.progress} />}
-        {state.status === AsyncStatus.Error && (
+        {state.status === AsyncStatus.Error && !keys.error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             {recoverFailure(state.error)}
           </Text>
@@ -308,7 +308,7 @@ export function MessageKeysDialog({
 }) {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
-  const { status, progress } = useMessageKeys();
+  const { status, progress, error } = useMessageKeys();
   const [recover, setRecover] = useState(false);
   if (recover && session?.verified) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
   const needsHelp = status === 'stalled' || status === 'failed';
@@ -316,7 +316,7 @@ export function MessageKeysDialog({
     <RecoveryDialog title="Message Keys" testId="message-keys-dialog" onClose={onClose}>
       <Text size="T300" role="status">
         {session?.verified
-          ? messageKeysDescription(status)
+          ? messageKeysDescription(status, error)
           : 'Verify this device to recover your message keys.'}
       </Text>
       {session?.verified && progress && <BackupProgress {...progress} />}

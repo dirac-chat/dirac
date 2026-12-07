@@ -42,7 +42,8 @@ const pages = [];
  */
 const whole = [];
 let secretStarted;
-const secret = holdRequests();
+let secret = holdRequests();
+let refuseSecret = false;
 const download = holdRequests();
 const gate = http.createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
@@ -61,6 +62,10 @@ const gate = http.createServer(async (request, response) => {
   if (request.method === 'GET' && url.pathname.endsWith('/account_data/m.megolm_backup.v1')) {
     secretStarted ??= Date.now();
     await secret.pending;
+    if (refuseSecret) {
+      answer(403, { errcode: 'M_FORBIDDEN', error: 'refused by the suite' });
+      return;
+    }
   }
   if (request.method === 'GET' && url.pathname.includes('/room_keys/keys')) {
     if (url.pathname.split('/room_keys/keys')[1]) {
@@ -292,6 +297,23 @@ const run = async () => {
     )
     .waitFor(PATIENCE);
   assert.equal(whole.length, automaticRequests + 1, 'Restore Backup fetches the backup again');
+
+  // The device signs itself before the request for the backup secret returns.
+  // Closing success must leave a later error visible from the rail.
+  secret = holdRequests();
+  refuseSecret = true;
+  const third = await newDevice(gated);
+  await third.locator('[data-testid="recovery-tab"][data-need="verify"]').click(PATIENCE);
+  const thirdVerify = third.getByTestId('recovery-dialog');
+  await thirdVerify.locator('input[name="keyInput"]').fill(recoveryKey);
+  await thirdVerify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await third.locator('[data-testid="recovery-dialog"][data-phase="done"]').waitFor(PATIENCE);
+  await thirdVerify.getByRole('button', { name: 'Done', exact: true }).click();
+  secret.release();
+  await third.locator('[data-testid="recovery-tab"][data-keys="failed"]').click(PATIENCE);
+  const failed = third.getByTestId('message-keys-dialog');
+  await failed.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  await failed.getByRole('button', { name: 'Enter Recovery Key', exact: true }).waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
 };

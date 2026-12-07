@@ -14,7 +14,7 @@ use dirac_protocol::{
 use futures_util::{StreamExt, stream::select_all};
 use matrix_sdk::{
     Room, RoomState,
-    encryption::{VerificationState, recovery::RecoveryState as SdkRecoveryState},
+    encryption::recovery::RecoveryState as SdkRecoveryState,
     ruma::{
         OwnedMxcUri, OwnedRoomId, RoomId,
         api::client::profile::{AvatarUrl, DisplayName},
@@ -97,7 +97,17 @@ impl Active {
         }
     }
 
-    fn session(&self) -> Session {
+    /// Read the stored identity and its signature independently of the SDK's
+    /// verification observable, which can wait for secret storage over HTTP.
+    pub(super) async fn own_device_verified(&self) -> bool {
+        !self.identity_damaged.get()
+            && matches!(
+                self.client.encryption().get_own_device().await,
+                Ok(Some(device)) if device.is_cross_signed_by_owner()
+            )
+    }
+
+    fn session(&self, verified: bool) -> Session {
         let (sync, sync_error) = sync_state(&self.sync.state().get(), self.ended.get());
         let reset = self.reset.get();
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
@@ -130,8 +140,7 @@ impl Active {
             room_list_loaded,
             room_count,
             recovery,
-            verified: self.client.encryption().verification_state().get()
-                == VerificationState::Verified,
+            verified,
             reset_progress: reset.map(|(progress, _)| progress),
             reset_id: reset.map(|(_, id)| id),
             identity_replaced: self.identity_replaced.get(),
@@ -141,28 +150,60 @@ impl Active {
     }
 
     pub(super) async fn session_stream(&self, emitter: &Emitter) -> Result<()> {
-        let mut changes = select_all([
-            boxed(self.sync.state().map(|_| ())),
-            boxed(self.room_list.loading_state().map(|_| ())),
-            boxed(
-                self.client
-                    .encryption()
-                    .recovery()
-                    .state_stream()
-                    .map(|_| ()),
-            ),
-            boxed(self.client.encryption().verification_state().map(|_| ())),
-            boxed(self.ended.subscribe().map(|_| ())),
-            boxed(self.reset_unfinished.subscribe().map(|_| ())),
-            boxed(self.reset.subscribe().map(|_| ())),
-            boxed(self.identity_replaced.subscribe().map(|_| ())),
-            boxed(self.identity_damaged.subscribe().map(|_| ())),
-            boxed(self.identity_missing.subscribe().map(|_| ())),
-            boxed(self.unreachable.subscribe().map(|_| ())),
-        ]);
+        let encryption = self.client.encryption();
+        // Subscribe before reading the initial proof. A keys query may
+        // change only the identity, with no entry for our device.
+        let identities = encryption.user_identities_stream().await.ok();
+        let devices = encryption.devices_stream().await.ok();
+        let user = self.user_id.clone();
+        let own = self.client.device_id().map(ToOwned::to_owned);
+        let devices_user = user.clone();
+        let mut changes =
+            select_all([
+                boxed(futures_util::stream::iter(identities).flatten().filter_map(
+                    move |updates| {
+                        let changed =
+                            updates.new.contains_key(&user) || updates.changed.contains_key(&user);
+                        async move { changed.then_some(()) }
+                    },
+                )),
+                boxed(
+                    futures_util::stream::iter(devices)
+                        .flatten()
+                        .filter_map(move |updates| {
+                            let changed = own.as_ref().is_some_and(|current| {
+                                [
+                                    updates.new.get(&devices_user),
+                                    updates.changed.get(&devices_user),
+                                ]
+                                .into_iter()
+                                .flatten()
+                                .any(|devices| devices.contains_key(current))
+                            });
+                            async move { changed.then_some(()) }
+                        }),
+                ),
+                boxed(self.sync.state().map(|_| ())),
+                boxed(self.room_list.loading_state().map(|_| ())),
+                boxed(
+                    self.client
+                        .encryption()
+                        .recovery()
+                        .state_stream()
+                        .map(|_| ()),
+                ),
+                boxed(self.client.encryption().verification_state().map(|_| ())),
+                boxed(self.ended.subscribe().map(|_| ())),
+                boxed(self.reset_unfinished.subscribe().map(|_| ())),
+                boxed(self.reset.subscribe().map(|_| ())),
+                boxed(self.identity_replaced.subscribe().map(|_| ())),
+                boxed(self.identity_damaged.subscribe().map(|_| ())),
+                boxed(self.identity_missing.subscribe().map(|_| ())),
+                boxed(self.unreachable.subscribe().map(|_| ())),
+            ]);
         let mut last = None;
         loop {
-            let session = self.session();
+            let session = self.session(self.own_device_verified().await);
             if last.as_ref() != Some(&session) {
                 emitter.snap(&session);
                 last = Some(session);
