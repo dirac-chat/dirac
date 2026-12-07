@@ -145,7 +145,7 @@ pub(super) fn live_updates(
     {
         let live_since = live_since.clone();
         let mut watched = states.clone();
-        let _ = spawn(async move {
+        spawn(async move {
             loop {
                 if super::session::announces(&watched.get()) {
                     live_since
