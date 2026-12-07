@@ -360,7 +360,8 @@ const run = async (page) => {
   await eventually(async () =>
     (await friend.latest(talk)).some((event) => event.content?.body === 'ignore this one')
   );
-  const doomedEventId = await doomed.getAttribute('data-message-id');
+  // The row knows its event once the homeserver's copy came back to it.
+  const doomedEventId = await eventually(() => doomed.getAttribute('data-message-id'), PATIENCE);
   await doomed.hover();
   await doomed.getByRole('button', { name: 'Message options' }).click();
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
