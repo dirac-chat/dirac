@@ -222,7 +222,32 @@ rc_invites:
   return healthy;
 }
 
-async function startBridge() {
+function startQuickTunnel(localUrl) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('quick tunnel address')), 60_000);
+    tunnel = spawn(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', localUrl],
+      { stdio: ['ignore', 'ignore', 'pipe'] });
+    tunnel.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    tunnel.once('exit', () => {
+      clearTimeout(timer);
+      reject(new Error('quick tunnel exited'));
+    });
+    let buffer = '';
+    tunnel.stderr.on('data', (chunk) => {
+      buffer = (buffer + chunk).slice(-4096);
+      const url = buffer.match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com\b/)?.[0];
+      if (url) {
+        clearTimeout(timer);
+        resolve(url);
+      }
+    });
+  });
+}
+
+async function startBridge(healthy) {
   bridge = http.createServer((request, response) => {
     serve(request, response).catch(() => {
       if (!response.headersSent) respond(response, 500);
@@ -234,34 +259,35 @@ async function startBridge() {
     bridge.listen(0, '127.0.0.1', resolve);
   });
   const localUrl = `http://127.0.0.1:${bridge.address().port}`;
-  if (!cloudflared) return localUrl;
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('quick tunnel address')), 60_000);
-    tunnel = spawn(cloudflared, ['tunnel', '--no-autoupdate', '--protocol', 'http2', '--url', localUrl],
-      { stdio: ['ignore', 'ignore', 'pipe'] });
-    tunnel.once('error', reject);
-    tunnel.once('exit', () => {
-      clearTimeout(timer);
-      reject(new Error('quick tunnel exited'));
-    });
-    let buffer = '';
-    tunnel.stderr.on('data', (chunk) => {
-      buffer = (buffer + chunk).slice(-4096);
-      const url = buffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com\b/)?.[0];
-      if (url && !url.includes('api.trycloudflare.com')) {
-        clearTimeout(timer);
-        resolve(url);
-      }
-    });
-  });
+  if (!cloudflared) {
+    await healthy(localUrl);
+    return localUrl;
+  }
+
+  // Keep the prepared Synapse while retrying the separate quick tunnel.
+  for (let attempt = 1; ; attempt += 1) {
+    let phase = 'start';
+    try {
+      const url = await startQuickTunnel(localUrl);
+      phase = 'health probe';
+      await healthy(url);
+      return url;
+    } catch (error) {
+      tunnel?.kill();
+      tunnel = undefined;
+      console.log(`fixture quick tunnel attempt ${attempt} failed during ${phase}`);
+      if (attempt === 3 || stopping) throw error;
+      await delay(attempt * 5_000);
+      if (stopping) throw error;
+    }
+  }
 }
 
 let checkpoint = 'start Synapse and provision accounts';
 try {
   const healthy = await startSynapse();
   checkpoint = 'start and probe the fixture endpoint';
-  publicUrl = await startBridge();
-  await healthy(publicUrl);
+  publicUrl = await startBridge(healthy);
   writeFileSync(join(directory, 'lease.json'), JSON.stringify({ url: publicUrl, lease }), { mode: 0o600 });
   console.log('fixture ready');
   checkpoint = 'run Matrix peers';
