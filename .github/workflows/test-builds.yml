@@ -154,13 +154,22 @@ jobs:
           npx tauri android init --config src-tauri/tauri.dev.conf.json
           bash scripts/prepare-android-manifest.sh src-tauri/gen/android
           bash scripts/prepare-android-icons.sh
+      # Gradle's downloads, kept between runs. Here, after the generated project exists: the cache
+      # key is the hash of its build files. The MIT-licensed provider over the Actions cache; only
+      # runs on master write to it.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          add-job-summary: on-failure
       - name: Build the APK
         env:
           NODE_OPTIONS: --max_old_space_size=4096
           DIRAC_APP_VERSION: ${{ needs.check.outputs.version }}
         run: |
           node scripts/test-build.mjs config "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/test-build.conf.json"
-          npx tauri android build --apk --target aarch64 --target armv7 \
+          # A repository that fails or limits the runner (Maven Central once answered 429) gets
+          # two more tries after a pause; any other failure fails here.
+          node scripts/retry-on-network.mjs -- npx tauri android build --apk --target aarch64 --target armv7 \
             --config src-tauri/tauri.dev.conf.json --config "$RUNNER_TEMP/test-build.conf.json"
       - name: Check and sign the universal APK
         env:

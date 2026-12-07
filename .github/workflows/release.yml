@@ -288,15 +288,21 @@ jobs:
           npx tauri android init
           bash scripts/prepare-android-manifest.sh src-tauri/gen/android
           bash scripts/prepare-android-icons.sh
+      # Gradle's downloads, kept between runs. Here, after the generated project exists: the cache
+      # key is the hash of its build files. The MIT-licensed provider over the Actions cache; only
+      # runs on master write to it.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+          add-job-summary: on-failure
       - name: Build the APK
         env:
           NODE_OPTIONS: --max_old_space_size=4096
           RELEASE_TAG: ${{ needs.check.outputs.tag }}
-        # The versionCode is set, not Tauri's default: that one gives every pre-release of a
-        # version the version's own code (scripts/version.mjs, androidVersionCode).
+        # Use the release's versionCode and retry transient Gradle repository failures.
         run: |
           node scripts/version.mjs android-config "$RELEASE_TAG" "$RUNNER_TEMP/version-code.conf.json"
-          npx tauri android build --apk --target aarch64 --target armv7 --config "$RUNNER_TEMP/version-code.conf.json"
+          node scripts/retry-on-network.mjs -- npx tauri android build --apk --target aarch64 --target armv7 --config "$RUNNER_TEMP/version-code.conf.json"
       - name: Check and sign the universal APK
         env:
           RELEASE_TAG: ${{ needs.check.outputs.tag }}

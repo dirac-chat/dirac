@@ -261,3 +261,16 @@ test('the release APK carries the versionCode of its version, pre-releases inclu
   assert.ok(check.includes(`grep -Fq " versionName='\${RELEASE_TAG#v}'" <<< "$package_badging"`));
   assert.doesNotMatch(android, /1000000/);
 });
+
+test('both Android builds cache Gradle and retry only a repository or network failure', () => {
+  for (const name of ['release', 'test-builds']) {
+    const android = jobs(workflow(name)).get('android');
+    const cache = android.indexOf('      - uses: gradle/actions/setup-gradle@v6\n        with:\n          cache-provider: basic\n');
+    assert.ok(cache > android.indexOf('bash scripts/prepare-android-icons.sh'), name);
+    assert.ok(cache < android.indexOf('name: Build the APK'), name);
+    assert.doesNotMatch(android, /cache-read-only: false|cache-write-only|cache-provider: enhanced/, name);
+    const build = android.split('\n').filter((line) => line.includes('tauri android build'))
+      .map((line) => line.trim().replace(/^run: /, ''));
+    assert.deepEqual(build.map((line) => line.startsWith('node scripts/retry-on-network.mjs -- npx tauri android build ')), [true], name);
+  }
+});
