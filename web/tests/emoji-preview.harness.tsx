@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { createStore, Provider } from 'jotai';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
-import '@fontsource-variable/onest';
+import '@fontsource/inter/variable.css';
 import '../src/index.css';
 import { Reaction } from '../src/app/components/message/Reaction';
 import { CustomEmoji } from '../src/app/components/message/CustomEmoji';

@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { Provider, createStore } from 'jotai';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
-import '@fontsource-variable/onest';
+import '@fontsource/inter/variable.css';
 import '../src/index.css';
 import { LightTheme } from '../src/app/hooks/useTheme';
 import { ScreenSizeProvider, getScreenSize } from '../src/app/hooks/useScreenSize';

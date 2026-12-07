@@ -151,7 +151,7 @@
   --dirac-critical-fill-hover: color-mix(in srgb, #D63D42 95%, black);
   --dirac-critical-fill-active: color-mix(in srgb, #D63D42 90%, black);
 }._164xfge0 {
-  --_164xfge1: 'Onest Variable', -apple-system, 'Segoe UI', 'Helvetica', 'Arial', sans-serif;
+  --_164xfge1: InterVariable, 'Inter', -apple-system, 'Segoe UI', 'Helvetica', 'Arial', sans-serif;
   --_164xfge2: 2.8125rem;
   --_164xfge3: 2.1875rem;
   --_164xfge4: 1.5625rem;

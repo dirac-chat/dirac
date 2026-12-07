@@ -4,8 +4,7 @@ import { toRem } from "./util";
 
 export const [configClass, config] = createTheme({
   font: {
-    // The key keeps its old name; the family is Onest, bundled with the app.
-    Inter: "'Onest Variable', -apple-system, 'Segoe UI', 'Helvetica', 'Arial', sans-serif",
+    Inter: "InterVariable, 'Inter', -apple-system, 'Segoe UI', 'Helvetica', 'Arial', sans-serif",
   },
   fontSize: {
     D400: toRem(45),

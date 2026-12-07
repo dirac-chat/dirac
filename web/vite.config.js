@@ -99,12 +99,6 @@ const copyFiles = {
       dest: 'public/locales',
       rename: { stripBase: true },
     },
-    // The typeface's license travels with the font files it covers.
-    {
-      src: 'node_modules/@fontsource-variable/onest/LICENSE',
-      dest: 'assets',
-      rename: { stripBase: true, name: 'Onest-OFL.txt' },
-    },
   ],
 };
 
