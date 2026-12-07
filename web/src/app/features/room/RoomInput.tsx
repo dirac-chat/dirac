@@ -658,43 +658,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       useCallback((width) => setHideStickerBtn(width < 500), [])
     );
 
-    // The draft atom is a hand-off, not a live mirror: consume it into the
-    // editor and clear it, so text staged while we're mounted (e.g. an Android
-    // share) is inserted exactly once and the stager may append to a non-empty
-    // atom without duplicating what already reached the editor.
-    useLayoutEffect(() => {
-      // Restore the normal editor in the layout phase before inserting shares.
-      if (msgDraft.length === 0 || editing) return;
-      if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
-      // Staged text landing at the caret of a non-empty composer (several
-      // links shared in a row) must not fuse with its neighbors — pad with a
-      // space where two non-space characters would otherwise touch.
-      const draftText = msgDraft.map((node) => Node.string(node)).join('\n');
-      const { selection } = editor;
-      if (selection && Range.isCollapsed(selection)) {
-        const caret = Range.start(selection);
-        const beforePoint = Editor.before(editor, caret, { unit: 'character' });
-        const charBefore = beforePoint
-          ? Editor.string(editor, { anchor: beforePoint, focus: caret })
-          : '';
-        if (/\S/.test(charBefore) && /^\S/.test(draftText)) editor.insertText(' ');
-      }
-      Transforms.insertFragment(editor, msgDraft);
-      if (editor.selection && /\S$/.test(draftText)) {
-        const caret = Range.end(editor.selection);
-        const afterPoint = Editor.after(editor, caret, { unit: 'character' });
-        const charAfter = afterPoint
-          ? Editor.string(editor, { anchor: caret, focus: afterPoint })
-          : '';
-        if (/\S/.test(charAfter)) {
-          Transforms.insertText(editor, ' ', { at: caret });
-          // Put the caret back between the inserted text and the pad space.
-          Transforms.select(editor, caret);
-        }
-      }
-      setMsgDraft([]);
-    }, [editor, msgDraft, setMsgDraft, editing]);
-
     // A phone edit temporarily replaces the editor contents. The underlying
     // draft still belongs to the view it was written in.
     const editStateRef = useRef<{ editKey?: string; stashed: Descendant[] | null }>({
@@ -754,6 +717,43 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         state.stashed = null;
       }
     }, [composerEdit, editItem, editKey, editor, isMarkdown]);
+
+    // The draft atom is a hand-off, not a live mirror: consume it into the
+    // editor and clear it, so text staged while we're mounted (e.g. an Android
+    // share) is inserted exactly once and the stager may append to a non-empty
+    // atom without duplicating what already reached the editor.
+    useLayoutEffect(() => {
+      // This runs after the layout effect that restores the editor from a phone edit.
+      if (msgDraft.length === 0 || editing) return;
+      if (!editor.selection) Transforms.select(editor, Editor.end(editor, []));
+      // Staged text landing at the caret of a non-empty composer (several
+      // links shared in a row) must not fuse with its neighbors — pad with a
+      // space where two non-space characters would otherwise touch.
+      const draftText = msgDraft.map((node) => Node.string(node)).join('\n');
+      const { selection } = editor;
+      if (selection && Range.isCollapsed(selection)) {
+        const caret = Range.start(selection);
+        const beforePoint = Editor.before(editor, caret, { unit: 'character' });
+        const charBefore = beforePoint
+          ? Editor.string(editor, { anchor: beforePoint, focus: caret })
+          : '';
+        if (/\S/.test(charBefore) && /^\S/.test(draftText)) editor.insertText(' ');
+      }
+      Transforms.insertFragment(editor, msgDraft);
+      if (editor.selection && /\S$/.test(draftText)) {
+        const caret = Range.end(editor.selection);
+        const afterPoint = Editor.after(editor, caret, { unit: 'character' });
+        const charAfter = afterPoint
+          ? Editor.string(editor, { anchor: caret, focus: afterPoint })
+          : '';
+        if (/\S/.test(charAfter)) {
+          Transforms.insertText(editor, ' ', { at: caret });
+          // Put the caret back between the inserted text and the pad space.
+          Transforms.select(editor, caret);
+        }
+      }
+      setMsgDraft([]);
+    }, [editor, msgDraft, setMsgDraft, editing]);
 
     const submit = useCallback(() => {
       // The desktop app is installing an update, which closes it: the
