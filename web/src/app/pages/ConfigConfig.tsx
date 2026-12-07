@@ -19,7 +19,7 @@ export function ConfigConfigLoading({ wait }: ConfigConfigLoadingProps) {
     <SplashScreen>
       <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
         <Spinner variant="Secondary" size="600" />
-        <Text>Heating up</Text>
+        <Text>Loading</Text>
         {wait && (
           <Text size="T300" align="Center" data-testid="backend-start-wait">
             {WAITING[wait]}
