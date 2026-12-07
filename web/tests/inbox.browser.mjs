@@ -416,7 +416,11 @@ const checkFreshQuote = async (me, friend) => {
       'm.mentions': { user_ids: [me.userId] },
       ...(relation && { 'm.relates_to': relation }),
     });
-  await page.getByTestId('home-tab').click();
+  // Keep the notification quotes unmounted while the device syncs the replies.
+  // The Home rail button can reopen the Notifications view it last showed.
+  const list = page.getByTestId('inbox-notifications');
+  await page.getByTestId('home-invites').click();
+  await list.waitFor({ state: 'detached', ...PATIENCE });
   const nav = navRow(page, room);
   await nav.waitFor(PATIENCE);
   const edited = await notify('Departures at nine');
@@ -456,7 +460,6 @@ const checkFreshQuote = async (me, friend) => {
       },
     });
     await openHomeNotifications(page);
-    const list = page.getByTestId('inbox-notifications');
     await page.getByRole('button', { name: 'Refresh' }).click();
     const group = roomGroup(list, room);
     const row = (id) => group.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
