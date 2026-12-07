@@ -21,6 +21,21 @@ test('calls that start with the camera off use the voice intents', () => {
   });
 });
 
+test("the call's frame keeps the color scheme of Element Call's own root, so it paints no canvas", () => {
+  const style: Record<string, string> = {};
+  const fake = { style } as unknown as HTMLIFrameElement;
+  const previous = globalThis.document;
+  Object.defineProperty(globalThis, 'document', {
+    configurable: true,
+    value: { createElement: () => fake },
+  });
+  try {
+    assert.equal(CallEmbed.getIframe().style.colorScheme, 'normal');
+  } finally {
+    Object.defineProperty(globalThis, 'document', { configurable: true, value: previous });
+  }
+});
+
 test("a join after the frame's first is a Reconnect, and none counts after the user's Hang Up", () => {
   const frame = { hungUp: false, failed: false, joinedBefore: false };
   assert.equal(joinMeaning(frame), 'join');

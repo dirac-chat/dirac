@@ -495,6 +495,48 @@ const run = async (sessions) => {
   );
   results.controls = Object.keys(controls).length;
 
+  // The call is drawn over the room's own background in either theme: the
+  // frame paints none of its own (an opaque white canvas behind Element
+  // Call's dark theme once the app's root declared the dark color scheme).
+  const frameCorner = async (page) => {
+    const box = await page.locator('iframe[title="Call Embed"]').boundingBox();
+    assert.ok(box, 'the call frame is on screen');
+    const shot = await page.screenshot({
+      clip: { x: box.x + 4, y: box.y + 4, width: 4, height: 4 },
+    });
+    return page.evaluate(async (data) => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = 4;
+      canvas.height = 4;
+      const context = /** @type {CanvasRenderingContext2D} */ (canvas.getContext('2d'));
+      context.drawImage(image, 0, 0);
+      return [...context.getImageData(1, 1, 1, 1).data.slice(0, 3)];
+    }, shot.toString('base64'));
+  };
+  /** The frame's corner once the app is in `scheme`, checked against it. */
+  const cornerIn = async (scheme) => {
+    await one.page.emulateMedia({ colorScheme: scheme });
+    await eventually(
+      () =>
+        one.page
+          .frameLocator('iframe[title="Call Embed"]')
+          .locator('body')
+          .evaluate((body, theme) => body.classList.contains(`cpd-theme-${theme}`), scheme),
+      PATIENCE
+    );
+    const corner = await eventually(async () => {
+      const rgb = await frameCorner(one.page);
+      return (scheme === 'dark' ? Math.max(...rgb) < 96 : Math.min(...rgb) > 192) ? rgb : undefined;
+    }, PATIENCE).catch(async () => {
+      throw new Error(`the call frame shows ${await frameCorner(one.page)} in the ${scheme} theme`);
+    });
+    return corner.join(',');
+  };
+  results.frameBackground = { dark: await cornerIn('dark'), light: await cornerIn('light') };
+
   // Element Call keeps what its logger writes, tokens included, in a store of
   // the app's origin (its frame is the app's): there during the call, gone
   // once the call is.

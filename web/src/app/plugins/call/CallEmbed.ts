@@ -187,6 +187,11 @@ export class CallEmbed {
     iframe.style.width = '100%';
     iframe.style.height = '100%';
     iframe.style.border = 'none';
+    // Element Call's own root declares no color scheme. A frame whose scheme
+    // differs from its element's (the app's root declares the theme's) is
+    // painted on an opaque canvas, white behind Element Call's dark theme;
+    // with the same scheme it stays transparent over the call view.
+    iframe.style.colorScheme = 'normal';
 
     return iframe;
   }
