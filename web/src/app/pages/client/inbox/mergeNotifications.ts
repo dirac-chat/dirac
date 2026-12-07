@@ -103,19 +103,24 @@ export type StillUnreadAnswer = {
 };
 
 /**
- * The `sourceKey`s of the homeserver's unread rows to take as read now:
- * those the answer says were read, and every one whose answer is not for
- * its room's count as it is now (`listedNow`) or that was not asked about
- * yet. A row shows only once the backend has checked it against what the
- * room holds now: a row from a page fetched before, or an answer from
- * before the room changed, may be a message read or redacted since.
+ * The homeserver's unread rows as checked against the rooms now: `read`
+ * holds the `sourceKey`s the answer says were read, `unchecked` those whose
+ * answer is not for its room's count as it is now (`listedNow`) or that
+ * were not asked about yet. A row shows only once the backend has checked
+ * it against what the room holds now: a row from a page fetched before, or
+ * an answer from before the room changed, may be a message read or redacted
+ * since. An unchecked row is left out, but it does not take this device's
+ * own row of the message with it: that one is listed only while its room is
+ * as it was listed (`listedSince`), so it is current, and the message keeps
+ * its place while the homeserver's row is checked.
  */
-export const readOrUnchecked = (
+export const checkedRows = (
   server: ListedNotification[],
   answer: StillUnreadAnswer | undefined,
   listedNow: ReadonlyMap<string, number>
-): Set<string> => {
+): { read: Set<string>; unchecked: Set<string> } => {
   const read = new Set<string>();
+  const unchecked = new Set<string>();
   server.forEach((notification) => {
     if (notification.read) return;
     const source = notifiedSource(notification);
@@ -125,10 +130,22 @@ export const readOrUnchecked = (
       answer !== undefined &&
       answer.asked.has(key) &&
       answer.listedAt.get(source.roomId) === listedNow.get(source.roomId);
-    if (!checked || answer.readNow.has(key)) read.add(key);
+    if (!checked) unchecked.add(key);
+    else if (answer.readNow.has(key)) read.add(key);
   });
-  return read;
+  return { read, unchecked };
 };
+
+/** The homeserver's rows without the unchecked ones (`checkedRows`). */
+export const withoutUnchecked = (
+  server: ListedNotification[],
+  unchecked: ReadonlySet<string>
+): ListedNotification[] =>
+  server.filter((notification) => {
+    if (notification.read) return true;
+    const source = notifiedSource(notification);
+    return !source || !unchecked.has(sourceKey(source));
+  });
 
 /**
  * This device's own rows, only of rooms whose count is as it was when they

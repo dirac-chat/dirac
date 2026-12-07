@@ -488,7 +488,37 @@ const run = async () => {
     await openHomeNotifications(page);
     return (await shows(listedIn(inboxList, called))) || shows(noList);
   }, PATIENCE);
-  if ((await noList.count()) === 0) await markedIn(inboxList, called);
+  if ((await noList.count()) === 0) {
+    await markedIn(inboxList, called);
+    // Opened again, the list keeps a row from the moment it shows it: it
+    // does not drop it while it checks the homeserver's list against the
+    // rooms, and does not say there is nothing in between.
+    await page.getByTestId('search-tab').click();
+    await inboxList.waitFor({ state: 'detached', ...PATIENCE });
+    await page.evaluate((text) => {
+      const frames = [];
+      window.calledFrames = frames;
+      const end = performance.now() + 5000;
+      const tick = () => {
+        const list = document.querySelector('[data-testid="inbox-notifications"]');
+        if (list) {
+          const rows = [...list.querySelectorAll('[data-testid="search-result"]')];
+          frames.push(rows.some((row) => row.textContent.includes(text)));
+        }
+        if (performance.now() < end) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    }, called);
+    await openHomeNotifications(page);
+    await listedIn(inboxList, called).waitFor(PATIENCE);
+    await page.waitForTimeout(3000);
+    const frames = await page.evaluate(() => window.calledFrames);
+    const first = frames.indexOf(true);
+    assert.ok(
+      first >= 0 && !frames.slice(first).includes(false),
+      `the row went and came back: ${frames.map((shown) => (shown ? 1 : 0)).join('')}`
+    );
+  }
   await page.getByTestId('search-tab').click();
   const searchBox = page.locator('input[name="searchInput"]');
   await searchBox.fill('tonight');

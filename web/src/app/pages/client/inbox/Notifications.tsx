@@ -25,12 +25,13 @@ import { useAccount, useCommand, useStreamItems } from '../../../../backend/hook
 import { ListedNotification } from '../../../../backend/protocol.gen';
 import {
   StillUnreadAnswer,
+  checkedRows,
   listedSince,
   markReadSince,
   mergeNotifications,
   notifiedSource,
-  readOrUnchecked,
   sourceKey,
+  withoutUnchecked,
 } from './mergeNotifications';
 import { nextNotificationCursor } from './pagination';
 
@@ -225,10 +226,16 @@ export function Notifications() {
     // A homeserver row shows only once checked against its room as it is
     // now, and a row of this device's own only while its room is as it was
     // listed: one read or redacted since never shows in between.
-    const readNow = readOrUnchecked(server, stillUnread, listedNow);
+    const { read, unchecked } = checkedRows(server, stillUnread, listedNow);
     const listedLocal = local ? listedSince(local.rows, local.listedAt, listedNow) : [];
     const own = listedLocal.filter((notification) => rooms.has(notification.roomId));
-    return groupByRoom(mergeNotifications(markReadSince(server, readNow), own, onlyHighlights));
+    return groupByRoom(
+      mergeNotifications(
+        markReadSince(withoutUnchecked(server, unchecked), read),
+        own,
+        onlyHighlights
+      )
+    );
   }, [server, stillUnread, local, rooms, onlyHighlights, listedNow]);
 
   const virtualizer = useVirtualizer({

@@ -60,6 +60,11 @@ declare global {
     autocompleteBlurs: any;
     avatarTests: any;
     bus: any;
+    /**
+     * Whether Home's Notifications showed a row, frame by frame, for the
+     * message-details suite.
+     */
+    calledFrames: boolean[];
     copies: any;
     deletionWaits: any;
     done: any;

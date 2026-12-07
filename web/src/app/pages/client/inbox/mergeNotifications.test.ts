@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ListedNotification } from '../../../../backend/protocol.gen';
 import {
+  checkedRows,
   listedSince,
   markReadSince,
   mergeNotifications,
   notifiedSource,
-  readOrUnchecked,
   sourceKey,
+  withoutUnchecked,
 } from './mergeNotifications';
 
 const row = (
@@ -93,33 +94,51 @@ test('a homeserver row shows only once checked against its room as it is now', (
   const room = '!room:example.org';
   const server = [row('$a', 10), row('$b', 20)];
   const key = (eventId: string) => sourceKey({ roomId: room, eventId });
-  // Nothing answered yet: neither shows, nor any copy of this device's.
-  const unanswered = readOrUnchecked(server, undefined, new Map([[room, 1]]));
-  assert.deepEqual([...unanswered].sort(), [key('$a'), key('$b')]);
-  assert.deepEqual(
-    markReadSince(server, unanswered).map((n) => n.read),
-    [true, true]
-  );
+  const shown = (answer: Parameters<typeof checkedRows>[1], revision: number) => {
+    const { read, unchecked } = checkedRows(server, answer, new Map([[room, revision]]));
+    return markReadSince(withoutUnchecked(server, unchecked), read);
+  };
+  const ids = (rows: ListedNotification[]) =>
+    rows.map((n) => (n.event as { event_id: string }).event_id);
+  // Nothing answered yet: neither shows.
+  const unanswered = checkedRows(server, undefined, new Map([[room, 1]]));
+  assert.deepEqual([...unanswered.unchecked].sort(), [key('$a'), key('$b')]);
+  assert.deepEqual(unanswered.read.size, 0);
+  assert.deepEqual(mergeNotifications(shown(undefined, 1), [], false), []);
   // Answered for the room as it is: what it says.
   const answer = {
     asked: new Set([key('$a'), key('$b')]),
     readNow: new Set([key('$a')]),
     listedAt: new Map([[room, 1]]),
   };
-  assert.deepEqual([...readOrUnchecked(server, answer, new Map([[room, 1]]))], [key('$a')]);
+  assert.deepEqual([...checkedRows(server, answer, new Map([[room, 1]])).read], [key('$a')]);
+  assert.deepEqual(ids(mergeNotifications(shown(answer, 1), [], false)), ['$b']);
+  // A message read since is listed from neither list.
+  assert.deepEqual(ids(mergeNotifications(shown(answer, 1), [row('$a', 10)], false)), ['$b']);
   // The room changed since the answer (a read, a redaction): neither shows
   // until it is asked again, the one answered unread before included.
-  assert.deepEqual([...readOrUnchecked(server, answer, new Map([[room, 2]]))].sort(), [
+  assert.deepEqual([...checkedRows(server, answer, new Map([[room, 2]])).unchecked].sort(), [
     key('$a'),
     key('$b'),
   ]);
-  // A merged page then shows neither, and hides this device's copy too.
+  assert.deepEqual(mergeNotifications(shown(answer, 2), [], false), []);
+});
+
+test("an unchecked homeserver row leaves this device's current row of the message listed", () => {
+  // The homeserver's list came back with a row not asked about yet, while
+  // this device's own list, current for the room, already has the message:
+  // it stays listed instead of going and coming back.
+  const server = [row('$a', 10)];
+  const { read, unchecked } = checkedRows(server, undefined, new Map([['!room:example.org', 1]]));
   const merged = mergeNotifications(
-    markReadSince(server, readOrUnchecked(server, answer, new Map([[room, 2]]))),
-    [row('$b', 20)],
+    markReadSince(withoutUnchecked(server, unchecked), read),
+    [row('$a', 10)],
     false
   );
-  assert.deepEqual(merged, []);
+  assert.deepEqual(
+    merged.map((n) => (n.event as { event_id: string }).event_id),
+    ['$a']
+  );
 });
 
 test("this device's rows of a room that changed since they were listed wait", () => {
