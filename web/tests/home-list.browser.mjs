@@ -158,13 +158,14 @@ try {
   assert.ok(await firstLink.evaluate((element) => element === document.activeElement));
   const now = (await me.getAccountData('m.direct').catch(() => null)) ?? {};
   await me.setAccountData('m.direct', { ...now, [pal]: [...(now[pal] ?? []), first] });
+  // It leaves Rooms (in People it sorts by activity, far down a long list).
   await eventually(
     async () =>
       (await page
-        .locator('[data-category-id="direct|direct"]')
+        .locator('[data-category-id="home|room"]')
         .locator('xpath=ancestor::header/following-sibling::div[1]')
         .locator(`[data-room-id="${first}"]`)
-        .count()) > 0,
+        .count()) === 0,
     PATIENCE
   );
   const focused = await page.evaluate(

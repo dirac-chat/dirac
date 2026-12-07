@@ -574,20 +574,6 @@ try {
       }
     );
     await page.getByTestId('timeline').waitFor(wait);
-    // An old link to a room of a space: the room is on screen all along while
-    // its address moves into the space.
-    await openRoom(bRow, 'Bravo marker');
-    await sample(
-      page,
-      'old link to a room of a space',
-      () => follow(`#/direct/${encodeURIComponent(s1Room)}/`),
-      {
-        timeline: true,
-        noMembers: false,
-      }
-    );
-    await page.waitForURL(new RegExp(encodeURIComponent(s1)), wait);
-    await follow('#/home/');
     await openRoom(bRow, 'Bravo marker');
   }
 
@@ -617,6 +603,32 @@ try {
   });
   await row(page, s2Room, 'Second Space Room').waitFor(wait);
   await sample(page, 'space to Home', () => homeTab.click(), { noMembers: false });
+
+  if (!legacy) {
+    const follow = (hash) =>
+      page.evaluate((target) => {
+        const link = document.createElement('a');
+        link.href = target;
+        document.body.append(link);
+        link.click();
+        link.remove();
+      }, hash);
+    await openRoom(bRow, 'Bravo marker');
+    // An old link to a room of a space: the room is on screen all along while
+    // its address moves into the space.
+    await sample(
+      page,
+      'old link to a room of a space',
+      () => follow(`#/direct/${encodeURIComponent(s1Room)}/`),
+      {
+        timeline: true,
+        noMembers: false,
+      }
+    );
+    await page.waitForURL(new RegExp(encodeURIComponent(s1)), wait);
+    await follow('#/home/');
+    await openRoom(bRow, 'Bravo marker');
+  }
 
   {
     const phone = await open({ width: 390, height: 844 });

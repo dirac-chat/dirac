@@ -45,20 +45,25 @@ type Command = ReturnType<typeof useCommand>;
 /** The homeserver's list of the account's notifications, page by page. */
 const notificationsQuery = (command: Command, account: string, onlyHighlights: boolean) => ({
   queryKey: ['inbox-notifications', account, onlyHighlights],
-  queryFn: ({ pageParam }: { pageParam: string }) =>
-    command('notifications.list', {
-      from: pageParam || undefined,
-      limit: PAGE_SIZE,
-      onlyHighlights,
-    }),
+  // A homeserver that keeps no such list says so for good: that is its
+  // answer, kept like any other, not an error to ask again on every visit.
+  queryFn: async ({ pageParam }: { pageParam: string }) => {
+    try {
+      const page = await command('notifications.list', {
+        from: pageParam || undefined,
+        limit: PAGE_SIZE,
+        onlyHighlights,
+      });
+      return { ...page, unsupported: false };
+    } catch (error) {
+      if (!(error instanceof BackendError && error.code === 'unsupported')) throw error;
+      return { notifications: [], nextToken: undefined, unsupported: true };
+    }
+  },
   initialPageParam: '',
   // Fresh for a while: the page opened just after Home asked shows what that
   // brought, and this device's own rows (`notifications.local`) are current.
   staleTime: 30_000,
-  // A homeserver that keeps no such list says so at once; asking again does
-  // not change that.
-  retry: (failures: number, error: unknown) =>
-    !(error instanceof BackendError && error.code === 'unsupported') && failures < 3,
   getNextPageParam: (
     lastPage: { nextToken?: string },
     _pages: unknown[],
@@ -264,7 +269,7 @@ export function Notifications() {
     }
   }, [lastGroupInRange, nextCursor, isFetching, isFetchNextPageError, fetchNextPage]);
 
-  const unsupported = error instanceof BackendError && error.code === 'unsupported';
+  const unsupported = data?.pages[0]?.unsupported === true;
 
   const markGroupRead = async (roomId: string) => {
     // The room's own timeline, and a manual unread mark stays: as v1.9.3.
@@ -359,7 +364,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {status === 'error' && (
+                {(status === 'error' || unsupported) && (
                   <Box
                     className={ContainerColor({ variant: unsupported ? 'Warning' : 'Critical' })}
                     style={{ padding: config.space.S300, borderRadius: config.radii.R400 }}
@@ -374,7 +379,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {status === 'success' && !hasNextPage && groups.length === 0 && (
+                {status === 'success' && !unsupported && !hasNextPage && groups.length === 0 && (
                   <Box
                     className={ContainerColor({ variant: 'SurfaceVariant' })}
                     style={{ padding: config.space.S400, borderRadius: config.radii.R400 }}
