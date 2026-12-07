@@ -291,8 +291,8 @@ pub async fn set_notifications_enabled(
     from_main_window(&webview)?;
     #[cfg(target_os = "linux")]
     {
-        app.state::<crate::linux_notifications::LinuxNotifications>()
-            .set_enabled(&app, enabled)
+        app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
+            .set_enabled(enabled)
             .await;
         Ok(())
     }
@@ -317,8 +317,8 @@ pub async fn show_notification(
     from_main_window(&webview)?;
     #[cfg(target_os = "linux")]
     {
-        app.state::<crate::linux_notifications::LinuxNotifications>()
-            .show_event(&app, &account, &room_id, &event_id)
+        app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
+            .show_event(&account, &room_id, &event_id)
             .await
     }
     #[cfg(not(target_os = "linux"))]
@@ -339,8 +339,8 @@ pub async fn show_invite_notification(
     from_main_window(&webview)?;
     #[cfg(target_os = "linux")]
     {
-        app.state::<crate::linux_notifications::LinuxNotifications>()
-            .show_invites(&app, &account)
+        app.state::<std::sync::Arc<dirac_host_tauri::notifier::Notifier>>()
+            .show_invites(&account)
             .await
     }
     #[cfg(not(target_os = "linux"))]
@@ -411,12 +411,7 @@ pub fn setup(app: &mut App) -> tauri::Result<()> {
     }
 
     #[cfg(target_os = "linux")]
-    {
-        app.manage(crate::linux_notifications::LinuxNotifications::new(
-            &app_handle,
-        ));
-        crate::linux_notifications::LinuxNotifications::start(&app_handle);
-    }
+    crate::linux_notifications::start(&app_handle);
 
     Ok(())
 }

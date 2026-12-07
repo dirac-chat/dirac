@@ -1,37 +1,33 @@
 //! The desktop app's own system notifications on Linux, where WebKitGTK
-//! shows none of the page's.
+//! shows none of the page's: the D-Bus output of the backend's notifier
+//! (`dirac_host_tauri::notifier`).
 //!
 //! The page asks for a notification by what it is about: an event the
-//! backend announced to the account, or the account's invitations. This side
-//! decides. It shows nothing while notifications are off, nothing for an
-//! event the backend did not announce, and it writes the text itself from
-//! what the backend says: the room's name, and "New inbox notification from" the
-//! sender, never anything from the message. Every notification goes over one
-//! connection to the session bus, each call with a deadline, off the UI
-//! thread. A room has one notification at most, which a newer one replaces,
-//! and only `MAX_LIVE` are shown at once. One listener follows the clicks and
-//! closes for all of them. A click brings the window forward and has the
-//! page open the account's notifications or invitations.
+//! backend announced to the account, or the account's invitations. The
+//! notifier decides: it shows nothing while notifications are off, nothing
+//! for an event the backend did not announce, and closes what was read,
+//! left or signed out. This side writes the text from what the backend says:
+//! the room's name, and "New inbox notification from" the sender, never
+//! anything from the message. Every notification goes over one connection to
+//! the session bus, each call with a deadline, off the UI thread. A room has
+//! one notification at most, which a newer one replaces, and only `MAX_LIVE`
+//! are shown at once. One listener follows the clicks and closes for all of
+//! them. A click brings the window forward and has the page open the
+//! account's notifications or invitations.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-use dirac_host_tauri::protocol::{
-    accounts::{AccountPhase, AccountSummary},
-    notifications::Notification,
-    rooms::{Membership, RoomSummary},
-    Down, KeyedOp, Up,
+use dirac_host_tauri::{
+    notifier::{BoxFuture, Close, Key, Notifier, Output, Settings, Shown, Trigger},
+    protocol::notifications::Notification,
 };
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tauri::{AppHandle, Emitter, Manager};
 
 const BUS_NAME: &str = "org.freedesktop.Notifications";
@@ -48,27 +44,6 @@ const COOL_DOWN: Duration = Duration::from_secs(30);
 /// How many notifications are shown at once at most; past it the oldest
 /// is closed.
 pub(crate) const MAX_LIVE: usize = 10;
-/// How many announced events each account keeps for the page to ask about.
-const RECENT: usize = 64;
-/// How long a request waits for the backend's announcement of its event to
-/// reach this side, which hears it at the same moment as the page.
-const ANNOUNCEMENT_PATIENCE: Duration = Duration::from_secs(3);
-
-/// What one notification stands for: one per room, and one for each
-/// account's invitations.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Key {
-    Room { account: String, room_id: String },
-    Invites { account: String },
-}
-
-impl Key {
-    fn account(&self) -> &str {
-        match self {
-            Key::Room { account, .. } | Key::Invites { account } => account,
-        }
-    }
-}
 
 /// What the page is told about a click.
 #[derive(Clone, Debug, Serialize)]
@@ -191,75 +166,6 @@ pub(crate) fn invites_body(count: usize) -> String {
     format!("You have {count} new invitation request.")
 }
 
-/// What one room tells this side.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct RoomKnown {
-    name: String,
-    invited: bool,
-    /// Anything that notifies is unread.
-    unread: bool,
-}
-
-impl From<&RoomSummary> for RoomKnown {
-    fn from(room: &RoomSummary) -> Self {
-        RoomKnown {
-            name: room.name.clone(),
-            invited: room.membership == Membership::Invited,
-            unread: room.unread.notifications > 0 || room.unread.mentions > 0,
-        }
-    }
-}
-
-/// Whether a room's notification goes, now that the room reads `now`: it
-/// was read (it had something unread, and has nothing now), or left.
-pub(crate) fn room_settled(before: Option<&RoomKnown>, now: Option<&RoomKnown>) -> bool {
-    match (before, now) {
-        (_, None) => true,
-        (Some(before), Some(now)) => before.unread && !now.unread,
-        (None, Some(_)) => false,
-    }
-}
-
-#[derive(Debug, Default)]
-struct AccountKnown {
-    rooms_sub: u32,
-    notifications_sub: u32,
-    rooms: HashMap<String, RoomKnown>,
-    /// The invitations already announced, or there before the first
-    /// snapshot of the rooms: not news.
-    seen_invites: HashSet<String>,
-    rooms_known: bool,
-    recent: VecDeque<Notification>,
-}
-
-impl AccountKnown {
-    fn invites(&self) -> usize {
-        self.rooms.values().filter(|room| room.invited).count()
-    }
-
-    fn new_invites(&self) -> Vec<String> {
-        self.rooms
-            .iter()
-            .filter(|(id, room)| room.invited && !self.seen_invites.contains(*id))
-            .map(|(id, _)| id.clone())
-            .collect()
-    }
-}
-
-#[derive(Debug)]
-enum Sub {
-    Accounts,
-    Rooms(String),
-    Notifications(String),
-}
-
-#[derive(Default)]
-struct Known {
-    accounts: HashMap<String, AccountKnown>,
-    subs: HashMap<u32, Sub>,
-    next_sub: u32,
-}
-
 /// Notification IDs belong to one unique connection on one session bus.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 struct Daemon {
@@ -322,10 +228,7 @@ struct BusSlot {
 }
 
 pub struct LinuxNotifications {
-    enabled: AtomicBool,
-    known: Mutex<Known>,
-    /// Woken whenever the backend announces an event.
-    announced: tokio::sync::Notify,
+    app: AppHandle,
     live: Mutex<Live>,
     /// Held while a notification is shown, from looking up the one it
     /// replaces to recording it: requests that come together replace each
@@ -336,324 +239,71 @@ pub struct LinuxNotifications {
     /// The activation token the server gave for a notification, which comes
     /// just before the click on it.
     tokens: Mutex<HashMap<u32, String>>,
-    connection: Mutex<Option<dirac_host_tauri::NativeConnection>>,
     shown_file: Option<PathBuf>,
 }
 
-impl LinuxNotifications {
-    pub fn new(app: &AppHandle) -> Self {
-        LinuxNotifications {
-            enabled: AtomicBool::new(false),
-            known: Mutex::default(),
-            announced: tokio::sync::Notify::new(),
-            live: Mutex::default(),
-            showing: tokio::sync::Mutex::default(),
-            bus: tokio::sync::Mutex::default(),
-            tokens: Mutex::default(),
-            connection: Mutex::default(),
-            shown_file: app
-                .path()
-                .app_cache_dir()
-                .ok()
-                .map(|dir| dir.join(SHOWN_FILE)),
-        }
-    }
-
-    /// Starts following the backend: the accounts, their rooms and the
-    /// events it announces.
-    pub fn start(app: &AppHandle) {
-        let app = app.clone();
-        tauri::async_runtime::spawn(async move {
-            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Down>();
-            let sink = move |down| {
-                let _ = tx.send(down);
-            };
-            let connection = match dirac_host_tauri::connect_native(&app, sink).await {
-                Ok(connection) => connection,
-                Err(error) => {
-                    eprintln!("notifications cannot follow the backend: {error}");
-                    return;
-                }
-            };
-            let this = app.state::<LinuxNotifications>();
-            let id = this.subscribe(Sub::Accounts);
-            connection.send(Up::Sub {
-                id,
-                account: None,
-                sign_in: None,
-                stream: "accounts".to_owned(),
-                params: Value::Null,
-            });
-            *this.connection.lock().unwrap() = Some(connection);
-            // What the last run left on the screen has no one to answer a
-            // click on it.
-            this.close_left_over().await;
-            while let Some(down) = rx.recv().await {
-                this.take_in(&app, down).await;
-            }
-        });
-    }
-
-    fn subscribe(&self, sub: Sub) -> u32 {
-        let mut known = self.known.lock().unwrap();
-        known.next_sub += 1;
-        let id = known.next_sub;
-        known.subs.insert(id, sub);
-        id
-    }
-
-    fn send(&self, up: Up) {
-        if let Some(connection) = self.connection.lock().unwrap().as_ref() {
-            connection.send(up);
-        }
-    }
-
-    async fn take_in(&self, app: &AppHandle, down: Down) {
-        let (sub, data, ops) = match down {
-            Down::Snap { sub, data, .. } => (sub, Some(data), Vec::new()),
-            Down::Diff { sub, ops, .. } => (sub, None, ops),
-            Down::End { sub, error } => {
-                eprintln!("a stream notifications follow ended: {}", error.message);
-                self.known.lock().unwrap().subs.remove(&sub);
-                return;
-            }
-            _ => return,
-        };
-        let what = {
-            let known = self.known.lock().unwrap();
-            match known.subs.get(&sub) {
-                Some(Sub::Accounts) => Sub::Accounts,
-                Some(Sub::Rooms(account)) => Sub::Rooms(account.clone()),
-                Some(Sub::Notifications(account)) => Sub::Notifications(account.clone()),
-                None => return,
-            }
-        };
-        match what {
-            Sub::Accounts => self.accounts(app, data, ops).await,
-            Sub::Rooms(account) => self.rooms(app, &account, data, ops).await,
-            Sub::Notifications(account) => {
-                let Some(Ok(Some(notification))) =
-                    data.map(serde_json::from_value::<Option<Notification>>)
-                else {
-                    return;
-                };
-                if let Some(known) = self.known.lock().unwrap().accounts.get_mut(&account) {
-                    known.recent.push_back(notification);
-                    while known.recent.len() > RECENT {
-                        known.recent.pop_front();
-                    }
-                }
-                self.announced.notify_waiters();
-            }
-        }
-    }
-
-    async fn accounts(&self, app: &AppHandle, data: Option<Value>, ops: Vec<Value>) {
-        let mut ready: HashMap<String, bool> = {
-            let known = self.known.lock().unwrap();
-            known.accounts.keys().map(|a| (a.clone(), true)).collect()
-        };
-        if let Some(data) = data {
-            ready.clear();
-            for summary in serde_json::from_value::<Vec<AccountSummary>>(data).unwrap_or_default() {
-                ready.insert(summary.account, summary.phase == AccountPhase::Ready);
-            }
-        }
-        for op in ops {
-            match serde_json::from_value::<KeyedOp<AccountSummary>>(op) {
-                Ok(KeyedOp::Upsert { value }) => {
-                    ready.insert(value.account, value.phase == AccountPhase::Ready);
-                }
-                Ok(KeyedOp::Remove { key }) => {
-                    ready.insert(key, false);
-                }
-                Err(_) => {}
-            }
-        }
-        for (account, is_ready) in ready {
-            let followed = self.known.lock().unwrap().accounts.contains_key(&account);
-            if is_ready && !followed {
-                let rooms_sub = self.subscribe(Sub::Rooms(account.clone()));
-                let notifications_sub = self.subscribe(Sub::Notifications(account.clone()));
-                self.known.lock().unwrap().accounts.insert(
-                    account.clone(),
-                    AccountKnown {
-                        rooms_sub,
-                        notifications_sub,
-                        ..AccountKnown::default()
-                    },
-                );
-                for (id, stream) in [(rooms_sub, "rooms"), (notifications_sub, "notifications")] {
-                    self.send(Up::Sub {
-                        id,
-                        account: Some(account.clone()),
-                        sign_in: None,
-                        stream: stream.to_owned(),
-                        params: Value::Null,
-                    });
-                }
-            } else if !is_ready && followed {
-                // Signed out, or no longer running: its notifications go.
-                let gone = self.known.lock().unwrap().accounts.remove(&account);
-                if let Some(gone) = gone {
-                    for id in [gone.rooms_sub, gone.notifications_sub] {
-                        self.known.lock().unwrap().subs.remove(&id);
-                        self.send(Up::Unsub { id });
-                    }
-                }
-                self.close(app, |key| key.account() == account).await;
-            }
-        }
-    }
-
-    async fn rooms(&self, app: &AppHandle, account: &str, data: Option<Value>, ops: Vec<Value>) {
-        let mut settled = Vec::new();
-        let invites_gone = {
-            let mut known = self.known.lock().unwrap();
-            let Some(known) = known.accounts.get_mut(account) else {
-                return;
-            };
-            let invites_before = known.invites();
-            let mut changes: Vec<(String, Option<RoomKnown>)> = Vec::new();
-            if let Some(data) = data {
-                let rooms: HashMap<String, RoomKnown> =
-                    serde_json::from_value::<Vec<RoomSummary>>(data)
-                        .unwrap_or_default()
-                        .iter()
-                        .map(|room| (room.room_id.clone(), RoomKnown::from(room)))
-                        .collect();
-                for room_id in known.rooms.keys() {
-                    if !rooms.contains_key(room_id) {
-                        changes.push((room_id.clone(), None));
-                    }
-                }
-                changes.extend(rooms.into_iter().map(|(id, room)| (id, Some(room))));
-            }
-            for op in ops {
-                match serde_json::from_value::<KeyedOp<RoomSummary>>(op) {
-                    Ok(KeyedOp::Upsert { value }) => {
-                        changes.push((value.room_id.clone(), Some(RoomKnown::from(&value))))
-                    }
-                    Ok(KeyedOp::Remove { key }) => changes.push((key, None)),
-                    Err(_) => {}
-                }
-            }
-            for (room_id, now) in changes {
-                if room_settled(known.rooms.get(&room_id), now.as_ref()) {
-                    settled.push(room_id.clone());
-                }
-                if !now.as_ref().is_some_and(|room| room.invited) {
-                    known.seen_invites.remove(&room_id);
-                }
-                match now {
-                    Some(room) => known.rooms.insert(room_id, room),
-                    None => known.rooms.remove(&room_id),
-                };
-            }
-            if !known.rooms_known {
-                known.rooms_known = true;
-                known.seen_invites = known
-                    .rooms
-                    .iter()
-                    .filter(|(_, room)| room.invited)
-                    .map(|(id, _)| id.clone())
-                    .collect();
-            }
-            invites_before > 0 && known.invites() == 0
-        };
-        self.announced.notify_waiters();
-        if !settled.is_empty() {
-            self.close(app, |key| {
-                matches!(key, Key::Room { account: a, room_id } if a == account && settled.contains(room_id))
-            })
-            .await;
-        }
-        if invites_gone {
-            self.close(
-                app,
-                |key| matches!(key, Key::Invites { account: a } if a == account),
+/// Starts the app's notifications: the D-Bus output, and the backend's
+/// notifier, which the page's commands reach as `Arc<Notifier>`.
+pub fn start(app: &AppHandle) {
+    let cache = app.path().app_cache_dir().ok();
+    let output = Arc::new(LinuxNotifications {
+        app: app.clone(),
+        live: Mutex::default(),
+        showing: tokio::sync::Mutex::default(),
+        bus: tokio::sync::Mutex::default(),
+        tokens: Mutex::default(),
+        shown_file: cache.as_ref().map(|dir| dir.join(SHOWN_FILE)),
+    });
+    app.manage(output.clone());
+    let notifier = Notifier::new(output.clone(), Trigger::Page, cache);
+    app.manage(notifier.clone());
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // What the last run left on the screen has no one to answer a
+        // click on it. It goes before anything of this run is shown.
+        output.close_left_over().await;
+        notifier.start(Box::new(move |sink| {
+            Box::pin(
+                async move { dirac_host_tauri::connect_native(&app, move |down| sink(down)).await },
             )
-            .await;
-        }
-    }
+        }));
+    });
+}
 
-    /// Turns notifications on or off, as the user's setting says. Off
-    /// closes what is shown.
-    pub async fn set_enabled(&self, app: &AppHandle, enabled: bool) {
-        self.enabled.store(enabled, Ordering::SeqCst);
-        if !enabled {
-            self.close(app, |_| true).await;
-        }
-    }
-
-    /// Shows the notification for an event the backend announced to
-    /// `account` in `room_id`.
-    pub async fn show_event(
-        &self,
-        app: &AppHandle,
-        account: &str,
-        room_id: &str,
-        event_id: &str,
-    ) -> Result<(), String> {
-        if !self.enabled.load(Ordering::SeqCst) {
-            return Err("notifications are off".to_owned());
-        }
-        let (notification, room_name) = wait_for_announcement(&self.announced, || {
-            let known = self.known.lock().unwrap();
-            let known = known.accounts.get(account)?;
-            let notification = known
-                .recent
-                .iter()
-                .rev()
-                .find(|n| n.event_id == event_id && n.room_id == room_id)?;
-            let name = known.rooms.get(room_id).map(|room| room.name.clone());
-            Some((notification.clone(), name))
+impl Output for LinuxNotifications {
+    fn show<'a>(&'a self, shown: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let (key, title, body) = match shown {
+                Shown::Message {
+                    room_name,
+                    notification,
+                    ..
+                } => (
+                    shown.key(),
+                    room_name.clone().unwrap_or_else(|| "Dirac".to_owned()),
+                    message_body(notification),
+                ),
+                Shown::Invites { new, .. } => (
+                    shown.key(),
+                    "Invitation".to_owned(),
+                    invites_body(new.len()),
+                ),
+                Shown::Test => return Err("the page tests notifications here".to_owned()),
+            };
+            let key = key.ok_or_else(|| "nothing to show".to_owned())?;
+            self.show_notification(key, &title, &body).await
         })
-        .await
-        .ok_or_else(|| "the backend announced no such event".to_owned())?;
-        let title = room_name.unwrap_or_else(|| "Dirac".to_owned());
-        self.show(
-            app,
-            Key::Room {
-                account: account.to_owned(),
-                room_id: room_id.to_owned(),
-            },
-            &title,
-            &message_body(&notification),
-        )
-        .await
     }
 
-    /// Shows how many invitations `account` has, when it has any.
-    pub async fn show_invites(&self, app: &AppHandle, account: &str) -> Result<(), String> {
-        if !self.enabled.load(Ordering::SeqCst) {
-            return Err("notifications are off".to_owned());
-        }
-        let new = wait_for_announcement(&self.announced, || {
-            let known = self.known.lock().unwrap();
-            let new = known.accounts.get(account)?.new_invites();
-            (!new.is_empty()).then_some(new)
-        })
-        .await
-        .ok_or_else(|| "the account has no new invitations".to_owned())?;
-        self.show(
-            app,
-            Key::Invites {
-                account: account.to_owned(),
-            },
-            "Invitation",
-            &invites_body(new.len()),
-        )
-        .await?;
-        if let Some(known) = self.known.lock().unwrap().accounts.get_mut(account) {
-            known.seen_invites.extend(new);
-        }
-        Ok(())
+    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()> {
+        Box::pin(self.close_matching(move |key| close.matches(key)))
     }
+}
 
+impl LinuxNotifications {
     /// The connection to the server, opened on first use and again after a
     /// failure.
-    async fn bus(&self, app: &AppHandle) -> Result<Bus, String> {
+    async fn bus(&self) -> Result<Bus, String> {
         let mut slot = self.bus.lock().await;
         if let Some(until) = slot.resting_until {
             if Instant::now() < until {
@@ -682,7 +332,7 @@ impl LinuxNotifications {
                 .interface(INTERFACE)
                 .build()?;
             let signals = zbus::MessageStream::for_match_rule(rule, &connection, None).await?;
-            let listener = tauri::async_runtime::spawn(listen(app.clone(), signals));
+            let listener = tauri::async_runtime::spawn(listen(self.app.clone(), signals));
             Ok::<_, zbus::Error>(Bus {
                 daemon,
                 connection,
@@ -763,21 +413,10 @@ impl LinuxNotifications {
         }
     }
 
-    async fn show(&self, app: &AppHandle, key: Key, title: &str, body: &str) -> Result<(), String> {
+    async fn show_notification(&self, key: Key, title: &str, body: &str) -> Result<(), String> {
         let _turn = self.showing.lock().await;
-        if !self.enabled.load(Ordering::SeqCst) {
-            return Err("notifications are off".to_owned());
-        }
-        if !self
-            .known
-            .lock()
-            .unwrap()
-            .accounts
-            .contains_key(key.account())
-        {
-            return Err("the account is signed out".to_owned());
-        }
-        let bus = self.bus(app).await?;
+        let app = &self.app;
+        let bus = self.bus().await?;
         let replaces = self.live.lock().unwrap().replaces(&key).unwrap_or(0);
         let mut hints: HashMap<&str, zbus::Variant> = HashMap::new();
         // The page plays Dirac's own sound when the user wants one.
@@ -811,7 +450,7 @@ impl LinuxNotifications {
     }
 
     /// Closes the notifications `matches` picks.
-    async fn close(&self, app: &AppHandle, matches: impl Fn(&Key) -> bool) {
+    async fn close_matching(&self, matches: impl Fn(&Key) -> bool) {
         let _turn = self.showing.lock().await;
         let (daemon, ids) = {
             let mut live = self.live.lock().unwrap();
@@ -820,7 +459,7 @@ impl LinuxNotifications {
         if ids.is_empty() {
             return;
         }
-        let bus = self.bus(app).await.ok();
+        let bus = self.bus().await.ok();
         if let Some(bus) = bus.filter(|bus| daemon.as_ref() == Some(&bus.daemon)) {
             for id in ids {
                 let _ = self.call(&bus, "CloseNotification", &(id,)).await;
@@ -889,22 +528,6 @@ impl LinuxNotifications {
     }
 }
 
-/// The page and the native notification handler receive separate streams.
-async fn wait_for_announcement<T>(
-    announced: &tokio::sync::Notify,
-    lookup: impl Fn() -> Option<T>,
-) -> Option<T> {
-    let deadline = Instant::now() + ANNOUNCEMENT_PATIENCE;
-    loop {
-        let waiting = announced.notified();
-        if let Some(value) = lookup() {
-            return Some(value);
-        }
-        let left = deadline.checked_duration_since(Instant::now())?;
-        tokio::time::timeout(left, waiting).await.ok()?;
-    }
-}
-
 /// Follows the server's signals for every notification: clicks, the
 /// activation tokens that come with them, and closes.
 async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
@@ -913,7 +536,7 @@ async fn listen(app: AppHandle, mut signals: zbus::MessageStream) {
         let Some(member) = header.member() else {
             continue;
         };
-        let this = app.state::<LinuxNotifications>();
+        let this = app.state::<Arc<LinuxNotifications>>();
         // An immediate click can arrive before Notify's reply was applied.
         let _turn = this.showing.lock().await;
         match member.as_str() {
@@ -1059,51 +682,8 @@ mod tests {
     }
 
     #[test]
-    fn an_invite_request_can_arrive_before_the_native_rooms_update() {
-        tauri::async_runtime::block_on(async {
-            let announced = tokio::sync::Notify::new();
-            let known = Mutex::new(AccountKnown::default());
-            let lookup = || {
-                let new = known.lock().unwrap().new_invites();
-                (!new.is_empty()).then_some(new)
-            };
-            let waiting = wait_for_announcement(&announced, lookup);
-            tokio::pin!(waiting);
-            assert!(futures_util::poll!(&mut waiting).is_pending());
-            known.lock().unwrap().rooms.insert(
-                "!invite".into(),
-                RoomKnown {
-                    invited: true,
-                    ..RoomKnown::default()
-                },
-            );
-            announced.notify_waiters();
-            assert_eq!(waiting.await, Some(vec!["!invite".to_owned()]));
-        });
-    }
-
-    #[test]
     fn the_body_is_escaped_only_for_servers_that_read_markup() {
         assert_eq!(body_text("Tom & <Jerry>", true), "Tom &amp; &lt;Jerry&gt;");
         assert_eq!(body_text("Tom & <Jerry>", false), "Tom & <Jerry>");
-    }
-
-    #[test]
-    fn a_room_is_settled_when_read_or_left() {
-        let unread = RoomKnown {
-            name: "Talk".into(),
-            invited: false,
-            unread: true,
-        };
-        let read = RoomKnown {
-            unread: false,
-            ..unread.clone()
-        };
-        assert!(room_settled(Some(&unread), Some(&read)));
-        assert!(room_settled(Some(&unread), None));
-        assert!(!room_settled(Some(&unread), Some(&unread)));
-        // A count that only caught up late is not a read.
-        assert!(!room_settled(Some(&read), Some(&read)));
-        assert!(!room_settled(None, Some(&read)));
     }
 }
