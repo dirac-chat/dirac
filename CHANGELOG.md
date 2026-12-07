@@ -25,7 +25,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The room header shows a plain room icon for rooms without a picture, and headers have a soft shadow.
 - Settings group the rows of each section into one card with dividers.
 - The message composer has no border.
-- Events such as joins and name changes show their time right after the text, as messages show it beside the sender's name.
 - Emoji are always shown as Twemoji, avatars are always rounded squares, the people following the conversation always show as small avatars under the composer, names always take their role's color (each person has a color of their own in direct chats), and messages use the Modern or Compact layout: the Twitter Emoji, Round Avatars, Avatar Following Indicator and Legacy Username Color settings and the Bubble layout are gone.
 - The rail on the left shows each signed-in account as a group: its picture opens its Home and counts its direct chats, rooms and invitations, and below it are its spaces and folders and an add button. One click on any of them opens that account where you left off. A group collapses to its picture. Explore Community is in the add button's menu, and Search Messages, Find Rooms and Settings sit at the bottom of the rail. The reminder to verify or set up recovery is a small shield on the account's picture.
 - Switching accounts keeps the window and the rail on screen, with no loading screen, and Back returns to the account you came from.

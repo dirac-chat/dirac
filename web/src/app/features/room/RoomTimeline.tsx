@@ -755,7 +755,7 @@ function TimelineRowInner({
         }
         iconSrc={described.icon}
         content={
-          <Box direction="Column" style={{ minWidth: 0 }}>
+          <Box grow="Yes" direction="Column">
             <Text size="T300" priority="300">
               {described.body}
             </Text>
