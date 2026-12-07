@@ -392,16 +392,16 @@ const run = async (page) => {
 
   // Return from another room with each variant selected. Check both the
   // requested timeline and the events received by the other account.
+  const openRoom = async (roomId, name) => {
+    await page.locator(`[data-room-id="${roomId}"]`).getByText(name, { exact: true }).click();
+    await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
+  };
   const checkVariantAfterSwitch = async (on) => {
     await showHidden(on);
-    const open = async (roomId, name) => {
-      await page.locator(`[data-room-id="${roomId}"]`).getByText(name, { exact: true }).click();
-      await page.getByTestId('room-title').getByText(name, { exact: true }).waitFor(PATIENCE);
-    };
-    await open(archive, 'Archive');
+    await openRoom(archive, 'Archive');
     await message('a look back').waitFor(PATIENCE);
     const archiveEvents = await me.latest(archive);
-    await open(talk, 'Talk');
+    await openRoom(talk, 'Talk');
 
     const text = `written with hidden events ${on ? 'on' : 'off'}`;
     const edited = `edited with hidden events ${on ? 'on' : 'off'}`;
@@ -558,8 +558,12 @@ const run = async (page) => {
       info: { w: 64, h: 64, mimetype: 'image/png', size: 200 },
     });
   };
+  // Keep the read marker from moving between the pictures while they arrive.
+  await openRoom(archive, 'Archive');
+  await message('a look back').waitFor(PATIENCE);
   const firstPicture = await sendPicture('dock.png', [40, 40, 200]);
   const secondPicture = await sendPicture('pier.png', [200, 200, 40]);
+  await openRoom(talk, 'Talk');
   const group = timeline.getByTestId('image-group');
   await group.locator('img[alt="pier.png"]').waitFor(PATIENCE);
   await group.locator('img[alt="dock.png"]').waitFor();
@@ -573,11 +577,8 @@ const run = async (page) => {
       .count(),
     2
   );
-  assert.equal(
-    await timeline.locator(`[data-message-id="${secondPicture}"][data-image-tile]`).count(),
-    1
-  );
-  const secondTile = group.locator('[data-image-tile]').nth(1);
+  const secondTile = group.locator(`[data-message-id="${secondPicture}"][data-image-tile]`);
+  assert.equal(await secondTile.count(), 1);
   await secondTile.getByRole('button', { name: 'Image options' }).click();
   const imageMenuLink = page.getByRole('button', { name: 'Copy Link', exact: true });
   await imageMenuLink.waitFor(PATIENCE);
@@ -587,7 +588,9 @@ const run = async (page) => {
   await secondTile.getByRole('button', { name: 'Image options' }).click();
   await page.getByText('Add Reaction', { exact: true }).click();
   await page.getByPlaceholder('Search or Text Reaction').fill('thumbsup');
-  await page.locator('[data-emoji-data="👍"]').first().click(PATIENCE);
+  await page
+    .locator('[data-group-id="search_group"] [data-emoji-data="👍"][data-emoji-shortcode="thumbsup"]')
+    .click(PATIENCE);
   await reactedWith(secondPicture, '👍', 'thumbsup');
   await requested('thumbnail', 'pier.png', 'width=300&height=400');
   await secondTile.locator('img[alt="pier.png"]').click();
