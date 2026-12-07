@@ -18,6 +18,7 @@ pub mod app;
 pub mod conn;
 pub mod error;
 pub mod host;
+pub mod push;
 #[cfg(not(target_family = "wasm"))]
 pub mod runtime;
 #[cfg(feature = "test-hooks")]
@@ -45,9 +46,10 @@ pub use conn::{Connection, Emitter, Sink};
 pub use dirac_protocol as protocol;
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
-    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, Request, Scope,
-    Subscribe, Up,
+    AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Command, PushSetToken, Request,
+    Scope, Subscribe, Up,
     accounts::{BeginLogin, Removed},
+    push::SetPushTokenParams,
 };
 pub use host::{Host, MediaSession};
 use matrix_sdk::executor::spawn;
@@ -338,6 +340,26 @@ impl Backend {
         }
     }
 
+    /// Hands the backend this device's push token, or says it has none
+    /// (`push.setToken`): what the host calls when the platform gives it a
+    /// token, a new one, or takes it away. It is kept for the next start,
+    /// and every account sets its pusher with it, or deletes it.
+    pub async fn set_push_token(&self, token: SetPushTokenParams) -> Result<()> {
+        self.inner.set_push_token(token).await
+    }
+
+    /// Handles a push the platform delivered: finds the account by the
+    /// push's tag and, unless its sync runs and tells about the event
+    /// itself, fetches the event, decrypts it, and judges it by this
+    /// device's rules. What notifies goes out on the account's
+    /// `notifications` stream, as the sync's own notifications do; a push
+    /// that says nothing is unread any more goes out on `readElsewhere`.
+    /// Returns once that is done. Pushes may be handed over at once; those
+    /// of one account are handled one after the other.
+    pub async fn push(&self, push: push::Push) -> push::PushOutcome {
+        self.inner.push(push).await
+    }
+
     /// Stops every account's sync, before the process exits.
     pub async fn shutdown(&self) {
         let accounts: Vec<_> = self
@@ -355,6 +377,14 @@ impl Backend {
 }
 
 impl Inner {
+    async fn set_push_token(&self, _token: SetPushTokenParams) -> Result<()> {
+        Err(BackendError::unsupported("push is not there yet"))
+    }
+
+    async fn push(&self, _push: push::Push) -> push::PushOutcome {
+        push::PushOutcome::Failed(BackendError::unsupported("push is not there yet"))
+    }
+
     /// Wipes an account whose removal has been recorded and drops it from
     /// the registry. The entry stays until everything stored for it is
     /// gone. Says whether the homeserver took the end of its session.
@@ -480,6 +510,7 @@ impl Inner {
             Request::AccountsSetActive(p) => {
                 reply::<AccountsSetActive>(self.app.set_active(&p.account).await?)
             }
+            Request::PushSetToken(p) => reply::<PushSetToken>(self.set_push_token(p).await?),
             other => Err(BackendError::bad_request(format!(
                 "{} is not an app command",
                 other.name()

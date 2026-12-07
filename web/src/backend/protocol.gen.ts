@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 35;
+export const PROTOCOL_VERSION = 36;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1444,6 +1444,35 @@ export type PresenceState = "online" | "unavailable" | "offline" | "unknown";
 export type Progress = { current: number, total: number, };
 
 /**
+ * The service that delivers pushes to this device.
+ */
+export type PushPlatform = "fcm";
+
+/**
+ * The account's push on this device: the `push` stream.
+ */
+export type PushState = { pusher: PusherState,
+/**
+ * Why the pusher is not set, when it `failed`.
+ */
+error?: BackendError,
+/**
+ * When the pusher was last set or failed, in milliseconds since the
+ * epoch.
+ */
+changedAt?: number,
+/**
+ * When a push for the account last reached this device, in
+ * milliseconds since the epoch, in this run of the app.
+ */
+lastPushAt?: number, };
+
+/**
+ * Where the account's pusher stands, for Settings.
+ */
+export type PusherState = "noToken" | "setting" | "set" | "failed";
+
+/**
  * A QR code, module by module. It holds the verification's shared secret:
  * its `Debug` is in `redact.rs`.
  */
@@ -1532,6 +1561,22 @@ export type ReactionSender = { userId: string, ts: number,
  * Still on its way to the server.
  */
 pending: boolean, };
+
+/**
+ * Notifications of the account that were read elsewhere, as a push said:
+ * the `readElsewhere` stream. Every new value is news; the value a
+ * subscription starts with is `null`.
+ */
+export type ReadElsewhere = {
+/**
+ * The room read; absent when the account has nothing unread anywhere,
+ * so that every notification of the account goes.
+ */
+roomId?: string,
+/**
+ * Counts up with every value, so that two alike are still two.
+ */
+seq: number, };
 
 /**
  * One event of a room, with the focus of the timeline it is shown in, which
@@ -2442,6 +2487,28 @@ onlyIfUnset: boolean, };
 
 export type SetLabelParams = { account: string, label?: string, };
 
+/**
+ * This device's push token, for `push.setToken`. It is the same for every
+ * account on the device: each account keeps a pusher of its own with it.
+ */
+export type SetPushTokenParams = { platform: PushPlatform,
+/**
+ * The application ID the pushers name (the pusher's `app_id`): the
+ * app's own ID, which differs between the app and its test builds.
+ */
+appId: string,
+/**
+ * The token the platform gave this install (the pusher's `pushkey`);
+ * `null` when there is none, or none any more: every account's pusher
+ * is deleted.
+ */
+token: string | null,
+/**
+ * The gateway's notify URL, for a test build that pushes through a
+ * gateway of its own; Dirac's gateway when absent.
+ */
+gateway?: string, };
+
 export type SetStateParams = { roomId: string, type: string, stateKey: string, content: JsonValue, };
 
 export type Shield = "none" | "unverified" | "unsigned" | "insecure" | "sentInClear";
@@ -2929,6 +2996,7 @@ export interface Commands {
   'accounts.reorder': { params: ReorderParams; result: null };
   'accounts.setLabel': { params: SetLabelParams; result: null };
   'accounts.setActive': { params: AccountParams; result: null };
+  'push.setToken': { params: SetPushTokenParams; result: null };
   'auth.discover': { params: DiscoverParams; result: ServerInfo };
   'auth.loginPassword': { params: LoginPasswordParams; result: LoggedIn };
   'auth.ssoUrl': { params: SsoUrlParams; result: SsoUrl };
@@ -3066,6 +3134,8 @@ export interface Streams {
   'readers': { params: ReadersParams; shape: 'value'; item: Array<string>; snapshot: Array<string>; op: never };
   'searchIndex': { params: Empty; shape: 'value'; item: IndexState; snapshot: IndexState; op: never };
   'notifications': { params: Empty; shape: 'value'; item: Notification | null; snapshot: Notification | null; op: never };
+  'readElsewhere': { params: Empty; shape: 'value'; item: ReadElsewhere | null; snapshot: ReadElsewhere | null; op: never };
+  'push': { params: Empty; shape: 'value'; item: PushState; snapshot: PushState; op: never };
   'accountData': { params: AccountDataParams; shape: 'value'; item: JsonValue | null; snapshot: JsonValue | null; op: never };
   'accountDataEvents': { params: ListAccountDataParams; shape: 'keyed'; item: AccountDataEntry; snapshot: Array<AccountDataEntry>; op: KeyedOp<AccountDataEntry> };
   'presence': { params: PresenceParams; shape: 'keyed'; item: UserPresence; snapshot: Array<UserPresence>; op: KeyedOp<UserPresence> };
@@ -3085,6 +3155,7 @@ export const COMMANDS = {
   'accounts.reorder': { scope: 'app' },
   'accounts.setLabel': { scope: 'app' },
   'accounts.setActive': { scope: 'app' },
+  'push.setToken': { scope: 'app' },
   'auth.discover': { scope: 'account' },
   'auth.loginPassword': { scope: 'account' },
   'auth.ssoUrl': { scope: 'account' },
@@ -3216,6 +3287,8 @@ export const STREAMS = {
   'readers': { scope: 'account', shape: 'value' },
   'searchIndex': { scope: 'account', shape: 'value' },
   'notifications': { scope: 'account', shape: 'value' },
+  'readElsewhere': { scope: 'account', shape: 'value' },
+  'push': { scope: 'account', shape: 'value' },
   'accountData': { scope: 'account', shape: 'value' },
   'accountDataEvents': { scope: 'account', shape: 'keyed', key: 'type' },
   'presence': { scope: 'account', shape: 'keyed', key: 'userId' },

@@ -18,6 +18,7 @@ pub mod media;
 pub mod notifications;
 pub mod presence;
 pub mod profile;
+pub mod push;
 mod redact;
 pub mod rooms;
 pub mod search;
@@ -34,4 +35,4 @@ pub use table::*;
 /// Bumped on every incompatible change. Web and native bundle the UI and the
 /// backend together; only a bouncer can differ, and it refuses a UI whose
 /// major version is not its own.
-pub const PROTOCOL_VERSION: u32 = 35;
+pub const PROTOCOL_VERSION: u32 = 36;

@@ -7,7 +7,7 @@ use ts_rs::{TS, TypeVisitor};
 
 use crate::{
     accounts::*, auth::*, calls::*, common::*, crypto::*, devices::*, media::*, notifications::*,
-    presence::*, profile::*, rooms::*, search::*, session::Session, timeline::*,
+    presence::*, profile::*, push::*, rooms::*, search::*, session::Session, timeline::*,
     typescript::Collector, verification::*,
 };
 
@@ -223,6 +223,11 @@ commands! {
     "accounts.setLabel" => AccountsSetLabel(SetLabelParams) -> (), App;
     /// Records the account that is open, so the app reopens to it.
     "accounts.setActive" => AccountsSetActive(AccountParams) -> (), App;
+    /// Hands the backend this device's push token, or says it has none:
+    /// every account sets its pusher with it, or deletes it, at once and at
+    /// every start. Fails `unsupported` where pushes do not reach the
+    /// backend (the web).
+    "push.setToken" => PushSetToken(SetPushTokenParams) -> (), App;
 
     /// Resolves what the user typed to a homeserver and what it offers.
     "auth.discover" => AuthDiscover(DiscoverParams) -> ServerInfo, Account;
@@ -704,6 +709,11 @@ streams! {
     /// The latest event to notify about, once one arrived after the first
     /// sync; `null` before.
     "notifications" => Notifications(Empty) -> Shape::Value, Option<Notification>, Account;
+    /// The account's notifications that were read elsewhere, as a push said
+    /// while the account did not sync; `null` before.
+    "readElsewhere" => ReadElsewhereStream(Empty) -> Shape::Value, Option<ReadElsewhere>, Account;
+    /// The account's pusher on this device, for Settings.
+    "push" => PushStream(Empty) -> Shape::Value, PushState, Account;
     /// The content of one account data event; `null` while it does not exist.
     "accountData" => AccountData(AccountDataParams) -> Shape::Value, Option<Json>, Account;
     /// Every account data event of the account, or of one room or space, by
