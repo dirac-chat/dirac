@@ -355,6 +355,10 @@ const run = async () => {
     .waitFor(PATIENCE);
   assert.equal(whole.length, automaticRequests + 1, 'Restore Backup fetches the backup again');
 
+  // Keep the third device's recovery under the gate by closing the device
+  // that could independently send it the backup secret.
+  await second.context().close();
+
   // The device signs itself before the request for the backup secret returns.
   // Closing success must leave a later error visible from the rail.
   secret = holdRequests();
