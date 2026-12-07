@@ -33,6 +33,7 @@ pub mod android;
 #[cfg(target_os = "android")]
 mod documents;
 mod media;
+pub mod notifier;
 mod process;
 mod save;
 #[cfg(target_os = "android")]
