@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useReducer, useState } from 'react';
 import { Badge, color, Icon, Icons, Text } from 'folds';
 import {
   SidebarAvatar,
@@ -43,6 +43,59 @@ const TOOLTIP: Record<RecoveryNeed, string> = {
   setup: 'Set Up Recovery',
 };
 
+// What stays unknown about other devices claims the rail for this long at
+// most, while the backend checks again several times; Settings > Devices
+// keeps showing it. Nothing the user does can resolve it from the rail.
+const GIVE_UP_MS = 120_000;
+
+/**
+ * Since when the other devices of each account have been unresolved, and
+ * what was unresolved then (their IDs, or `pending` for a list without a
+ * ready snapshot to name them): kept across remounts of the rail, so that
+ * the period does not start over with them.
+ */
+const unresolvedSince = new Map<string, { key: string; since: number }>();
+
+/**
+ * Whether the other devices named by `unresolved` (empty when nothing is
+ * unresolved) have been unresolved long enough to be shown, and not so long
+ * that showing them stopped: a change of what is unresolved starts over.
+ * Read at render from the time it started, so that a change never shows
+ * the phase of what was unresolved before.
+ */
+function useBoundedAttention(account: string | undefined, unresolved: string) {
+  const id = account ?? '';
+  let entry = unresolvedSince.get(id);
+  if (!unresolved) {
+    unresolvedSince.delete(id);
+    entry = undefined;
+  } else if (entry?.key !== unresolved) {
+    entry = { key: unresolved, since: Date.now() };
+    unresolvedSince.set(id, entry);
+  }
+  const since = entry?.since;
+  const [, rerender] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    if (since === undefined) return undefined;
+    const now = Date.now();
+    const timers = [since + SETTLE_MS, since + GIVE_UP_MS]
+      .filter((at) => at > now)
+      .map((at) => window.setTimeout(rerender, at - now));
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [since]);
+  if (since === undefined) return false;
+  const age = Date.now() - since;
+  return age >= SETTLE_MS && age < GIVE_UP_MS;
+}
+
+/**
+ * What the last ready list of each account's devices said: the IDs of the
+ * other devices still unresolved in it, and how many were known to be
+ * unverified. A refresh passes through a list that is not ready; until the
+ * next one is, the rail keeps showing what the last one said.
+ */
+const lastReadyList = new Map<string, { unknown: string; count: number }>();
+
 function useSettled(account: string | undefined, waiting: boolean) {
   const [settled, setSettled] = useState(false);
   useEffect(() => {
@@ -70,19 +123,41 @@ const useOtherDevicesState = (account: string | undefined) => {
   const list = useStreamValue('devices', {}, account);
   const streamReady = useStreamStatus('devices', {}, account) === 'ready';
   const ready = streamReady && list?.status === 'ready';
-  const count = ready ? unverifiedOtherDevices(list.devices) : 0;
+  const unknown = ready
+    ? list.devices.filter(
+        (device) =>
+          !device.current &&
+          (device.verificationError ||
+            (device.hasKeys !== false && deviceVerification(device) === undefined))
+      )
+    : [];
+  // A sign-in whose list has said nothing yet has nothing to keep showing.
+  if (!list) lastReadyList.delete(account ?? '');
+  if (ready) {
+    lastReadyList.set(account ?? '', {
+      unknown: unknown
+        .map((device) => device.deviceId)
+        .sort()
+        .join(' '),
+      count: unverifiedOtherDevices(list.devices),
+    });
+  }
+  const last = lastReadyList.get(account ?? '');
+  // The count of the last ready list, shown, not taken as current proof.
+  const count = last?.count ?? 0;
   const failed =
     streamReady &&
     (list?.status === 'error' ||
       list?.devices.some((device) => !device.current && device.verificationError));
   const checking =
     !ready ||
-    list.devices.some(
-      (device) =>
-        !device.current && device.hasKeys !== false && deviceVerification(device) === undefined
-    );
-  const settled = useSettled(account, checking || Boolean(failed));
-  const status = (settled && failed && 'error') || (settled && checking && 'checking') || undefined;
+    unknown.some((device) => device.hasKeys !== false && deviceVerification(device) === undefined);
+  // A list that is not ready, failed or still loading alike, is the same
+  // unresolved thing as what the last ready one left unresolved, or, when
+  // that left nothing, a pending list.
+  const unresolved = (ready ? last?.unknown : last?.unknown || 'pending') ?? 'pending';
+  const shown = useBoundedAttention(account, checking || failed ? unresolved : '');
+  const status = (shown && failed && 'error') || (shown && checking && 'checking') || undefined;
   const label =
     (status === 'error' && 'Could not load device keys.') ||
     (status === 'checking' && 'Device Verification · Loading') ||

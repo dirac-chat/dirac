@@ -55,10 +55,12 @@ const shown = (fields) => ({
 
 const errors = [];
 const pages = [];
-const open = async (view) => {
+const open = async (view, { clock = false } = {}) => {
   const page = await browser.newPage();
   pages.push(page);
   page.on('pageerror', (error) => errors.push(error.message));
+  // Before the page loads, so that every timer of the page runs on it.
+  if (clock) await page.clock.install();
   await page.goto(`${base}/tests/crypto-dialogs.html?view=${view}`);
   await page.waitForFunction(() => window.cryptoDialogs !== undefined);
   return page;
@@ -531,6 +533,96 @@ try {
   await oneUnverifiedDevice
     .and(rail.getByRole('button', { name: 'Could not load device keys.' }))
     .waitFor(RAIL_PATIENCE);
+
+  // What stays unknown stops claiming the rail after its bounded recheck,
+  // and Settings > Devices keeps showing it; an unverified device still
+  // claims it, and a device that becomes unknown later does again. The
+  // page's clock, installed before it loads, is advanced until each state
+  // shows.
+  const bounded = await open('rail', { clock: true });
+  const shield = (attributes) =>
+    bounded.locator(`[data-testid="unverified-devices-tab"]${attributes}`);
+  const advanceUntil = async (what, done, step) => {
+    for (let elapsed = 0; elapsed <= 300_000; elapsed += step) {
+      // eslint-disable-next-line no-await-in-loop
+      if (await done()) return elapsed;
+      // eslint-disable-next-line no-await-in-loop
+      await bounded.clock.runFor(step);
+    }
+    throw new Error(`${what}: not within 300 s of the page's clock`);
+  };
+  /** Advances the clock by `ms`, checking at every second that `check` holds. */
+  const holdFor = async (what, ms, check) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 1_000) {
+      // eslint-disable-next-line no-await-in-loop
+      assert.ok(await check(), `${what}, after ${elapsed} ms`);
+      // eslint-disable-next-line no-await-in-loop
+      await bounded.clock.runFor(1_000);
+    }
+  };
+  const status = (value) => () =>
+    bounded.evaluate((v) => window.cryptoDialogs.devicesStatus(v), value);
+  const noStatus = async () => (await shield('[data-status]').count()) === 0;
+  await bounded.evaluate(() => {
+    window.cryptoDialogs.device('PHONE', { verified: undefined, verificationError: true });
+    window.cryptoDialogs.device('TABLET', { verified: false });
+  });
+  await advanceUntil(
+    'the unknown device shown',
+    async () => (await shield('[data-status="error"][data-count="1"]').count()) === 1,
+    1_000
+  );
+  // A refresh passes through a list that is not ready: the count stays, and
+  // the period goes on.
+  await status('checking')();
+  await holdFor(
+    'the count kept while the list refreshes',
+    5_000,
+    async () => (await shield('[data-count="1"]').count()) === 1
+  );
+  await status('ready')();
+  const givenUp = await advanceUntil('the unknown device given up', noStatus, 1_000);
+  assert.ok(
+    givenUp >= 100_000 && givenUp < 112_000,
+    `given up ${givenUp} ms after it was shown, a refresh included`
+  );
+  assert.equal(await shield('[data-count="1"]').count(), 1, 'the unverified device still counts');
+  // The same failure, alternating between a failed and a loading list, does
+  // not come back.
+  const alternating = ['error', 'checking', 'error', 'ready'];
+  for (let i = 0; i < alternating.length; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await status(alternating[i])();
+    // eslint-disable-next-line no-await-in-loop
+    await holdFor(`nothing shown again (${alternating[i]})`, 15_000, noStatus);
+  }
+  await bounded.evaluate(() => window.cryptoDialogs.device('TABLET', { verified: true }));
+  await advanceUntil('the shield gone', async () => (await shield('').count()) === 0, 1_000);
+  await bounded.evaluate(() => window.cryptoDialogs.device('TABLET', { verified: undefined }));
+  await advanceUntil(
+    'a device unknown later shown',
+    async () => (await shield('[data-status="error"]').count()) === 1,
+    1_000
+  );
+  // A list that stops being ready after one that left nothing unresolved is
+  // shown, and given up, too.
+  await bounded.evaluate(() => {
+    window.cryptoDialogs.device('PHONE', { verified: true, verificationError: false });
+    window.cryptoDialogs.device('TABLET', { verified: true });
+  });
+  await advanceUntil('nothing to show', async () => (await shield('').count()) === 0, 1_000);
+  await status('checking')();
+  await advanceUntil(
+    'the pending list shown',
+    async () => (await shield('[data-status="checking"]').count()) === 1,
+    1_000
+  );
+  await advanceUntil(
+    'the pending list given up',
+    async () => (await shield('').count()) === 0,
+    5_000
+  );
+  await status('ready')();
 
   const signIn = await open('sign-in');
   const damage = signIn.getByTestId('identity-damaged');
