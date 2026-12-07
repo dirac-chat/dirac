@@ -63,6 +63,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Changed
 
 - Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
+- A reply shows the message it answers instead of "Failed to load message" when that message is loaded after the reply, such as a message right above it after a reload or one further up once you scroll to it.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 
