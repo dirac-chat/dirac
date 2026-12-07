@@ -45,6 +45,7 @@ let secretStarted;
 let secret = holdRequests();
 let refuseSecret = false;
 const download = holdRequests();
+const upstreamAgent = new http.Agent();
 const gate = http.createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
   const answer = (status, body) => {
@@ -79,9 +80,11 @@ const gate = http.createServer(async (request, response) => {
       asked.answered = true;
     });
   }
+  if (response.destroyed) return;
   const upstream = new URL(homeserver);
   const forwarded = http.request(
     {
+      agent: upstreamAgent,
       host: upstream.hostname,
       port: upstream.port,
       method: request.method,
@@ -352,4 +355,5 @@ try {
   await browser.close();
   gate.close();
   gate.closeAllConnections();
+  upstreamAgent.destroy();
 }
