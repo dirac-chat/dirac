@@ -1119,7 +1119,7 @@ export function MessageSearch({
           <PageHeroEmpty>
             <PageHeroSection>
               <PageHero
-                icon={<Icon size="600" src={Icons.Message} />}
+                icon={<Icon size="600" src={Icons.MessageSearch} />}
                 title="Search Messages"
                 subTitle="Find helpful messages in your community by searching with related keywords."
               />

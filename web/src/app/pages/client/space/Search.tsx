@@ -39,7 +39,7 @@ function SpaceSearchContent({ spaceId }: { spaceId: string }) {
             )}
           </Box>
           <Box justifyContent="Center" alignItems="Center" gap="200">
-            {screenSize !== ScreenSize.Mobile && <Icon size="400" src={Icons.Search} />}
+            {screenSize !== ScreenSize.Mobile && <Icon size="400" src={Icons.MessageSearch} />}
             <Text size="H3" truncate>
               Message Search
             </Text>

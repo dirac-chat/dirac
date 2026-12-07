@@ -602,7 +602,7 @@ export function RoomViewHeader({
                 onClick={handleSearchClick}
                 aria-label="Search in this room"
               >
-                <Icon size="400" src={Icons.Search} />
+                <Icon size="400" src={Icons.MessageSearch} />
               </IconButton>
             )}
           </TooltipProvider>
