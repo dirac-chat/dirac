@@ -365,27 +365,6 @@ const run = async (page) => {
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.locator('form').getByRole('button', { name: 'Delete', exact: true }).click();
   await doomed.waitFor({ state: 'detached', ...PATIENCE });
-  // With hidden events shown, the deleted message stays in the timeline and
-  // takes reactions. The setting opens a timeline of its own, whose rows have
-  // new item IDs: the row is found by its event.
-  const showHidden = (on) =>
-    page.evaluate((value) => {
-      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
-      localStorage.setItem('settings', JSON.stringify({ ...settings, showHiddenEvents: value }));
-      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
-    }, on);
-  await showHidden(true);
-  const deleted = timeline.locator(`[data-message-id="${doomedEventId}"]`);
-  await deleted.hover();
-  await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
-  await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
-  await showHidden(false);
-  // This device kept its text, so the row stays, as a deleted message whose
-  // text the menu shows again.
-  await deleted.filter({ hasText: 'This message has been deleted' }).waitFor(PATIENCE);
-  await eventually(async () =>
-    (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
-  );
 
   // A picture loads without the page ever holding the account's token.
   const picture = await friend.upload(png(64, [200, 80, 40]));
@@ -505,8 +484,11 @@ const run = async (page) => {
   );
   const secondTile = group.locator('[data-image-tile]').nth(1);
   await secondTile.getByRole('button', { name: 'Image options' }).click();
-  await page.getByRole('button', { name: 'Copy Link', exact: true }).waitFor(PATIENCE);
-  await page.keyboard.press('Escape');
+  const imageMenuLink = page.getByRole('button', { name: 'Copy Link', exact: true });
+  await imageMenuLink.waitFor(PATIENCE);
+  await page.getByRole('button', { name: 'tada', exact: true }).click(PATIENCE);
+  await imageMenuLink.waitFor({ state: 'hidden', ...PATIENCE });
+  await reactedWith(secondPicture, '🎉');
   await requested('thumbnail', 'pier.png', 'width=300&height=400');
   await secondTile.locator('img[alt="pier.png"]').click();
   await closeViewer.waitFor(PATIENCE);
@@ -515,6 +497,28 @@ const run = async (page) => {
   await requested('download', 'pier.png');
   await closeViewer.click();
   await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+
+  // With hidden events shown, the deleted message stays in the timeline and
+  // takes reactions. The setting opens a timeline of its own, whose rows have
+  // new item IDs: the row is found by its event.
+  const showHidden = (on) =>
+    page.evaluate((value) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...settings, showHiddenEvents: value }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+    }, on);
+  await showHidden(true);
+  const deleted = timeline.locator(`[data-message-id="${doomedEventId}"]`);
+  await deleted.hover();
+  await deleted.getByRole('button', { name: 'React with tada', exact: true }).waitFor(PATIENCE);
+  await deleted.getByRole('button', { name: 'Add reaction' }).waitFor(PATIENCE);
+  await showHidden(false);
+  // This device kept its text, so the row stays, as a deleted message whose
+  // text the menu shows again.
+  await deleted.filter({ hasText: 'This message has been deleted' }).waitFor(PATIENCE);
+  await eventually(async () =>
+    (await friend.latest(talk, 20)).every((event) => event.content?.body !== 'ignore this one')
+  );
 
   // The settings for pictures: wrapped rows, no grouping, and originals in
   // the timeline instead of thumbnails.

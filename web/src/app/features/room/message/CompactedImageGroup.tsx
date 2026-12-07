@@ -25,6 +25,7 @@ import {
   MessageHideMediaItem,
   MessageHideUserMediaItem,
   MessagePinItem,
+  MessageQuickReactions,
   MessageReadReceiptItem,
   MessageReportItem,
   MessageFailedToSend,
@@ -201,6 +202,15 @@ function CompactedImageTile({
               }}
             >
               <Menu>
+                {canReact && (
+                  <MessageQuickReactions
+                    roomId={roomId}
+                    onReaction={(key, shortcode) => {
+                      onReactionToggle(item.id, key, shortcode);
+                      closeMenu();
+                    }}
+                  />
+                )}
                 <Box direction="Column" gap="100">
                   {canReact && (
                     <MenuItem
