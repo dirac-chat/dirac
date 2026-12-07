@@ -39,6 +39,9 @@ import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT, backupChoice } from './backupC
 import { keyChangeReplaced } from './keyChange';
 import { KEY_NOT_KEPT, KeyAttempt, KeyKept, keyKeptAfter } from './keyKept';
 import { chosenPassphrase } from './passphrase';
+import { BackupProgress } from './BackupProgress';
+import { messageKeysDescription } from './messageKeys';
+import { useMessageKeys } from './MessageKeysProvider';
 
 /**
  * Whether the account is set not to use a key backup, here or in another
@@ -176,23 +179,22 @@ function UseAnotherDevice({ onAsked, disabled }: UseAnotherDeviceProps) {
 
 type VerifyWithRecoveryProps = {
   onClose: () => void;
+  recoverKeys?: boolean;
 };
 /** Asks for the recovery key and opens the account's recovery with it. */
-export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
+export function VerifyWithRecovery({ onClose, recoverKeys = false }: VerifyWithRecoveryProps) {
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
   const account = useAccount();
-  const replaced = useStreamValue('session', {}, account)?.identityReplaced === true;
-  const [state, recover] = useAsyncCallback<void, unknown, [string]>(
-    useCallback(
-      async (key) => {
-        await command('crypto.recover', { key });
-        onClose();
-      },
-      [command, onClose]
-    )
+  const session = useStreamValue('session', {}, account);
+  const replaced = session?.identityReplaced === true;
+  const keys = useMessageKeys();
+  const [state, recover] = useAsyncCallback<null, unknown, [string]>(
+    useCallback((key) => command('crypto.recover', { key }), [command])
   );
-  const loading = state.status === AsyncStatus.Loading;
+  const loading =
+    state.status === AsyncStatus.Loading ||
+    (state.status === AsyncStatus.Success && !session?.verified);
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -205,35 +207,63 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
     if (key?.trim()) recover(key).catch(() => undefined);
   };
 
+  if (session?.verified && (!recoverKeys || state.status === AsyncStatus.Success)) {
+    return (
+      <RecoveryDialog title="Device Verified" phase="done" onClose={onClose}>
+        <Text size="T300" role="status">
+          {messageKeysDescription(keys.status)}
+        </Text>
+        {keys.progress && <BackupProgress {...keys.progress} />}
+        {state.status === AsyncStatus.Error && (
+          <Text size="T200" style={{ color: color.Critical.Main }}>
+            {recoverFailure(state.error)}
+          </Text>
+        )}
+        <Button variant="Primary" onClick={onClose}>
+          <Text size="B400">Done</Text>
+        </Button>
+      </RecoveryDialog>
+    );
+  }
+
   return (
-    <RecoveryDialog title="Verify This Device" onClose={loading ? undefined : onClose}>
+    <RecoveryDialog
+      title={recoverKeys ? 'Recover Message Keys' : 'Verify This Device'}
+      onClose={loading ? undefined : onClose}
+    >
       <Box as="form" onSubmit={handleSubmit} direction="Column" gap="400">
         {replaced && (
           <Text size="T300" data-testid="identity-replaced">
             <b>Your identity was reset on another device. Verify this device again.</b>
           </Text>
         )}
-        <Text size="T300">
-          {backupOff === undefined && (
-            <>
-              Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-            </>
-          )}
-          {backupOff === true && (
-            <>
-              Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
-              Your account is set not to use a key backup, so this device may need the keys of your
-              other devices to read encrypted messages from before this login: one of them can share
-              its keys, or you import the keys you exported on one.
-            </>
-          )}
-          {backupOff === false && (
-            <>
-              Enter the <b>Recovery Key</b> or passphrase of your account to verify this device and
-              read on it the encrypted messages whose keys are in your key backup.
-            </>
-          )}
-        </Text>
+        {recoverKeys ? (
+          <Text size="T300">
+            Enter your <b>Recovery Key</b> or passphrase to recover your message keys.
+          </Text>
+        ) : (
+          <Text size="T300">
+            {backupOff === undefined && (
+              <>
+                Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+              </>
+            )}
+            {backupOff === true && (
+              <>
+                Enter the <b>Recovery Key</b> or passphrase of your account to verify this device.
+                Your account is set not to use a key backup, so this device may need the keys of
+                your other devices to read encrypted messages from before this login: one of them
+                can share its keys, or you import the keys you exported on one.
+              </>
+            )}
+            {backupOff === false && (
+              <>
+                Enter the <b>Recovery Key</b> or passphrase of your account to verify this device
+                and read on it the encrypted messages whose keys are in your key backup.
+              </>
+            )}
+          </Text>
+        )}
         <Box direction="Column" gap="100">
           <Text size="L400">Recovery Key or Passphrase</Text>
           <PasswordInput name="keyInput" size="400" autoFocus required readOnly={loading} />
@@ -249,13 +279,53 @@ export function VerifyWithRecovery({ onClose }: VerifyWithRecoveryProps) {
           disabled={loading}
           before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
         >
-          <Text size="B400">Verify</Text>
+          <Text size="B400">{recoverKeys ? 'Recover' : 'Verify'}</Text>
         </Button>
-        <Text size="T300">
-          Or compare a few emoji with a device of yours that is verified already.
-        </Text>
-        <UseAnotherDevice onAsked={onClose} disabled={loading} />
+        {!recoverKeys && (
+          <>
+            <Text size="T300">
+              Or compare a few emoji with a device of yours that is verified already.
+            </Text>
+            <UseAnotherDevice onAsked={onClose} disabled={loading} />
+          </>
+        )}
       </Box>
+    </RecoveryDialog>
+  );
+}
+
+export function MessageKeysDialog({
+  onClose,
+  openDevices,
+}: {
+  onClose: () => void;
+  openDevices: () => void;
+}) {
+  const account = useAccount();
+  const session = useStreamValue('session', {}, account);
+  const { status, progress } = useMessageKeys();
+  const [recover, setRecover] = useState(false);
+  if (recover) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
+  const needsHelp = status === 'stalled' || status === 'failed';
+  return (
+    <RecoveryDialog title="Message Keys" testId="message-keys-dialog" onClose={onClose}>
+      <Text size="T300" role="status">
+        {messageKeysDescription(status)}
+      </Text>
+      {progress && <BackupProgress {...progress} />}
+      {needsHelp && (
+        <Button
+          variant="Secondary"
+          onClick={session?.recovery === 'incomplete' ? () => setRecover(true) : openDevices}
+        >
+          <Text size="B400">
+            {session?.recovery === 'incomplete' ? 'Enter Recovery Key' : 'Open Devices'}
+          </Text>
+        </Button>
+      )}
+      <Button variant="Primary" onClick={onClose}>
+        <Text size="B400">Done</Text>
+      </Button>
     </RecoveryDialog>
   );
 }

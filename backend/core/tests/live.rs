@@ -3218,6 +3218,7 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let gate = UploadGate::start(&homeserver).await;
     gate.refuse_single_keys(true);
     gate.hold_whole_backup(true);
+    gate.hold_backup_secret(true);
     let second_dir = data_dir("restore-second");
     let second_backend = start(&second_dir).await;
     let mut second = Ui::connect(&second_backend);
@@ -3225,14 +3226,28 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let backup = second
         .subscribe::<p::KeyBackupStream>(Some(&me), Empty {})
         .await;
+    let session = second
+        .subscribe::<p::SessionStream>(Some(&me), Empty {})
+        .await;
+    let recover = second.start::<p::CryptoRecover>(
+        Some(&me),
+        RecoverParams {
+            key: recovery_key.clone(),
+        },
+    );
     second
-        .request::<p::CryptoRecover>(
-            Some(&me),
-            RecoverParams {
-                key: recovery_key.clone(),
-            },
+        .wait(
+            session,
+            "the device to verify while the backup secret is held",
+            |r| (r.value["verified"] == true && r.value["recovery"] == "incomplete").then_some(()),
         )
         .await;
+    assert!(gate.whole_backup_asked().is_empty());
+    gate.hold_backup_secret(false);
+    second
+        .answer::<p::CryptoRecover>(recover)
+        .await
+        .expect("recovery finishes after the backup secret arrives");
     let version = gate.wait_whole_backup_asked(1).await[0].clone();
     assert!(!version.is_empty(), "the restore names its version");
     second
@@ -19195,6 +19210,7 @@ struct UploadGate {
     /// Whether the backup key's secret is refused when a client saves it to
     /// recovery.
     backup_key_refused: Arc<std::sync::atomic::AtomicBool>,
+    backup_secret_held: tokio::sync::watch::Sender<bool>,
     /// Whether verification messages to devices wait before they are
     /// passed, and how many waited so far.
     verification_held: tokio::sync::watch::Sender<bool>,
@@ -19239,6 +19255,7 @@ impl UploadGate {
             syncs_held: tokio::sync::watch::channel(false).0,
             sends_held: tokio::sync::watch::channel(false).0,
             backup_key_refused: Default::default(),
+            backup_secret_held: tokio::sync::watch::channel(false).0,
             verification_held: tokio::sync::watch::channel(false).0,
             verification_waited: tokio::sync::watch::channel(0).0,
             keys_kept: Default::default(),
@@ -19383,6 +19400,10 @@ impl UploadGate {
         self.whole_backup_held.send_replace(held);
     }
 
+    fn hold_backup_secret(&self, held: bool) {
+        self.backup_secret_held.send_replace(held);
+    }
+
     /// The backup versions every room key was asked for of so far.
     fn whole_backup_asked(&self) -> Vec<String> {
         self.whole_backup_asked.borrow().clone()
@@ -19512,6 +19533,12 @@ impl UploadGate {
                 if held.wait_for(|held| !*held).await.is_err() {
                     return Ok(());
                 }
+            }
+        }
+        if line.starts_with(b"GET ") && has(b"/account_data/m.megolm_backup.v1") {
+            let mut held = self.backup_secret_held.subscribe();
+            if held.wait_for(|held| !*held).await.is_err() {
+                return Ok(());
             }
         }
         if has(b"/sync") {

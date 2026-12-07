@@ -291,6 +291,8 @@ const run = async () => {
   const verify = second.getByTestId('recovery-dialog');
   await verify.locator('input[name="keyInput"]').fill(recoveryKey);
   await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  await verify.getByRole('button', { name: 'Done', exact: true }).click();
   await verify.waitFor({ state: 'detached', ...PATIENCE });
   await second.locator(`[data-room-id="${vault}"]`).waitFor(PATIENCE);
   await openSearch(second, 'lantern');

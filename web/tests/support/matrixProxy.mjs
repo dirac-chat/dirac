@@ -1,6 +1,14 @@
 import http from 'node:http';
 import { once } from 'node:events';
 
+export const holdRequests = () => {
+  let release = () => undefined;
+  const pending = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
+  return { pending, release: () => release() };
+};
+
 /** Replaces selected answers, keeping the browser's worker connected to a real homeserver. */
 export const matrixProxy = async (upstream, answer, beforeResponse = undefined) => {
   let proxyUrl;

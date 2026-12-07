@@ -98,7 +98,11 @@ backend.keyed('devices', {}, [
   device('PHONE', false),
   device('TABLET', false),
 ]);
-backend.value('keyBackup', {}, { state: 'enabled', waiting: 0, uploadFailed: false });
+backend.value(
+  'keyBackup',
+  {},
+  { state: 'enabled', waiting: 0, uploadFailed: false, restoreFailed: false }
+);
 backend.handle('crypto.backupInfo', () =>
   Promise.resolve({
     version: '1',

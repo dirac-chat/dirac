@@ -73,6 +73,7 @@ import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
 import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clientHistory';
 import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
+import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
 
 function ClientRootLoading() {
   return (
@@ -617,7 +618,9 @@ export function ClientRoot({ children }: ClientRootProps) {
       account={active.account}
       signIn={active.signIn}
     >
-      <ClientSession>{children}</ClientSession>
+      <ClientSession>
+        <MessageKeysProvider>{children}</MessageKeysProvider>
+      </ClientSession>
     </AccountProvider>
   );
 }

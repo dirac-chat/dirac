@@ -378,6 +378,8 @@ const run = async () => {
   await verify.getByText('That is not the recovery key or passphrase').waitFor(PATIENCE);
   await keyInput.fill(recoveryKey);
   await verify.getByRole('button', { name: 'Verify', exact: true }).click();
+  await verify.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  await verify.getByRole('button', { name: 'Done', exact: true }).click();
   await verify.waitFor({ state: 'detached', ...PATIENCE });
   await first.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
 

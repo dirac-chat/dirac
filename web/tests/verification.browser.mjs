@@ -12,6 +12,7 @@ import { writeFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
+import { holdRequests, matrixProxy } from './support/matrixProxy.mjs';
 import { device, eventually, keepLinkPreviewsOff, png, say } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -72,7 +73,19 @@ const camera =
         ],
       });
 
-const loginUrl = `${base}/#/login/${encodeURIComponent(homeserver)}/`;
+let secrets;
+let encryptedHeld = 0;
+const releaseSecrets = () => {
+  secrets?.release();
+  secrets = undefined;
+};
+const verificationProxy = await matrixProxy(homeserver, async (method, url) => {
+  if (secrets && method === 'PUT' && url.pathname.includes('/sendToDevice/m.room.encrypted/')) {
+    encryptedHeld += 1;
+    await secrets.pending;
+  }
+  return undefined;
+});
 const PATIENCE = { timeout: 60_000 };
 const SECRET = 'the tide table is in the blue folder';
 
@@ -85,7 +98,7 @@ const pages = [];
  * With `seen`, the backend runs in a dedicated worker, whose requests the
  * suite's routes see; a shared worker's they do not.
  */
-const newDevice = async (from = browser, { seen = false } = {}) => {
+const newDevice = async (from = browser, { seen = false, server = homeserver } = {}) => {
   const context = await from.newContext();
   if (from === camera) await context.grantPermissions(['camera'], { origin: base });
   if (seen) {
@@ -99,7 +112,7 @@ const newDevice = async (from = browser, { seen = false } = {}) => {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [server],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
@@ -111,7 +124,7 @@ const newDevice = async (from = browser, { seen = false } = {}) => {
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   pages.push(page);
 
-  await page.goto(loginUrl);
+  await page.goto(`${base}/#/login/${encodeURIComponent(server)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -164,6 +177,31 @@ const ask = async (from, to) => {
   return asked;
 };
 
+const checkWaitingForKeys = async (page, method, done, heldBefore, checkStall = false) => {
+  const keysTab = page.locator('[data-testid="recovery-tab"][data-need="keys"]');
+  await keysTab.waitFor(PATIENCE);
+  console.log(
+    `${method}: verified rail after the verification dialog said Done (ms)`,
+    Date.now() - done
+  );
+  await eventually(async () => encryptedHeld > heldBefore, PATIENCE);
+  if (checkStall) {
+    await page.locator('[data-testid="recovery-tab"][data-keys="stalled"]').waitFor(PATIENCE);
+  }
+  await keysTab.click();
+  const status = page.getByTestId('message-keys-dialog');
+  if (checkStall) {
+    await status.getByText('taking longer than expected', { exact: false }).waitFor(PATIENCE);
+    await status.getByRole('button', { name: 'Enter Recovery Key', exact: true }).waitFor(PATIENCE);
+  } else {
+    await status
+      .getByText('Waiting for the keys needed to read your messages', { exact: false })
+      .waitFor(PATIENCE);
+  }
+  await status.getByRole('button', { name: 'Done', exact: true }).click();
+  releaseSecrets();
+};
+
 let asked = 0;
 let qr = false;
 let scannerLetGo = '';
@@ -196,7 +234,7 @@ const run = async () => {
 
   // The first device gives the account its identity and its recovery, and
   // writes in an encrypted room.
-  const first = await newDevice();
+  const first = await newDevice(browser, { server: verificationProxy.url });
   await first.locator('[data-testid="recovery-tab"][data-need="setup"]').waitFor(PATIENCE);
   await first.getByTestId('recovery-tab').click();
   const setup = first.getByTestId('recovery-dialog');
@@ -236,16 +274,20 @@ const run = async () => {
   // One says that they match and waits for the other; then both are done.
   await dialogOf(second).getByRole('button', { name: 'They Match' }).click();
   await inPhase(second, 'confirmed').getByText('Waiting for your other device').waitFor(PATIENCE);
+  secrets = holdRequests();
   await dialogOf(first).getByRole('button', { name: 'They Match' }).click();
   await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
   await inPhase(second, 'done').getByText('This device is verified').waitFor(PATIENCE);
+  const sasDone = Date.now();
   await dialogOf(first).getByRole('button', { name: 'Done' }).click();
   await dialogOf(second).getByRole('button', { name: 'Done' }).click();
   await dialogOf(first).waitFor({ state: 'detached', ...PATIENCE });
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
 
-  // The second device was handed the account's secrets: nothing is left to
-  // do, and the message is readable where it stands.
+  await checkWaitingForKeys(second, 'Emoji', sasDone, 0, true);
+
+  // The second device takes the account's secrets and reads the message
+  // where it stands.
   await second.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
   await timeline.getByText(SECRET).waitFor(PATIENCE);
 
@@ -398,12 +440,16 @@ const run = async () => {
     // whether the fourth shows that, and says so. Both are done.
     await inPhase(fourth, 'confirmed').getByText('and it is right').waitFor(PATIENCE);
     await inPhase(first, 'compare').getByText('scanned your code').waitFor(PATIENCE);
+    const heldBefore = encryptedHeld;
+    secrets = holdRequests();
     await dialogOf(first).getByRole('button', { name: 'Yes, It Worked' }).click();
     await inPhase(first, 'done').getByText('is verified').waitFor(PATIENCE);
     await inPhase(fourth, 'done').getByText('This device is verified').waitFor(PATIENCE);
+    const qrDone = Date.now();
     assert.equal(answers.length, 2, `${answers}`);
     assert.equal(answers[0], answers[1], 'the answer went again as it was');
     await dialogOf(fourth).getByRole('button', { name: 'Done' }).click();
+    await checkWaitingForKeys(fourth, 'QR', qrDone, heldBefore);
     await fourth.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
     await openVault(fourth);
     await fourth.getByTestId('timeline').getByText(SECRET).waitFor(PATIENCE);
@@ -550,6 +596,8 @@ try {
     })
   );
 } finally {
+  releaseSecrets();
+  verificationProxy.close();
   await browser.close();
   await camera?.close();
 }

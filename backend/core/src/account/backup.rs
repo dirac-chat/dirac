@@ -12,6 +12,7 @@ use dirac_protocol::{
 };
 use std::{sync::Arc, time::Duration};
 
+use eyeball::SharedObservable;
 use futures_util::{StreamExt, future, stream::select_all};
 use matrix_sdk::{
     encryption::{
@@ -98,6 +99,15 @@ enum Change {
 pub struct Restoring {
     lock: tokio::sync::Mutex<()>,
     done: tokio::sync::watch::Sender<Option<Result<RestoredBackup>>>,
+    status: SharedObservable<RestoreStatus>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum RestoreStatus {
+    #[default]
+    Idle,
+    Loading(RestoreProgress),
+    Failed,
 }
 
 impl Default for Restoring {
@@ -105,6 +115,19 @@ impl Default for Restoring {
         Self {
             lock: Default::default(),
             done: tokio::sync::watch::channel(None).0,
+            status: SharedObservable::new(RestoreStatus::Idle),
+        }
+    }
+}
+
+impl Restoring {
+    fn failed(&self) {
+        self.status.set_if_not_eq(RestoreStatus::Failed);
+    }
+
+    pub(super) fn check_failed(&self) {
+        if let Ok(_lock) = self.lock.try_lock() {
+            self.failed();
         }
     }
 }
@@ -183,16 +206,21 @@ impl Active {
         let mut changes = select_all([
             boxed(uploads),
             boxed(backups.state_stream().map(|_| Change::Other)),
-            boxed(self.restore.subscribe().map(|_| Change::Other)),
+            boxed(self.restoring.status.subscribe().map(|_| Change::Other)),
         ]);
         let mut upload = Upload::default();
         let mut last = None;
         loop {
+            let restore = self.restoring.status.get();
             let value = KeyBackup {
                 state: backup_state(backups.state()),
                 waiting: upload.waiting,
                 upload_failed: upload.failed,
-                restore: self.restore.get(),
+                restore: match restore {
+                    RestoreStatus::Loading(progress) => Some(progress),
+                    _ => None,
+                },
+                restore_failed: restore == RestoreStatus::Failed,
             };
             if last.as_ref() != Some(&value) {
                 emitter.snap(&value);
@@ -353,6 +381,7 @@ impl Active {
             Ok(None) => return AutoRestore::Idle,
             Err(error) => {
                 tracing::warn!(%error, "could not read the key backup to restore it");
+                self.restoring.check_failed();
                 return AutoRestore::Failed;
             }
         };
@@ -368,6 +397,7 @@ impl Active {
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(error = %error.message, "could not read which key backup was restored");
+                self.restoring.failed();
                 return AutoRestore::Failed;
             }
         }
@@ -410,11 +440,11 @@ impl Active {
     /// came meanwhile.
     async fn run_restore(&self, policy: RestorePolicy) -> Run {
         let backups = self.client.encryption().backups();
+        let status = &self.restoring.status;
+        status.set(RestoreStatus::Loading(RestoreProgress::default()));
         if let Err(error) = backups.follow_server().await {
             tracing::warn!(%error, "could not compare the backup with the server's");
         }
-        self.restore
-            .set(Some(RestoreProgress { done: 0, total: 0 }));
         // The stream is told about every hundredth of the keys, not each one.
         let last = std::sync::atomic::AtomicUsize::new(0);
         let progress = |done: usize, total: usize| {
@@ -422,7 +452,7 @@ impl Active {
             let previous = last.load(std::sync::atomic::Ordering::Relaxed);
             if done == total || done < previous || done - previous >= step {
                 last.store(done, std::sync::atomic::Ordering::Relaxed);
-                self.restore.set(Some(RestoreProgress {
+                status.set_if_not_eq(RestoreStatus::Loading(RestoreProgress {
                     done: done as u32,
                     total: total as u32,
                 }));
@@ -433,7 +463,7 @@ impl Active {
             Ok(restore) => self.remember_restore(restore).await,
             Err(_) => Ok(()),
         };
-        self.restore.set(None);
+        status.set(restore_status(&restore, &recorded));
         let retry = !matches!(
             restore,
             Err(RestoreError::NoBackup
@@ -646,6 +676,39 @@ impl Active {
             .context("ending the backup setup")?;
         Ok(())
     }
+}
+
+fn restore_status(
+    restore: &std::result::Result<BackupRestore, RestoreError>,
+    recorded: &Result<()>,
+) -> RestoreStatus {
+    match (restore, recorded) {
+        (Ok(restore), Ok(())) if restore.failed == 0 => RestoreStatus::Idle,
+        _ => RestoreStatus::Failed,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn incomplete_restores_keep_the_failure_visible() {
+    let restored = BackupRestore::default();
+    assert_eq!(restore_status(&Ok(restored), &Ok(())), RestoreStatus::Idle);
+    let partial = BackupRestore {
+        failed: 1,
+        ..BackupRestore::default()
+    };
+    assert_eq!(restore_status(&Ok(partial), &Ok(())), RestoreStatus::Failed);
+    assert_eq!(
+        restore_status(&Err(RestoreError::NoKey), &Ok(())),
+        RestoreStatus::Failed
+    );
+    assert_eq!(
+        restore_status(
+            &Ok(BackupRestore::default()),
+            &Err(BackendError::internal("store failed"))
+        ),
+        RestoreStatus::Failed,
+    );
 }
 
 /// What a restore brought, as the protocol says it.

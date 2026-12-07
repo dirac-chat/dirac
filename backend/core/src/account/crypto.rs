@@ -23,7 +23,10 @@ use matrix_sdk::{
         recovery::RecoveryError,
         secret_storage::{ImportError, SecretStorageError},
     },
-    ruma::{events::GlobalAccountDataEventType, serde::Raw},
+    ruma::{
+        events::{GlobalAccountDataEventType, secret::request::SecretName},
+        serde::Raw,
+    },
     sleep::sleep,
 };
 use serde::{Deserialize, Serialize};
@@ -656,8 +659,31 @@ impl Active {
                      messages from the key backup it holds, but cannot verify this device: use \
                      the new Recovery Key for that.",
                 ),
+                error @ RecoveryError::SecretStorage(
+                    SecretStorageError::MissingOrInvalidBackupDecryptionKey
+                    | SecretStorageError::InconsistentBackupDecryptionKey
+                    | SecretStorageError::ImportError {
+                        name: SecretName::RecoveryKey,
+                        ..
+                    },
+                ) => {
+                    self.restoring.check_failed();
+                    recovery_error(error)
+                }
                 other => recovery_error(other),
             })?;
+        if !self
+            .client
+            .encryption()
+            .cross_signing_status()
+            .await
+            .is_some_and(|status| status.has_self_signing)
+        {
+            return Err(BackendError::new(
+                ErrorCode::NotFound,
+                "This Recovery Key opened recovery, but it could not verify this device. Use another device to verify it.",
+            ));
+        }
         // Emoji usage v1.9.3 kept in secret storage, which the backup key
         // does not open.
         if self.emoji.wants_secret_storage() {

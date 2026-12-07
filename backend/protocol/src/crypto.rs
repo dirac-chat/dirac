@@ -172,10 +172,13 @@ pub struct KeyBackup {
     pub waiting: u64,
     /// The last upload failed. It is tried again when new keys arrive.
     pub upload_failed: bool,
-    /// How far `crypto.restoreBackup` has come, while it runs.
+    /// How far the restore of the key backup has come, while it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub restore: Option<RestoreProgress>,
+    /// The last restore or check for a restorable backup failed.
+    #[serde(default)]
+    pub restore_failed: bool,
 }
 
 /// Where this device stands with the key backup.

@@ -4,6 +4,9 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useAccount, useCommand, useStreamValue } from '../../../backend/hooks';
 import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
+import { BackupProgress } from '../recovery/BackupProgress';
+import { messageKeysDescription } from '../recovery/messageKeys';
+import { useMessageKeys } from '../recovery/MessageKeysProvider';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { deviceOnlyAdvice, isLive, notVouchedSummary, otherDeviceLabel } from './verification';
 import { QrCodeView, QrScanner, useCanScan } from './qr';
@@ -79,7 +82,9 @@ export function DeviceVerification() {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   // A verified device asks one other device, from Settings > Devices.
-  const verifiedHere = useStreamValue('session', {}, account)?.verified === true;
+  const session = useStreamValue('session', {}, account);
+  const verifiedHere = session?.verified === true;
+  const { status: messageKeys, progress } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
   const [scanning, setScanning] = useState<string>();
@@ -219,6 +224,7 @@ export function DeviceVerification() {
     return null;
 
   const { phase, incoming, qrCode } = verification;
+  const verifiesHere = !otherUser && !(verifier?.flowId === flowId ? verifier.verified : incoming);
   const scannedCode = verification.scanned;
   const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
   const other = otherUser ?? otherDeviceLabel(verification);
@@ -519,14 +525,15 @@ export function DeviceVerification() {
               <>
                 <b>{other}</b> is verified.
               </>
-            ) : (verifier?.flowId === flowId ? verifier.verified : incoming) ? (
+            ) : !verifiesHere ? (
               <>
                 <b>{other}</b> is verified. It can read your encrypted messages now.
               </>
             ) : (
-              'This device is verified. Your encrypted messages become readable on it.'
+              messageKeysDescription(messageKeys)
             )}
           </Text>
+          {verifiesHere && progress && <BackupProgress {...progress} />}
           <Button variant="Primary" onClick={dismiss}>
             <Text size="B400">Done</Text>
           </Button>

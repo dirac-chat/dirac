@@ -917,9 +917,13 @@ waiting: number,
  */
 uploadFailed: boolean,
 /**
- * How far `crypto.restoreBackup` has come, while it runs.
+ * How far the restore of the key backup has come, while it runs.
  */
-restore?: RestoreProgress, };
+restore?: RestoreProgress,
+/**
+ * The last restore or check for a restorable backup failed.
+ */
+restoreFailed: boolean, };
 
 /**
  * Where this device stands with the key backup.

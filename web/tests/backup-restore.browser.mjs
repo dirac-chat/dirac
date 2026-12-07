@@ -11,6 +11,7 @@
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { holdRequests } from './support/matrixProxy.mjs';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 
@@ -40,7 +41,10 @@ const pages = [];
  * asks, shared or not.
  */
 const whole = [];
-const gate = http.createServer((request, response) => {
+let secretStarted;
+const secret = holdRequests();
+const download = holdRequests();
+const gate = http.createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
   const answer = (status, body) => {
     response.writeHead(status, {
@@ -54,6 +58,10 @@ const gate = http.createServer((request, response) => {
     answer(404, { errcode: 'M_NOT_FOUND' });
     return;
   }
+  if (request.method === 'GET' && url.pathname.endsWith('/account_data/m.megolm_backup.v1')) {
+    secretStarted ??= Date.now();
+    await secret.pending;
+  }
   if (request.method === 'GET' && url.pathname.includes('/room_keys/keys')) {
     if (url.pathname.split('/room_keys/keys')[1]) {
       answer(404, { errcode: 'M_NOT_FOUND', error: 'refused by the suite' });
@@ -61,6 +69,7 @@ const gate = http.createServer((request, response) => {
     }
     const asked = { version: url.searchParams.get('version'), answered: false };
     whole.push(asked);
+    await download.pending;
     response.on('finish', () => {
       asked.answered = true;
     });
@@ -173,14 +182,50 @@ const run = async () => {
   const verify = second.getByTestId('recovery-dialog');
   await verify.locator('input[name="keyInput"]').fill(recoveryKey);
   await verify.getByRole('button', { name: 'Verify', exact: true }).click();
-  await verify.waitFor({ state: 'detached', ...PATIENCE });
-  await eventually(async () => whole.some((asked) => asked.answered), PATIENCE);
-  const version = (await outside.get('/room_keys/version')).version;
-  assert.deepEqual(
-    whole.map((asked) => asked.version),
-    [version],
-    'the backup is restored once, by itself'
+  await eventually(async () => secretStarted !== undefined, PATIENCE);
+  const completed = second.locator('[data-testid="recovery-dialog"][data-phase="done"]');
+  await completed.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  const keysTab = second.locator('[data-testid="recovery-tab"][data-need="keys"]');
+  await keysTab.waitFor(PATIENCE);
+  console.log(
+    'Recovery Key: verified rail after the backup secret was requested (ms)',
+    Date.now() - secretStarted
   );
+  await verify.getByRole('button', { name: 'Done', exact: true }).click();
+  await keysTab.click();
+  const status = second.getByTestId('message-keys-dialog');
+  await status.getByText('This device is verified.', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await status.getByRole('button', { name: 'Verify', exact: true }).count(), 0);
+  await status.getByRole('button', { name: 'Done', exact: true }).click();
+  secret.release();
+
+  await eventually(async () => whole.length > 0, PATIENCE);
+  await second.reload();
+  await keysTab.waitFor(PATIENCE);
+  await keysTab.click();
+  await status.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
+  await status.getByRole('button', { name: 'Done', exact: true }).click();
+  await second.getByTestId('account-tab').click();
+  await second.getByRole('button', { name: 'Devices', exact: true }).click();
+  const security = second.getByTestId('device-security');
+  await security.getByText('Verified', { exact: true }).waitFor(PATIENCE);
+  await security.getByText('Message keys are still loading', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await security.getByRole('button', { name: 'Verify', exact: true }).count(), 0);
+  await second.getByTestId('backup-restore-progress').waitFor(PATIENCE);
+  await second.keyboard.press('Escape');
+  download.release();
+
+  const version = (await outside.get('/room_keys/version')).version;
+  await keysTab.waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(
+    whole.some((asked) => asked.answered),
+    'the backup was fetched'
+  );
+  assert.ok(
+    whole.every((asked) => asked.version === version),
+    'the current backup was fetched'
+  );
+  const automaticRequests = whole.length;
 
   // The search finds the old messages once the room is picked for the index:
   // its history is read with the keys the restore brought.
@@ -246,7 +291,7 @@ const run = async () => {
       /^Restored [1-9]\d* keys? of the \d+ in the backup: 0 new, \d+ already on this device\.$/
     )
     .waitFor(PATIENCE);
-  assert.equal(whole.length, 2, 'Restore Backup fetches the backup again');
+  assert.equal(whole.length, automaticRequests + 1, 'Restore Backup fetches the backup again');
 
   assert.deepEqual(errors, []);
 };
@@ -279,6 +324,8 @@ try {
     })
   );
 } finally {
+  secret.release();
+  download.release();
   await browser.close();
   gate.close();
   gate.closeAllConnections();

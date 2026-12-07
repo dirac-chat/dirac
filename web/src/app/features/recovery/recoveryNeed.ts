@@ -13,8 +13,7 @@ export const recoveryNeed = (
   // recovery key nor another device can verify this one with it, only a
   // reset can.
   if (session.identityDamaged && !session.verified) return 'damaged';
-  // The account has recovery and this device has not opened it.
-  if (session.recovery === 'incomplete') return 'verify';
+  if (session.recovery === 'incomplete' && !session.verified) return 'verify';
   // Without recovery, a verified device can set it up. One that is not
   // verified has nothing to be verified with.
   if (session.recovery === 'disabled') return session.verified ? 'setup' : 'unverified';

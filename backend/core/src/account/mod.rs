@@ -289,9 +289,7 @@ pub(crate) struct Active {
     /// Wakes `send_queue::finish_encryption_writes` when a write of a room's
     /// encryption may not have arrived.
     pub encryption_writes: tokio::sync::Notify,
-    /// How far a `crypto.restoreBackup` has come, while one runs.
-    pub restore: SharedObservable<Option<dirac_protocol::crypto::RestoreProgress>>,
-    /// Held while the keys of the backup are being restored.
+    /// The one restore in progress, and what it last reported.
     pub restoring: backup::Restoring,
     /// The checks of other users' presence, and the account's own.
     pub presence: presence::Presence,

@@ -12,6 +12,7 @@ import { SettingsModal } from '../../../components/SettingsModal';
 import { Settings, SettingsPages } from '../../../features/settings';
 import {
   DamagedIdentityNotice,
+  MessageKeysDialog,
   SetUpRecovery,
   UnverifiedNotice,
   VerifyWithRecovery,
@@ -21,6 +22,7 @@ import {
   recoveryNeed,
   unverifiedOtherDevices,
 } from '../../../features/recovery/recoveryNeed';
+import { useMessageKeys } from '../../../features/recovery/MessageKeysProvider';
 
 // A fresh login takes a moment to give a new account its identity; the device
 // is unverified until then, and nobody should be told about that.
@@ -87,45 +89,52 @@ export function UnverifiedTab() {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
   const current = recoveryNeed(session);
+  const { status: keys } = useMessageKeys();
 
-  const [need, setNeed] = useState<RecoveryNeed>();
+  const [settled, setSettled] = useState(false);
   useEffect(() => {
     if (current !== 'unverified') {
-      setNeed(current);
+      setSettled(false);
       return undefined;
     }
-    const timer = window.setTimeout(() => setNeed(current), SETTLE_MS);
+    const timer = window.setTimeout(() => setSettled(true), SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [current]);
+  }, [account, current]);
+  const need = keys ? 'keys' : current === 'unverified' && !settled ? undefined : current;
 
   // The dialog outlives the need: setting recovery up ends the need while
   // the dialog is still showing the key.
-  const [dialog, setDialog] = useState<RecoveryNeed>();
+  const [dialog, setDialog] = useState<RecoveryNeed | 'keys' | 'devices'>();
   const close = () => setDialog(undefined);
 
-  const critical = need !== 'setup';
+  const critical = need !== 'setup' && need !== 'keys';
+  let label = need && need !== 'keys' ? TOOLTIP[need] : undefined;
+  if (need === 'keys') {
+    label =
+      keys === 'stalled' || keys === 'failed'
+        ? 'Device Verified · Message Keys Need Attention'
+        : 'Device Verified · Loading Message Keys';
+  } else if (session?.identityReplaced && (need === 'verify' || need === 'unverified')) {
+    label = 'Verify This Device Again';
+  }
   // This device's own need comes first; the other devices can be verified
   // only from a verified one.
   if (!need && !dialog && session?.verified) return <UnverifiedOthersTab account={account} />;
   return (
     <>
-      {need && (
+      {need && label && (
         <SidebarItem
           active={!!dialog}
           className={critical ? css.UnverifiedTab : undefined}
           as="button"
           type="button"
+          aria-label={label}
           data-testid="recovery-tab"
           data-need={need}
+          data-keys={keys}
           onClick={() => setDialog(need)}
         >
-          <SidebarItemTooltip
-            tooltip={
-              session?.identityReplaced && need !== 'damaged'
-                ? 'Verify This Device Again'
-                : TOOLTIP[need]
-            }
-          >
+          <SidebarItemTooltip tooltip={label}>
             {(triggerRef) => (
               <SidebarAvatar
                 className={critical ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}
@@ -143,8 +152,16 @@ export function UnverifiedTab() {
       )}
       {dialog === 'verify' && <VerifyWithRecovery onClose={close} />}
       {dialog === 'setup' && <SetUpRecovery onClose={close} />}
-      {dialog === 'unverified' && <UnverifiedNotice onClose={close} />}
+      {dialog === 'unverified' && !session?.verified && <UnverifiedNotice onClose={close} />}
       {dialog === 'damaged' && <DamagedIdentityNotice onClose={close} />}
+      {(dialog === 'keys' || (dialog === 'unverified' && session?.verified)) && (
+        <MessageKeysDialog onClose={close} openDevices={() => setDialog('devices')} />
+      )}
+      {dialog === 'devices' && (
+        <SettingsModal requestClose={close}>
+          <Settings initialPage={SettingsPages.DevicesPage} requestClose={close} />
+        </SettingsModal>
+      )}
     </>
   );
 }

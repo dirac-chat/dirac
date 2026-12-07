@@ -56,6 +56,8 @@ import {
 import { AccountManagement, Device } from '../../../../backend/protocol.gen';
 import { openExternalUrl } from '../../../utils/desktop';
 import { recoveryNeed } from '../../recovery/recoveryNeed';
+import { messageKeysDescription } from '../../recovery/messageKeys';
+import { useMessageKeys } from '../../recovery/MessageKeysProvider';
 import {
   ChangeRecoveryKey,
   DAMAGED_IDENTITY_NOTICE,
@@ -425,6 +427,7 @@ function SignOutBar({ deviceIds, onDone, onCancel }: SignOutBarProps) {
 
 type RecoveryDialog =
   | 'verify'
+  | 'recoverKeys'
   | 'setup'
   | 'unverified'
   | 'reset'
@@ -577,6 +580,7 @@ type DevicesProps = {
 export function Devices({ requestClose }: DevicesProps) {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
+  const { status: messageKeys } = useMessageKeys();
   const devices = useStreamItems('devices', {}, account);
   const status = useStreamStatus('devices', {}, account);
   const [picked, setPicked] = useState<string[]>([]);
@@ -615,6 +619,7 @@ export function Devices({ requestClose }: DevicesProps) {
 
   const need = recoveryNeed(session);
   const verified = session?.verified === true;
+  const keysNeedHelp = messageKeys === 'stalled' || messageKeys === 'failed';
 
   return (
     <Page>
@@ -639,6 +644,7 @@ export function Devices({ requestClose }: DevicesProps) {
                 gap="100"
                 data-testid="device-security"
                 data-recovery={session?.recovery}
+                data-keys={messageKeys}
               >
                 <Text size="L400">Security</Text>
                 <SequenceCard
@@ -650,7 +656,7 @@ export function Devices({ requestClose }: DevicesProps) {
                   <SettingTile
                     title="Device Verification"
                     description={
-                      (verified && 'This device is verified and reads your encrypted messages.') ||
+                      (verified && messageKeysDescription(messageKeys)) ||
                       (need === 'damaged' && (
                         <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
                       )) ||
@@ -683,6 +689,17 @@ export function Devices({ requestClose }: DevicesProps) {
                             </Text>
                           </Button>
                         )}
+                        {keysNeedHelp && session?.recovery === 'incomplete' && (
+                          <Button
+                            size="300"
+                            radii="300"
+                            variant="Secondary"
+                            fill="Soft"
+                            onClick={() => setDialog('recoverKeys')}
+                          >
+                            <Text size="B300">Enter Recovery Key</Text>
+                          </Button>
+                        )}
                         <VerificationOptions
                           recoveryOpen={session?.recovery === 'enabled'}
                           onPick={setDialog}
@@ -702,7 +719,13 @@ export function Devices({ requestClose }: DevicesProps) {
               </Box>
               <Box direction="Column" gap="100" data-testid="current-device">
                 <Text size="L400">Current</Text>
-                {current ? <DeviceTile device={current} /> : <DeviceTilePlaceholder />}
+                {current ? (
+                  <DeviceTile
+                    device={{ ...current, verified: session ? verified : current.verified }}
+                  />
+                ) : (
+                  <DeviceTilePlaceholder />
+                )}
                 <SequenceCard
                   className={SequenceCardStyle}
                   variant="SurfaceVariant"
@@ -792,8 +815,13 @@ export function Devices({ requestClose }: DevicesProps) {
         </Scroll>
       </Box>
       {dialog === 'verify' && <VerifyWithRecovery onClose={() => setDialog(undefined)} />}
+      {dialog === 'recoverKeys' && (
+        <VerifyWithRecovery onClose={() => setDialog(undefined)} recoverKeys />
+      )}
       {dialog === 'setup' && <SetUpRecovery onClose={() => setDialog(undefined)} />}
-      {dialog === 'unverified' && <UnverifiedNotice onClose={() => setDialog(undefined)} />}
+      {dialog === 'unverified' && !verified && (
+        <UnverifiedNotice onClose={() => setDialog(undefined)} />
+      )}
       {dialog === 'reset' && <ResetIdentity onClose={() => setDialog(undefined)} />}
       {dialog === 'damagedReset' && (
         <ResetIdentity onClose={() => setDialog(undefined)} onlyIfDamaged />

@@ -113,6 +113,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Message dialogs close when you leave their timeline, including a delete confirmation that was about to open.
 - Quick attachment sends no longer flash a card above the composer. A pending attachment gets a card after one second, and failures show immediately.
+- The sidebar and Settings > Devices confirm device verification as soon as it succeeds, show when message keys are still loading, and offer recovery if loading stalls or fails.
 - Settings > About > Clear Cache returns to the current page with drafts and staged files intact. Other tabs stay open, and Dirac explains if it cannot clear the cache.
 - Hide Typing & Read Receipts also hides typing indicators in the room list.
 - The automatic key backup restore retries after a failure or restart and switches to the new backup if it is replaced during a restore.
