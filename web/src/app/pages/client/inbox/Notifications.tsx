@@ -61,9 +61,6 @@ const notificationsQuery = (command: Command, account: string, onlyHighlights: b
     }
   },
   initialPageParam: '',
-  // Fresh for a while: the page opened just after Home asked shows what that
-  // brought, and this device's own rows (`notifications.local`) are current.
-  staleTime: 30_000,
   getNextPageParam: (
     lastPage: { nextToken?: string },
     _pages: unknown[],
@@ -74,7 +71,8 @@ const notificationsQuery = (command: Command, account: string, onlyHighlights: b
 
 /**
  * Asks for the first page of notifications while Home is open, so that
- * opening Notifications shows them at once instead of a loading list.
+ * opening Notifications shows them at once instead of a loading list; the
+ * page asks again as it opens, and what came since joins them.
  */
 export const useWarmNotifications = () => {
   const command = useCommand();

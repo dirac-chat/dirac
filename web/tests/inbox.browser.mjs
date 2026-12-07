@@ -48,6 +48,9 @@ let syncGate;
 let coldParentPath;
 let parentRequests = 0;
 const pageRequests = [];
+// The pages asked for, the first page once where it was asked again at once:
+// Home asks for it ahead, and the list asks again as it opens.
+const asked = () => pageRequests.filter((from, i) => !(from === '' && pageRequests[i - 1] === ''));
 const proxy = await matrixProxy(
   homeserver,
   (method, url) => {
@@ -176,10 +179,10 @@ const checkGroupActions = async (me, friend) => {
   assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
   // The repeated token is used once. A different filter starts its own
   // list and stops when the second page returns an empty token.
-  assert.deepEqual(pageRequests, ['', 'older']);
+  assert.deepEqual(asked(), ['', 'older']);
   lastCursor = '';
   await list.getByText('Highlighted', { exact: true }).click();
-  await eventually(() => pageRequests.length >= 4, PATIENCE);
+  await eventually(() => asked().length >= 4, PATIENCE);
 
   await filter.hover();
   await page.mouse.wheel(0, 10_000);
@@ -189,7 +192,7 @@ const checkGroupActions = async (me, friend) => {
   await top.waitFor({ state: 'hidden', ...PATIENCE });
   assert.ok(await filter.evaluate((element) => element.getBoundingClientRect().top >= 0));
 
-  assert.deepEqual(pageRequests, ['', 'older', '', 'older']);
+  assert.deepEqual(asked(), ['', 'older', '', 'older']);
 
   const checkQuotedRoot = async (button) => {
     await button.click();
