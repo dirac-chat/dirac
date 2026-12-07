@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const workflow = (name) => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
 
@@ -175,7 +176,7 @@ test('test builds are started by hand on master and publish nothing', () => {
     /release-publication|release-assets|gh release|action-gh-release|wrangler|deploy|workflows\/web\.yml|git tag|git push|GH_TOKEN|github\.token|secrets: inherit/i);
 
   const testJobs = jobs(text);
-  assert.deepEqual([...testJobs.keys()], ['check', 'backend', 'android']);
+  assert.deepEqual([...testJobs.keys()], ['check', 'backend', 'android', 'desktop']);
   const check = testJobs.get('check');
   assert.ok(check.indexOf('name: Require master\n') < check.indexOf('uses: actions/checkout'));
   assert.ok(check.indexOf('git merge-base --is-ancestor') < check.indexOf('scripts/test-build.mjs'));
@@ -205,6 +206,8 @@ test('test builds use the Android signing secrets and nothing else', () => {
   assert.deepEqual(references(testJobs.get('check')), android);
   assert.deepEqual(references(testJobs.get('backend')), []);
   assert.deepEqual(references(testJobs.get('android')), android);
+  assert.deepEqual(references(testJobs.get('desktop')), []);
+  assert.doesNotMatch(text, /TAURI_SIGNING/);
   assert.doesNotMatch(text, /echo "\$ANDROID_|printf '%s' "\$ANDROID_(?!KEYSTORE" \| base64 -d > "\$KEYSTORE")/);
 });
 
@@ -272,5 +275,51 @@ test('both Android builds cache Gradle and retry only a repository or network fa
     const build = android.split('\n').filter((line) => line.includes('tauri android build'))
       .map((line) => line.trim().replace(/^run: /, ''));
     assert.deepEqual(build.map((line) => line.startsWith('node scripts/retry-on-network.mjs -- npx tauri android build ')), [true], name);
+  }
+});
+
+test('desktop test builds are the test app with its updater off, on the release runners', async () => {
+  const { desktopPlatforms } = await import('./test-build.mjs');
+  const release = jobs(workflow('release')).get('desktop');
+  for (const { name, os, args } of Object.values(desktopPlatforms)) {
+    assert.ok(release.includes(`          - name: ${name}\n            os: ${os}\n            args: ${args || "''"}\n`), name);
+  }
+  const desktop = jobs(workflow('test-builds')).get('desktop');
+  assert.match(desktop, /^    needs: \[check, backend\]\n    if: needs\.check\.outputs\.desktop-count != '0'$/m);
+  assert.match(desktop, /^        include: \$\{\{ fromJSON\(needs\.check\.outputs\.desktop\) \}\}$/m);
+  assert.match(desktop, /tauri\.js build \$BUNDLE_ARGS \\\n +--config src-tauri\/tauri\.dev\.conf\.json --config src-tauri\/tauri\.desktop-test\.conf\.json \\\n +--config "\$RUNNER_TEMP\/test-build\.conf\.json"\n/);
+  assert.match(desktop, /fail "The build made updater payloads"/);
+  assert.match(desktop, /Not signed by the operating system:/);
+  assert.match(desktop, /^          name: dirac-test-\$\{\{ matrix\.name \}\}\n          path: out\/\n          if-no-files-found: error\n          retention-days: 7$/m);
+
+  const config = (name) => JSON.parse(readFileSync(new URL(`../src-tauri/${name}`, import.meta.url), 'utf8'));
+  const test = config('tauri.desktop-test.conf.json');
+  assert.deepEqual(test.plugins, { updater: { endpoints: [] } });
+  assert.equal(test.bundle.createUpdaterArtifacts, false);
+  assert.notEqual(test.mainBinaryName, config('tauri.conf.json').mainBinaryName);
+  assert.equal(config('tauri.dev.conf.json').identifier, 'chat.dirac.dev');
+  assert.equal(test.identifier, undefined);
+
+  const check = jobs(workflow('test-builds')).get('check');
+  assert.match(check, /node scripts\/test-build\.mjs desktop "\$LINUX" "\$WINDOWS" "\$MACOS"/);
+  assert.match(jobs(workflow('test-builds')).get('backend'), /^    if: inputs\.android \|\| needs\.check\.outputs\.desktop-count != '0'$/m);
+});
+
+test('a test build run must choose a platform', { skip: process.platform === 'win32' }, (t) => {
+  const cwd = scratch(t);
+  const step = shellStep(jobs(workflow('test-builds')).get('check'), 'Desktop platforms');
+  const script = fileURLToPath(new URL('./test-build.mjs', import.meta.url));
+  for (const [inputs, accepted, count] of [
+    [{ ANDROID: 'true', LINUX: 'false', WINDOWS: 'false', MACOS: 'false' }, true, 0],
+    [{ ANDROID: 'false', LINUX: 'true', WINDOWS: 'false', MACOS: 'true' }, true, 2],
+    [{ ANDROID: 'false', LINUX: 'false', WINDOWS: 'false', MACOS: 'false' }, false, 0],
+  ]) {
+    const output = join(cwd, 'output');
+    rmSync(output, { force: true });
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step.replace('scripts/test-build.mjs', script)], {
+      cwd, env: { ...process.env, ...inputs, GITHUB_OUTPUT: output },
+    });
+    assert.equal(result.status === 0, accepted, JSON.stringify(inputs));
+    assert.match(readFileSync(output, 'utf8'), new RegExp(`^desktop=.*\ndesktop-count=${count}\n$`));
   }
 });

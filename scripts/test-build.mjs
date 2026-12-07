@@ -7,6 +7,9 @@
 //     prints `version=...` and `version-code=...` (for GITHUB_OUTPUT)
 //   node scripts/test-build.mjs config <commit> <run number> <file>
 //     writes the Tauri configuration that gives a build that version
+//   node scripts/test-build.mjs desktop <linux> <windows> <macos>
+//     prints `desktop=...`, the desktop jobs' matrix for the platforms given
+//     as `true` (the workflow's inputs), and `desktop-count=...`
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -16,9 +19,8 @@ import { isVersion } from './version.mjs';
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 /**
- * Where test builds' version codes start. A release's code is
- * major * 1000000 + minor * 1000 + patch (Tauri's default, which release.yml
- * checks), at most 999999999, so a test code never equals a release's.
+ * Where test builds' version codes start. They increase with the workflow
+ * run number, independently of release codes for the production package.
  */
 export const TEST_VERSION_CODE_BASE = 1_000_000_000;
 
@@ -51,6 +53,23 @@ export function testVersionCode(runNumber) {
   return code;
 }
 
+/**
+ * The desktop platforms: the runner and the bundles of release.yml's desktop
+ * job for each (scripts/release-workflow.test.mjs keeps the two the same).
+ */
+export const desktopPlatforms = {
+  linux: { name: 'linux', os: 'ubuntu-24.04', args: '' },
+  windows: { name: 'windows', os: 'windows-2025', args: '--bundles nsis' },
+  macos: { name: 'macos', os: 'macos-15', args: '--target universal-apple-darwin --bundles app,dmg' },
+};
+
+/** The matrix `include` of the platforms `selected` (name to `true` or `'true'`). */
+export function desktopMatrix(selected) {
+  return Object.keys(desktopPlatforms)
+    .filter((name) => selected[name] === true || selected[name] === 'true')
+    .map((name) => desktopPlatforms[name]);
+}
+
 /** The Tauri configuration (merged with `--config`) for a test build. */
 export function testConfig(version, versionCode) {
   return { version, bundle: { android: { versionCode } } };
@@ -59,14 +78,19 @@ export function testConfig(version, versionCode) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     const [command, commit, runNumber, file] = process.argv.slice(2);
-    const version = testVersion(appVersion(), commit);
-    const code = testVersionCode(runNumber);
-    if (command === 'version') {
+    if (command === 'desktop') {
+      const [linux, windows, macos] = process.argv.slice(3);
+      const include = desktopMatrix({ linux, windows, macos });
+      process.stdout.write(`desktop=${JSON.stringify(include)}\ndesktop-count=${include.length}\n`);
+    } else if (command === 'version') {
+      const version = testVersion(appVersion(), commit);
+      const code = testVersionCode(runNumber);
       process.stdout.write(`version=${version}\nversion-code=${code}\n`);
     } else if (command === 'config' && file) {
-      writeFileSync(file, `${JSON.stringify(testConfig(version, code), null, 2)}\n`);
+      const version = testVersion(appVersion(), commit);
+      writeFileSync(file, `${JSON.stringify(testConfig(version, testVersionCode(runNumber)), null, 2)}\n`);
     } else {
-      throw new Error('usage: test-build.mjs version|config <commit> <run number> [file]');
+      throw new Error('usage: test-build.mjs version|config <commit> <run number> [file], or desktop <linux> <windows> <macos>');
     }
   } catch (error) {
     console.error(`test-build: ${error.message}`);

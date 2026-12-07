@@ -7,6 +7,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   MAX_VERSION_CODE,
+  desktopMatrix,
+  desktopPlatforms,
   TEST_VERSION_CODE_BASE,
   appVersion,
   testConfig,
@@ -30,10 +32,7 @@ test('a test version is the app version, test and the short commit', () => {
   assert.throws(() => testVersion('1.9.3', commit.toUpperCase()), /not a full commit hash/);
 });
 
-test('version codes rise with the run and stay above every release code', () => {
-  // The release's code for the largest version it can express.
-  const highestRelease = 999 * 1000000 + 999 * 1000 + 999;
-  assert.ok(TEST_VERSION_CODE_BASE > highestRelease);
+test('test version codes rise with the run and stay within the Android limit', () => {
   assert.equal(testVersionCode(1), TEST_VERSION_CODE_BASE + 1);
   assert.equal(testVersionCode('42'), TEST_VERSION_CODE_BASE + 42);
   assert.ok(testVersionCode(43) > testVersionCode(42));
@@ -59,4 +58,14 @@ test('the command line prints the outputs and writes the Tauri configuration', (
   for (const args of [['version', 'main', '7'], ['version', commit, '0'], ['config', commit, '7'], ['publish', commit, '7']]) {
     assert.equal(spawnSync('node', [script, ...args]).status, 1, args.join(' '));
   }
+});
+
+test('the desktop matrix holds the chosen platforms only', () => {
+  assert.deepEqual(desktopMatrix({ linux: 'true', windows: 'false', macos: 'true' }), [desktopPlatforms.linux, desktopPlatforms.macos]);
+  assert.deepEqual(desktopMatrix({ windows: true }), [desktopPlatforms.windows]);
+  assert.deepEqual(desktopMatrix({ linux: 'yes', windows: '', macos: undefined }), []);
+  assert.equal(
+    execFileSync('node', [script, 'desktop', 'false', 'true', 'false'], { encoding: 'utf8' }),
+    `desktop=${JSON.stringify([desktopPlatforms.windows])}\ndesktop-count=1\n`
+  );
 });

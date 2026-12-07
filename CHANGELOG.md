@@ -4,6 +4,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+### Added
+
+- Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
+
 ## [v2.0.0-alpha.1] - 2026-12-06
 
 ### Added

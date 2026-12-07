@@ -1,10 +1,11 @@
 name: Test builds
 
 # Installable test apps of master, started by hand, without preparing a release.
-# The Android app is the test app (chat.dirac.dev, "Dirac Dev"), which installs beside
-# the production app. Its version is the app's version with -test and the short commit;
-# its version code rises with every run, so each build installs over the one before.
-# Nothing is published: the builds are left in this run's artifacts for seven days.
+# Every one is the test app (chat.dirac.dev, "Dirac Dev"), which installs beside the
+# production app and keeps its own data. Its version is the app's version with -test and
+# the short commit. The Android version code rises with every run, so each build installs
+# over the one before. The desktop apps have their updater off and no operating system's
+# signature. Nothing is published: the builds are left in this run's artifacts for seven days.
 
 on:
   workflow_dispatch:
@@ -13,6 +14,18 @@ on:
         description: Build the Android test app
         type: boolean
         default: true
+      windows:
+        description: Build the Windows installer
+        type: boolean
+        default: false
+      macos:
+        description: Build the macOS app (universal)
+        type: boolean
+        default: false
+      linux:
+        description: Build the Linux packages (deb, rpm, AppImage)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,6 +40,8 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       version-code: ${{ steps.version.outputs.version-code }}
+      desktop: ${{ steps.platforms.outputs.desktop }}
+      desktop-count: ${{ steps.platforms.outputs.desktop-count }}
     steps:
       - name: Require master
         shell: bash
@@ -56,6 +71,20 @@ jobs:
         id: version
         shell: bash
         run: node scripts/test-build.mjs version "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" | tee -a "$GITHUB_OUTPUT"
+      - name: Desktop platforms
+        id: platforms
+        shell: bash
+        env:
+          LINUX: ${{ inputs.linux }}
+          WINDOWS: ${{ inputs.windows }}
+          MACOS: ${{ inputs.macos }}
+          ANDROID: ${{ inputs.android }}
+        run: |
+          node scripts/test-build.mjs desktop "$LINUX" "$WINDOWS" "$MACOS" | tee -a "$GITHUB_OUTPUT" | tee platforms.txt
+          if [ "$ANDROID" != true ] && grep -qx 'desktop-count=0' platforms.txt; then
+            echo "::error::Choose at least one platform"
+            exit 1
+          fi
       - name: Every secret the Android build needs is present
         if: inputs.android
         env:
@@ -74,7 +103,7 @@ jobs:
   backend:
     name: Backend for the web client
     needs: check
-    if: inputs.android
+    if: inputs.android || needs.check.outputs.desktop-count != '0'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -259,5 +288,164 @@ jobs:
           path: |
             src-tauri/target/aarch64-linux-android/release/libdirac_lib.so
             src-tauri/target/armv7-linux-androideabi/release/libdirac_lib.so
+          if-no-files-found: error
+          retention-days: 7
+
+  # release.yml's desktop job, building the test app (src-tauri/tauri.dev.conf.json) at the
+  # test version, with its own binary name and the updater off (tauri.desktop-test.conf.json):
+  # no update is looked for, and none is made or signed. No operating system's signature
+  # either: there are no certificates yet.
+  desktop:
+    name: Desktop (${{ matrix.name }})
+    needs: [check, backend]
+    if: needs.check.outputs.desktop-count != '0'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.desktop) }}
+    env:
+      TEST_VERSION: ${{ needs.check.outputs.version }}
+      PLATFORM: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - name: Install Linux build dependencies
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev patchelf xdg-utils \
+            file libfuse2t64 rpm
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          if [ "$PLATFORM" = macos ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          rustc --version
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - uses: actions/download-artifact@v8
+        with:
+          name: backend-web
+          path: web/backend-pkg
+      - name: Build
+        shell: bash
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+          DIRAC_APP_VERSION: ${{ needs.check.outputs.version }}
+          BUNDLE_ARGS: ${{ matrix.args }}
+        run: |
+          node scripts/test-build.mjs config "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/test-build.conf.json"
+          # A download that fails or is limited (the bundlers fetch their tools) gets two more
+          # tries after a pause; any other failure fails here.
+          # shellcheck disable=SC2086 # BUNDLE_ARGS is a list of arguments
+          node scripts/retry-on-network.mjs -- node node_modules/@tauri-apps/cli/tauri.js build $BUNDLE_ARGS \
+            --config src-tauri/tauri.dev.conf.json --config src-tauri/tauri.desktop-test.conf.json \
+            --config "$RUNNER_TEMP/test-build.conf.json"
+      - name: Check and collect the test app
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+          bundles=src-tauri/target
+          # No updater payload or signature: the updater is off.
+          if find "$bundles" -path '*/release/bundle/*' -type f \( -name '*.sig' -o -name '*.app.tar.gz' \) | grep -q .; then
+            fail "The build made updater payloads"
+          fi
+          mkdir -p out
+          find "$bundles" -path '*/release/bundle/*' -type f \
+            \( -name '*-setup.exe' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' \) \
+            -exec cp -v {} out/ \;
+          count() { find out -maxdepth 1 -type f -name "$1" | wc -l | tr -d ' '; }
+          case "$PLATFORM" in
+            linux) expected=('*.deb' '*.rpm' '*.AppImage') ;;
+            windows) expected=('*-setup.exe') ;;
+            macos) expected=('*.dmg') ;;
+          esac
+          for pattern in "${expected[@]}"; do
+            test "$(count "$pattern")" = 1 || fail "Expected one $pattern, found $(count "$pattern")"
+          done
+          for file in out/*; do
+            case "${file##*/}" in "Dirac Dev"*"$TEST_VERSION"*) ;; *) fail "${file##*/} is not the test app at $TEST_VERSION" ;; esac
+          done
+          symbols=''
+          if [ "$PLATFORM" = linux ]; then
+            deb="$(find out -name '*.deb')"
+            test "$(dpkg-deb -f "$deb" Package)" = dirac-dev || fail "The deb is not the dirac-dev package"
+            test "$(dpkg-deb -f "$deb" Version)" = "$TEST_VERSION" || fail "The deb is not version $TEST_VERSION"
+            # rpm keeps - between version and release, so Tauri writes the prerelease after a ~.
+            rpm_version="$(printf '%s' "$TEST_VERSION" | sed 's/-/~/')"
+            test "$(rpm -qp --qf '%{VERSION}' "$(find out -name '*.rpm')")" = "$rpm_version" ||
+              fail "The rpm is not version $rpm_version"
+            unpacked="$(mktemp -d)"
+            dpkg-deb -x "$deb" "$unpacked"
+            test -x "$unpacked/usr/bin/dirac-dev" || fail "The deb lacks usr/bin/dirac-dev"
+            symbols="$(node --input-type=module -e "
+              import { readFileSync } from 'node:fs';
+              import { elfSections } from './scripts/check-android-size.mjs';
+              const table = elfSections(readFileSync(process.argv[1])).find(({ name }) => name === '.symtab');
+              console.log(table ? 'a symbol table of ' + (table.size / 1e6).toFixed(1) + ' MB (not stripped)' : 'no symbol table (stripped)');
+            " "$unpacked/usr/bin/dirac-dev")"
+          fi
+          if [ "$PLATFORM" = macos ]; then
+            app="$(find "$bundles" -path '*/release/bundle/macos/*' -type d -name 'Dirac Dev.app' | head -n1)"
+            test -n "$app" || fail "The app bundle is missing"
+            plist="$app/Contents/Info.plist"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = chat.dirac.dev || fail "The app is not chat.dirac.dev"
+            test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")" = "$TEST_VERSION" ||
+              fail "The app is not version $TEST_VERSION"
+            lipo "$app/Contents/MacOS/dirac-dev" -verify_arch x86_64 arm64 || fail "The app is not universal"
+            symbols="$(nm -arch arm64 "$app/Contents/MacOS/dirac-dev" 2>/dev/null | wc -l | tr -d ' ') symbols in its arm64 symbol table"
+          fi
+          if [ "$PLATFORM" = windows ]; then
+            symbols="$( (7z l -ba "$(find out -name '*-setup.exe')" 2>/dev/null || true) | grep -ci '\.pdb$' || true) .pdb files in the installer"
+          fi
+          case "$PLATFORM" in
+            windows) unsigned='Windows SmartScreen warns before the first start: More info, then Run anyway.' ;;
+            macos) unsigned='Only ad hoc signed: macOS refuses the first start; allow it in System Settings, Privacy & Security.' ;;
+            linux) unsigned='The packages carry no signature.' ;;
+          esac
+          {
+            echo "### Desktop test app ($PLATFORM)"
+            echo
+            echo "Dirac Dev (chat.dirac.dev) $TEST_VERSION. It installs beside the production app, with its own data, and its updater is off."
+            echo
+            echo "**Not signed by the operating system:** there are no signing certificates yet. $unsigned"
+            echo
+            for file in out/*; do
+              if [ "$PLATFORM" = macos ]; then
+                sha="$(shasum -a 256 "$file" | cut -d' ' -f1)"
+              else
+                sha="$(sha256sum "$file" | cut -d' ' -f1)"
+              fi
+              echo "- \`${file##*/}\` SHA-256: \`$sha\`"
+            done
+            if [ -n "$symbols" ]; then
+              echo
+              echo "Binary: $symbols."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dirac-test-${{ matrix.name }}
+          path: out/
           if-no-files-found: error
           retention-days: 7

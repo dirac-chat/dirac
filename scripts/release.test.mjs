@@ -91,6 +91,9 @@ test('a tag is refused when a version field, the changelog or the tag itself is 
 test('a pre-release is prepared and checked like a release, each with its own notes', (t) => {
   const base = copyOfRepo(t);
   const file = join(base, 'CHANGELOG.md');
+  // Start with an empty Unreleased section in the fixture.
+  const startingNotes = readFileSync(file, 'utf8');
+  writeFileSync(file, startingNotes.replace(/^## \[Unreleased\][\s\S]*?(?=^## \[v)/m, '## [Unreleased]\n\n'));
   const pending = (line) => writeFileSync(file, readFileSync(file, 'utf8').replace(/^## \[Unreleased\]\n/m, `## [Unreleased]\n\n${line}\n`));
   const quiet = () => {};
   for (const [version, line] of [['9.0.0-alpha.1', '- First alpha.'], ['9.0.0-alpha.2', '- Second alpha.'], ['9.0.0', '- The release.']]) {
