@@ -79,15 +79,31 @@ try {
   );
   assert.equal(await loading.getByTestId('teardown-unfinished').count(), 0);
 
-  // A session the homeserver ended is signed out of this device without
-  // being asked; when that fails, it can be tried again.
+  // A session the homeserver ended says so and waits for the user: nothing
+  // is signed out of this device until they press. When that fails, it can
+  // be pressed again.
   const ended = await open('ended');
   const endedScreen = ended.getByTestId('session-ended');
   await shown(
     ended,
+    endedScreen
+      .getByText('The session of @someone:example.org has ended. Log in again to continue.', {
+        exact: true,
+      })
+      .waitFor(PATIENCE)
+  );
+  await ended.waitForTimeout(1500);
+  const removals = () =>
+    ended.evaluate(
+      () => window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length
+    );
+  assert.equal(await removals(), 0, 'signed out without being asked');
+  await endedScreen.getByRole('button', { name: 'Log in again' }).click();
+  await shown(
+    ended,
     endedScreen.getByText(/^Couldn't sign it out of this device: /).waitFor(PATIENCE)
   );
-  await endedScreen.getByRole('button', { name: 'Try again' }).click();
+  await endedScreen.getByRole('button', { name: 'Log in again' }).click();
   await ended.waitForFunction(
     () =>
       window.mockBackend.calls().filter((call) => call.method === 'accounts.remove').length === 2

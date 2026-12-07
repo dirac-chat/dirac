@@ -311,9 +311,10 @@ function SigningOut({ summary }: { summary: AccountSummary }) {
 }
 
 /**
- * Shown when a stored session cannot be used any more. One the homeserver
- * ended is signed out of this device at once, as v1.9.3 did, and the login
- * page says why; one that expired or failed to start waits for the user.
+ * Shown when a stored session cannot be used any more: one the homeserver
+ * ended, one that expired, one that failed to start. Each waits for the
+ * user: nothing of the account is signed out of this device or deleted
+ * until they press the button, whatever the cause looked like.
  */
 function SessionEnded({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
@@ -324,20 +325,13 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
       [backend, summary.account, summary.signIn, ended]
     )
   );
-  const started = useRef(false);
-  useEffect(() => {
-    if (!ended || started.current) return;
-    started.current = true;
-    remove().catch(() => undefined);
-  }, [ended, remove]);
   const who = summary.userId ?? 'this account';
-  const busy = state.status === AsyncStatus.Loading || (ended && state.status === AsyncStatus.Idle);
+  const busy = state.status === AsyncStatus.Loading;
 
-  let text: string;
-  if (ended) text = `The session of ${who} has ended. Signing it out of this device…`;
-  else if (summary.attention === 'softLogout')
-    text = `The session of ${who} has expired. Log in again to continue.`;
-  else text = `The session of ${who} has ended. Log in again to continue.`;
+  const text =
+    summary.attention === 'softLogout'
+      ? `The session of ${who} has expired. Log in again to continue.`
+      : `The session of ${who} has ended. Log in again to continue.`;
 
   return (
     <SplashScreen>
@@ -362,7 +356,7 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
               before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
             >
               <Text as="span" size="B400">
-                {ended ? 'Try again' : 'Log in again'}
+                Log in again
               </Text>
             </Button>
           </Box>
@@ -646,14 +640,6 @@ export function ClientRoot({ children }: ClientRootProps) {
   // A tap on one of the Android app's notifications opens its account there.
   useAndroidNotificationTaps(accountsStatus === 'ready' && active !== undefined);
   useSwitchForTests();
-  // A session ended elsewhere, as when a lost device is signed out from
-  // another one: the texts of deleted messages it kept go at once, not when
-  // someone gets to "Log in again".
-  useEffect(() => {
-    accounts
-      .filter((summary) => summary.attention === 'loggedOut')
-      .forEach((summary) => forgetAccountMessages(summary.account));
-  }, [accounts]);
   // An account removed in another tab leaves this tab's list: what this tab
   // kept for it goes too.
   const listed = useRef<Set<string>>(new Set());
