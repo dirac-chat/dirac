@@ -408,7 +408,7 @@ const run = async (page) => {
     const row = timeline.locator(`[data-message-id="${eventId}"]`);
     await row.getByText(text).waitFor(PATIENCE);
     await page.evaluate(() => {
-      window.timelineActions.length = 0;
+      Reflect.get(window, 'timelineActions').length = 0;
     });
 
     await row.hover();
@@ -441,7 +441,7 @@ const run = async (page) => {
       return !!event.unsigned?.redacted_because;
     });
     assert.deepEqual(
-      await page.evaluate(() => window.timelineActions),
+      await page.evaluate(() => Reflect.get(window, 'timelineActions')),
       ['timeline.react', 'timeline.edit', 'timeline.redact'].map((method) => ({
         method,
         roomId: talk,
@@ -1545,13 +1545,14 @@ const run = async (page) => {
 try {
   const context = await browser.newContext();
   await context.addInitScript(() => {
-    window.timelineActions = [];
+    const timelineActions = [];
+    Reflect.set(window, 'timelineActions', timelineActions);
     for (const transport of [Worker, MessagePort]) {
       const send = transport.prototype.postMessage;
       transport.prototype.postMessage = function postMessage(message, ...rest) {
         if (message?.t === 'req' && /^timeline\.(react|edit|redact)$/.test(message.method)) {
           const { roomId, focus, showHidden } = message.params;
-          window.timelineActions.push({ method: message.method, roomId, focus, showHidden });
+          timelineActions.push({ method: message.method, roomId, focus, showHidden });
         }
         send.call(this, message, ...rest);
       };
