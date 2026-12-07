@@ -174,6 +174,8 @@ const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 const SEEK_SETTLE_MS = 3000;
 /** How far from the bottom, in pixels, still counts as being at the bottom. */
 const BOTTOM_SLACK = 48;
+/** How long after the user's own scroll input a scroll counts as theirs. */
+const SCROLL_INPUT_MS = 800;
 /**
  * How long the message a jump went to stays highlighted: one run of its
  * animation, as in v1.9.3.
@@ -1336,6 +1338,29 @@ export function RoomTimeline({
     if (below < LOAD_NEWER_DISTANCE) loadNewer();
   }, [loadOlder, loadNewer]);
 
+  // When the user last scrolled the timeline themselves, and where it was.
+  const scrollInputAtRef = useRef(-Infinity);
+  const lastScrollTopRef = useRef(0);
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+    const noteInput = () => {
+      scrollInputAtRef.current = performance.now();
+    };
+    const stop = watchTimelineScrollInput(scroll, noteInput);
+    // Page keys pressed in the composer scroll the timeline too.
+    const onKey = (evt: KeyboardEvent) => {
+      if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(evt.key)) {
+        noteInput();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      stop();
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, []);
+
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current) return;
@@ -1344,13 +1369,29 @@ export function RoomTimeline({
       return;
     }
     eventAnchorRef.current = undefined;
+    const movedUp = scroll.scrollTop < lastScrollTopRef.current;
+    lastScrollTopRef.current = scroll.scrollTop;
     if (live) {
       const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
         distance < BOTTOM_SLACK && rangeRef.current.end === allRowsRef.current.length;
-      if (atBottom !== followingRef.current) setFollowingState(atBottom);
+      // Off the bottom without the user scrolling and without the view
+      // moving up: rows below grew (a preview, a decrypted message) after
+      // the view was put at the bottom, before this scroll's event came. The
+      // view stays at the bottom; it leaves it only when the user scrolls
+      // or a jump moves it up.
+      const grew =
+        !atBottom &&
+        followingRef.current &&
+        !movedUp &&
+        rangeRef.current.end === allRowsRef.current.length &&
+        performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS;
+      if (grew) {
+        scrollToBottom(scroll, 'instant');
+        lastScrollTopRef.current = scroll.scrollTop;
+      } else if (atBottom !== followingRef.current) setFollowingState(atBottom);
     }
     recordAnchor();
     checkLoadOlder();

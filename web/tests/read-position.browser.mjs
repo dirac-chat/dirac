@@ -334,6 +334,31 @@ try {
     });
   }
 
+  // A room put at its bottom whose rows grow before the scroll that put it
+  // there is reported (a link preview, a decrypted message): it stays at its
+  // bottom; only the user's own scrolling takes it away.
+  await check('rows that grow after the room is placed keep it at the bottom', async () => {
+    await open(origin);
+    await timeline.evaluate((scroll) => {
+      const rows = scroll.querySelectorAll('[data-item-id]');
+      const above = /** @type {HTMLElement} */ (rows[rows.length - 2]);
+      const grown = /** @type {HTMLElement} */ (rows[rows.length - 1]);
+      // As the app puts a room at its bottom: the view moves down to the
+      // end, and before that scroll is reported a row below grows.
+      above.style.paddingBottom = '300px';
+      // eslint-disable-next-line no-param-reassign
+      scroll.scrollTop = scroll.scrollHeight;
+      grown.style.paddingBottom = '600px';
+    });
+    await pause(1500);
+    const after = await view();
+    assert.ok(after.fromBottom < 40, `the room left its bottom: ${JSON.stringify(after)}`);
+    await timeline.evaluate((scroll) => {
+      const rows = scroll.querySelectorAll('[data-item-id]');
+      /** @type {HTMLElement} */ (rows[rows.length - 1]).style.paddingBottom = '';
+      /** @type {HTMLElement} */ (rows[rows.length - 2]).style.paddingBottom = '';
+    });
+  });
 } finally {
   await browser.close();
 }
