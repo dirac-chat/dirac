@@ -1,5 +1,5 @@
-import React, { useCallback } from 'react';
-import { Box, Icon, IconButton, Icons, Text } from 'folds';
+import React, { createContext, ReactNode, useCallback, useState } from 'react';
+import { Box, Button, Icon, IconButton, Icons, Text } from 'folds';
 import { useAtom } from 'jotai';
 import { Notice, noticesAtom } from '../../state/notices';
 // Reuse the download toast styling so the two bar systems are visually identical.
@@ -19,9 +19,11 @@ const iconForStatus = (status: Notice['status']) => {
 function NoticeToastBar({
   notice,
   onDismiss,
+  retry,
 }: {
   notice: Notice;
   onDismiss: (id: string) => void;
+  retry?: () => void;
 }) {
   return (
     <div className={css.DownloadToast}>
@@ -30,6 +32,11 @@ function NoticeToastBar({
         <Box className={css.DownloadToastText}>
           <Text size="T200">{notice.message}</Text>
         </Box>
+        {retry && (
+          <Button size="300" variant="Secondary" onClick={retry}>
+            Retry
+          </Button>
+        )}
         <IconButton
           variant="SurfaceVariant"
           size="300"
@@ -41,6 +48,46 @@ function NoticeToastBar({
         </IconButton>
       </div>
     </div>
+  );
+}
+
+type ReadFailure = { message: string; retry: () => void };
+export const ReadFailuresContext = createContext<(key: string, failure?: ReadFailure) => void>(
+  () => {}
+);
+
+/** Read failures stay with their sign-in across navigation, until dismissed or retried. */
+export function ReadFailureToasts({ children }: { children: ReactNode }) {
+  const [failures, setFailures] = useState(new Map<string, ReadFailure>());
+  const reportFailure = useCallback((key: string, failure?: ReadFailure) => {
+    setFailures((current) => {
+      if (!failure && !current.has(key)) return current;
+      const next = new Map(current);
+      if (failure) next.set(key, failure);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+
+  return (
+    <ReadFailuresContext.Provider value={reportFailure}>
+      {children}
+      <div className={css.ReadAnnouncement} role="status" aria-atomic="true">
+        {Array.from(failures.values(), ({ message }) => message).join(' ')}
+      </div>
+      {failures.size > 0 && (
+        <div className={css.ReadToasts}>
+          {Array.from(failures, ([key, { message, retry }]) => (
+            <NoticeToastBar
+              key={key}
+              notice={{ id: key, message, status: 'error' }}
+              retry={retry}
+              onDismiss={reportFailure}
+            />
+          ))}
+        </div>
+      )}
+    </ReadFailuresContext.Provider>
   );
 }
 

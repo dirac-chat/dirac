@@ -352,6 +352,13 @@ pub struct MarkRoomReadParams {
     pub keep_marked_unread: bool,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct MarkRoomsReadParams {
+    pub room_ids: Vec<String>,
+    pub private: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomParams {

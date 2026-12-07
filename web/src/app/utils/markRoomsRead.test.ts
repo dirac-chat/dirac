@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { markAsReadFailure, markRoomsRead, roomSetKey } from './markRoomsRead';
+import { markAsReadFailure, markAsReadFromMenu, markRoomsRead, roomSetKey } from './markRoomsRead';
 
 test('the rooms that could not be marked are the ones reported', async () => {
   const marked: string[] = [];
@@ -56,4 +56,24 @@ test('the message says how many rooms stayed unread', () => {
   assert.equal(markAsReadFailure(1, 1), 'Could not mark the room as read.');
   assert.equal(markAsReadFailure(4, 4), 'Could not mark the rooms as read.');
   assert.equal(markAsReadFailure(2, 9), 'Could not mark 2 of 9 rooms as read.');
+});
+
+test('the menu closes synchronously before the request starts', () => {
+  const calls: string[] = [];
+  markAsReadFromMenu(
+    false,
+    () => calls.push('close'),
+    () => calls.push('mark')
+  );
+  assert.deepEqual(calls, ['close', 'mark']);
+});
+
+test('a disabled menu stays open and sends nothing', () => {
+  const calls: string[] = [];
+  markAsReadFromMenu(
+    true,
+    () => calls.push('close'),
+    () => calls.push('mark')
+  );
+  assert.deepEqual(calls, []);
 });

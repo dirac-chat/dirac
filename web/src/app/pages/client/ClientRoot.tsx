@@ -72,6 +72,7 @@ import { clearSsoHistory } from '../auth/authHistory';
 import { isModalHistoryEntry } from '../../hooks/useModalHistoryClose';
 import { isStaleClientEntry, markClientEntry, retireClientHistory } from './clientHistory';
 import { AccountSummary } from '../../../backend/protocol.gen';
+import { ReadFailureToasts } from '../../features/room/NoticeToasts';
 
 function ClientRootLoading() {
   return (
@@ -427,7 +428,7 @@ function ClientSession({ children }: { children: ReactNode }) {
   return (
     <MediaClientProvider value={mediaClient}>
       <SyncStatus />
-      {children}
+      <ReadFailureToasts key={signIn ?? account}>{children}</ReadFailureToasts>
       {(loading || phase !== 'ready') && (
         <Box
           style={{ position: 'fixed', inset: 0, zIndex: 1000 }}

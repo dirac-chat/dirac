@@ -74,12 +74,13 @@ use dirac_protocol::{
     RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick, RoomLeave, RoomMarkRead,
     RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded, RoomPrepareToEncrypt,
     RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions, RoomUnban, RoomVia, RoomWarm,
-    SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom,
-    SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit,
-    TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry,
-    TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf,
-    UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom, SearchMessage, SearchMessages,
+    SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel,
+    TimelineCancelEdit, TimelineEdit, TimelineMarkRead, TimelinePaginate, TimelineReact,
+    TimelineRedact, TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed,
+    UserIgnore, UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept,
+    VerificationCancel, VerificationConfirm, VerificationRequest, VerificationRequestUser,
+    VerificationScan, VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -1609,6 +1610,9 @@ impl Inner {
             )),
             Request::RoomMarkRead(p) => op!(reply::<RoomMarkRead>(
                 self.bound(bound).await?.mark_room_read(p).await?
+            )),
+            Request::RoomsMarkRead(p) => op!(reply::<RoomsMarkRead>(
+                self.bound(bound).await?.mark_rooms_read(p).await
             )),
             Request::RoomWarm(p) => op!(reply::<RoomWarm>(self.bound(bound).await?.warm(p).await?)),
             Request::RoomMentions(p) => op!(reply::<RoomMentions>(

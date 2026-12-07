@@ -3,6 +3,7 @@ import { once } from 'node:events';
 
 /** Replaces selected answers, keeping the browser's worker connected to a real homeserver. */
 export const matrixProxy = async (upstream, answer, beforeResponse = undefined) => {
+  let proxyUrl;
   const server = http.createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url, upstream);
     let mock;
@@ -11,7 +12,7 @@ export const matrixProxy = async (upstream, answer, beforeResponse = undefined) 
       mock =
         url.pathname === '/.well-known/matrix/client'
           ? { body: { 'm.homeserver': { base_url: proxyUrl } } }
-          : await answer(incoming.method, url);
+          : await answer(incoming.method, url, incoming.headers);
     } catch (error) {
       outgoing.destroy(error);
       return;
@@ -47,7 +48,7 @@ export const matrixProxy = async (upstream, answer, beforeResponse = undefined) 
   await once(server, 'listening');
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Matrix proxy has no TCP address');
-  const proxyUrl = `http://127.0.0.1:${address.port}`;
+  proxyUrl = `http://127.0.0.1:${address.port}`;
   return {
     url: proxyUrl,
     close: () => {

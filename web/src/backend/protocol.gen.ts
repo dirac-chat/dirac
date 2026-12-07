@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 33;
+export const PROTOCOL_VERSION = 34;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1086,6 +1086,8 @@ mainOnly: boolean,
  * Read does; otherwise marking the room read clears it.
  */
 keepMarkedUnread?: boolean, };
+
+export type MarkRoomsReadParams = { roomIds: Array<string>, private: boolean, };
 
 /**
  * A kind of message that names the user.
@@ -2955,6 +2957,7 @@ export interface Commands {
   'room.via': { params: RoomParams; result: Array<string> };
   'room.eventAt': { params: EventAtParams; result: EventIdResult };
   'room.markRead': { params: MarkRoomReadParams; result: null };
+  'rooms.markRead': { params: MarkRoomsReadParams; result: Array<string> };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.stillUnread': { params: StillUnreadParams; result: Array<boolean> };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
@@ -3109,6 +3112,7 @@ export const COMMANDS = {
   'room.via': { scope: 'account' },
   'room.eventAt': { scope: 'account' },
   'room.markRead': { scope: 'account' },
+  'rooms.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.stillUnread': { scope: 'account' },
   'notifications.local': { scope: 'account' },

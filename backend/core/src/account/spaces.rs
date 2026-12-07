@@ -1,22 +1,33 @@
 //! The `spaces` stream: every joined space with the children it lists, and
 //! marking a room as read without opening it.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashSet},
+    sync::Mutex,
+    time::Duration,
+};
 
-use dirac_protocol::rooms::{MarkRoomReadParams, SpaceChild, SpaceNode};
+use dirac_protocol::{
+    ErrorCode,
+    rooms::{MarkRoomReadParams, MarkRoomsReadParams, SpaceChild, SpaceNode},
+};
+use futures_util::{StreamExt, stream};
 use matrix_sdk::{
-    Room, RoomState,
+    Room, RoomState, SendOutsideWasm,
     deserialized_responses::RawAnySyncOrStrippedState,
     room::Receipts,
     ruma::{
-        OwnedEventId, OwnedRoomId, api::client::read_marker::set_read_marker,
-        events::StateEventType,
+        OwnedEventId, OwnedRoomId,
+        api::client::{config::set_room_account_data, read_marker::set_read_marker},
+        events::{StateEventType, marked_unread::MarkedUnreadEventContent},
+        time::Instant,
     },
+    sleep::sleep,
 };
 use serde_json::Value;
 use tokio::sync::broadcast::error::RecvError;
 
-use super::{Active, unread};
+use super::{Active, ledger, unread};
 use crate::{
     conn::Emitter,
     error::{Context, Result},
@@ -159,6 +170,64 @@ impl Active {
     }
 
     pub(super) async fn mark_room_read(&self, params: MarkRoomReadParams) -> Result<()> {
+        self.mark_room_read_with(params, None).await
+    }
+
+    pub(super) async fn mark_rooms_read(&self, params: MarkRoomsReadParams) -> Vec<String> {
+        let writes = ReadBatch::default();
+        let writes = &writes;
+        let mut seen = HashSet::new();
+        // Clear the visible badges first. The remaining rooms still get the
+        // normal read request, including ones whose stored markers match.
+        let (unread, remaining): (Vec<_>, Vec<_>) = params
+            .room_ids
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .partition(|id| {
+                self.room(id).is_ok_and(|room| {
+                    room.is_marked_unread()
+                        || self
+                            .book
+                            .published(room.room_id())
+                            .as_ref()
+                            .is_some_and(has_unread)
+                })
+            });
+
+        let mut failed = Vec::new();
+        for rooms in [unread, remaining] {
+            let batch_failures: Vec<_> = stream::iter(rooms)
+                .map(|room_id| async move {
+                    let result = self
+                        .mark_room_read_with(
+                            MarkRoomReadParams {
+                                room_id: room_id.clone(),
+                                private: params.private,
+                                main_only: true,
+                                keep_marked_unread: false,
+                            },
+                            Some(writes),
+                        )
+                        .await;
+                    result.err().map(|error| {
+                        tracing::warn!(%error, "marking a room as read failed");
+                        room_id
+                    })
+                })
+                .buffer_unordered(4)
+                .filter_map(std::future::ready)
+                .collect()
+                .await;
+            failed.extend(batch_failures);
+        }
+        failed
+    }
+
+    async fn mark_room_read_with(
+        &self,
+        params: MarkRoomReadParams,
+        batch: Option<&ReadBatch>,
+    ) -> Result<()> {
         let room = self.room(&params.room_id)?;
         // The threads with something unread that notifies, as the room's
         // count found them: v1.9.3 marked those too from a room's own menu.
@@ -166,20 +235,30 @@ impl Active {
             true => None,
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
-        mark_read_with(
-            &room,
-            params.private,
-            notifying.as_deref().map(Vec::as_slice),
-            params.keep_marked_unread,
-        )
-        .await?;
-        if !params.keep_marked_unread && room.is_marked_unread() {
-            room.set_unread_flag(false)
-                .await
-                .context("clearing the unread mark")?;
+        if let Some(target) = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await {
+            write_markers(
+                &room,
+                target,
+                params.private,
+                params.keep_marked_unread,
+                batch,
+            )
+            .await?;
+        }
+        if !params.keep_marked_unread {
+            clear_unread_mark(&room, batch).await?;
         }
         Ok(())
     }
+}
+
+fn has_unread(count: &ledger::Counting) -> bool {
+    count.latest_unread
+        || !count.entries.is_empty()
+        || count.counts != unread::Counts::default()
+        || count.unknown != unread::Unknown::default()
+        || count.server.notifications.unwrap_or_default() > 0
+        || count.server.highlights.unwrap_or_default() > 0
 }
 
 /// How many pages of history marking a room read fetches at most to find
@@ -203,64 +282,154 @@ pub(crate) async fn mark_read(
     private: bool,
     threads: Option<&[OwnedEventId]>,
 ) -> Result<()> {
-    mark_read_with(room, private, threads, false).await
+    if let Some(target) = read_target(room, threads).await {
+        write_markers(room, target, private, false, None).await?;
+    }
+    Ok(())
 }
 
-/// `mark_read`, and with `keep_marked_unread` the room's manual unread mark
-/// is left as it is, as v1.9.3's Inbox left it: the markers are sent on
-/// their own, where the SDK's way of sending them clears the mark.
-pub(crate) async fn mark_read_with(
-    room: &Room,
-    private: bool,
-    threads: Option<&[OwnedEventId]>,
-    keep_marked_unread: bool,
-) -> Result<()> {
-    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
-        return Ok(());
-    };
+async fn read_target(room: &Room, threads: Option<&[OwnedEventId]>) -> Option<OwnedEventId> {
+    let (cache, _handles) = crate::util::room_event_cache(room).await?;
     // A room whose newest events held here are all of its threads, or
     // relations of events not held (a reaction to an older thread reply),
     // has its own latest event further back: fetched, a page at a time, as
     // v1.9.3 held more of a room than a sliding sync brings.
     let mut pages = 0;
-    let target = loop {
+    loop {
         let (target, found_main) = unread::read_target_in(room, &cache, threads).await;
         if found_main || pages == MAIN_PAGES {
-            break target;
+            return target;
         }
         pages += 1;
         match cache.pagination().run_backwards_once(MAIN_PAGE).await {
             Ok(outcome) if !outcome.reached_start || !outcome.events.is_empty() => {}
-            _ => break target,
+            _ => return target,
         }
-    };
-    let Some(target) = target else {
-        return Ok(());
-    };
+    }
+}
+
+async fn write_markers(
+    room: &Room,
+    target: OwnedEventId,
+    private: bool,
+    keep_marked_unread: bool,
+    batch: Option<&ReadBatch>,
+) -> Result<()> {
     let receipts = Receipts::new().fully_read_marker(target.clone());
     let receipts = if private {
         receipts.private_read_receipt(target)
     } else {
         receipts.public_read_receipt(target)
     };
-    if keep_marked_unread {
-        let Receipts {
-            fully_read,
-            public_read_receipt,
-            private_read_receipt,
-            ..
-        } = receipts;
-        let mut request = set_read_marker::v3::Request::new(room.room_id().to_owned());
-        request.fully_read = fully_read;
-        request.read_receipt = public_read_receipt;
-        request.private_read_receipt = private_read_receipt;
-        room.client()
+    if batch.is_none() && !keep_marked_unread {
+        return room
+            .send_multiple_receipts(receipts)
+            .await
+            .context("marking the room as read");
+    }
+    // Same request and manual-flag check as send_multiple_receipts. The
+    // batch needs each HTTP answer to coordinate throttling between rooms.
+    let mut request = set_read_marker::v3::Request::new(room.room_id().to_owned());
+    request.fully_read = receipts.fully_read;
+    request.read_receipt = receipts.public_read_receipt;
+    request.private_read_receipt = receipts.private_read_receipt;
+    let client = room.client();
+    if let Some(batch) = batch {
+        batch
+            .write(|| async {
+                client
+                    .send(request.clone())
+                    .with_request_config(client.request_config().disable_retry())
+                    .await
+                    .context("marking the room as read")
+            })
+            .await?;
+        if !keep_marked_unread {
+            clear_unread_mark(room, Some(batch)).await?;
+        }
+    } else {
+        client
             .send(request)
             .await
             .context("marking the room as read")?;
+    }
+    Ok(())
+}
+
+async fn clear_unread_mark(room: &Room, batch: Option<&ReadBatch>) -> Result<()> {
+    if !room.is_marked_unread() {
         return Ok(());
     }
-    room.send_multiple_receipts(receipts)
-        .await
-        .context("marking the room as read")
+    let Some(batch) = batch else {
+        return room
+            .set_unread_flag(false)
+            .await
+            .context("clearing the unread mark");
+    };
+    let client = room.client();
+    let request = set_room_account_data::v3::Request::new(
+        room.own_user_id().to_owned(),
+        room.room_id().to_owned(),
+        &MarkedUnreadEventContent::new(false),
+    )
+    .context("preparing unread account data")?;
+    batch
+        .write(|| async {
+            client
+                .send(request.clone())
+                .with_request_config(client.request_config().disable_retry())
+                .await
+                .context("clearing the unread mark")
+        })
+        .await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct ReadBatch {
+    resume_at: Mutex<Option<Instant>>,
+}
+
+impl ReadBatch {
+    async fn write<T, F: std::future::Future<Output = Result<T>> + SendOutsideWasm>(
+        &self,
+        mut send: impl FnMut() -> F + SendOutsideWasm,
+    ) -> Result<T> {
+        for attempt in 0..3 {
+            loop {
+                let resume_at = *self.resume_at.lock().unwrap();
+                match resume_at.and_then(|time| time.checked_duration_since(Instant::now())) {
+                    Some(delay) => sleep(delay).await,
+                    None => break,
+                }
+            }
+            let error = match send().await {
+                Ok(result) => return Ok(result),
+                Err(error) => error,
+            };
+            if let Some(info) = error.matrix.as_ref().filter(|info| info.status == 429) {
+                let delay = Duration::from_millis(u64::from(info.retry_after_ms.unwrap_or(1000)));
+                {
+                    let mut resume_at = self.resume_at.lock().unwrap();
+                    *resume_at = (*resume_at).max(Some(Instant::now() + delay));
+                }
+                // The notice's Retry can start a new batch as soon as the
+                // current one returns.
+                if attempt == 2 {
+                    sleep(delay).await;
+                }
+            } else if attempt < 2
+                && (error.code == ErrorCode::Network
+                    || error.matrix.as_ref().is_some_and(|info| info.status >= 500))
+            {
+                sleep(Duration::from_millis(500 << attempt)).await;
+            } else {
+                return Err(error);
+            }
+            if attempt == 2 {
+                return Err(error);
+            }
+        }
+        unreachable!()
+    }
 }

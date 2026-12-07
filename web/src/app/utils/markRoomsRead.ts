@@ -1,3 +1,14 @@
+/** Close the menu as part of the click, independently of the read request. */
+export const markAsReadFromMenu = (
+  disabled: boolean,
+  close: () => void,
+  mark: () => void
+): void => {
+  if (disabled) return;
+  close();
+  mark();
+};
+
 /** How many rooms are marked at once: a space can hold hundreds. */
 export const MARK_AT_ONCE = 4;
 

@@ -337,6 +337,7 @@ commands! {
     "room.eventAt" => RoomEventAt(EventAtParams) -> EventIdResult, Account;
     /// Marks a room as read up to its latest event, without opening it.
     "room.markRead" => RoomMarkRead(MarkRoomReadParams) -> (), Account;
+    "rooms.markRead" => RoomsMarkRead(MarkRoomsReadParams) -> Vec<String>, Account;
     /// A page of the events the homeserver notified about, newest first, in
     /// rooms the account is in. The homeserver keeps this record by its push
     /// rules alone; encrypted events are decrypted here. Fails `unsupported`

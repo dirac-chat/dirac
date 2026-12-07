@@ -8,6 +8,27 @@ export const DownloadToasts = style({
   padding: `${config.space.S200} ${config.space.S300} 0`,
 });
 
+export const ReadToasts = style([
+  DownloadToasts,
+  {
+    position: 'fixed',
+    insetInline: 0,
+    bottom: config.space.S300,
+    maxWidth: toRem(480),
+    marginInline: 'auto',
+    zIndex: config.zIndex.Max,
+  },
+]);
+
+export const ReadAnnouncement = style({
+  position: 'absolute',
+  width: 1,
+  height: 1,
+  overflow: 'hidden',
+  clipPath: 'inset(50%)',
+  whiteSpace: 'nowrap',
+});
+
 export const DownloadToast = style({
   display: 'flex',
   flexDirection: 'column',
