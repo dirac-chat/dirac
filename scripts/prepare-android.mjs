@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } fro
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
+import { prepareAndroidBackend } from './prepare-android-backend.mjs';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const defaultDevUrl = JSON.parse(readFileSync(join(repoRoot, 'src-tauri/tauri.conf.json'), 'utf8'))
@@ -198,6 +199,7 @@ ${everything}
     writeFileSync(manifestPath, manifest);
   }
   if (['all', 'manifest', 'activity'].includes(mode)) prepareMainActivity(genDir, devUrl);
+  if (mode === 'all' || mode === 'manifest') prepareAndroidBackend(genDir);
 }
 
 // MainActivity

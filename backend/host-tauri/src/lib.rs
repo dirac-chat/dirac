@@ -29,6 +29,8 @@
 //! never holds it.
 
 #[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "android")]
 mod documents;
 mod media;
 mod save;

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
+import { DIRAC_BACKEND, DIRAC_BACKEND_RULES } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
 function fixture(t, identity = 'chat.dirac.dev') {
@@ -417,4 +418,28 @@ test('MainActivity: replaces an activity that an earlier version of the script w
   assert.ok(activity.startsWith('package chat.dirac.dev\n'));
   assert.match(activity, /moveTaskToBack\(true\)/);
   assert.equal(activity.match(/class MainActivity/g).length, 1);
+});
+
+test('DiracBackend: written by the script, its native methods are the backend\'s', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root);
+  const kotlin = readFileSync(join(f.root, 'app/src/main/java/chat/dirac/backend/DiracBackend.kt'), 'utf8');
+  assert.equal(kotlin, DIRAC_BACKEND);
+  assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
+  const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
+  const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
+  assert.deepEqual(externals, ['nativeStart', 'nativePush', 'nativeSetPushToken']);
+  for (const name of externals) {
+    assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
+  }
+  // The entry points other lanes call.
+  for (const signature of [
+    'fun start(context: Context): Boolean',
+    'fun setPushToken(context: Context, platform: String, token: String?)',
+  ]) {
+    assert.ok(kotlin.includes(signature), signature);
+  }
+  assert.match(kotlin, /fun push\(\s*context: Context,\s*tag: String,\s*roomId: String,\s*eventId: String\?,\s*unread: Int,\s*highPriority: Boolean,\s*done: PushDone\? = null\s*\)/);
+  // R8 keeps what Rust calls by name.
+  assert.match(DIRAC_BACKEND_RULES, /^-keep interface chat\.dirac\.backend\.PushDone \{ \*; \}$/m);
 });
