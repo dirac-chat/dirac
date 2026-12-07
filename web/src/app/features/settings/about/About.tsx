@@ -371,6 +371,27 @@ export function About({ requestClose, closeSettings }: AboutProps) {
                     </li>
                     <li>
                       <Text size="T300">
+                        The icons are drawn from{' '}
+                        <a
+                          href="https://phosphoricons.com"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          Phosphor Icons
+                        </a>
+                        , © Phosphor Icons, used under the terms of the{' '}
+                        <a
+                          href="https://opensource.org/license/mit"
+                          target="_blank"
+                          rel="noreferrer noopener"
+                        >
+                          MIT License
+                        </a>
+                        .
+                      </Text>
+                    </li>
+                    <li>
+                      <Text size="T300">
                         The{' '}
                         <a
                           href="https://material.io/design/sound/sound-resources.html"

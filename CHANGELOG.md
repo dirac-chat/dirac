@@ -22,6 +22,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The timeline stays anchored when a slow send appears in the outbox tray.
 - The startup screen says “Loading.”
 - Settings > About lists Cinny and its license in Credits.
+### Changed
+
+- Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 

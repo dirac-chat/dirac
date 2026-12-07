@@ -65,6 +65,10 @@ const copyFiles = {
       rename: { stripBase: 2 },
     },
     {
+      src: 'folds/LICENSE-phosphor',
+      dest: '',
+    },
+    {
       src: 'config.json',
       dest: '',
     },

@@ -8,6 +8,7 @@
   "files": [
     "dist",
     "LICENSE",
+    "LICENSE-phosphor",
     "README.md",
     "CHANGELOG.md",
     "package.json"
