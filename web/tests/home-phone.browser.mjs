@@ -263,7 +263,30 @@ try {
       () => eventuallyOnScreen(timeline().getByText('Lounge on the phone'))
     )
   );
-  const header = page.locator('header').filter({ has: page.getByTestId('room-title') });
+  // The room's header on a phone: the whole name, the call, the search and
+  // the menu; the members, the pins and the mentions are in the menu.
+  const title = page.getByTestId('room-title');
+  assert.equal(await title.innerText(), 'Phone Lounge');
+  assert.ok(
+    await title.evaluate((element) => element.scrollWidth <= element.clientWidth),
+    'the room name fits'
+  );
+  const header = page.locator('header').filter({ has: title });
+  assert.equal(await header.getByRole('button', { name: 'Search in this room' }).count(), 1);
+  assert.equal(await header.getByRole('button', { name: 'Members' }).count(), 0);
+  assert.equal(await header.getByRole('button', { name: 'Pinned messages' }).count(), 0);
+  await header.getByRole('button', { name: 'More options' }).click();
+  await page.getByTestId('room-menu-pinned').waitFor(PATIENCE);
+  await page.getByTestId('room-menu-mentions').waitFor(PATIENCE);
+  await page.getByTestId('room-menu-members').click();
+  await eventuallyOnScreen(page.getByText(/^\d+ Members$/));
+  await page.goBack({ waitUntil: 'commit' });
+  await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
+  await header.getByRole('button', { name: 'More options' }).click();
+  await page.getByTestId('room-menu-pinned').click();
+  await eventuallyOnScreen(page.getByText('Pinned Messages', { exact: true }).last());
+  await page.goBack({ waitUntil: 'commit' });
+  await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
   // A dialog picked in the room's menu takes the menu's place: no menu sheet
   // stays under it, and Back closes the dialog and stays in the room.
   await header.getByRole('button', { name: 'More options' }).click();

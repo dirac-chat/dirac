@@ -74,8 +74,21 @@ import { _SearchPathSearchParams } from '../../pages/paths';
 
 /** The dialogs the room menu opens; the header holds them, not the menu. */
 type RoomDialog = 'invite' | 'jump' | 'leave';
+/**
+ * What a phone's header has no room for: the menu offers it first. Each opens
+ * once the menu has closed, so the next sheet takes the menu's place.
+ */
+type PhoneMenuItems = {
+  membersOpen: boolean;
+  pinCount: number;
+  onMembers: () => void;
+  onPinned: () => void;
+  onMentions: () => void;
+};
+
 type RoomMenuProps = {
   room: RoomSummary;
+  phoneItems?: PhoneMenuItems;
   /**
    * The servers a link to the room routes through: known, or on their way
    * (see `RoomViewHeader`).
@@ -87,7 +100,7 @@ type RoomMenuProps = {
   openDialog: (dialog: RoomDialog) => void;
 };
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
-  ({ room, via, canInvite, requestClose, openDialog }, ref) => {
+  ({ room, phoneItems, via, canInvite, requestClose, openDialog }, ref) => {
     const openSettings = useOpenRoomSettings();
     const spaceId = useSpaceIdOptionally();
     const handleOpenSettings = () => {
@@ -124,8 +137,61 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
       requestClose();
     };
 
+    const thenOpen = (open: () => void) => () =>
+      navigateAfterModalHistory(() => {
+        requestClose();
+        open();
+      });
+
     return (
       <Menu ref={ref} style={{ maxWidth: toRem(160), width: '100vw' }}>
+        {phoneItems && (
+          <>
+            <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
+              <MenuItem
+                onClick={thenOpen(phoneItems.onMembers)}
+                size="300"
+                after={<Icon size="100" src={Icons.User} filled={phoneItems.membersOpen} />}
+                radii="300"
+                data-testid="room-menu-members"
+              >
+                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                  Members
+                </Text>
+              </MenuItem>
+              <MenuItem
+                onClick={thenOpen(phoneItems.onPinned)}
+                size="300"
+                after={<Icon size="100" src={Icons.Pin} />}
+                radii="300"
+                data-testid="room-menu-pinned"
+              >
+                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                  Pinned Messages
+                </Text>
+                {phoneItems.pinCount > 0 && (
+                  <Badge variant="Secondary" size="400" fill="Solid" radii="Pill">
+                    <Text as="span" size="L400">
+                      {phoneItems.pinCount}
+                    </Text>
+                  </Badge>
+                )}
+              </MenuItem>
+              <MenuItem
+                onClick={thenOpen(phoneItems.onMentions)}
+                size="300"
+                after={<Icon size="100" src={Icons.MessageUnread} />}
+                radii="300"
+                data-testid="room-menu-mentions"
+              >
+                <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+                  Recent Mentions
+                </Text>
+              </MenuItem>
+            </Box>
+            <Line variant="Surface" size="300" />
+          </>
+        )}
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
             onClick={handleMarkAsRead}
@@ -324,7 +390,24 @@ export function RoomViewHeader({
     return known?.pending ?? known?.servers ?? lookUpVia();
   }, [roomId, lookUpVia]);
 
+  // A phone's header keeps the call, the search and the menu beside the
+  // room's name; the menu offers the members, pins and mentions first.
+  const phone = screenSize === ScreenSize.Mobile;
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const menuButtonRect = (): RectCords | undefined =>
+    menuButtonRef.current?.getBoundingClientRect();
+  const phoneItems: PhoneMenuItems | undefined = phone
+    ? {
+        membersOpen,
+        pinCount: pinnedEventIds.length,
+        onMembers: onMembersToggle,
+        onPinned: () => setPinMenuAnchor(menuButtonRect()),
+        onMentions: () => setMentionsMenuAnchor(menuButtonRect()),
+      }
+    : undefined;
+
   const handleOpenMenu: MouseEventHandler<HTMLButtonElement> = (evt) => {
+    menuButtonRef.current = evt.currentTarget;
     setMenuAnchor(evt.currentTarget.getBoundingClientRect());
     if (!canonicalAlias) lookUpVia().catch(() => undefined);
   };
@@ -444,47 +527,49 @@ export function RoomViewHeader({
               )}
             </TooltipProvider>
           )}
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
-                <Text>Pinned Messages</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                fill="None"
-                style={{ position: 'relative' }}
-                onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
-                  setPinMenuAnchor(evt.currentTarget.getBoundingClientRect())
-                }
-                ref={triggerRef}
-                aria-label="Pinned messages"
-                aria-pressed={!!pinMenuAnchor}
-              >
-                {pinnedEventIds.length > 0 && (
-                  <Badge
-                    style={{
-                      position: 'absolute',
-                      left: toRem(3),
-                      top: toRem(3),
-                    }}
-                    variant="Secondary"
-                    size="400"
-                    fill="Solid"
-                    radii="Pill"
-                  >
-                    <Text as="span" size="L400">
-                      {pinnedEventIds.length}
-                    </Text>
-                  </Badge>
-                )}
-                <Icon size="400" src={Icons.Pin} filled={!!pinMenuAnchor} />
-              </IconButton>
-            )}
-          </TooltipProvider>
+          {!phone && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>Pinned Messages</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  style={{ position: 'relative' }}
+                  onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
+                    setPinMenuAnchor(evt.currentTarget.getBoundingClientRect())
+                  }
+                  ref={triggerRef}
+                  aria-label="Pinned messages"
+                  aria-pressed={!!pinMenuAnchor}
+                >
+                  {pinnedEventIds.length > 0 && (
+                    <Badge
+                      style={{
+                        position: 'absolute',
+                        left: toRem(3),
+                        top: toRem(3),
+                      }}
+                      variant="Secondary"
+                      size="400"
+                      fill="Solid"
+                      radii="Pill"
+                    >
+                      <Text as="span" size="L400">
+                        {pinnedEventIds.length}
+                      </Text>
+                    </Badge>
+                  )}
+                  <Icon size="400" src={Icons.Pin} filled={!!pinMenuAnchor} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <PopOut
             anchor={pinMenuAnchor}
             position="Bottom"
@@ -511,29 +596,31 @@ export function RoomViewHeader({
               </FocusTrap>
             }
           />
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
-                <Text>Recent Mentions</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                fill="None"
-                onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
-                  setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect())
-                }
-                ref={triggerRef}
-                aria-label="Recent mentions"
-                aria-pressed={!!mentionsMenuAnchor}
-              >
-                <Icon size="400" src={Icons.MessageUnread} filled={!!mentionsMenuAnchor} />
-              </IconButton>
-            )}
-          </TooltipProvider>
+          {!phone && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>Recent Mentions</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  onClick={(evt: React.MouseEvent<HTMLButtonElement>) =>
+                    setMentionsMenuAnchor(evt.currentTarget.getBoundingClientRect())
+                  }
+                  ref={triggerRef}
+                  aria-label="Recent mentions"
+                  aria-pressed={!!mentionsMenuAnchor}
+                >
+                  <Icon size="400" src={Icons.MessageUnread} filled={!!mentionsMenuAnchor} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <PopOut
             anchor={mentionsMenuAnchor}
             position="Bottom"
@@ -578,27 +665,29 @@ export function RoomViewHeader({
               </IconButton>
             )}
           </TooltipProvider>
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
-                <Text>{membersOpen ? 'Hide Members' : 'Show Members'}</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                fill="None"
-                ref={triggerRef}
-                onClick={onMembersToggle}
-                aria-label="Members"
-                aria-pressed={membersOpen}
-              >
-                <Icon size="400" src={Icons.User} filled={membersOpen} />
-              </IconButton>
-            )}
-          </TooltipProvider>
+          {!phone && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>{membersOpen ? 'Hide Members' : 'Show Members'}</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  ref={triggerRef}
+                  onClick={onMembersToggle}
+                  aria-label="Members"
+                  aria-pressed={membersOpen}
+                >
+                  <Icon size="400" src={Icons.User} filled={membersOpen} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           <TooltipProvider
             position="Bottom"
             align="End"
@@ -640,6 +729,7 @@ export function RoomViewHeader({
               >
                 <RoomMenu
                   room={room}
+                  phoneItems={phoneItems}
                   via={via}
                   canInvite={canInvite}
                   requestClose={() => setMenuAnchor(undefined)}

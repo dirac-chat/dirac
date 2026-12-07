@@ -207,8 +207,22 @@ try {
         await openRoom();
         // eslint-disable-next-line no-await-in-loop
         const readsBefore = await roomReads();
+        // On a phone, Pinned Messages and Recent Mentions are the first
+        // entries of the room's menu, which gives way to them.
+        const fromPhoneMenu = width < 750 && menu !== 'More options';
         // eslint-disable-next-line no-await-in-loop
-        await header.getByRole('button', { name: button }).first().click();
+        await header
+          .getByRole('button', { name: fromPhoneMenu ? /^More options$/ : button })
+          .first()
+          .click();
+        if (fromPhoneMenu) {
+          // eslint-disable-next-line no-await-in-loop
+          await page
+            .getByTestId(menu === 'Pinned Messages' ? 'room-menu-pinned' : 'room-menu-mentions')
+            .click();
+          // eslint-disable-next-line no-await-in-loop
+          await page.getByText('Mark as Read', { exact: true }).waitFor({ state: 'detached' });
+        }
         // eslint-disable-next-line no-await-in-loop
         await eventually(async () => (await overlays()) > 0, `${label} opens`);
         if (inside) {

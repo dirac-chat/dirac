@@ -19,6 +19,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Changed
 
+- On a phone, a room's top bar keeps call, search and the menu, with the room's whole name beside them; Members, Pinned Messages and Recent Mentions are the first entries of the menu.
 - Dirac has its own logo: on the sign-in page, the start screen, Welcome and About, in the browser tab and in the system tray (with a gray dot for unread messages and a red one for mentions), as the app icon on the desktop and on Android (also as a themed icon and on the start screen), and in the status bar for Android notifications.
 - New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Dirac opens in your theme from the first moment, also on the sign-in page, and the theme choice is Light or Dark.
 - Menu entries, option buttons and selected choices are gray with plain text; blue is kept for main buttons.
