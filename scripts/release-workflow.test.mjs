@@ -153,3 +153,67 @@ test('the reusable workflow fails closed on malformed deploy requests', { skip: 
     else assert.equal(existsSync(output), false);
   }
 });
+
+test('test builds are started by hand on master and publish nothing', () => {
+  const text = workflow('test-builds');
+  const [, triggers] = text.match(/^on:\n([\s\S]*?)^\S/m);
+  assert.deepEqual([...triggers.matchAll(/^  (\S+):/gm)].map(([, name]) => name), ['workflow_dispatch']);
+  assert.match(text, /^permissions:\n  contents: read\n\n/m);
+  assert.doesNotMatch(text, /: write\b|^\s*permissions:\s*write-all|^    permissions:|^    environment:/m);
+  // No release, deployment, tag or push of any kind, and no token to make one with.
+  assert.doesNotMatch(text,
+    /release-publication|release-assets|gh release|action-gh-release|wrangler|deploy|workflows\/web\.yml|git tag|git push|GH_TOKEN|github\.token|secrets: inherit/i);
+
+  const testJobs = jobs(text);
+  assert.deepEqual([...testJobs.keys()], ['check', 'backend', 'android']);
+  const check = testJobs.get('check');
+  assert.ok(check.indexOf('name: Require master\n') < check.indexOf('uses: actions/checkout'));
+  assert.ok(check.indexOf('git merge-base --is-ancestor') < check.indexOf('scripts/test-build.mjs'));
+  assert.match(testJobs.get('backend'), /^    needs: check$/m);
+  assert.match(testJobs.get('android'), /^    needs: \[check, backend\]$/m);
+
+  // The test app, never the production one, at the test version, in one artifact.
+  const android = testJobs.get('android');
+  assert.match(android, /npx tauri android init --config src-tauri\/tauri\.dev\.conf\.json\n/);
+  assert.match(android, /npx tauri android build --apk .*\\\n +--config src-tauri\/tauri\.dev\.conf\.json --config "\$RUNNER_TEMP\/test-build\.conf\.json"\n/);
+  assert.match(android, /test "\$PACKAGE" = chat\.dirac\.dev \|\|/);
+  assert.match(android, / versionName='\$TEST_VERSION'/);
+  assert.match(android, / versionCode='\$TEST_VERSION_CODE'/);
+  assert.match(android, /apksigner" verify --print-certs/);
+  assert.match(android, /^          name: dirac-test-android\n          path: out\/dirac-test-\*\.apk\n          if-no-files-found: error\n          retention-days: 7$/m);
+  const devConfig = JSON.parse(readFileSync(new URL('../src-tauri/tauri.dev.conf.json', import.meta.url), 'utf8'));
+  assert.equal(devConfig.identifier, 'chat.dirac.dev');
+  assert.match(android, new RegExp(`application-label:'${devConfig.productName}'`));
+});
+
+test('test builds use the Android signing secrets and nothing else', () => {
+  const text = workflow('test-builds');
+  const testJobs = jobs(text);
+  const references = (job) => [...job.matchAll(/\bsecrets\.([A-Z_]+)/g)].map(([, name]) => name).sort();
+  const android = ['ANDROID_KEYSTORE', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD'];
+  assert.deepEqual([...new Set(references(text))], android);
+  assert.deepEqual(references(testJobs.get('check')), android);
+  assert.deepEqual(references(testJobs.get('backend')), []);
+  assert.deepEqual(references(testJobs.get('android')), android);
+  assert.doesNotMatch(text, /echo "\$ANDROID_|printf '%s' "\$ANDROID_(?!KEYSTORE" \| base64 -d > "\$KEYSTORE")/);
+});
+
+test('test builds refuse anything but a manual run of master', { skip: process.platform === 'win32' }, (t) => {
+  const cwd = scratch(t);
+  const step = shellStep(jobs(workflow('test-builds')).get('check'), 'Require master');
+  const sha = 'c0ffee1d2e3f40516273849a5b6c7d8e9f0a1b2c';
+  const master = { GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/master', GITHUB_SHA: sha };
+  for (const [inputs, accepted] of [
+    [master, true],
+    [{ ...master, GITHUB_REF: 'refs/heads/side' }, false],
+    [{ ...master, GITHUB_REF: 'refs/tags/v2.0.0' }, false],
+    [{ ...master, GITHUB_REF: 'refs/heads/master ' }, false],
+    [{ ...master, GITHUB_REF: 'refs/pull/1/merge' }, false],
+    [{ ...master, GITHUB_EVENT_NAME: 'push' }, false],
+    [{ ...master, GITHUB_EVENT_NAME: 'pull_request' }, false],
+    [{ ...master, GITHUB_SHA: 'master' }, false],
+  ]) {
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', step], { cwd, env: { ...process.env, ...inputs } });
+    assert.equal(result.status === 0, accepted, JSON.stringify(inputs));
+  }
+});

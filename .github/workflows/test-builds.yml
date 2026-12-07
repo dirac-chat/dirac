@@ -1,0 +1,240 @@
+name: Test builds
+
+# Installable test apps of master, started by hand, without preparing a release.
+# The Android app is the test app (chat.dirac.dev, "Dirac Dev"), which installs beside
+# the production app. Its version is the app's version with -test and the short commit;
+# its version code rises with every run, so each build installs over the one before.
+# Nothing is published: the builds are left in this run's artifacts for seven days.
+
+on:
+  workflow_dispatch:
+    inputs:
+      android:
+        description: Build the Android test app
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dirac-test-builds-${{ github.run_id }}
+
+jobs:
+  check:
+    name: Check the commit and the secrets
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      version-code: ${{ steps.version.outputs.version-code }}
+    steps:
+      - name: Require master
+        shell: bash
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" != refs/heads/master ] ||
+             [[ ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Test builds are made from master only"
+            exit 1
+          fi
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/master
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require the commit to be on master
+        shell: bash
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+            echo "::error::The commit must be on master"
+            exit 1
+          fi
+          git checkout --detach "$GITHUB_SHA"
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+      - name: Test version
+        id: version
+        shell: bash
+        run: node scripts/test-build.mjs version "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" | tee -a "$GITHUB_OUTPUT"
+      - name: Every secret the Android build needs is present
+        if: inputs.android
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          for name in ANDROID_KEYSTORE ANDROID_KEY_ALIAS ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::the $name secret is not set"; missing=1; fi
+          done
+          exit "$missing"
+
+  # The web client inside every app needs the backend compiled to WebAssembly.
+  backend:
+    name: Backend for the web client
+    needs: check
+    if: inputs.android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install the web client's dependencies
+        run: npm ci --prefix web
+      - uses: ./.github/actions/backend-web
+      - uses: actions/upload-artifact@v7
+        with:
+          name: backend-web
+          path: web/backend-pkg
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # release.yml's Android job, building the test app (src-tauri/tauri.dev.conf.json)
+  # at the test version and signed with the same key, so each test build installs over
+  # the one before without losing its data.
+  android:
+    name: Android
+    needs: [check, backend]
+    if: inputs.android
+    runs-on: ubuntu-24.04
+    env:
+      NDK_VERSION: 27.2.12479018
+      BUILD_TOOLS: 36.0.0
+      TEST_VERSION: ${{ needs.check.outputs.version }}
+      TEST_VERSION_CODE: ${{ needs.check.outputs.version-code }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install the Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.0" "build-tools;$BUILD_TOOLS" "ndk;$NDK_VERSION"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm ci --prefix web
+      - uses: actions/download-artifact@v8
+        with:
+          name: backend-web
+          path: web/backend-pkg
+      - name: Generate and prepare the Android project
+        # The generated project is not committed. prepare-android.mjs applies every manifest,
+        # activity, icon and Gradle change; skipping it ships an app with broken keyboard handling.
+        run: |
+          npx tauri android init --config src-tauri/tauri.dev.conf.json
+          bash scripts/prepare-android-manifest.sh src-tauri/gen/android
+          bash scripts/prepare-android-icons.sh
+      - name: Build the APK
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+          DIRAC_APP_VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          node scripts/test-build.mjs config "$GITHUB_SHA" "$GITHUB_RUN_NUMBER" "$RUNNER_TEMP/test-build.conf.json"
+          npx tauri android build --apk --target aarch64 --target armv7 \
+            --config src-tauri/tauri.dev.conf.json --config "$RUNNER_TEMP/test-build.conf.json"
+      - name: Check and sign the universal APK
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          TOOLS="$ANDROID_HOME/build-tools/$BUILD_TOOLS"
+          mapfile -d '' -t apks < <(find src-tauri/gen/android/app/build/outputs/apk \
+            -type f -name '*.apk' -path '*/release/*' -print0)
+          test "${#apks[@]}" -eq 1 || {
+            echo "::error::Expected one universal release APK, found ${#apks[@]}"
+            exit 1
+          }
+          APK="${apks[0]}"
+          entries="$(unzip -Z1 "$APK")"
+          for abi in arm64-v8a armeabi-v7a; do
+            grep -Fxq "lib/$abi/libdirac_lib.so" <<< "$entries" || {
+              echo "::error::The APK lacks its $abi native library"
+              exit 1
+            }
+          done
+          badging="$("$TOOLS/aapt2" dump badging "$APK")"
+          package_badging="$(grep '^package: ' <<< "$badging")"
+          grep -Fq " versionName='$TEST_VERSION'" <<< "$package_badging" || {
+            echo "::error::The APK versionName is not $TEST_VERSION"
+            exit 1
+          }
+          grep -Fq " versionCode='$TEST_VERSION_CODE'" <<< "$package_badging" || {
+            echo "::error::The APK versionCode is not $TEST_VERSION_CODE"
+            exit 1
+          }
+          grep -Fxq "application-label:'Dirac Dev'" <<< "$badging" || {
+            echo "::error::The APK is not labeled Dirac Dev"
+            exit 1
+          }
+          # Without the certificate verifier's classes every https request would fail.
+          node scripts/check-android-apk.mjs "$APK" || { echo "::error::the APK lacks the certificate verifier"; exit 1; }
+          # The test app installs beside production. The production identity must never be built here.
+          PACKAGE="$("$TOOLS/aapt2" dump packagename "$APK")"
+          test "$PACKAGE" = chat.dirac.dev || { echo "::error::the APK is $PACKAGE, expected chat.dirac.dev"; exit 1; }
+          KEYSTORE="$(mktemp "$RUNNER_TEMP/release.XXXXXX")"
+          trap 'rm -f -- "$KEYSTORE"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE" | base64 -d > "$KEYSTORE"
+          mkdir -p out
+          OUT="out/dirac-test-$TEST_VERSION.apk"
+          "$TOOLS/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$OUT" "$APK"
+          rm -f -- "$KEYSTORE"
+          certs="$("$TOOLS/apksigner" verify --print-certs "$OUT")"
+          fingerprint="$(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: //p' <<< "$certs")"
+          test -n "$fingerprint" || { echo "::error::The APK is not signed"; exit 1; }
+          # The test app is a different app, so a different key would still install; it would
+          # only mean the release secrets no longer hold the published app's key.
+          if [ "$fingerprint" != "$(cat scripts/android-release-cert.sha256)" ]; then
+            echo "::warning::The signing key is not the published Android app's key"
+          fi
+          node scripts/check-android-page-size.mjs "$OUT" "$TOOLS/zipalign" \
+            "$NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          sha="$(sha256sum "$OUT" | cut -d' ' -f1)"
+          {
+            echo "### Android test app"
+            echo
+            echo "Dirac Dev (chat.dirac.dev) $TEST_VERSION, version code $TEST_VERSION_CODE, for arm64 and armv7 phones."
+            echo "It installs beside the production app and over earlier test builds."
+            echo
+            echo "\`${OUT#out/}\` SHA-256: \`$sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dirac-test-android
+          path: out/dirac-test-*.apk
+          if-no-files-found: error
+          retention-days: 7

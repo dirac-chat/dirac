@@ -10,7 +10,7 @@ If an untracked file named `AGENTS.local.md` exists next to this one, read it to
 - `backend/`: the Matrix side of the app, in Rust on matrix-rust-sdk, behind a protocol the web client talks to. A Cargo workspace of its own with its own toolchain; `backend/README.md` is its guide. The web client is moving onto it area by area, and nothing new should use `matrix-js-sdk`.
 - `src-tauri/`: the Tauri shell for desktop and Android, with two local plugins in `src-tauri/plugins/`.
 - `scripts/`: build, Android and release tooling. Each `*.test.mjs` tests the script beside it.
-- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in all of them.
+- `.github/workflows/`: `checks.yml` (pushes to `master` and pull requests), `web.yml` (web deployments), `release.yml` (releases), `test-builds.yml` (test builds of `master`, started by hand), `cla.yml` (contributor agreement on pull requests). `.github/actions/backend-web` builds the backend for the web client in all of them.
 
 ## Commands
 
@@ -57,3 +57,5 @@ To rehearse between steps 6 and 7, manually run the Release workflow on the prep
 If the run fails before the release becomes public, re-run the failed job if it was a flake, or fix `master`, move the unpublished tag to the fixed commit and push it again. Once the release is public, re-run only the failed job of the original run. A new run verifies a published release and stops. A production deployment retry uses the original web artifact by ID, which is retained for 30 days.
 
 The Release run needs these repository secrets, and its version check job fails if a required one is missing: `TAURI_SIGNING_PRIVATE_KEY` (plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password), `ANDROID_KEYSTORE`, `ANDROID_KEY_ALIAS`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
+
+Test builds need no prepared release: the Test builds workflow, started by hand on `master`, builds the Android test app (`chat.dirac.dev`, version `X.Y.Z-test.<commit>`, a version code that rises with every run, signed with the release key so each installs over the last) and leaves it in the run's artifacts for seven days. It publishes, deploys and tags nothing.
