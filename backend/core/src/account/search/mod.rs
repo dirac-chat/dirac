@@ -1595,6 +1595,82 @@ impl Active {
         self.search_saw_all(room_id, [event]).await;
     }
 
+    /// What a reader shows of `raw`, an event of `room` as the SDK's copies
+    /// hold it, which may not know yet what the search index knows
+    /// redacted, or what a redaction target waiting for it names: the event
+    /// as its redaction leaves it, or without the edit bundled with it,
+    /// where one of them does. Unchanged where nothing is known.
+    pub(crate) async fn as_known_here(&self, room: &matrix_sdk::Room, raw: Value) -> Value {
+        if super::mentions::redacted(&raw) {
+            return raw;
+        }
+        let room_id = room.room_id().as_str();
+        let Some(id) = raw
+            .get("event_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        else {
+            return raw;
+        };
+        let edit = raw
+            .pointer("/unsigned/m.relations/m.replace/event_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let ids: Vec<String> = std::iter::once(id.clone()).chain(edit.clone()).collect();
+        let mut known = self
+            .search_known_redacted(room_id, ids.clone())
+            .await
+            .unwrap_or_default();
+        if self
+            .search
+            .targets
+            .pending_rooms()
+            .is_none_or(|pending| pending.contains(room_id))
+        {
+            known.extend(self.waiting_targets(room.room_id(), &ids).await);
+        }
+        if known.contains(&id) {
+            return redacted_form(room, raw);
+        }
+        let mut raw = raw;
+        if let Some(edit) = edit
+            && known.contains(&edit)
+            && let Some(relations) = raw
+                .pointer_mut("/unsigned/m.relations")
+                .and_then(Value::as_object_mut)
+        {
+            relations.remove("m.replace");
+        }
+        raw
+    }
+
+    /// Which of `ids` of `room_id` a redaction target waiting for the index
+    /// names, as far as the first `WAITING_LOOKUP` targets go.
+    async fn waiting_targets(
+        &self,
+        room_id: &matrix_sdk::ruma::RoomId,
+        ids: &[String],
+    ) -> HashSet<String> {
+        use matrix_sdk_base::store::redaction_targets::RedactionTargetKind;
+        match self.client.redaction_targets().read(WAITING_LOOKUP).await {
+            Ok(targets) => targets
+                .into_iter()
+                .filter_map(|target| match (target.room_id, target.kind) {
+                    (Some(room), RedactionTargetKind::Event(id))
+                        if room == room_id && ids.iter().any(|wanted| wanted == id.as_str()) =>
+                    {
+                        Some(id.to_string())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the redactions waiting for the search index");
+                HashSet::new()
+            }
+        }
+    }
+
     /// Which of `event_ids` of `room_id` the search index knows redacted,
     /// for what is shown from the SDK's copies, which may not know yet.
     /// `None` when the index cannot say now; empty where there is none.
@@ -2861,6 +2937,38 @@ async fn page_of(
                 message: error.message,
             }
         })
+}
+
+/// How many waiting redaction targets a reader looks through for the event
+/// it shows (`Active::as_known_here`).
+const WAITING_LOOKUP: usize = 10_000;
+
+/// `raw`, an event of `room`, as its redaction leaves it, by the room's
+/// rules; with the envelope only where those cannot be applied to it.
+fn redacted_form(room: &matrix_sdk::Room, raw: Value) -> Value {
+    use matrix_sdk::ruma::{CanonicalJsonObject, canonical_json::redact};
+    let rules = room.clone_info().room_version_rules_or_default().redaction;
+    let redacted = serde_json::from_value::<CanonicalJsonObject>(raw.clone())
+        .ok()
+        .and_then(|object| redact(object, &rules, None).ok())
+        .and_then(|object| serde_json::to_value(object).ok());
+    redacted.unwrap_or_else(|| {
+        let mut envelope = serde_json::Map::new();
+        for key in [
+            "event_id",
+            "type",
+            "room_id",
+            "sender",
+            "origin_server_ts",
+            "state_key",
+        ] {
+            if let Some(value) = raw.get(key) {
+                envelope.insert(key.to_owned(), value.clone());
+            }
+        }
+        envelope.insert("content".to_owned(), Value::Object(serde_json::Map::new()));
+        Value::Object(envelope)
+    })
 }
 
 /// What a page of history says was redacted, its bundled events' included,
@@ -4812,6 +4920,153 @@ mod tests {
             .unwrap();
         assert!(checked);
         assert_eq!(shown, None, "the deleted edit is not what it reads as");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The index learns that a message and an edit were deleted (its own
+    /// page of history, here a target recorded as one would) while this
+    /// device's copies of them do not say so: the event a reader asks for
+    /// (`event.raw`, an event item, a reply's preview) comes as its
+    /// deletion leaves it, and a message whose bundled edit was deleted
+    /// comes without it; also while the deletion still waits for the index.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_copy_held_here_shows_what_the_index_knows_deleted() {
+        use dirac_protocol::timeline::EventParams;
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::{OwnedRoomId, RoomId, room_id},
+        };
+        use matrix_sdk_base::{
+            event_cache::store::EventCacheStoreLockState,
+            store::redaction_targets::RedactionTargetsWrite,
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            (received.method == "POST" && path.contains("/join"))
+                .then(|| (200, json!({ "room_id": HALL })))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        // This device's copies, from before.
+        let copies = [
+            json!({
+                "type": "m.room.message", "event_id": "$m", "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": "zqxsecret" },
+            }),
+            json!({
+                "type": "m.room.message", "event_id": "$n", "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 2,
+                "content": { "msgtype": "m.text", "body": "zqxfirst" },
+                "unsigned": { "m.relations": { "m.replace": {
+                    "type": "m.room.message", "event_id": "$e", "room_id": HALL,
+                    "sender": "@other:example.org", "origin_server_ts": 3,
+                    "content": {
+                        "msgtype": "m.text", "body": "* zqxedited",
+                        "m.new_content": { "msgtype": "m.text", "body": "zqxedited" },
+                        "m.relates_to": { "rel_type": "m.replace", "event_id": "$n" },
+                    },
+                } } },
+            }),
+        ];
+        {
+            let store = match active.client.event_cache_store().lock().await.unwrap() {
+                EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                    store
+                }
+            };
+            for copy in &copies {
+                store
+                    .save_event(
+                        room_id!("!hall:example.org"),
+                        TimelineEvent::from_plaintext(
+                            Raw::from_json_string(copy.to_string()).unwrap(),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let raw = |event_id: &'static str| {
+            let active = active.clone();
+            async move {
+                active
+                    .event_raw(EventParams {
+                        room_id: HALL.to_owned(),
+                        event_id: event_id.to_owned(),
+                        fresh: false,
+                    })
+                    .await
+                    .unwrap()
+            }
+        };
+        assert_eq!(
+            raw("$m").await["content"]["body"],
+            "zqxsecret",
+            "this device's copy"
+        );
+
+        // The deletions, recorded as the index's own page records them.
+        let hall: OwnedRoomId = HALL.try_into().unwrap();
+        let mut write = RedactionTargetsWrite::default();
+        write
+            .events
+            .entry(hall)
+            .or_default()
+            .extend(["$m", "$e"].map(|id| id.try_into().unwrap()));
+        active
+            .client
+            .redaction_targets()
+            .record(write)
+            .await
+            .unwrap();
+        for when in ["waiting", "applied"] {
+            if when == "applied" {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+                while !active
+                    .search_known_redacted(HALL, vec!["$m".to_owned(), "$e".to_owned()])
+                    .await
+                    .is_some_and(|known| known.len() == 2)
+                {
+                    assert!(tokio::time::Instant::now() < deadline, "not applied");
+                    sleep(Duration::from_millis(25)).await;
+                }
+            }
+            let deleted = raw("$m").await;
+            assert!(
+                deleted["content"]
+                    .as_object()
+                    .is_some_and(serde_json::Map::is_empty),
+                "{when}: the deleted message is shown: {deleted}"
+            );
+            let edited = raw("$n").await;
+            assert_eq!(edited["content"]["body"], "zqxfirst", "{when}: {edited}");
+            assert!(
+                edited.pointer("/unsigned/m.relations/m.replace").is_none(),
+                "{when}: the deleted edit is shown: {edited}"
+            );
+            let item = active
+                .one_event_item(EventParams {
+                    room_id: HALL.to_owned(),
+                    event_id: "$m".to_owned(),
+                    fresh: false,
+                })
+                .await;
+            assert!(
+                !format!("{item:?}").contains("zqxsecret"),
+                "{when}: the deleted message is an item: {item:?}"
+            );
+        }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

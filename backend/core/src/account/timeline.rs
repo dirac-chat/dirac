@@ -2462,6 +2462,8 @@ impl Active {
             .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
         // A copy fetched now may be the first to say it was redacted.
         self.search_saw(room.room_id().as_str(), &raw).await;
+        // One held here may not know yet what the search index does.
+        let raw = self.as_known_here(&room, raw).await;
         // Someone else's vote is shown only in what its poll shows: on its
         // own, as a pin, it would tell who chose what in a poll that keeps
         // that to itself.
@@ -2688,7 +2690,13 @@ impl Active {
     pub(super) async fn one_event_item(&self, params: EventParams) -> Result<EventItem> {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
-        let (event, _, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
+        let (event, raw, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
+        // A copy held here may not know yet what the search index does.
+        let known = self.as_known_here(&room, raw.clone()).await;
+        let (event, shown) = match known_copy(&raw, known) {
+            Some(event) => (event, None),
+            None => (event, shown),
+        };
         let edited = shown.is_some();
         self.loose_item(&room, event, shown, edited)
             .await
@@ -2821,6 +2829,14 @@ impl Active {
     async fn loose_summary(&self, room: &matrix_sdk::Room, event_id: &EventId) -> Embedded {
         let Ok(event) = room.load_or_fetch_event(event_id, None).await else {
             return Embedded::Unavailable;
+        };
+        // A copy held here may not know yet what the search index does.
+        let event = match raw_value(event.raw()) {
+            Some(raw) => {
+                let known = self.as_known_here(room, raw.clone()).await;
+                known_copy(&raw, known).unwrap_or(event)
+            }
+            None => event,
         };
         let Some(sender) = event.sender() else {
             return Embedded::Unavailable;
@@ -3006,6 +3022,18 @@ impl EditCancel {
             () = cancelled => Err(Self::cancelled_error()),
         }
     }
+}
+
+/// The event `known` stands for, where it differs from the copy `raw` it
+/// was made of (`Active::as_known_here`): `None` where it does not.
+fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
+    if *raw == known {
+        return None;
+    }
+    let json = serde_json::value::to_raw_value(&known).ok()?;
+    Some(TimelineEvent::from_plaintext(
+        matrix_sdk::ruma::serde::Raw::from_json(json),
+    ))
 }
 
 #[cfg(test)]
