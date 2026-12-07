@@ -83,6 +83,12 @@ export type MessageRenderContext = {
   room(roomIdOrAlias: string): { roomId: string; name: string } | undefined;
   /** The display name of a member of the room the message is shown in. */
   memberName(userId: string): string | undefined;
+  /**
+   * Draws a mentioned member's name so that it follows the member (it arrives
+   * with the member list, or changes); `fallback` is the name known now, or
+   * the user ID's local part. Without it the name is `memberName` as drawn.
+   */
+  renderMemberName?(userId: string, fallback: string): ReactNode;
   /** The address an `mxc://` URI loads from. */
   mediaUrl(mxcUrl: string): string | null;
 };
@@ -102,7 +108,13 @@ export const renderMention = (
         className={css.Mention({ highlight: context.userId === userId })}
         data-mention-id={userId}
       >
-        {`@${context.memberName(userId) ?? getMxIdLocalPart(userId)}`}
+        @
+        {context.renderMemberName
+          ? context.renderMemberName(
+              userId,
+              context.memberName(userId) ?? getMxIdLocalPart(userId) ?? userId
+            )
+          : context.memberName(userId) ?? getMxIdLocalPart(userId)}
       </a>
     );
   }

@@ -71,6 +71,18 @@ const run = async (page) => {
   const deck = await mod.send(crew, 'all hands on deck');
   await me.setState(crew, 'm.room.pinned_events', '', { pinned: [deck] });
   await member.send(crew, 'aye');
+  // A mention of the member, who has a name: its pill shows the name, also
+  // when the room's member list arrives after the message is drawn.
+  await member.put(`/profile/${encodeURIComponent(member.userId)}/displayname`, {
+    displayname: 'Bosun Reyes',
+  });
+  await mod.sendEvent(crew, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Bosun Reyes: the lines are ready',
+    format: 'org.matrix.custom.html',
+    formatted_body: `<a href="https://matrix.to/#/${member.userId}">Bosun Reyes</a>: the lines are ready`,
+    'm.mentions': { user_ids: [member.userId] },
+  });
   const thanks = await me.send(crew, 'thanks, both');
   // Two of them have read it.
   await mod.readUpTo(crew, thanks);
@@ -88,6 +100,12 @@ const run = async (page) => {
 
   await page.locator(`[data-room-id="${crew}"]`).getByText('Crew', { exact: true }).click();
   await message('thanks, both').waitFor(PATIENCE);
+  const pill = message('the lines are ready').locator(`[data-mention-id="${member.userId}"]`);
+  await eventually(async () => (await pill.textContent()) === '@Bosun Reyes', PATIENCE).catch(
+    async () => {
+      throw new Error(`the mention pill reads ${await pill.textContent()}`);
+    }
+  );
 
   // The bar under the timeline shows the pictures of those who read the
   // newest message, loaded: none of them is a placeholder.

@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import React, { useMemo } from 'react';
 import { HTMLReactParserOptions } from 'html-react-parser';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import {
@@ -17,6 +17,7 @@ import { useMentionClickHandler } from '../../hooks/useMentionClickHandler';
 import { useSpoilerClickHandler } from '../../hooks/useSpoilerClickHandler';
 import { roomIdForAlias } from '../../state/rooms';
 import { isRoomAlias } from '../../utils/matrix';
+import { MentionMemberName } from '../../components/MentionMemberName';
 
 /**
  * How the messages of a room turn into what is shown: names and links inside
@@ -42,9 +43,12 @@ export const useMessageParsing = (
         return found ? { roomId: found.roomId, name: found.name } : undefined;
       },
       memberName: (userId) => memberOf(userId)?.displayName ?? undefined,
+      renderMemberName: (userId, fallback) => (
+        <MentionMemberName roomId={roomId} userId={userId} fallback={fallback} />
+      ),
       mediaUrl: (mxcUrl) => media.mxcUrlToHttp(mxcUrl),
     }),
-    [account, rooms, memberOf, media]
+    [account, rooms, memberOf, media, roomId]
   );
   const mentionClickHandler = useMentionClickHandler(roomId);
   const spoilerClickHandler = useSpoilerClickHandler();
