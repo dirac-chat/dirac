@@ -2208,6 +2208,77 @@ const run = async () => {
     console.log('note: ANDROID_TEST_LARGE is not set; the 500 MB steps were skipped');
   }
 
+  // A second account with Add Account, over the room list. Back closes the
+  // dialog and leaves the first account as it was; signing in opens the new
+  // account at its Home. Signing in to the first account again switches
+  // back to it and says so.
+  const secondOnly = await friend.createRoom({ name: 'Only the second account' });
+  await showRoomList();
+  const addAccount = page.getByTestId('add-account');
+  const openAddAccount = async () => {
+    await page.evaluate((server) => {
+      window.location.hash = `#/home/?addAccount=1&addAccountServer=${encodeURIComponent(server)}`;
+    }, appHomeserver);
+    await addAccount.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+    await page.waitForFunction(
+      () => !document.body.innerText.includes('Looking for homeserver'),
+      undefined,
+      PATIENCE
+    );
+  };
+  const signInThere = async ({ user, password }) => {
+    await addAccount.locator('input[name="usernameInput"]').fill(user);
+    await addAccount.locator('input[name="passwordInput"]').fill(password);
+    await addAccount.getByRole('button', { name: 'Login', exact: true }).click();
+  };
+  await openAddAccount();
+  await shot('4-add-account');
+  await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
+  await eventually(async () => !(await keyboardShown()), { timeout: 15_000 });
+  await back();
+  await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
+  await row.waitFor(PATIENCE);
+  assert.ok(await inFront(), 'Back from Add Account left the app');
+  await openAddAccount();
+  await signInThere(accounts[1]);
+  await page.locator(`[data-room-id="${secondOnly}"]`).waitFor(PATIENCE);
+  await addAccount.waitFor({ ...PATIENCE, state: 'detached' });
+  await openAddAccount();
+  await signInThere(accounts[0]);
+  const alreadyIn = page.getByTestId('already-signed-in-notice');
+  await alreadyIn.getByText(/^Switched to @.+, which was already signed in\.$/).waitFor(PATIENCE);
+  await alreadyIn.getByRole('button', { name: 'OK' }).click();
+  await row.waitFor(PATIENCE);
+  assert.equal(await page.locator(`[data-room-id="${secondOnly}"]`).count(), 0);
+  // The steps after this one expect the one account they had: the second
+  // goes again, over a connection of the suite's own (the page reloads).
+  const removed = await page.evaluate(async (account) => {
+    const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
+    return new Promise((resolve) => {
+      let connection;
+      const id = transformCallback((batch) => {
+        const list = Array.isArray(batch) ? batch : batch?.message ?? [];
+        [].concat(list).forEach((down) => {
+          if (down?.t === 'res' && down.id === 1) resolve(down.ok ? true : down.error);
+        });
+      });
+      setTimeout(() => resolve('no answer in 60 s'), 60_000);
+      invoke('plugin:dirac-host-tauri|connect', { channel: `__CHANNEL__:${id}` })
+        .then((number) => {
+          connection = number;
+          return invoke('plugin:dirac-host-tauri|send', {
+            connection,
+            messages: [{ t: 'req', id: 1, method: 'accounts.remove', params: { account } }],
+          });
+        })
+        .catch((error) => resolve(String(error)));
+    });
+  }, friend.userId);
+  assert.equal(removed, true, JSON.stringify(removed));
+  await page.reload();
+  await row.waitFor(PATIENCE);
+  console.log('add account: second account signed in, Back and the switch back work');
+
   // The same on a cold start, where the refused share is the intent that
   // starts the app; this runs last, as it ends the page the suite drives.
   await phone.shell(`am force-stop ${pkg}`);

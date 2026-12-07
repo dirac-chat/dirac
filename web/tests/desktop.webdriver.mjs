@@ -1902,18 +1902,43 @@ const run = async () => {
       await reload();
     };
     const otherRoom = await friend.createRoom({ name: 'Only the other account' });
-    await runAccountCommands([
-      ['accounts.beginLogin', {}],
-      ['auth.discover', { server: appHomeserver }, true],
-      [
-        'auth.loginPassword',
-        { server: appHomeserver, user: accounts[1].user, password: accounts[1].password },
-        true,
-      ],
-      ['accounts.setActive', { account: friend.userId }],
-    ]);
-    await js("location.hash = '#/home/'");
+    // The second account signs in with Add Account, over the first one's
+    // page: Cancel leaves that page as it was, and signing in opens the
+    // new account at its Home.
+    const dialog = '[data-testid="add-account"]';
+    const openAddAccount = async () => {
+      await js(
+        'location.hash = arguments[0]',
+        `#/home/?addAccount=1&addAccountServer=${encodeURIComponent(appHomeserver)}`
+      );
+      await eventually(
+        () =>
+          js(
+            `const form = document.querySelector(arguments[0] + ' input[name="usernameInput"]');
+             return (!!form && !document.body.innerText.includes('Looking for homeserver')) || null;`,
+            dialog
+          ),
+        { ...PATIENCE, what: 'the Add Account dialog' }
+      );
+    };
+    const dialogGone = () =>
+      eventually(() => js('return !document.querySelector(arguments[0]) || null', dialog), {
+        ...PATIENCE,
+        what: 'the Add Account dialog to close',
+      });
+    await openAddAccount();
+    await shot('add-account');
+    await click('button[aria-label="Cancel"]');
+    await dialogGone();
+    assert.equal(await js("return location.hash.includes('addAccount')"), false);
+    await waitFor(`[data-room-id="${talk}"]`);
+    await openAddAccount();
+    await typeInto(`${dialog} input[name="usernameInput"]`, accounts[1].user);
+    await typeInto(`${dialog} input[name="passwordInput"]`, accounts[1].password);
+    await click(`${dialog} button[type="submit"]`);
+    await dialogGone();
     await waitFor(`[data-room-id="${otherRoom}"]`);
+    assert.equal(await exists(`[data-room-id="${vault}"]`), false, "the first account's room");
     before = daemon.notifications.length;
     await me.createRoom({ name: 'Another meeting', invite: [friend.userId] });
     const invitation = await newNotification(before, 'Invitation');
