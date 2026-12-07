@@ -2035,6 +2035,26 @@ mod tests {
         assert!(!uploads.end("other", cancelled));
     }
 
+    /// An account made while the app is in the background is in the
+    /// background before its restore can start a sync.
+    #[tokio::test]
+    async fn an_account_made_in_the_background_starts_there() {
+        use std::sync::Arc;
+
+        let dir = std::env::temp_dir().join(format!("dirac-away-{}", crate::util::random_id()));
+        let host: Arc<dyn crate::host::Host> =
+            Arc::new(crate::host::native::DirHost::new(&dir, "Dirac test"));
+        let app = crate::app::AppBackend::load(host.clone())
+            .await
+            .unwrap()
+            .app;
+        let away = super::AccountBackend::new_with(host.clone(), "away", app.clone(), true);
+        assert!(*away.inner.background.borrow());
+        let front = super::AccountBackend::new(host, "front", app);
+        assert!(!*front.inner.background.borrow());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// What a spawned command holds inline stays small, whatever the
     /// commands are: each command's own future is on the heap. A task the
     /// size of the largest command overflowed a worker thread's stack in a

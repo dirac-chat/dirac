@@ -6637,11 +6637,16 @@ async fn a_backend_started_in_the_background_syncs_only_once_back() {
         return;
     };
     let syncs = Arc::new(AtomicUsize::new(0));
+    // Which sync each request was (its sliding sync connection), for the
+    // failure message.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let proxy = {
-        let syncs = syncs.clone();
-        Proxy::start(&homeserver, move |seen| {
-            if seen.path.ends_with("/sync") {
+        let (syncs, seen) = (syncs.clone(), seen.clone());
+        Proxy::start(&homeserver, move |request| {
+            if request.path.ends_with("/sync") {
                 syncs.fetch_add(1, Ordering::SeqCst);
+                let connection = request.body["conn_id"].as_str().unwrap_or("classic");
+                seen.lock().unwrap().push(connection.to_owned());
             }
             Verdict::Forward
         })
@@ -6660,11 +6665,25 @@ async fn a_backend_started_in_the_background_syncs_only_once_back() {
     backend.shutdown().await;
     drop(backend);
 
+    // Counted before the start, once what the first backend had on its way
+    // has arrived: a sync that began and stopped again while the second
+    // started counts.
+    let mut settled = syncs.load(Ordering::SeqCst);
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let now = syncs.load(Ordering::SeqCst);
+        if now == settled || std::time::Instant::now() > deadline {
+            break;
+        }
+        settled = now;
+    }
+    let before = syncs.load(Ordering::SeqCst);
+    let earlier = seen.lock().unwrap().len();
     let host = Arc::new(DirHost::new(&dir, "Dirac test"));
     let backend = Backend::start_with_background(host, true)
         .await
         .expect("backend starts");
-    let before = syncs.load(Ordering::SeqCst);
     // The host learns when the account is ready for a push.
     assert_eq!(backend.restored().await, (1, 1));
     let ui = Ui::connect(&backend);
@@ -6672,7 +6691,8 @@ async fn a_backend_started_in_the_background_syncs_only_once_back() {
     assert_eq!(
         syncs.load(Ordering::SeqCst),
         before,
-        "a sync request went out while in the background"
+        "a sync request went out while in the background: {:?}",
+        &seen.lock().unwrap()[earlier..]
     );
 
     backend.set_background(false);
