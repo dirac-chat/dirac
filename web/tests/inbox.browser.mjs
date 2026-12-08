@@ -53,7 +53,14 @@ const proxy = await matrixProxy(
   homeserver,
   (method, url) => {
     if (method !== 'GET') return undefined;
-    if (coldParentPath && decodeURIComponent(url.pathname).endsWith(coldParentPath)) {
+    // The parent alone, or its context, which is asked for when the
+    // homeserver refuses it alone (as the room does).
+    const path = decodeURIComponent(url.pathname);
+    if (
+      coldParentPath &&
+      (path.endsWith(coldParentPath) ||
+        path.endsWith(coldParentPath.replace('/event/', '/context/')))
+    ) {
       parentRequests += 1;
       if (parentRequests === 1) {
         return { status: 404, body: { errcode: 'M_NOT_FOUND', error: 'Try again shortly' } };

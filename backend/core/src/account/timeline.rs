@@ -2730,18 +2730,14 @@ impl Active {
                 .flatten(),
             None => None,
         };
+        // Not in the cache (or not read from it): from the homeserver, from
+        // the event's context when it refuses the event alone, as for a
+        // reply line (see `replies::load`).
         let (event, edits) = match cached {
             Some(found) => found,
-            None if fresh => (
-                room.event(id, None).await.context("loading the event")?,
-                Vec::new(),
-            ),
-            None => (
-                room.load_or_fetch_event(id, None)
-                    .await
-                    .context("loading the event")?,
-                Vec::new(),
-            ),
+            None => super::replies::load(room, id, true, None)
+                .await
+                .context("loading the event")?,
         };
         let raw = raw_value(event.raw())
             .ok_or_else(|| BackendError::internal("the event is not valid JSON"))?;
@@ -2957,7 +2953,10 @@ impl Active {
 
     /// One event of a room in brief, as a reply shows what it answers.
     async fn loose_summary(&self, room: &matrix_sdk::Room, event_id: &EventId) -> Embedded {
-        let Ok(event) = room.load_or_fetch_event(event_id, None).await else {
+        // As for a reply line of a timeline (see `replies::load`): from the
+        // room's event cache, else the event or, when the homeserver refuses
+        // it alone, its context; with its latest edit.
+        let Ok((event, edits)) = super::replies::load(room, event_id, false, None).await else {
             return Embedded::Unavailable;
         };
         // Nothing of a user the account ignores (see `replies::unless_ignored`).
@@ -2974,36 +2973,21 @@ impl Active {
             }
             None => event,
         };
-        let Some(sender) = event.sender() else {
-            return Embedded::Unavailable;
+        // What it reads after its latest edit, as v1.9.3 showed it.
+        let shown = match raw_value(event.raw()) {
+            Some(raw) if !super::mentions::redacted(&raw) => {
+                let mut copies: Vec<Value> =
+                    edits.iter().filter_map(|e| raw_value(e.raw())).collect();
+                copies.extend(super::mentions::bundled_edit_of(room, &raw).await);
+                super::mentions::latest_content(&raw, &copies)
+            }
+            _ => None,
         };
-        let ts = event.timestamp().map(|ts| ts.0.into()).unwrap_or_default();
-        let raw = raw_value(event.raw()).and_then(|raw| raw.get("content").cloned());
-        let Some(content) = TimelineItemContent::from_event(room, event).await else {
-            return Embedded::Unavailable;
-        };
-        let sender_profile = Profile::load(room, &sender)
-            .await
-            .map(|profile| loaded_user_ref(sender.as_str(), profile));
-        Embedded::Ready {
-            event: Box::new(EventSummary {
-                event_id: Some(event_id.to_string()),
-                sender: sender.to_string(),
-                sender_profile,
-                ts,
-                body: body(
-                    &content,
-                    raw,
-                    Unsigned::default(),
-                    &PollViewer {
-                        me: &self.user_id,
-                        own: sender == self.user_id,
-                        may_end: &|ending| ending.sender == sender,
-                    },
-                ),
-                local: false,
-                failed: false,
-            }),
+        match summary_of(room, &self.user_id, event, shown).await {
+            Some(summary) => Embedded::Ready {
+                event: Box::new(summary),
+            },
+            None => Embedded::Unavailable,
         }
     }
 }
