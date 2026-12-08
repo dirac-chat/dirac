@@ -1,5 +1,5 @@
 import { globalStyle, style } from '@vanilla-extract/css';
-import { DefaultReset, color, config } from 'folds';
+import { DefaultReset, color, config, toRem } from 'folds';
 
 // `WebkitUserDrag` is non-standard and absent from csstype; spread to bypass the
 // object-literal excess-property check while still emitting the declaration.
@@ -29,8 +29,28 @@ export const ImageViewerHeaderCompact = style([
     paddingLeft: config.space.S200,
     paddingRight: config.space.S200,
     gap: config.space.S200,
+    // One row while the buttons fit, else the zoom controls take a row of
+    // their own (ImageViewerZoomControls): on a narrow phone at a large Page
+    // Zoom the row is too short for all of them.
+    flexWrap: 'wrap',
+    height: 'auto',
+    minHeight: toRem(54),
+    containerType: 'inline-size',
   },
 ]);
+
+// About the width the compact row needs (seven buttons, their gaps and the
+// padding: 19.25rem); narrower, the zoom controls move to a row below.
+export const ImageViewerZoomControls = style({
+  '@container': {
+    '(max-width: 20rem)': {
+      order: 1,
+      flexBasis: '100%',
+      justifyContent: 'center',
+      paddingBottom: config.space.S200,
+    },
+  },
+});
 
 export const ImageViewerContent = style([
   DefaultReset,

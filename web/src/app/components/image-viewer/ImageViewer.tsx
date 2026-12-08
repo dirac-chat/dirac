@@ -1505,7 +1505,12 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   <Icon size="400" src={Icons.ArrowLeft} />
                 </IconButton>
               </Box>
-              <Box shrink="No" alignItems="Center" gap="200">
+              <Box
+                shrink="No"
+                alignItems="Center"
+                gap="200"
+                className={css.ImageViewerZoomControls}
+              >
                 <IconButton
                   variant={zoom < 1 ? 'Success' : 'SurfaceVariant'}
                   outlined={zoom < 1}

@@ -531,32 +531,52 @@ const run = async (page) => {
   await current('the numbers');
   await closeViewer.click();
   await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
-  // At phone width the viewer's buttons stand side by side on the screen,
-  // none over another.
+  // At phone width the viewer's buttons stand on the screen, none over
+  // another, also at the largest Page Zoom the settings offer a phone user
+  // (the zoom controls then take a row of their own).
   const roomSize = page.viewportSize();
   await page.setViewportSize({ width: 360, height: 780 });
-  await image.click();
-  await page.getByRole('button', { name: 'Zoom In' }).waitFor(PATIENCE);
-  assert.deepEqual(
-    await closeViewer.evaluate((close) => {
-      const header = close.closest('header') ?? close.parentElement.parentElement;
-      const boxes = [...header.querySelectorAll('button')]
-        .map((button) => [button.getAttribute('aria-label'), button.getBoundingClientRect()])
-        .filter(([, box]) => box.width > 0);
-      const problems = [];
-      boxes.forEach(([name, box], at) => {
-        if (box.left < 0 || box.right > window.innerWidth) problems.push(`${name} off the screen`);
-        boxes.slice(at + 1).forEach(([other, next]) => {
-          if (box.left < next.right - 0.5 && next.left < box.right - 0.5)
-            problems.push(`${name} over ${other}`);
+  for (const zoom of [100, 150]) {
+    // As Settings > General > Page Zoom sets it.
+    // eslint-disable-next-line no-await-in-loop
+    await page.evaluate((percent) => {
+      document.documentElement.style.fontSize =
+        percent === 100 ? '' : `calc(1em * ${percent / 100})`;
+    }, zoom);
+    // eslint-disable-next-line no-await-in-loop
+    await image.click();
+    // eslint-disable-next-line no-await-in-loop
+    await page.getByRole('button', { name: 'Zoom In' }).waitFor(PATIENCE);
+    assert.deepEqual(
+      // eslint-disable-next-line no-await-in-loop
+      await closeViewer.evaluate((close) => {
+        const header = close.closest('header') ?? close.parentElement.parentElement;
+        const boxes = [...header.querySelectorAll('button')]
+          .map((button) => [button.getAttribute('aria-label'), button.getBoundingClientRect()])
+          .filter(([, box]) => box.width > 0);
+        const problems = [];
+        boxes.forEach(([name, box], at) => {
+          if (box.left < 0 || box.right > window.innerWidth)
+            problems.push(`${name} off the screen`);
+          boxes.slice(at + 1).forEach(([other, next]) => {
+            const across = box.left < next.right - 0.5 && next.left < box.right - 0.5;
+            const down = box.top < next.bottom - 0.5 && next.top < box.bottom - 0.5;
+            if (across && down) problems.push(`${name} over ${other}`);
+          });
         });
-      });
-      return problems;
-    }),
-    []
-  );
-  await closeViewer.click();
-  await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+        return problems;
+      }),
+      [],
+      `Page Zoom ${zoom}%`
+    );
+    // eslint-disable-next-line no-await-in-loop
+    await closeViewer.click();
+    // eslint-disable-next-line no-await-in-loop
+    await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+  }
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '';
+  });
   await page.setViewportSize(roomSize);
 
   // Pictures someone sends one after another show side by side in one
@@ -616,7 +636,9 @@ const run = async (page) => {
   await page.getByText('Add Reaction', { exact: true }).click();
   await page.getByPlaceholder('Search or Text Reaction').fill('thumbsup');
   await page
-    .locator('[data-group-id="search_group"] [data-emoji-data="👍"][data-emoji-shortcode="thumbsup"]')
+    .locator(
+      '[data-group-id="search_group"] [data-emoji-data="👍"][data-emoji-shortcode="thumbsup"]'
+    )
     .click(PATIENCE);
   await reactedWith(secondPicture, '👍', 'thumbsup');
   await requested('thumbnail', 'pier.png', 'width=300&height=400');
