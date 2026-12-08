@@ -1,4 +1,5 @@
 import { inPage, isHostFile } from '../../backend/hostFile';
+import { noteWebReloadRequired } from '../state/webUpdate';
 import {
   AnimatedImageInspection,
   AnimatedThumbnailPrepResult,
@@ -38,6 +39,7 @@ export class AnimatedThumbnailWorkerClient {
     const worker = new Worker(new URL('./animatedThumbnail.worker.ts', import.meta.url), {
       type: 'module',
     });
+    worker.onerror = noteWebReloadRequired;
     worker.onmessage = (event: MessageEvent<AnimatedThumbnailWorkerResponse>): void => {
       const payload = event.data;
       const job = this.jobs.get(payload.jobId);

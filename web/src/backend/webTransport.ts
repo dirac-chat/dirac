@@ -55,6 +55,8 @@ export type WebTransportOptions = {
   onFatal?: (worker: string, error: string) => void;
   /** Called when a newer version of the app, in another tab, took over. */
   onUpdated?: () => void;
+  /** Called when the browser could not load a worker or its WebAssembly. */
+  onAssetLoadFailure?: () => void;
   /**
    * Called when a worker cannot start yet because an older version of the
    * app, in another tab, still runs it; with `call` when that version waits
@@ -285,7 +287,8 @@ export class WebTransport implements Transport {
     const onMessage = (event: MessageEvent<Down | WorkerControl>) =>
       this.receive(worker, event.data);
     // The worker's script could not load or run.
-    const onError = () => this.receive(worker, { t: 'fatal', error: 'the worker failed' });
+    const onError = () =>
+      this.receive(worker, { t: 'fatal', error: 'the worker failed', assetLoadFailed: true });
     let port: Port;
     if (sharedWorkersAvailable()) {
       // The name differs per worker, which Vite cannot analyze; the worker
@@ -458,8 +461,13 @@ export class WebTransport implements Transport {
             this.indexRestarts.delete(slot);
           }
           if (event.data?.t === 'ended') release();
+          if (event.data?.t === 'asset-load-failed') this.options.onAssetLoadFailure?.();
         };
-        index.onerror = () => replace();
+        index.onerror = () => {
+          if (this.indexRunning.get(slot) !== release) return;
+          this.options.onAssetLoadFailure?.();
+          replace();
+        };
       });
     });
     starting.catch(() => {
@@ -574,6 +582,7 @@ export class WebTransport implements Transport {
   private control(worker: string, control: WorkerControl) {
     switch (control.t) {
       case 'fatal':
+        if (control.assetLoadFailed) this.options.onAssetLoadFailure?.();
         this.lose(worker, `the backend stopped: ${control.error}`);
         this.options.onFatal?.(worker, control.error);
         break;

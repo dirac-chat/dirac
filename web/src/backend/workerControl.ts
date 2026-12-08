@@ -20,7 +20,7 @@ export const versionMessage = () => ({ build: BUILD });
  * not yield until its tabs are closed or reloaded.
  */
 export type WorkerControl =
-  | { t: 'fatal'; error: string }
+  | { t: 'fatal'; error: string; assetLoadFailed?: true }
   | { t: 'updated' }
   | { t: 'blocked'; call?: boolean }
   // The account's search index was made again: a new index worker opens it.

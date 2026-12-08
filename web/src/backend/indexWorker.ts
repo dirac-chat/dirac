@@ -403,6 +403,7 @@ const start = async (port: MessagePort) => {
   busy(true);
   let queue: Promise<unknown> = init()
     .catch((error) => {
+      tellTab({ t: 'asset-load-failed' });
       initFailure = error;
       failed = true;
     })

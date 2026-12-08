@@ -13,6 +13,7 @@ import type {
   HeicDecodeRequest,
   HeicDecodeResponse,
 } from './heicDecoder.types';
+import { reportWorkerAssetLoadFailure } from '../state/webUpdateChannel';
 
 // libheif-js ships no usable types for its high-level HeifDecoder API (the
 // bundled .d.ts only covers the low-level embind module), so type the slice we
@@ -40,7 +41,10 @@ const loadModule = async (): Promise<LibheifModule> => {
       const mod = await import('libheif-js/libheif-wasm/libheif-bundle.mjs');
       const factory = (mod.default ?? mod) as LibheifFactory;
       return factory();
-    })();
+    })().catch((error: unknown) => {
+      reportWorkerAssetLoadFailure();
+      throw error;
+    });
   }
   return modulePromise;
 };

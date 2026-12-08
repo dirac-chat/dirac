@@ -6,6 +6,7 @@ import type {
   WebPConfig,
 } from 'wasm-webp/dist/types';
 import { setAnimatedWebpLoopCount } from './webpContainer';
+import { reportWorkerAssetLoadFailure } from '../../../state/webUpdateChannel';
 
 export type AnimatedWebpFrame = {
   rgba: Uint8Array;
@@ -69,7 +70,10 @@ const loadModule = async (): Promise<WebpWasmModule> => {
     return createModule({
       locateFile: (path: string) => (path === 'webp-wasm.wasm' ? webpWasmUrl : path),
     }) as Promise<WebpWasmModule>;
-  })();
+  })().catch((error: unknown) => {
+    reportWorkerAssetLoadFailure();
+    throw error;
+  });
 
   return modulePromise;
 };

@@ -10,6 +10,7 @@ import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys'
 import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
 import { onSignInsChanged, watchSignIns } from './signIns';
 import { dropAccountQueries } from './accountQueries';
+import { noteWebReloadRequired } from './webUpdate';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -158,7 +159,10 @@ const start = async (forget: () => void): Promise<AppBackend> => {
       });
     }
   };
-  const updated = () => stop(new BackendStartError('updated', 'Dirac was updated in another tab.'));
+  const updated = () => {
+    noteWebReloadRequired();
+    stop(new BackendStartError('updated', 'Dirac was updated in another tab.'));
+  };
   transport = native
     ? new TauriTransport({
         onFatal: (error) => stop(new BackendStartError('failed', error)),
@@ -172,6 +176,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
             )
           ),
         onUpdated: updated,
+        onAssetLoadFailure: noteWebReloadRequired,
         onBlocked: (call) => {
           // Before the start ends, it waits: the backend starts once the
           // other tab lets go, and answers what this tab asked meanwhile.
@@ -194,6 +199,7 @@ const start = async (forget: () => void): Promise<AppBackend> => {
     client.request('app.hello', { protocolVersion: PROTOCOL_VERSION }).catch((error) => {
       // A backend of another version of the app.
       if (error?.code === 'unsupported') {
+        if (!native) noteWebReloadRequired();
         throw new BackendStartError(
           'updated',
           `This tab and the backend are different versions of Dirac: ${error.message}`

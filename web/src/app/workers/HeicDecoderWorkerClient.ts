@@ -1,4 +1,5 @@
 import { HeicDecodeRequest, HeicDecodeResponse } from './heicDecoder.types';
+import { noteWebReloadRequired } from '../state/webUpdate';
 
 export type DecodedHeic = {
   width: number;
@@ -40,6 +41,7 @@ export class HeicDecoderWorkerClient {
       };
       this.worker.onerror = (event) => {
         // A worker-level failure invalidates every in-flight job.
+        noteWebReloadRequired();
         const reason = new Error(event.message || 'HEIC decode worker crashed');
         this.pending.forEach((job) => job.reject(reason));
         this.pending.clear();

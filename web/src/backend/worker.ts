@@ -365,9 +365,9 @@ const run = async (alone: boolean) => {
 
 const started = () => early.splice(0).forEach((start) => start());
 /** The backend could not start: the tabs hear why, then the worker ends. */
-const failed = (error: unknown) => {
+const failed = (error: unknown, assetLoadFailed?: true) => {
   if (failure === undefined) {
-    failure = { t: 'fatal', error: String((error as Error)?.message ?? error) };
+    failure = { t: 'fatal', error: String((error as Error)?.message ?? error), assetLoadFailed };
     // After the tabs waiting for the start have been told (`started`).
     setTimeout(() => scope.close(), 0);
   }
@@ -421,7 +421,7 @@ loading.then(
     takeOver();
   },
   (error) => {
-    failed(error);
+    failed(error, true);
     started();
   }
 );

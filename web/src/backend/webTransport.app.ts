@@ -11,6 +11,7 @@ import type { Down, FileRef } from './protocol.gen';
 export type WebTransportOptions = {
   onFatal?: (worker: string, error: string) => void;
   onUpdated?: () => void;
+  onAssetLoadFailure?: () => void;
   onBlocked?: () => void;
 };
 

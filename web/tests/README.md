@@ -158,6 +158,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | unread | `node tests/unread.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | uploads | `node tests/uploads.browser.mjs` | 8096 (and a free port, for its upload gate) | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | verification | `node tests/verification.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| web-update | `node tests/web-update.browser.mjs` | 8109 (builds and serves two production bundles) | `WEB_UPDATE_TEST_PORT` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_RTC_FOCUS` (if the homeserver does not offer MatrixRTC), `DIRAC_TEST_ACCOUNTS` (two), `WEB_UPDATE_NO_RETENTION=1` (negative control) |
 
 `pack-media-latency` shares `PACK_TEST_URL` with the other pack suites but defaults to port 8089. `room-display-name` and `indexed-mentions` use the `recent-mentions` harness page, and `sticker-animation`, `animation-review` and `pack-media-latency` use the `pack-media` one.
 
