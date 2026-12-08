@@ -156,13 +156,17 @@ test('reads an uncached sender once for the page, without reading the whole memb
     return { displayname: 'Ines Varga', avatar_url: avatarUrl };
   }) as unknown as RunCommand;
   const groups = ['the rope', 'the lantern'].map(
-    (body): ResultGroup => ({
+    (body, index): ResultGroup => ({
       roomId: ROOM,
       items: [
         {
           rank: 0,
           event: message(sender, { body }),
-          context: { events_before: [], events_after: [], profile_info: {} },
+          context: {
+            events_before: [],
+            events_after: [],
+            profile_info: index === 0 ? { [sender]: { avatar_url: avatarUrl } } : {},
+          },
         },
       ],
     })
@@ -170,7 +174,9 @@ test('reads an uncached sender once for the page, without reading the whole memb
   const results = await withStoredProfiles(command, groups);
   assert.deepEqual(asked, ['room.getState', 'raw.request']);
   results.forEach((result) => {
-    assert.deepEqual(result.items[0].context.profile_info, { [sender]: { avatar_url: avatarUrl } });
+    assert.deepEqual(result.items[0].context.profile_info, {
+      [sender]: { displayname: 'Ines Varga', avatar_url: avatarUrl },
+    });
   });
 });
 

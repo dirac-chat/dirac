@@ -250,8 +250,11 @@ export function SearchResultGroup({
     const known = new Map<string, SearchProfile>();
     items.forEach((item) => {
       Object.entries(item.context.profile_info).forEach(([userId, profile]) => {
-        const avatar_url = profile.avatar_url || known.get(userId)?.avatar_url;
-        known.set(userId, { ...profile, avatar_url });
+        const previous = known.get(userId);
+        known.set(userId, {
+          displayname: profile.displayname || previous?.displayname,
+          avatar_url: profile.avatar_url || previous?.avatar_url,
+        });
       });
     });
     return known;

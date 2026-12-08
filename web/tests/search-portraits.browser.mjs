@@ -105,10 +105,16 @@ try {
       await sender.setAvatar(await sender.upload(png(96, [55 + i * 75, 120, 185 - i * 75])));
     })
   );
+  const firstName = 'Ines Varga';
+  const secondName = 'Marta Quill';
   const departureName = 'Ola Finch';
-  await departed.put(`/profile/${encodeURIComponent(departed.userId)}/displayname`, {
-    displayname: departureName,
-  });
+  const name = (sender, displayname) =>
+    sender.put(`/profile/${encodeURIComponent(sender.userId)}/displayname`, { displayname });
+  await Promise.all([
+    name(first, firstName),
+    name(second, secondName),
+    name(departed, departureName),
+  ]);
 
   const makeRoom = async (name, term, encrypted) => {
     const id = await first.createRoom({
@@ -145,14 +151,19 @@ try {
       messages.push({ body, portrait, name });
     };
     await departed.join(room.id);
-    await send(first, 'one', true);
-    await send(second, 'two', true);
+    await send(first, 'one', true, firstName);
+    await send(second, 'two', true, secondName);
     await send(departed, 'three', true, departureName);
     await departed.post(`/rooms/${encodeURIComponent(room.id)}/leave`, {});
     await send(noPortrait, 'four', false);
     return { ...room, term, messages };
   };
   const plainRooms = await Promise.all([seed(harbor), seed(pier)]);
+  // The matches in Pier precede the messages a fresh sign-in gets in its
+  // initial sync, so that its recent timeline need not know these senders.
+  for (let index = 0; index < 30; index += 1) {
+    await first.send(pier.id, `Pier log entry ${index + 1}`);
+  }
   const seedIndexed = async (room, term = room.term) => {
     await openSearch(true);
     const input = page.locator('input[name="searchInput"]');

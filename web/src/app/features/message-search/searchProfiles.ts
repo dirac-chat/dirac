@@ -108,14 +108,18 @@ export const withStoredProfiles = async (
       group.items.forEach((item) => {
         Object.entries(item.context.profile_info).forEach(([userId, profile]) => {
           const previous = known.get(userId);
-          known.set(userId, { ...profile, avatar_url: profile.avatar_url || previous?.avatar_url });
+          known.set(userId, {
+            displayname: profile.displayname || previous?.displayname,
+            avatar_url: profile.avatar_url || previous?.avatar_url,
+          });
         });
       });
       const named = (item: ResultItem) => [item.event.sender, ...mentionedUsers(item.event)];
       const wanted = new Set(group.items.flatMap(named).filter((userId) => !known.has(userId)));
       const senders = new Set(group.items.map((item) => item.event.sender));
       senders.forEach((userId) => {
-        if (!known.get(userId)?.avatar_url) wanted.add(userId);
+        const profile = known.get(userId);
+        if (!profile?.displayname || !profile.avatar_url) wanted.add(userId);
       });
       const found = new Map<string, SearchProfile>();
       await Promise.all(
@@ -144,7 +148,7 @@ export const withStoredProfiles = async (
               historical = await member.historical;
             }
           }
-          const displayname = stored?.displayname || historical?.displayname;
+          const displayname = content?.displayname || historical?.displayname;
           const avatarUrl = content?.avatar_url || historical?.avatar_url;
           const profile: SearchProfile = {};
           if (typeof displayname === 'string' && displayname) {
@@ -164,7 +168,9 @@ export const withStoredProfiles = async (
           named(item).forEach((userId) => {
             const profile = found.get(userId);
             if (!profile) return;
-            if (!known.has(userId) && !profiles[userId]) profiles[userId] = profile;
+            if (profile.displayname && !known.get(userId)?.displayname) {
+              profiles[userId] = { ...profiles[userId], displayname: profile.displayname };
+            }
             if (
               userId === item.event.sender &&
               profile.avatar_url &&
