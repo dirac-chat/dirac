@@ -29384,3 +29384,101 @@ async fn a_read_places_a_marker_by_the_homeservers_order_not_by_times() {
         .await;
     assert_eq!(marker["event_id"], newer.as_str(), "the marker went back");
 }
+
+/// A thread's summary under its root ("1 reply" and the latest reply) is
+/// shown again after a restart, from what the device stored, as before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_thread_summary_survives_a_restart() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 2, "this test needs two accounts");
+    let dir = data_dir("thread-summary-restart");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &homeserver, &accounts[0]).await;
+    let friend = login(&mut ui, &homeserver, &accounts[1]).await;
+    let room_id = ui
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({"name": "Ferry", "preset": "public_chat"}),
+            },
+        )
+        .await
+        .room_id;
+    ui.request::<p::RoomJoin>(
+        Some(&account),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let root_id = send_now(
+        &mut ui,
+        &friend,
+        &room_id,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "The ferry thread"}),
+    )
+    .await;
+    send_now(
+        &mut ui,
+        &friend,
+        &room_id,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "A reply in it", "m.relates_to": {
+            "rel_type": "m.thread", "event_id": root_id,
+            "is_falling_back": true, "m.in_reply_to": { "event_id": root_id },
+        }}),
+    )
+    .await;
+    send_now(
+        &mut ui,
+        &friend,
+        &room_id,
+        "m.room.message",
+        json!({"msgtype": "m.text", "body": "After the thread"}),
+    )
+    .await;
+    let summary = |list: &[Value]| {
+        list.iter()
+            .find(|item| item["eventId"] == root_id.as_str())
+            .map(|item| item["threadSummary"].clone())
+    };
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
+        .await;
+    let before = ui
+        .wait(timeline, "the root with its summary", |r| {
+            summary(&r.list).filter(|s| s["count"] == 1)
+        })
+        .await;
+    ui.unsubscribe(timeline);
+
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "both accounts restored", |r| {
+        (r.keyed.len() == 2 && r.keyed.values().all(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
+        .await;
+    let after = ui
+        .wait(
+            timeline,
+            "the root with its summary after the restart",
+            |r| summary(&r.list).filter(|s| s["count"] == 1),
+        )
+        .await;
+    assert_eq!(after["count"], before["count"]);
+    drop(ui);
+    backend.shutdown().await;
+}

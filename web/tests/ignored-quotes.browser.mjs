@@ -210,6 +210,15 @@ const run = async () => {
   await line(recent).getByText('Blocked words just now').waitFor(PATIENCE);
   await line(old).getByText('Blocked words from long ago').waitFor(PATIENCE);
   await threadRow.getByText('Blocked words in the thread').waitFor(PATIENCE);
+  // The thread's summary under its root, also after a reload (as v1.9.3).
+  const rootRow = timeline
+    .locator('[data-item-id]')
+    .filter({ has: page.getByText('Thread about the ferry', { exact: true }) });
+  await rootRow.getByText('1 reply').waitFor(PATIENCE);
+  await page.reload();
+  await page.locator(`[data-room-id="${room}"]`).first().waitFor(PATIENCE);
+  await openRoom();
+  await rootRow.getByText('1 reply').waitFor(PATIENCE);
   const pinnedBefore = await pins();
   assert.match(pinnedBefore, /Blocked words from long ago/, 'the pinned answer quotes its message');
   const quoted = await search();
@@ -350,6 +359,7 @@ try {
       replyLines: true,
       pinnedCards: true,
       threadList: true,
+      threadSummaryAfterReload: true,
       recentMentions: true,
       notifications: true,
       searchQuote: true,
