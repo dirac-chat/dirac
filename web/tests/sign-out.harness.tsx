@@ -8,7 +8,7 @@
 
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import { MockBackend, exposeMockBackend } from './support/mockBackend';
@@ -70,6 +70,22 @@ backend.handle('auth.loginPassword', () => {
 exposeMockBackend(backend);
 
 const info = { baseUrl: 'https://matrix.example.org', slidingSync: true } as unknown as ServerInfo;
+// ClientRoot's notification listeners read the data router's route matches.
+const router = createMemoryRouter([
+  {
+    path: '*',
+    element:
+      view === 'login' ? (
+        <ServerInfoProvider value={{ server: 'example.org', info, account: 'pending:slot' }}>
+          <PasswordLoginForm />
+        </ServerInfoProvider>
+      ) : (
+        <ClientRoot>
+          <p>The old chat.</p>
+        </ClientRoot>
+      ),
+  },
+]);
 
 document.documentElement.classList.add(configClass, varsClass);
 createRoot(document.getElementById('root') as HTMLElement).render(
@@ -78,19 +94,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
       <AppBackendProvider value={backend.app}>
         <BackendProvider replica={backend.replica}>
           <ScreenSizeProvider value={ScreenSize.Desktop}>
-            <MemoryRouter>
-              {view === 'login' ? (
-                <ServerInfoProvider
-                  value={{ server: 'example.org', info, account: 'pending:slot' }}
-                >
-                  <PasswordLoginForm />
-                </ServerInfoProvider>
-              ) : (
-                <ClientRoot>
-                  <p>The old chat.</p>
-                </ClientRoot>
-              )}
-            </MemoryRouter>
+            <RouterProvider router={router} />
           </ScreenSizeProvider>
         </BackendProvider>
       </AppBackendProvider>
