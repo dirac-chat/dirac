@@ -227,7 +227,8 @@ export function RoomView({
     view.painted = true;
     if (view.markOnPaint) {
       view.markOnPaint = false;
-      markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.());
+      const acted = { line: visit.divider };
+      markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.(acted));
     }
   }, [markAsRead, roomId, visit]);
   const handleTimelineClosed = useCallback(() => {
@@ -250,7 +251,10 @@ export function RoomView({
       // suggestions, ending an edit or dropping a reply.
       if (view && isKeyHotkey('escape', evt) && !escapeTaken && !escapeUsed(evt)) {
         if (view.painted) {
-          markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.());
+          // The line there is now goes once the read is through, not one
+          // placed meanwhile for a message that came in the background.
+          const acted = { line: visit.divider };
+          markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.(acted));
         } else view.markOnPaint = true;
       }
       if (!roomInputRef.current || editableActiveElement()) return;

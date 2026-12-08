@@ -115,6 +115,7 @@ import {
   dividerKey,
   openingDivider,
   isKeyOf,
+  sameDivider,
   groupImages,
   isShown,
   reachedStart,
@@ -2127,14 +2128,18 @@ export function RoomTimeline({
   // the user's eyes: once it has been on screen in a window in use and the
   // user has gone past it (it is above the view), or at once when they mark
   // the room as read (Mark as Read, Escape).
-  const dismissDivider = useCallback(() => {
-    if (!mainTimeline || visit.divider === null) return;
-    // eslint-disable-next-line no-param-reassign
-    visit.divider = null;
-    // eslint-disable-next-line no-param-reassign
-    visit.readSinceDivider = true;
-    setVisitDivider(null);
-  }, [mainTimeline, visit]);
+  const dismissDivider = useCallback(
+    (acted?: { line: DividerBoundary | null | undefined }) => {
+      if (!mainTimeline || visit.divider === null) return;
+      if (acted && !sameDivider(visit.divider, acted.line)) return;
+      // eslint-disable-next-line no-param-reassign
+      visit.divider = null;
+      // eslint-disable-next-line no-param-reassign
+      visit.readSinceDivider = true;
+      setVisitDivider(null);
+    },
+    [mainTimeline, visit]
+  );
   useLayoutEffect(() => {
     // eslint-disable-next-line no-param-reassign
     visit.dismiss = dismissDivider;
@@ -2199,9 +2204,10 @@ export function RoomTimeline({
   const handleMarkAsRead = () => {
     if (!paintedRef.current) return;
     const offer = unreadTargetRef.current;
+    const acted = { line: visit.divider };
     command('timeline.markRead', { ...params, private: hideActivity })
       .then(() => {
-        dismissDivider();
+        dismissDivider(acted);
         if (unreadTargetRef.current === offer) dismissUnreadTarget();
       })
       .catch((error) => {

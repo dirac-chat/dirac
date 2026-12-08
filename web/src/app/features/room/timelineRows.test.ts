@@ -9,6 +9,7 @@ import {
   dividerKey,
   groupImages,
   openingDivider,
+  sameDivider,
   reachedStart,
   readMarkerIndex,
   rowForEvent,
@@ -257,6 +258,15 @@ test('a room that opens read has no line, whatever its read marker says', () => 
     untilId: dividerKey(later),
   });
   assert.equal(openingDivider([], true, readId), undefined);
+});
+
+test('a line is the same line when it stands above the same event', () => {
+  const line = { beforeId: '$first', untilId: '$last' };
+  assert.equal(sameDivider(line, { ...line }), true);
+  assert.equal(sameDivider(line, { beforeId: '$later' }), false);
+  assert.equal(sameDivider(null, { beforeId: '$later' }), false);
+  assert.equal(sameDivider({ untilId: '$last' }, { untilId: '$last' }), false);
+  assert.equal(sameDivider(null, null), true);
 });
 
 test('a line waiting for a marker further back goes no lower than where it was taken', () => {

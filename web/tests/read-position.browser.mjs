@@ -22,6 +22,12 @@ await friend.join(typing);
 const typingRead = await friend.send(typing, 'Typing read');
 await markers(typing, typingRead, typingRead);
 const sitting = { roomId: typing, name: 'Typing', latest: typingRead };
+// Read to the end as well: Escape is pressed in it while a message comes.
+const pendingRoom = await me.createRoom({ name: 'Pending', preset: 'public_chat' });
+await friend.join(pendingRoom);
+const pendingRead = await friend.send(pendingRoom, 'Pending read');
+await markers(pendingRoom, pendingRead, pendingRead);
+const pending = { roomId: pendingRoom, name: 'Pending', latest: pendingRead };
 // Open at their "New Messages" line, with more unread than a screen holds.
 const holding = await room('Holding');
 const escaping = await room('Escaping');
@@ -243,7 +249,7 @@ try {
         );
         return (
           (below?.innerText ?? '').match(
-            /(?:Typing|Holding|Escaping) (?:live|away|unread|newest)(?: \d+)?/
+            /(?:Typing|Holding|Escaping|Pending) (?:live|away|unread|newest)(?: \d+)?/
           )?.[0] ?? ''
         );
       });
@@ -262,7 +268,7 @@ try {
           );
           return (
             (below?.innerText ?? '').match(
-              /(?:Typing|Holding|Escaping) (?:live|away|unread|newest)(?: \d+)?/
+              /(?:Typing|Holding|Escaping|Pending) (?:live|away|unread|newest)(?: \d+)?/
             )?.[0] ?? ''
           );
         });
@@ -402,6 +408,36 @@ try {
     await eventually(async () => (await lines()).length === 0, PATIENCE).catch(() =>
       assert.fail('the line stays after Escape')
     );
+  });
+
+  // A read on its way takes away only the line there was when the user
+  // asked for it: one placed meanwhile, above a message that came while the
+  // window was in the background, stays.
+  await check('a read on its way leaves a line placed meanwhile', async () => {
+    const controls = (method, ...args) =>
+      page.evaluate(
+        ([name, values]) => Reflect.get(window, 'readControls')[name](...values),
+        /** @type {[string, unknown[]]} */ ([method, args])
+      );
+    await open(pending);
+    assert.deepEqual(await lines(), []);
+    await controls('holdReads', ['room.markRead']);
+    await timeline.hover();
+    await page.keyboard.press('Escape');
+    await eventually(async () => (await controls('heldReadCount')) === 1, PATIENCE).catch(() =>
+      assert.fail('Escape sent no read')
+    );
+    await setFocus(false);
+    pending.latest = await friend.send(pending.roomId, 'Pending away 1');
+    await showsLine('Pending away 1');
+    await eventually(
+      async () => JSON.stringify(await lines()) === JSON.stringify(['Pending away 1']),
+      PATIENCE
+    ).catch(async () => assert.fail(`no line for the message: ${JSON.stringify(await lines())}`));
+    await controls('releaseReads');
+    await pause(SETTLE);
+    assert.deepEqual(await lines(), ['Pending away 1'], 'the read on its way took the new line');
+    await setFocus(true);
   });
 } finally {
   await finish('read position');

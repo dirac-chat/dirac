@@ -60,14 +60,24 @@ export type DividerBoundary = {
   readId?: string;
 };
 
+/** Whether two lines of a visit are the same: one object, or above one event. */
+export const sameDivider = (
+  a: DividerBoundary | null | undefined,
+  b: DividerBoundary | null | undefined
+): boolean => a === b || (!!a && !!b && a.beforeId !== undefined && a.beforeId === b.beforeId);
+
 /** What a visit of a room keeps across the timelines it shows. */
 export type RoomVisit = {
   /** The visit's line, once taken; `null` when it has none. */
   divider?: DividerBoundary | null;
   /** The room was read, up to its newest message, since the line was taken. */
   readSinceDivider?: boolean;
-  /** Takes the line away: the user marked the room as read. */
-  dismiss?: () => void;
+  /**
+   * Takes the line away: the user marked the room as read. Only the line
+   * there was when they did (`acted.line`, taken then): a line placed since,
+   * for a message that came while the read was on its way, stays.
+   */
+  dismiss?: (acted: { line: DividerBoundary | null | undefined }) => void;
 };
 
 export type RowOptions = {
