@@ -38,8 +38,11 @@ const fakeBackend = (accounts: AccountSummary[], removed: string[]) =>
   ({
     accounts: { all: () => accounts },
     client: {
-      request: async (method: string, params: { account: string }) => {
-        removed.push(`${method} ${params.account}`);
+      request: async (
+        method: string,
+        params: { account: string; reason?: string; signIn?: string }
+      ) => {
+        removed.push(`${method} ${params.account} ${params.reason} ${params.signIn}`);
         return { sessionEnded: true, neverReached: false };
       },
     },
@@ -63,7 +66,7 @@ test('signing out one of two accounts deletes the avatars and pack images saved 
   ];
   await removeAccount(fakeBackend(accounts, removed), '@a:example.org', { signIn: 'sign-in-1' });
 
-  assert.deepEqual(removed, ['accounts.remove pending:s1']);
+  assert.deepEqual(removed, ['accounts.remove pending:s1 user sign-in-1']);
   assert.equal(
     (await readAvatarMedia('https://example.org\n@a:example.org\nmxc://example.org/a')).blob,
     undefined

@@ -29,7 +29,8 @@ export type { SessionLeft } from './sessionLeft';
 export { onSessionLeft } from './sessionLeft';
 
 /**
- * Signs an account out of this device and deletes what it stored here. The
+ * Signs an account out of this device and deletes what it stored here, for
+ * the user's press: nothing else calls it. The
  * messages the page wrote down to send, with their files, go first, and a
  * failure to delete them stops the sign-out, to try again; then the backend
  * ends the session and deletes its own stores, and the page what else it
@@ -60,9 +61,15 @@ export const removeAccount = async (
   // goes now, while no later sign-in of the same user can have written its
   // own; it comes back if the removal fails.
   const putBack = takeAccountStorage(account);
-  // That very slot, whatever account key it is listed under by now.
+  // That very slot, whatever account key it is listed under by now, and
+  // only for the sign-in the caller shows: the user pressed for it, on the
+  // screen of a session the homeserver ended or anywhere else.
   const removed = await backend.client
-    .request('accounts.remove', { account: `pending:${slot}` })
+    .request('accounts.remove', {
+      account: `pending:${slot}`,
+      reason: options.ended ? 'sessionEnded' : 'user',
+      signIn,
+    })
     .catch((error: unknown) => {
       unmarkAccountRemoving(account);
       putBack();

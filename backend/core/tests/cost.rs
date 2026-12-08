@@ -64,7 +64,7 @@ impl<S: tracing::Subscriber> Layer<S> for Tally {
 
 async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&pending, homeserver).await;

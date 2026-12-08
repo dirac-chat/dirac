@@ -85,6 +85,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Android shows a notification only for messages you have not read: a late push of a message you read on another device shows nothing, also when you read a later message there, a retried notification goes away once you read its message or mute its room, and a late "all read" from your homeserver leaves the notifications of messages that arrived after it. Server clocks no longer decide what counts as read.
 - Android does not notify about a room you muted in another app, also while Dirac is closed.
 - On Android, a notification that was on its way while you read its room no longer stays shown.
+- When an account cannot start on a device, Dirac no longer says that its homeserver ended the session, and an account is removed from a device only for your own Logout or Log in again, never on its own.
 - An account stays signed in across reloads and restarts on homeservers that renew sign-ins every few minutes: Dirac saves each renewed sign-in before using it, where a reload at the wrong moment, or a save that failed, could leave the account unable to continue and shown as signed out by its homeserver.
 - Deleted text stays deleted in pinned messages, threads, and timelines opened at a message.
 - A delayed send confirmation or an older thread preview cannot bring back a deleted message.

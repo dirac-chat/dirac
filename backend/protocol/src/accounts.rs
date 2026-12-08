@@ -117,6 +117,11 @@ pub enum Attention {
     /// queue are kept: `account.clearCache` again, or the next start of the
     /// app, finishes the clear and starts it.
     ClearUnfinished,
+    /// The account could not start on this device (its stored session could
+    /// not be read or restored, its stores could not be opened). Nothing
+    /// says its session ended: what the device stored is kept, and the app
+    /// tries again at its next start.
+    StartFailed,
 }
 
 /// Why an account was shown as ended or unable to start: only values the
@@ -169,6 +174,18 @@ pub struct Removed {
     pub never_reached: bool,
 }
 
+/// `accounts.beginLogin`: a blank login, for one sign-in attempt.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BeginLoginParams {
+    /// A token the UI made for the attempt that will sign in on this login,
+    /// recorded with it: an `accounts.remove` with `abandonedLogin` and the
+    /// same token may end what the attempt left there, and nothing else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attempt: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct BeginLogin {
@@ -180,6 +197,42 @@ pub struct BeginLogin {
 #[serde(rename_all = "camelCase")]
 pub struct AccountParams {
     pub account: String,
+}
+
+/// Who asks for a removal, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RemoveReason {
+    /// The user pressed for it (Logout, Log in again, Finish signing out),
+    /// for the sign-in named by `sign_in`.
+    User,
+    /// The user pressed for it on the screen of a session the homeserver
+    /// ended: refused unless this backend recorded that the homeserver
+    /// refused the token of the sign-in named by `sign_in`.
+    SessionEnded,
+    /// What a sign-in attempt left on its own login, which the attempt gave
+    /// up: only with the token given to `accounts.beginLogin` for it.
+    AbandonedLogin,
+}
+
+/// `accounts.remove`. An account that is signed in, or was until its
+/// session could not be used, is removed only for the reason given, and
+/// only when it holds: for `user` and `sessionEnded`, the sign-in the UI
+/// shows is the account's; for `abandonedLogin`, the login was begun with
+/// the same `attempt` token. Anything else is refused and nothing changes.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveParams {
+    pub account: String,
+    pub reason: RemoveReason,
+    /// The sign-in the UI shows for the account, if it knows one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<String>,
+    /// For `abandonedLogin`: the attempt's token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub attempt: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

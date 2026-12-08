@@ -14,7 +14,8 @@ use std::{
 use dirac_protocol::{
     BackendError, ErrorCode, Hello, HelloParams, PROTOCOL_VERSION,
     accounts::{
-        AccountPhase, AccountSummary, AppState, Attention, Cleaning, SessionLeft, UnreadTotals,
+        AccountPhase, AccountSummary, AppState, Attention, Cleaning, RemoveParams, RemoveReason,
+        SessionLeft, UnreadTotals,
     },
     push::SetPushTokenParams,
     session::SyncState,
@@ -178,6 +179,10 @@ struct Entry {
     /// A removal recorded by a build from before `cleanup`: read as one.
     #[serde(default, skip_serializing)]
     removing: bool,
+    /// The token of the sign-in attempt this blank login was begun for
+    /// (`accounts.beginLogin`): a removal for `abandonedLogin` must name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attempt_token: Option<String>,
 }
 
 impl Entry {
@@ -190,6 +195,7 @@ impl Entry {
             stranded: None,
             cleanup: None,
             removing: false,
+            attempt_token: None,
         }
     }
 
@@ -647,16 +653,44 @@ impl AppBackend {
     /// Fails, and nothing is recorded, when the registry cannot be stored:
     /// the caller changes nothing then.
     pub async fn begin_cleanup(&self, slot: &str, cleanup: Cleanup) -> Result<Cleanup> {
+        self.begin_cleanup_for(slot, cleanup, None).await
+    }
+
+    /// Records the removal of a slot that `asked` asks for, as
+    /// `begin_cleanup` does, once the registry finds it may go
+    /// (`check_removal`), in the same commit: nothing is recorded or changed
+    /// when it may not.
+    pub async fn begin_removal(&self, slot: &str, asked: &RemoveParams) -> Result<Cleanup> {
+        self.begin_cleanup_for(slot, Cleanup::removal(), Some(asked))
+            .await
+    }
+
+    async fn begin_cleanup_for(
+        &self,
+        slot: &str,
+        cleanup: Cleanup,
+        asked: Option<&RemoveParams>,
+    ) -> Result<Cleanup> {
         let removal = cleanup.ends == Ends::Removed;
+        if let Some(asked) = asked {
+            // Refused before anything changes, the `removing` mark included.
+            let state = self.state.lock().unwrap();
+            if let Some(entry) = state.registry.accounts.iter().find(|e| e.slot == slot) {
+                check_removal(entry, state.summaries.get(slot), asked)?;
+            }
+        }
         if removal {
             // At once, for a claim already waiting for the registry.
             self.state.lock().unwrap().removing.insert(slot.to_owned());
         }
         let recorded = self
-            .commit(|registry| {
+            .commit_seeing(|registry, seen| {
                 let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) else {
                     return Err(BackendError::not_found("no such account"));
                 };
+                if let Some(asked) = asked {
+                    check_removal(entry, seen.summaries.get(slot), asked)?;
+                }
                 let recorded = match entry.cleanup.take() {
                     Some(mut existing) => {
                         if removal {
@@ -825,11 +859,14 @@ impl AppBackend {
         Ok(())
     }
 
-    /// Registers a new, empty account and returns its slot.
-    pub async fn begin_login(&self) -> Result<String> {
+    /// Registers a new, empty account and returns its slot, recording the
+    /// token of the attempt it is for, if any.
+    pub async fn begin_login(&self, attempt: Option<String>) -> Result<String> {
         let slot = random_id();
         self.commit(|registry| {
-            registry.accounts.push(Entry::new(slot.clone()));
+            let mut entry = Entry::new(slot.clone());
+            entry.attempt_token = attempt.filter(|token| !token.is_empty());
+            registry.accounts.push(entry);
             registry.known_slots.push(slot.clone());
             Ok(())
         })
@@ -1057,6 +1094,58 @@ impl AppBackend {
     }
 }
 
+/// Whether `asked` may remove the slot of `entry`, which last reported
+/// `summary`. A blank login (no user, no cleanup) and a stranded copy go for
+/// any reason. A slot with a user, signed in or not, goes only for the
+/// user's press on the sign-in it shows (`user`), for that press on the
+/// screen of a session the homeserver ended, when this backend recorded
+/// exactly that (`sessionEnded`), or for the attempt the login was begun
+/// for (`abandonedLogin` with its token). A slot whose cleanup is recorded
+/// already goes for the user or its attempt.
+fn check_removal(
+    entry: &Entry,
+    summary: Option<&AccountSummary>,
+    asked: &RemoveParams,
+) -> Result<()> {
+    let refused = |why: &str| {
+        Err(BackendError::new(
+            ErrorCode::Conflict,
+            format!("not removed: {why}"),
+        ))
+    };
+    let own_attempt = || {
+        entry.attempt_token.is_some() && entry.attempt_token.as_deref() == asked.attempt.as_deref()
+    };
+    if entry.user_id.is_none() && entry.cleanup.is_none() && !entry.removing {
+        return Ok(());
+    }
+    if entry.cleanup.is_some() || entry.removing {
+        return match asked.reason {
+            RemoveReason::User => Ok(()),
+            RemoveReason::AbandonedLogin if own_attempt() => Ok(()),
+            _ => refused("its sign-out is only finished by the user"),
+        };
+    }
+    let shown = summary.and_then(|s| s.sign_in.as_deref());
+    let same_sign_in = asked.sign_in.as_deref() == shown;
+    match asked.reason {
+        RemoveReason::User if same_sign_in => Ok(()),
+        RemoveReason::User => refused("the sign-in it was asked for is not the account's"),
+        RemoveReason::SessionEnded => {
+            let ended = summary.is_some_and(|s| s.attention == Some(Attention::LoggedOut));
+            if !ended {
+                refused("the homeserver did not end this session")
+            } else if !same_sign_in {
+                refused("the sign-in it was asked for is not the account's")
+            } else {
+                Ok(())
+            }
+        }
+        RemoveReason::AbandonedLogin if own_attempt() => Ok(()),
+        RemoveReason::AbandonedLogin => refused("the attempt did not begin this login"),
+    }
+}
+
 /// Whether a login of `user_id` may switch to the account in `slot`, which
 /// is that user already: only while it is signed in and staying.
 fn switch_to(user_id: &str, removing: bool, summary: &AccountSummary) -> Result<Claim> {
@@ -1155,8 +1244,8 @@ mod tests {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
         let app = AppBackend::load(host.clone()).await.unwrap().app;
-        let first = app.begin_login().await.unwrap();
-        let second = app.begin_login().await.unwrap();
+        let first = app.begin_login(None).await.unwrap();
+        let second = app.begin_login(None).await.unwrap();
 
         host.fail_saving(Some(REGISTRY_KEY));
         let error = app
@@ -1178,13 +1267,123 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn asking(account: &str, reason: RemoveReason) -> RemoveParams {
+        RemoveParams {
+            account: account.to_owned(),
+            reason,
+            sign_in: None,
+            attempt: None,
+        }
+    }
+
+    /// Reports `slot` as signed in as the sign-in `sign_in`, with `attention`.
+    async fn report(app: &AppBackend, slot: &str, sign_in: &str, attention: Option<Attention>) {
+        let mut summary = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        summary.phase = AccountPhase::Ready;
+        summary.sign_in = Some(sign_in.to_owned());
+        summary.attention = attention;
+        app.update_summary(summary).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_account_is_removed_only_for_who_may_ask() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let me = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, me, "login").await.unwrap();
+        report(&app, &slot, "now", None).await;
+        let refused = |result: Result<Cleanup>| {
+            let error = result.expect_err("refused");
+            assert_eq!(error.code, ErrorCode::Conflict, "{}", error.message);
+        };
+
+        // No press at all, a press on another sign-in, a session the
+        // homeserver did not end, an attempt that did not begin this login.
+        refused(
+            app.begin_removal(&slot, &asking(me, RemoveReason::User))
+                .await,
+        );
+        let mut other = asking(me, RemoveReason::User);
+        other.sign_in = Some("before".to_owned());
+        refused(app.begin_removal(&slot, &other).await);
+        let mut ended = asking(me, RemoveReason::SessionEnded);
+        ended.sign_in = Some("now".to_owned());
+        refused(app.begin_removal(&slot, &ended).await);
+        let mut abandoned = asking(me, RemoveReason::AbandonedLogin);
+        abandoned.attempt = Some("someone's".to_owned());
+        refused(app.begin_removal(&slot, &abandoned).await);
+        abandoned.attempt = None;
+        refused(app.begin_removal(&slot, &abandoned).await);
+        // A start that failed here is not a session the homeserver ended.
+        report(&app, &slot, "now", Some(Attention::StartFailed)).await;
+        refused(app.begin_removal(&slot, &ended).await);
+        // Nothing of it changed.
+        let listed = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        assert_eq!(listed.cleaning, None);
+        assert_eq!(app.slot_of(me), Some(slot.clone()));
+        assert!(!app.state.lock().unwrap().removing.contains(&slot));
+
+        // The homeserver ended it: the press on its screen removes it.
+        report(&app, &slot, "now", Some(Attention::LoggedOut)).await;
+        app.begin_removal(&slot, &ended).await.expect("removed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_user_removes_the_sign_in_they_see() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let me = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, me, "login").await.unwrap();
+        report(&app, &slot, "now", Some(Attention::StartFailed)).await;
+        let mut press = asking(me, RemoveReason::User);
+        press.sign_in = Some("now".to_owned());
+        app.begin_removal(&slot, &press).await.expect("removed");
+        // A removal recorded already is finished for the user's press.
+        app.begin_removal(&slot, &asking(me, RemoveReason::User))
+            .await
+            .expect("finished");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_attempt_removes_only_the_login_begun_for_it() {
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let mine = app.begin_login(Some("token".to_owned())).await.unwrap();
+        let theirs = app.begin_login(None).await.unwrap();
+        app.claim(&mine, "@new:example.org", "a").await.unwrap();
+        app.claim(&theirs, "@me:example.org", "b").await.unwrap();
+        report(&app, &theirs, "theirs", None).await;
+        let mut abandoned = asking("@me:example.org", RemoveReason::AbandonedLogin);
+        abandoned.attempt = Some("token".to_owned());
+        let error = app
+            .begin_removal(&theirs, &abandoned)
+            .await
+            .expect_err("not the attempt's");
+        assert_eq!(error.code, ErrorCode::Conflict);
+        abandoned.account = "@new:example.org".to_owned();
+        app.begin_removal(&mine, &abandoned).await.expect("its own");
+        // A blank login goes for anyone, as it holds nothing.
+        let blank = app.begin_login(None).await.unwrap();
+        app.begin_removal(&blank, &asking(&pending_key(&blank), RemoveReason::User))
+            .await
+            .expect("blank");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_second_login_of_a_user_switches_to_its_account() {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
         let app = AppBackend::load(host.clone()).await.unwrap().app;
-        let first = app.begin_login().await.unwrap();
-        let second = app.begin_login().await.unwrap();
+        let first = app.begin_login(None).await.unwrap();
+        let second = app.begin_login(None).await.unwrap();
         let me = "@me:example.org";
         assert_eq!(app.claim(&first, me, "a").await.unwrap(), Claim::Made);
         let mut summary = app
@@ -1249,8 +1448,8 @@ mod tests {
     /// Claims `@me` on a first slot that reports itself signed in, and
     /// opens a second, blank one.
     async fn signed_in_and_blank(app: &AppBackend) -> (String, String) {
-        let first = app.begin_login().await.unwrap();
-        let second = app.begin_login().await.unwrap();
+        let first = app.begin_login(None).await.unwrap();
+        let second = app.begin_login(None).await.unwrap();
         app.claim(&first, "@me:example.org", "a").await.unwrap();
         let mut summary = app
             .accounts()
@@ -1317,7 +1516,7 @@ mod tests {
         assert!(!slots.contains(&first));
         let listed = app.accounts();
         assert_eq!(listed[0].attention, Some(Attention::TeardownUnfinished));
-        let second = app.begin_login().await.unwrap();
+        let second = app.begin_login(None).await.unwrap();
         let refused = app
             .claim(&second, "@me:example.org", "c")
             .await
@@ -1335,8 +1534,8 @@ mod tests {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
         let app = AppBackend::load(host.clone()).await.unwrap().app;
-        let blank = app.begin_login().await.unwrap();
-        let unused = app.begin_login().await.unwrap();
+        let blank = app.begin_login(None).await.unwrap();
+        let unused = app.begin_login(None).await.unwrap();
         app.begin_cleanup(&blank, Cleanup::removal()).await.unwrap();
         drop(app);
 
@@ -1543,7 +1742,7 @@ mod tests {
         app.update_summary(ready.clone()).await.unwrap();
         assert_eq!(listed(&app).attention, Some(Attention::TeardownUnfinished));
         // Nor can one make a cleanup up.
-        let second = app.begin_login().await.unwrap();
+        let second = app.begin_login(None).await.unwrap();
         let mut made_up = ready;
         made_up.slot = second.clone();
         made_up.cleaning = Some(Cleaning {
@@ -1606,7 +1805,7 @@ mod tests {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
         let app = AppBackend::load(host.clone()).await.unwrap().app;
-        let slot = app.begin_login().await.unwrap();
+        let slot = app.begin_login(None).await.unwrap();
         app.claim(&slot, "@me:example.org", "first").await.unwrap();
         // A second login on the slot replaced the claim; the first gives
         // up what it no longer has.
@@ -1710,7 +1909,7 @@ mod tests {
         let dir = temp_dir();
         let host = FlakyHost::new(&dir);
         let app = AppBackend::load(host.clone()).await.unwrap().app;
-        let slot = app.begin_login().await.unwrap();
+        let slot = app.begin_login(None).await.unwrap();
         app.block(&slot);
         let listed = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
         assert_eq!(listed.phase, AccountPhase::Failed);

@@ -61,7 +61,12 @@ try {
   const removal = (await stopped.evaluate(() => window.mockBackend.calls())).find(
     (call) => call.method === 'accounts.remove'
   );
-  assert.deepEqual(removal.params, { account: 'pending:slot-1' }, 'that very slot');
+  // That very slot, for the user's press on the sign-in shown.
+  assert.deepEqual(
+    removal.params,
+    { account: 'pending:slot-1', reason: 'user', signIn: 'sign-in-1' },
+    'that very slot'
+  );
 
   // A sign-out that fails before it starts, from the loading screen: the
   // account stays, and the screen says so.

@@ -214,11 +214,11 @@ commands! {
     "app.dismissSessionsLeft" => AppDismissSessionsLeft(DismissSessionsLeft) -> (), App;
 
     /// Creates a pending account for the `auth.*` commands to log in.
-    "accounts.beginLogin" => AccountsBeginLogin(Empty) -> BeginLogin, App;
+    "accounts.beginLogin" => AccountsBeginLogin(BeginLoginParams) -> BeginLogin, App;
     /// Logs the account out if it can, and deletes its stores. Fails, with
     /// the account kept and marked `teardownUnfinished`, when something
     /// stored could not be deleted; removing it again finishes the job.
-    "accounts.remove" => AccountsRemove(AccountParams) -> Removed, App;
+    "accounts.remove" => AccountsRemove(RemoveParams) -> Removed, App;
     "accounts.reorder" => AccountsReorder(ReorderParams) -> (), App;
     "accounts.setLabel" => AccountsSetLabel(SetLabelParams) -> (), App;
     /// Records the account that is open, so the app reopens to it.

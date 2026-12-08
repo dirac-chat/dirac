@@ -26,7 +26,12 @@ const CLAIMS = 'dirac.addAccountClaims';
 /** The session an attempt's own sign-in made, as the homeserver named it. */
 export type MadeSession = { userId: string; deviceId: string };
 
-type Claim = { state: 'open' | 'canceled'; at: number; made?: MadeSession };
+/**
+ * A claim: whether its attempt was canceled, the session its own sign-in
+ * made, and the token the attempt began its login with, which the backend
+ * asks of a removal for an abandoned login (`accounts.remove`).
+ */
+type Claim = { state: 'open' | 'canceled'; at: number; made?: MadeSession; token?: string };
 type Claims = Record<string, Claim>;
 
 /** How long a canceled attempt's blank slot is left before it is removed: past every wait for a sign-in (a sign-on in the system's browser waits five minutes). */
@@ -71,11 +76,21 @@ export const isCanceled = (key: string): boolean =>
 /** In this tab: pending keys with a sign-in request on its way, and how many. */
 const inFlight = new Map<string, number>();
 
-const quietly = (backend: AppBackend, account: string): Promise<void> =>
-  backend.client.request('accounts.remove', { account }).then(
-    () => undefined,
-    () => undefined
-  );
+/** Tokens of this tab's attempts, by pending key, should storage fail. */
+const tokensHere = new Map<string, string>();
+
+/** Removes what the attempt on `key` left there, as an abandoned login of it. */
+const quietly = (backend: AppBackend, key: string): Promise<void> =>
+  backend.client
+    .request('accounts.remove', {
+      account: key,
+      reason: 'abandonedLogin',
+      attempt: readClaims()[key]?.token ?? tokensHere.get(key),
+    })
+    .then(
+      () => undefined,
+      () => undefined
+    );
 
 /**
  * Whether `summary`, the account on an attempt's slot, is exactly the
@@ -134,7 +149,12 @@ export const cancelClaim = (backend: AppBackend, key: string): Promise<void> => 
 const recordMade = (key: string, made: MadeSession): void => {
   madeHere.set(key, made);
   const claim = readClaims()[key];
-  writeClaim(key, { state: claim?.state ?? 'canceled', at: claim?.at ?? Date.now(), made });
+  writeClaim(key, {
+    ...claim,
+    state: claim?.state ?? 'canceled',
+    at: claim?.at ?? Date.now(),
+    made,
+  });
 };
 
 /**
@@ -252,12 +272,16 @@ export class AddAccountAttempt {
   /** The pending account this attempt signs in on, its own. */
   slot(): Promise<string> {
     if (!this.key) {
-      this.key = this.backend.client.request('accounts.beginLogin', {}).then(({ account }) => {
-        writeClaim(account, { state: 'open', at: Date.now() });
-        this.taken = account;
-        if (this.canceled) cancelClaim(this.backend, account).catch(() => undefined);
-        return account;
-      });
+      const token = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      this.key = this.backend.client
+        .request('accounts.beginLogin', { attempt: token })
+        .then(({ account }) => {
+          tokensHere.set(account, token);
+          writeClaim(account, { state: 'open', at: Date.now(), token });
+          this.taken = account;
+          if (this.canceled) cancelClaim(this.backend, account).catch(() => undefined);
+          return account;
+        });
       this.key.catch(() => {
         this.key = undefined;
       });

@@ -611,8 +611,8 @@ impl Inner {
             Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
                 self.app.dismiss_sessions_left(&dismiss.told).await?,
             ),
-            Request::AccountsBeginLogin(_) => {
-                let slot = self.app.begin_login().await?;
+            Request::AccountsBeginLogin(p) => {
+                let slot = self.app.begin_login(p.attempt).await?;
                 self.start_account(&slot);
                 reply::<AccountsBeginLogin>(BeginLogin {
                     account: pending_key(&slot),
@@ -624,7 +624,8 @@ impl Inner {
                 // Recorded before anything goes: a login of its user no
                 // longer switches to it, and a removal that stops part way
                 // is finished, by the next or at the next start.
-                self.app.begin_cleanup(&slot, Cleanup::removal()).await?;
+                // Only for who may ask it (`AppBackend::begin_removal`).
+                self.app.begin_removal(&slot, &p).await?;
                 // Read before the removal deletes the session.
                 let never_reached = account::stored_never_reached(self.host.as_ref(), &slot).await;
                 let session_ended = self.finish_removal(&slot).await?;

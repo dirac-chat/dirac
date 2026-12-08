@@ -31,6 +31,10 @@ let slots = 0;
 
 const fakeBackend = () => {
   const accounts = new Map<string, Summary>();
+  // The token each blank login was begun with, by its pending key.
+  const tokens = new Map<string, string | undefined>();
+  const tokenOf = (account: string) =>
+    tokens.get(account) ?? tokens.get(`pending:${accounts.get(account)?.slot ?? ''}`);
   const sent: [string, unknown, string | undefined][] = [];
   const backend = {
     accounts: {
@@ -43,6 +47,7 @@ const fakeBackend = () => {
         if (method === 'accounts.beginLogin') {
           slots += 1;
           const key = `pending:s${slots}`;
+          tokens.set(key, (params as { attempt?: string }).attempt);
           accounts.set(key, { account: key, slot: `s${slots}`, phase: 'pending' });
           return { account: key };
         }
@@ -79,7 +84,18 @@ const fakeBackend = () => {
   const signedInBefore = (mxid: string, deviceId: string) => {
     accounts.set(mxid, { account: mxid, slot: 'mine', phase: 'ready', userId: mxid, deviceId });
   };
-  const removals = () => sent.filter(([method]) => method === 'accounts.remove').map(([, p]) => p);
+  /** The removals asked for, each with whether it named the attempt's own token. */
+  const removals = () =>
+    sent
+      .filter(([method]) => method === 'accounts.remove')
+      .map(([, p]) => {
+        const { account, reason, attempt } = p as {
+          account: string;
+          reason: string;
+          attempt?: string;
+        };
+        return { account, reason, token: !!attempt && tokenOf(account) === attempt };
+      });
   return { backend, signIn, signedInBefore, removals, accounts };
 };
 
@@ -123,7 +139,7 @@ test('a login that goes through after its attempt was canceled is signed out aga
   answer({ account: '@new:example.org', deviceId: 'MADE', switched: false });
   await assert.rejects(login, CanceledSignIn);
   // The attempt's own slot, which holds the session its sign-in made.
-  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
   assert.equal(accounts.has('@new:example.org'), false);
   assert.equal(isClaimed(key), false);
 });
@@ -140,7 +156,7 @@ test('a canceled sign-in to an account signed in already leaves that account as 
   // The backend switched to the account it has: the slot stays blank.
   answer({ account: '@me:example.org', deviceId: 'MINE', switched: true });
   await assert.rejects(login, CanceledSignIn);
-  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
   assert.deepEqual(accounts.get('@me:example.org'), {
     account: '@me:example.org',
     slot: 'mine',
@@ -181,7 +197,7 @@ test('a canceled login whose session is still starting is signed out once it say
   });
   settleClaims(backend);
   await settled();
-  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
   assert.equal(isClaimed(key), false);
 });
 
@@ -210,7 +226,7 @@ test('a canceled attempt removes its own blank slot, and a request on it does no
   await new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
-  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
   let started = false;
   await assert.rejects(
     runOnSlot(
@@ -259,7 +275,7 @@ test('a session a canceled attempt recorded as its own is signed out by any tab 
   signIn(key, '@late:example.org', 'LATE');
   settleClaims(backend);
   await settled();
-  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
   assert.equal(accounts.has('@late:example.org'), false);
   assert.equal(isClaimed(key), false);
 });
@@ -327,7 +343,7 @@ test('a token that comes back for a canceled attempt after its slot went signs i
   await new Promise((resolve) => {
     setTimeout(resolve, 0);
   });
-  assert.deepEqual(removals(), [{ account: key }]);
+  assert.deepEqual(removals(), [{ account: key, reason: 'abandonedLogin', token: true }]);
   // The slot is gone and its claim with it; this tab still refuses a login
   // on it (`usablePendingAccount` and `loginWithToken` ask this first).
   assert.equal(isClaimed(key), false);

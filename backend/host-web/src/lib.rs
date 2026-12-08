@@ -28,7 +28,7 @@ use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
     HostKind, Request, Scope, Subscribe, Up,
-    accounts::{AccountSummary, BeginLogin, Removed},
+    accounts::{AccountSummary, BeginLogin, RemoveParams, Removed},
     search::IndexUnavailable,
 };
 use futures_util::{
@@ -1333,7 +1333,7 @@ impl Hub {
             // A removal that stopped part way is finished.
             let hub = hub.clone();
             spawn(async move {
-                if let Err(error) = hub.removal(&slot, false).await {
+                if let Err(error) = hub.removal(&slot, None).await {
                     tracing::warn!(%error, %slot, "could not finish removing an account");
                 }
             });
@@ -1351,13 +1351,15 @@ impl Hub {
     /// worker runs it. The account stays listed until its data is gone, so
     /// a removal that fails can be tried again. A removal asked for while
     /// one runs gets that one's outcome.
-    async fn remove(&self, slot: &str) -> Result<bool, BackendError> {
-        self.removal(slot, true).await
+    async fn remove(&self, slot: &str, asked: &RemoveParams) -> Result<bool, BackendError> {
+        self.removal(slot, Some(asked)).await
     }
 
-    /// Wipes an account whose removal was recorded, after `mark`ing it if
-    /// it was not, and drops it from the registry once its data is gone.
-    async fn removal(&self, slot: &str, mark: bool) -> Result<bool, BackendError> {
+    /// Wipes an account whose removal was recorded, after `mark`ing it for
+    /// the request that asks for it if it was not (which the registry may
+    /// refuse: `AppBackend::begin_removal`), and drops it from the registry
+    /// once its data is gone.
+    async fn removal(&self, slot: &str, mark: Option<&RemoveParams>) -> Result<bool, BackendError> {
         let (taken, was_taken) = oneshot::channel();
         let (done, finished) = oneshot::channel();
         let joined = {
@@ -1407,15 +1409,15 @@ impl Hub {
     async fn wipe(
         &self,
         slot: &str,
-        mark: bool,
+        mark: Option<&RemoveParams>,
         was_taken: oneshot::Receiver<()>,
         finished: oneshot::Receiver<Result<bool, BackendError>>,
     ) -> Result<bool, BackendError> {
-        if mark {
+        if let Some(asked) = mark {
             // Recorded before anything goes: a login of its user no longer
             // switches to it, and a removal that stops part way is
-            // finished.
-            self.app.begin_cleanup(slot, Cleanup::removal()).await?;
+            // finished. Only for who may ask it.
+            self.app.begin_removal(slot, asked).await?;
         } else {
             self.app.cleanup_running(slot, true);
         }
@@ -1516,9 +1518,9 @@ impl Hub {
             Request::AppDismissSessionsLeft(dismiss) => reply::<AppDismissSessionsLeft>(
                 self.app.dismiss_sessions_left(&dismiss.told).await?,
             ),
-            Request::AccountsBeginLogin(_) => {
+            Request::AccountsBeginLogin(p) => {
                 // The tab starts the account's worker by talking to it.
-                let slot = self.app.begin_login().await?;
+                let slot = self.app.begin_login(p.attempt).await?;
                 reply::<AccountsBeginLogin>(BeginLogin {
                     account: pending_key(&slot),
                 })
@@ -1527,7 +1529,7 @@ impl Hub {
                 let slot = slot
                     .ok_or_else(|| BackendError::not_found(format!("no account {}", p.account)))?;
                 reply::<AccountsRemove>(Removed {
-                    session_ended: self.remove(&slot).await?,
+                    session_ended: self.remove(&slot, &p).await?,
                     // A browser reaches whatever homeserver its page can.
                     never_reached: false,
                 })

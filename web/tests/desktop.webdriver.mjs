@@ -1873,9 +1873,16 @@ const run = async () => {
          let connection;
          let account;
          let index = 0;
+         // A removal names the sign-in the account list shows, as the
+         // user's press does.
+         const signIns = {};
+         let listed = false;
          function next() {
            if (index === steps.length) return done(true);
-           const [method, params, scoped] = steps[index];
+           const [method, given, scoped] = steps[index];
+           const params = method === 'accounts.remove'
+             ? { ...given, reason: 'user', signIn: signIns[given.account] }
+             : given;
            invoke('plugin:dirac-host-tauri|send', {
              connection,
              messages: [{ t: 'req', id: index + 1, method, params,
@@ -1884,6 +1891,11 @@ const run = async () => {
          }
          const id = transformCallback((batch) => {
            const list = Array.isArray(batch) ? batch : batch?.message ?? [];
+           for (const down of list) {
+             if (down.t !== 'snap' || down.sub !== 999) continue;
+             for (const summary of down.data ?? []) signIns[summary.account] = summary.signIn;
+             if (!listed) { listed = true; next(); }
+           }
            for (const reply of list) {
              if (reply.t !== 'res' || reply.id !== index + 1) continue;
              if (!reply.ok) return done({ failed: steps[index][0], code: reply.error?.code });
@@ -1893,7 +1905,13 @@ const run = async () => {
            }
          });
          invoke('plugin:dirac-host-tauri|connect', { channel: '__CHANNEL__:' + id })
-           .then((n) => { connection = n; next(); }, () => done(false));`,
+           .then((n) => {
+             connection = n;
+             return invoke('plugin:dirac-host-tauri|send', {
+               connection,
+               messages: [{ t: 'sub', id: 999, stream: 'accounts', params: {} }],
+             });
+           }).catch(() => done(false));`,
         steps
       );
     const runAccountCommands = async (steps) => {

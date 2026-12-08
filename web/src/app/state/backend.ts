@@ -335,4 +335,5 @@ export const showableAccount = (account: AccountSummary | undefined): boolean =>
   account.attention !== 'loggedOut' &&
   account.attention !== 'softLogout' &&
   account.attention !== 'teardownUnfinished' &&
-  account.attention !== 'clearUnfinished';
+  account.attention !== 'clearUnfinished' &&
+  account.attention !== 'startFailed';

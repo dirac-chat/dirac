@@ -219,7 +219,9 @@ const writeSession = async (context, slot, value) => {
 const waitsForTheUser = async (page, userId, before, what, reason, since) => {
   const ended = page.getByTestId('session-ended');
   await ended.waitFor(PATIENCE);
-  await ended.getByText(/ has (ended|expired)\. Log in again to continue\.$/).waitFor(PATIENCE);
+  await ended
+    .getByText(/( has (ended|expired)| on this device)\. Log in again to continue\.$/)
+    .waitFor(PATIENCE);
   await tellsWhy(page, before.slot, reason, since, what);
   const deadline = Date.now() + LEFT_ALONE_MS;
   while (Date.now() < deadline) {
@@ -272,6 +274,12 @@ const cases = {
       REASONS.startFailed,
       since
     );
+    // Said as what it is: this device could not start it, not that its
+    // homeserver ended it.
+    await page
+      .getByTestId('session-ended')
+      .getByText(/^Dirac could not start .+ on this device\. Log in again to continue\.$/)
+      .waitFor(PATIENCE);
     // As it was: the account opens again.
     await page.goto(`${base}/config.json`);
     await sleep(3000);

@@ -2643,7 +2643,6 @@ impl Inner {
         let sync = active.sync.clone();
         let ended = active.ended.clone();
         let search = active.search.clone();
-        let queue_gate = active.queue_gate.clone();
         active.keep(spawn(async move {
             // The media route gets the token the client holds, which was
             // stored before the client took it up (`prepare_client`). The
@@ -2695,9 +2694,9 @@ impl Inner {
                             // back, and a sync left running asks again and
                             // again.
                             super::stop_sync(&sync).await;
-                            // What was queued must not go out when the
-                            // account signs in again on these stores.
-                            super::send_queue::purge(&session_client, &queue_gate).await;
+                            // What was queued stays: nothing of the account
+                            // goes before the user asks for it, and it goes
+                            // with the account's stores when they do.
                             this.stop_uploads();
                             // The SDK may leave its sync in an error state
                             // for this: the session shows it as stopped.
@@ -3249,7 +3248,9 @@ impl Inner {
     }
 
     /// Shows an account that could not start again: with a clear of its
-    /// cache to finish, as such, never as a session that ended.
+    /// cache to finish, as such; otherwise as a start that failed here.
+    /// Never as a session that ended: only the homeserver says that, and
+    /// nothing that stopped this start was its word.
     fn start_failed(&self, error: &BackendError, clearing: bool) {
         tracing::error!(slot = %self.slot, %error, "could not start the account again");
         let why = Why {
@@ -3270,7 +3271,7 @@ impl Inner {
             s.attention = Some(if clearing {
                 Attention::ClearUnfinished
             } else {
-                Attention::LoggedOut
+                Attention::StartFailed
             });
         });
         self.phase
@@ -3426,7 +3427,7 @@ pub(super) mod tests {
 
         let shown = account.current_summary();
         assert_eq!(shown.phase, AccountPhase::Failed);
-        assert_eq!(shown.attention, Some(Attention::LoggedOut));
+        assert_eq!(shown.attention, Some(Attention::StartFailed));
         let told = shown.why_ended.expect("the summary tells why");
         assert_eq!(told.what, WhyEndedWhat::StartFailed);
         assert_eq!(told.error, Some(ErrorCode::Internal));
@@ -4402,7 +4403,7 @@ pub(super) mod tests {
                 .expect("discovered");
             account
         };
-        let first_slot = app.begin_login().await.unwrap();
+        let first_slot = app.begin_login(None).await.unwrap();
         let first = start(&first_slot).await;
         first
             .inner
@@ -4415,7 +4416,7 @@ pub(super) mod tests {
         // the first, and the homeserver refuses, this once, to sign out
         // the device the second login made.
         homeserver.logout_status.store(400, Ordering::SeqCst);
-        let second_slot = app.begin_login().await.unwrap();
+        let second_slot = app.begin_login(None).await.unwrap();
         let second = start(&second_slot).await;
         let switched = second
             .inner
@@ -5736,7 +5737,7 @@ pub(super) mod tests {
             .await
             .unwrap()
             .app
-            .begin_login()
+            .begin_login(None)
             .await
             .unwrap();
         let left = std::path::PathBuf::from(host.store_location(&slot, Stores::Login("login-a")));

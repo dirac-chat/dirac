@@ -118,6 +118,12 @@ const request = (page, method, params, account) =>
     page.evaluate(([m, p, a]) => window.backendHarness.request(m, p, a), [method, params, account])
   );
 
+/** Removes an account as the user's press does (`removeAsUser`). */
+const removeAsUser = (page, account) =>
+  trace('accounts.remove', () =>
+    page.evaluate((a) => window.backendHarness.removeAsUser(a), account)
+  );
+
 const open = (page, stream, params, account) =>
   trace(`open ${stream}`, () =>
     page.evaluate(([s, p, a]) => window.backendHarness.open(s, p, a), [stream, params, account])
@@ -659,7 +665,7 @@ try {
   uploads.mode = 'pass';
 
   // Carol is done; the rest is about Alice and Bob.
-  await request(first, 'accounts.remove', { account: carol });
+  await removeAsUser(first, carol);
   await until(first, accountsSub, 'two accounts again', (s) => s.items.length === 2);
 
   // Second tab: no login, the same workers. It shows the other account.
@@ -1191,7 +1197,7 @@ try {
   );
   await second.evaluate((worker) => worker.postMessage({ t: 'hangDeletion' }), hungWorker);
   const removeAsked = Date.now();
-  await request(second, 'accounts.remove', { account: bob });
+  await removeAsUser(second, bob);
   const hungRemoveMs = Date.now() - removeAsked;
   assert.ok(hungRemoveMs < 40_000, `a removal behind a hung deletion took ${hungRemoveMs} ms`);
   assert.equal(await appValue(second, bobKey), null, 'the key survived removal');
@@ -1559,7 +1565,7 @@ try {
   );
   await second.waitForTimeout(3_000);
   const removeMs = await quick('removing an account just after a login', () =>
-    request(second, 'accounts.remove', { account: carolLate })
+    removeAsUser(second, carolLate)
   );
   await storesGone(second, carolLateSlot);
 
@@ -1575,7 +1581,7 @@ try {
       opening.onerror = () => reject(opening.error);
     });
   }, `dirac-${aliceSlot}:`);
-  const refusedRemoval = await request(second, 'accounts.remove', { account: alice }).then(
+  const refusedRemoval = await removeAsUser(second, alice).then(
     () => undefined,
     (error) => error.message
   );
@@ -1588,7 +1594,7 @@ try {
     [[alice, 'teardownUnfinished']]
   );
   await second.evaluate(() => window.heldDatabase.close());
-  const finished = await request(second, 'accounts.remove', { account: alice });
+  const finished = await removeAsUser(second, alice);
   assert.equal(finished.sessionEnded, true);
   await until(second, reloaded, 'no account left', (s) => s.items.length === 0);
   await storesGone(second, aliceSlot);
@@ -1702,7 +1708,7 @@ try {
   );
   await third.evaluate((account) => {
     window.removals = Promise.allSettled(
-      [0, 1].map(() => window.backendHarness.request('accounts.remove', { account }))
+      [0, 1].map(() => window.backendHarness.removeAsUser(account))
     ).then((all) =>
       all.map((r) => (r.status === 'fulfilled' ? { ok: r.value } : { error: r.reason.message }))
     );

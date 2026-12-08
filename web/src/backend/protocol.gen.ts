@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 44;
+export const PROTOCOL_VERSION = 45;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -165,7 +165,7 @@ export type AttachmentThumbnail = { file: FileRef, mimeType: string, width: numb
 /**
  * Why an account wants the user's attention.
  */
-export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished" | "clearUnfinished";
+export type Attention = "verify" | "recover" | "softLogout" | "loggedOut" | "teardownUnfinished" | "clearUnfinished" | "startFailed";
 
 export type BackendError = { code: ErrorCode, message: string, matrix?: MatrixErrorInfo, };
 
@@ -224,6 +224,17 @@ export type BeginLogin = {
  * The pending account key that the `auth.*` commands then use.
  */
 account: string, };
+
+/**
+ * `accounts.beginLogin`: a blank login, for one sign-in attempt.
+ */
+export type BeginLoginParams = {
+/**
+ * A token the UI made for the attempt that will sign in on this login,
+ * recorded with it: an `accounts.remove` with `abandonedLogin` and the
+ * same token may end what the attempt left there, and nothing else.
+ */
+attempt?: string, };
 
 export type CallIntent = "audio" | "video";
 
@@ -1793,6 +1804,28 @@ switched: boolean, };
 export type RegistrationStatus = "open" | "disabled" | "limited" | "invalid";
 
 /**
+ * `accounts.remove`. An account that is signed in, or was until its
+ * session could not be used, is removed only for the reason given, and
+ * only when it holds: for `user` and `sessionEnded`, the sign-in the UI
+ * shows is the account's; for `abandonedLogin`, the login was begun with
+ * the same `attempt` token. Anything else is refused and nothing changes.
+ */
+export type RemoveParams = { account: string, reason: RemoveReason,
+/**
+ * The sign-in the UI shows for the account, if it knows one.
+ */
+signIn?: string,
+/**
+ * For `abandonedLogin`: the attempt's token.
+ */
+attempt?: string, };
+
+/**
+ * Who asks for a removal, and why.
+ */
+export type RemoveReason = "user" | "sessionEnded" | "abandonedLogin";
+
+/**
  * How a logout or a removal went.
  */
 export type Removed = {
@@ -3144,8 +3177,8 @@ export interface Commands {
   'app.hello': { params: HelloParams; result: Hello };
   'app.state': { params: Empty; result: AppState };
   'app.dismissSessionsLeft': { params: DismissSessionsLeft; result: null };
-  'accounts.beginLogin': { params: Empty; result: BeginLogin };
-  'accounts.remove': { params: AccountParams; result: Removed };
+  'accounts.beginLogin': { params: BeginLoginParams; result: BeginLogin };
+  'accounts.remove': { params: RemoveParams; result: Removed };
   'accounts.reorder': { params: ReorderParams; result: null };
   'accounts.setLabel': { params: SetLabelParams; result: null };
   'accounts.setActive': { params: AccountParams; result: null };

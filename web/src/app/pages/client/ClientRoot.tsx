@@ -333,10 +333,12 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
   const who = summary.userId ?? 'this account';
   const busy = state.status === AsyncStatus.Loading;
 
-  const text =
-    summary.attention === 'softLogout'
-      ? `The session of ${who} has expired. Log in again to continue.`
-      : `The session of ${who} has ended. Log in again to continue.`;
+  let text = `The session of ${who} has ended. Log in again to continue.`;
+  if (summary.attention === 'softLogout') {
+    text = `The session of ${who} has expired. Log in again to continue.`;
+  } else if (summary.attention === 'startFailed') {
+    text = `Dirac could not start ${who} on this device. Log in again to continue.`;
+  }
   // What this device noted when it showed the account so, if it did.
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');

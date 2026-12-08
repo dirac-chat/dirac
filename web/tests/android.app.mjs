@@ -2661,10 +2661,22 @@ const run = async () => {
     const { invoke, transformCallback } = window.__TAURI_INTERNALS__;
     return new Promise((resolve) => {
       let connection;
+      let asked = false;
       const id = transformCallback((batch) => {
         const list = Array.isArray(batch) ? batch : batch?.message ?? [];
         [].concat(list).forEach((down) => {
           if (down?.t === 'res' && down.id === 1) resolve(down.ok ? true : down.error);
+          // Removed as the user's press does: for the sign-in the account
+          // list shows.
+          if (down?.t === 'snap' && down.sub === 999 && !asked) {
+            asked = true;
+            const signIn = (down.data ?? []).find((each) => each.account === account)?.signIn;
+            const params = { account, reason: 'user', signIn };
+            invoke('plugin:dirac-host-tauri|send', {
+              connection,
+              messages: [{ t: 'req', id: 1, method: 'accounts.remove', params }],
+            }).catch((error) => resolve(String(error)));
+          }
         });
       });
       setTimeout(() => resolve('no answer in 60 s'), 60_000);
@@ -2673,7 +2685,7 @@ const run = async () => {
           connection = number;
           return invoke('plugin:dirac-host-tauri|send', {
             connection,
-            messages: [{ t: 'req', id: 1, method: 'accounts.remove', params: { account } }],
+            messages: [{ t: 'sub', id: 999, stream: 'accounts', params: {} }],
           });
         })
         .catch((error) => resolve(String(error)));

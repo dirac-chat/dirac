@@ -510,7 +510,7 @@ try {
           after.some((a) => a.account === account && a.phase === 'ready'),
           JSON.stringify(after)
         );
-        await request(newer, 'accounts.remove', { account });
+        await newer.evaluate((a) => window.backendHarness.removeAsUser(a), account);
         outcome.handoverDuringLogout = true;
       } finally {
         await context.close();
@@ -570,7 +570,7 @@ try {
         );
         assert.equal(typeof count.count, 'number');
         const takeoverMs = Date.now() - asked;
-        await request(newer, 'accounts.remove', { account });
+        await newer.evaluate((a) => window.backendHarness.removeAsUser(a), account);
         outcome.handoverWithIndexStuck = { takeoverMs };
       } finally {
         await context.close();

@@ -335,7 +335,7 @@ const run = async (first) => {
   const mine = await fetched(myPreview);
   assert.ok(Array.isArray(mine) && mine.length > 0, `the first account's own file: ${mine}`);
   assert.notDeepEqual(mine, carolPicture);
-  await call('accounts.remove', { account: carol });
+  await harness.evaluate((a) => window.backendHarness.removeAsUser(a), carol);
   await harness.close();
 
   await uploading('a held picture')

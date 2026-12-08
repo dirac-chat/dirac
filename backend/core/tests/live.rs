@@ -23,7 +23,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use dirac_core::protocol::{
     self as p, Capability, Empty, ErrorCode, HelloParams, PROTOCOL_VERSION, RawRequestParams,
-    accounts::AccountParams,
+    accounts::{RemoveParams, RemoveReason},
     auth::{
         LoginPasswordParams, LoginSsoParams, RegisterFlowsParams, RegisterParams,
         RegistrationStatus, ResetPasswordParams, SsoAction, SsoUrlParams,
@@ -66,7 +66,7 @@ use support::{
 /// Logs an account in on a fresh slot and returns its MXID.
 async fn login(ui: &mut Ui, homeserver: &str, account: &TestAccount) -> String {
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     let info = ui.discover(&pending, homeserver).await;
@@ -1280,10 +1280,16 @@ async fn two_accounts_talk_and_survive_a_restart() {
         .to_owned();
     assert!(dir.join("stores").join(&bob_slot).exists());
     let before = ui.replica(accounts_sub).upserts.len();
+    let bob_sign_in = ui.replica(accounts_sub).keyed[&bob]["signIn"]
+        .as_str()
+        .map(str::to_owned);
     ui.request::<p::AccountsRemove>(
         None,
-        AccountParams {
+        RemoveParams {
             account: bob.clone(),
+            reason: RemoveReason::User,
+            sign_in: bob_sign_in,
+            attempt: None,
         },
     )
     .await;
@@ -16181,7 +16187,7 @@ async fn single_sign_on_comes_back_to_a_loopback_address() {
     assert!(hello.capabilities.contains(&Capability::SsoLoopback));
 
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&pending, &homeserver).await;
@@ -16262,7 +16268,7 @@ async fn an_account_stopped_right_after_it_starts_stops() {
     let quick = std::time::Duration::from_secs(8);
     let log_in = async |ui: &mut Ui| {
         let pending = ui
-            .request::<p::AccountsBeginLogin>(None, Empty {})
+            .request::<p::AccountsBeginLogin>(None, Default::default())
             .await
             .account;
         ui.discover(&pending, &homeserver).await;
@@ -16553,7 +16559,7 @@ async fn a_refresh_while_an_account_starts_is_stored_before_its_new_token_is_use
     let backend = Backend::start(host.clone()).await.expect("backend starts");
     let mut ui = Ui::connect(&backend);
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&pending, &proxy.url).await;
@@ -16721,6 +16727,15 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
         .await
         .expect("the restore reaches the hold");
     let mut ui = Ui::connect(&backend);
+    // The sign-in the user sees, which the restore reported before the hold.
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    let sign_in = ui
+        .wait(accounts_sub, "the sign-in to be reported", |r| {
+            r.keyed
+                .get(&mxid)
+                .and_then(|s| s["signIn"].as_str().map(str::to_owned))
+        })
+        .await;
     let logged_out = logouts();
     let release = async {
         tokio::time::sleep(hold).await;
@@ -16729,8 +16744,11 @@ async fn an_account_stopped_while_it_restores_stays_stopped() {
     let (removed, ()) = tokio::join!(
         ui.request::<p::AccountsRemove>(
             None,
-            AccountParams {
+            RemoveParams {
                 account: mxid.clone(),
+                reason: RemoveReason::User,
+                sign_in: Some(sign_in),
+                attempt: None,
             },
         ),
         release,
@@ -16772,7 +16790,7 @@ async fn a_login_waits_for_its_slot_to_start() {
     let mut ui = Ui::connect(&backend);
     let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     tokio::time::timeout(PATIENCE, host.reached())
@@ -16819,7 +16837,7 @@ async fn a_login_waits_for_its_slot_to_start() {
         "the account was marked logged out"
     );
     let again = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&again, &homeserver).await;
@@ -16885,7 +16903,7 @@ async fn single_sign_on_goes_through_the_homeserver_page() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&pending, &proxy.url).await;
@@ -16939,7 +16957,7 @@ async fn single_sign_on_goes_through_the_homeserver_page() {
 /// A pending account, with the server looked up.
 async fn pending_on(ui: &mut Ui, server: &str) -> String {
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&pending, server).await;
@@ -17652,7 +17670,7 @@ async fn a_limited_login_says_when_to_try_again() {
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
     let pending = ui
-        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .request::<p::AccountsBeginLogin>(None, Default::default())
         .await
         .account;
     ui.discover(&pending, &proxy.url).await;
@@ -17703,7 +17721,7 @@ async fn an_account_signs_in_once_per_device() {
     let account = &accounts[0];
     let begin = async |ui: &mut Ui| {
         let pending = ui
-            .request::<p::AccountsBeginLogin>(None, Empty {})
+            .request::<p::AccountsBeginLogin>(None, Default::default())
             .await
             .account;
         ui.discover(&pending, &homeserver).await;
