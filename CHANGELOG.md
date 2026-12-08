@@ -10,6 +10,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Recent Mentions updates when you remove your room nickname, even if a page of results is still loading.
 - Escape keeps unsaved settings edits when Save rejects them.
 - A room opened offline shows its New Messages line once Dirac reconnects and confirms there are unread messages.
+- When the homeserver stops accepting the place a room's search history download had got to, Dirac goes on from where the page before it started, so no messages of the room are left out of search.
+- Resetting a search index that cannot be read keeps your choice to index messages.
+- Right after Dirac restarts, pinned messages and View Source no longer show a deleted message's text while the deletion is still being found again.
 
 ## [v2.0.0-alpha.2] - 2026-12-08
 
