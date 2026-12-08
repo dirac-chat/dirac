@@ -128,7 +128,12 @@ const newDevice = async (from = browser, { seen = false } = {}) => {
     })
   );
   const page = await context.newPage();
-  await keepLinkPreviewsOff(page);
+  // The verification dialog can cover the room's question. Finish the
+  // verification before trying to answer it.
+  await keepLinkPreviewsOff(
+    page,
+    page.locator('body:not(:has([data-testid="verification-dialog"]))')
+  );
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   pages.push(page);

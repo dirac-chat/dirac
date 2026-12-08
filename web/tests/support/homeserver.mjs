@@ -226,18 +226,20 @@ export const say = async (page, text) => {
  * Answers a question the app asks once on a device, the first time an
  * encrypted room is open, for the suites that are not about it: link
  * previews stay off there. The answer is given whenever the question is in
- * the way of a step.
+ * the way of a step. A narrower scope can defer the answer while a dialog
+ * is open.
  */
-export const keepLinkPreviewsOff = (page) =>
-  page.addLocatorHandler(page.getByText('Show link previews here?'), async () => {
-    const question = page.getByText('Show link previews here?');
-    const keepOff = page.getByRole('button', { name: 'Keep off', exact: true });
+export const keepLinkPreviewsOff = (page, scope = page) => {
+  const question = scope.getByText('Show link previews here?');
+  return page.addLocatorHandler(question, async () => {
+    const keepOff = scope.getByRole('button', { name: 'Keep off', exact: true });
     // The question goes with its room: a room that closes meanwhile (the
     // account was removed from it) leaves nothing to answer.
     await keepOff.click({ timeout: 10_000 }).catch(async (error) => {
       if (await question.isVisible()) throw error;
     });
   });
+};
 
 /**
  * The dialog a sign-in opens to verify the new device: the one the sidebar
