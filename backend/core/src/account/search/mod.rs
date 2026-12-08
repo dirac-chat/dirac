@@ -536,6 +536,9 @@ pub(crate) struct SearchIndex {
     /// What such a page said was deleted is not known yet, so a copy of
     /// one of their events is not known to be undeleted.
     lost_rooms: Mutex<Option<HashMap<String, usize>>>,
+    /// Counts the user's choices to index or not: a read of the index's
+    /// state begun before one is older than it, and is not taken (`load`).
+    choices: std::sync::atomic::AtomicU64,
     /// Moves to `true` once `lost_rooms` is known.
     lost_known: watch::Sender<bool>,
     #[cfg(test)]
@@ -621,6 +624,7 @@ impl SearchIndex {
             stop_fetch_at: Mutex::new(None),
             lost_rooms: Mutex::new(None),
             lost_known: watch::channel(false).0,
+            choices: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             drain_held: tokio::sync::RwLock::new(()),
             #[cfg(test)]
@@ -904,7 +908,13 @@ impl SearchIndex {
     /// Reads what the rest of the backend keeps of the index: whether it is
     /// on, and the rooms picked.
     async fn load(&self) {
-        if let Ok(Reply::State(state)) = self.run(Op::State).await {
+        // A choice the user made while this read was on its way is newer
+        // than what it answers: the answer does not replace it.
+        let choices = self.choices.load(std::sync::atomic::Ordering::SeqCst);
+        let unchanged = || self.choices.load(std::sync::atomic::Ordering::SeqCst) == choices;
+        if let Ok(Reply::State(state)) = self.run(Op::State).await
+            && unchanged()
+        {
             self.enabled.send_replace(state.enabled);
             self.settled.send_replace(state.settled);
         }
@@ -930,11 +940,15 @@ impl SearchIndex {
     /// is read, what the sync brings is written as read under no known
     /// choice, which the index takes only while the choice did not change.
     async fn load_choice(&self) {
+        let choices = self.choices.load(std::sync::atomic::Ordering::SeqCst);
         let choice = match self.run(Op::Choice).await {
             Ok(Reply::Count(choice)) => Some(choice),
             _ => None,
         };
-        *self.choice.lock().unwrap() = choice;
+        // Read before a newer choice was made: that one reads its own.
+        if self.choices.load(std::sync::atomic::Ordering::SeqCst) == choices {
+            *self.choice.lock().unwrap() = choice;
+        }
     }
 
     /// The choice what the sync brings now is read under.
@@ -2039,9 +2053,15 @@ impl Active {
         let was = self.search.indexing();
         if params.only_if_unset {
             *self.search.handed.lock().unwrap() = Some(params.enabled);
+            self.search
+                .choices
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.search.change(Op::SetDefault(params.enabled)).await?;
             self.search.load().await;
         } else {
+            self.search
+                .choices
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.search.change(Op::SetEnabled(params.enabled)).await?;
             self.search.enabled.send_replace(params.enabled);
             self.search.settled.send_replace(true);
