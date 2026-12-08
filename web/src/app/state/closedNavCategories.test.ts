@@ -1,7 +1,11 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createStore } from 'jotai';
+import { enableMapSet } from 'immer';
 import { makeClosedNavCategoriesAtom } from './closedNavCategories';
+
+// As the app does at start.
+enableMapSet();
 
 const withStorage = (t: TestContext, items: Record<string, string>) => {
   const store = new Map(Object.entries(items));
@@ -17,27 +21,42 @@ const withStorage = (t: TestContext, items: Record<string, string>) => {
   return store;
 };
 
-test('sections closed in Direct Messages stay closed in Home', (t) => {
-  withStorage(t, {
+test('a merged section starts closed only where both lists had it closed', (t) => {
+  const storage = withStorage(t, {
     'closedNavCategories@riley:example.org': JSON.stringify([
       'direct|pinned',
+      'home|pinned',
       'direct|muted',
-      'direct|threads',
+      'home|threads',
       'direct|direct',
       'home|room',
     ]),
   });
   const closed = createStore().get(makeClosedNavCategoriesAtom('@riley:example.org'));
+  assert.deepEqual([...closed].sort(), ['direct|direct', 'home|pinned', 'home|room'].sort());
+  // Taken over once: what it is now is what is kept.
   assert.deepEqual(
-    [...closed].sort(),
-    ['direct|direct', 'home|muted', 'home|pinned', 'home|room', 'home|threads'].sort()
+    JSON.parse(storage.get('closedNavCategories@riley:example.org') ?? '[]').sort(),
+    ['direct|direct', 'home|pinned', 'home|room'].sort()
   );
+  assert.equal(storage.get('closedNavCategoriesMerged@riley:example.org'), 'true');
 });
 
-test('sections closed in Home stay as they were', (t) => {
+test('a list written since the merge is read as it is', (t) => {
   withStorage(t, {
-    'closedNavCategories@riley:example.org': JSON.stringify(['home|pinned', 'direct|pinned']),
+    'closedNavCategories@riley:example.org': JSON.stringify(['home|pinned', 'home|muted']),
+    'closedNavCategoriesMerged@riley:example.org': 'true',
   });
   const closed = createStore().get(makeClosedNavCategoriesAtom('@riley:example.org'));
-  assert.deepEqual([...closed], ['home|pinned']);
+  assert.deepEqual([...closed].sort(), ['home|muted', 'home|pinned']);
+});
+
+test('closing a section after the merge is kept as it is', (t) => {
+  const storage = withStorage(t, {});
+  const store = createStore();
+  const closedAtom = makeClosedNavCategoriesAtom('@riley:example.org');
+  store.set(closedAtom, { type: 'PUT', categoryId: 'home|pinned' });
+  const again = createStore().get(makeClosedNavCategoriesAtom('@riley:example.org'));
+  assert.deepEqual([...again], ['home|pinned']);
+  assert.equal(storage.get('closedNavCategoriesMerged@riley:example.org'), 'true');
 });

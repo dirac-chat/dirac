@@ -243,9 +243,37 @@ try {
     });
   }
 
+  // A section closed in the old Direct Messages list alone does not start
+  // Home's merged section closed: the rooms pinned in Home stay in sight.
+  const pinned = listRooms[1];
+  const pins = (await me.getAccountData('chat.dirac.pinned_rooms').catch(() => null)) ?? {};
+  await me.setAccountData('chat.dirac.pinned_rooms', {
+    ...pins,
+    room_ids: [...(pins.room_ids ?? []), pinned],
+  });
+  const pinnedSection = page
+    .locator('[data-category-id="home|pinned"]')
+    .locator('xpath=ancestor::header/parent::*');
+  await pinnedSection.locator(`[data-room-id="${pinned}"]`).waitFor(PATIENCE);
+  // As a build from before the merge left the list: Direct's Pinned closed.
+  await page.evaluate((userId) => {
+    localStorage.setItem(`closedNavCategories${userId}`, JSON.stringify(['direct|pinned']));
+    localStorage.removeItem(`closedNavCategoriesMerged${userId}`);
+  }, me.userId);
+  await page.reload();
+  await list.getByText('People', { exact: true }).waitFor(PATIENCE);
+  await page.locator('[data-category-id="home|pinned"]').waitFor(PATIENCE);
+  await pinnedSection
+    .locator(`[data-room-id="${pinned}"]`)
+    .waitFor({ timeout: 10_000 })
+    .catch(() => {
+      throw new Error("Direct's old closed Pinned section hid Home's pinned room");
+    });
+
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
+      oldCollapse: true,
       people: PEOPLE,
       rooms: ROOMS,
       gaps: 0,
