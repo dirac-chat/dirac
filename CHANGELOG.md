@@ -98,6 +98,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The shield on your account's picture points to other devices whose verification cannot be checked for two minutes at most; Settings > Devices keeps showing them.
 - When you verify another device from this one, the end of the verification says that device is verified only once Settings > Devices shows it verified. Sign Out at your account's identity provider checks that the device is still signed in before it opens the provider's page.
 - The end of a verification of another device says Dirac could not check that device when the check has not settled after 30 seconds, or when the device has no encryption keys.
+- A device signed by an identity it never verified, as one that replaced yours, does not ask your other devices for your account's keys until you verify it.
 - Sign Out in Settings > Devices stays available when your homeserver cannot say where devices are signed out, for an account that signs in with a password or that the homeserver said has no identity provider; a provider it named keeps its pages.
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
