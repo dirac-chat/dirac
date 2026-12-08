@@ -70,6 +70,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
 - A reply shows the message it answers instead of "Failed to load message" when that message is loaded after the reply, such as a message right above it after a reload or one further up once you scroll to it.
+- A reply to a message the room has not loaded shows that message instead of "Failed to load message": Dirac fetches it, a few at a time, waits as long as the homeserver asks when it is busy, follows its edits and deletions (also in pinned messages), decrypts it once its key arrives, and shows "Failed to load message" only for a message the homeserver does not have or will not show.
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 

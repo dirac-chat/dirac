@@ -165,6 +165,21 @@ pub(super) fn latest_content(original: &Value, edits: &[Value]) -> Option<Value>
         .map(|(_, content)| content.clone())
 }
 
+/// The edit the homeserver bundles with an event, decrypted when it is
+/// encrypted.
+pub(super) async fn bundled_edit_of(room: &Room, event: &Value) -> Option<Value> {
+    let edit = event.pointer("/unsigned/m.relations/m.replace")?;
+    if edit["type"] != ENCRYPTED {
+        return Some(edit.clone());
+    }
+    let raw: Raw<Value> = Raw::new(edit).ok()?;
+    let decrypted = room
+        .decrypt_event(raw.cast_ref_unchecked(), None)
+        .await
+        .ok()?;
+    raw_value(decrypted.raw()).filter(|edit| edit["type"] != ENCRYPTED)
+}
+
 /// What is left of an event a redaction names, for `latest_content`.
 fn redacted_stub(event_id: &str) -> Value {
     serde_json::json!({ "event_id": event_id, "content": {} })
@@ -173,16 +188,7 @@ fn redacted_stub(event_id: &str) -> Value {
 impl Active {
     /// The latest edit the homeserver bundled with an event, readable.
     pub(super) async fn bundled_edit(&self, room: &Room, event: &Value) -> Option<Value> {
-        let edit = event.pointer("/unsigned/m.relations/m.replace")?;
-        if edit["type"] != ENCRYPTED {
-            return Some(edit.clone());
-        }
-        let raw: Raw<Value> = Raw::new(edit).ok()?;
-        let decrypted = room
-            .decrypt_event(raw.cast_ref_unchecked(), None)
-            .await
-            .ok()?;
-        raw_value(decrypted.raw()).filter(|edit| edit["type"] != ENCRYPTED)
+        bundled_edit_of(room, event).await
     }
 
     /// The names that count besides the user ID, with `names`.

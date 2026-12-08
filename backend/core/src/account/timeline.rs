@@ -113,6 +113,8 @@ pub(crate) struct Timelines {
     /// Whether each poll end by someone other than the poll's creator
     /// counts, by its event ID: see [`Timelines::end_counts`].
     poll_ends: Mutex<HashMap<OwnedEventId, bool>>,
+    /// The events that replies answer, as the timelines do not hold them.
+    pub(super) replies: super::replies::Replies,
 }
 
 type Admitting =
@@ -749,6 +751,24 @@ fn thread_of(typed: Option<&EventId>, event: &EventTimelineItem) -> Option<Strin
 }
 
 /// The thread root in an event's cleartext relation.
+/// Whether an event's reply is only the fallback of a thread message for
+/// clients without threads, which no reply line shows (as v1.9.3 showed
+/// none).
+fn falls_back(item: &EventTimelineItem) -> bool {
+    let Some(raw) = item.original_json().and_then(raw_value) else {
+        return false;
+    };
+    let relation = &raw["content"]["m.relates_to"];
+    relation["rel_type"] == "m.thread" && relation["is_falling_back"] == true
+}
+
+/// The event a reply line of `item` shows that the timeline does not hold.
+fn reply_target(item: &EventTimelineItem) -> Option<OwnedEventId> {
+    let reply = item.content().as_msglike()?.in_reply_to.as_ref()?;
+    (!matches!(reply.event, TimelineDetails::Ready(_)) && !falls_back(item))
+        .then(|| reply.event_id.clone())
+}
+
 fn cleartext_thread(event: &Value) -> Option<String> {
     let relation = event.get("content")?.get("m.relates_to")?;
     (relation.get("rel_type")?.as_str()? == "m.thread")
@@ -1147,9 +1167,18 @@ impl Active {
                 .collect(),
             in_reply_to: msg_like
                 .and_then(|m| m.in_reply_to.as_ref())
+                .filter(|_| !falls_back(item))
                 .map(|reply| InReplyTo {
                     event_id: reply.event_id.to_string(),
-                    event: embedded(&reply.event, &self.user_id),
+                    event: match &reply.event {
+                        // The timeline's own copy of the event.
+                        details @ TimelineDetails::Ready(_) => embedded(details, &self.user_id),
+                        // Else the account's (see `replies`).
+                        _ => self
+                            .timelines
+                            .replies
+                            .shown(&marks.room_id, &reply.event_id),
+                    },
                 }),
             thread_root: msg_like
                 .and_then(|m| m.thread_root.as_ref())
@@ -1426,9 +1455,26 @@ impl Active {
                 }
             }
         };
+        // The events reply lines show that the timeline does not hold are
+        // the account's to resolve (see `replies`), the newest first; the
+        // lines follow what it resolves.
+        let mut resolved = self.timelines.replies.subscribe();
+        let mut interest = self.timelines.replies.interest();
+        let want_replies =
+            |interest: &mut super::replies::Interest,
+             values: &mut dyn Iterator<Item = &Arc<SdkItem>>| {
+                self.timelines.replies.want(
+                    interest,
+                    &self.client,
+                    &self.user_id,
+                    room.room_id(),
+                    values.filter_map(|item| reply_target(item.as_event()?)),
+                );
+            };
         let keys = self.client.encryption().room_keys_received_stream().await;
         let mut keys = std::pin::pin!(futures_util::stream::iter(keys).flatten());
         load_references(&mut items.iter(), LoadOn::Subscribed);
+        want_replies(&mut interest, &mut items.iter());
         // What edited messages said before is looked up in the event cache
         // after the items are out, so that opening a room never waits for it;
         // the messages it finds are sent again.
@@ -1521,6 +1567,7 @@ impl Active {
                     for diff in &batch {
                         diff.clone().apply(&mut items);
                         load_references(&mut diff_values(diff), LoadOn::Shown);
+                        want_replies(&mut interest, &mut diff_values(diff));
                     }
                     emitter.diff(
                         &batch
@@ -1540,6 +1587,46 @@ impl Active {
                     };
                     if ours {
                         load_references(&mut items.iter(), LoadOn::Keys);
+                    }
+                    false
+                }
+                received = resolved.recv() => {
+                    // What the account resolved for this room's reply lines,
+                    // all of them at once.
+                    let mut targets = HashSet::new();
+                    let mut all = false;
+                    let mut take = |received| match received {
+                        Ok((room_id, event_id)) if room_id == room.room_id() => {
+                            targets.insert(event_id);
+                        }
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {}
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => all = true,
+                    };
+                    take(received);
+                    loop {
+                        match resolved.try_recv() {
+                            Ok(target) => take(Ok(target)),
+                            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(missed)) => {
+                                take(Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)))
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                    let changed: Vec<ListOp<TimelineItem>> = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| {
+                            item.as_event()
+                                .and_then(reply_target)
+                                .is_some_and(|target| all || targets.contains(&target))
+                        })
+                        .map(|(index, item)| ListOp::Set {
+                            index: index as u32,
+                            value: self.item(item, &marks, &earlier),
+                        })
+                        .collect();
+                    if !changed.is_empty() {
+                        emitter.diff(&changed);
                     }
                     false
                 }
@@ -2870,6 +2957,42 @@ impl Active {
             }),
         }
     }
+}
+
+/// One event of a room in brief, as a reply shows what it answers, reading
+/// `shown` (the content of its latest edit) when it has one.
+pub(super) async fn summary_of(
+    room: &matrix_sdk::Room,
+    me: &UserId,
+    event: TimelineEvent,
+    shown: Option<Value>,
+) -> Option<EventSummary> {
+    let event_id = event.event_id()?.to_string();
+    let sender = event.sender()?;
+    let ts = event.timestamp().map(|ts| ts.0.into()).unwrap_or_default();
+    let raw = raw_value(event.raw()).and_then(|raw| raw.get("content").cloned());
+    let content = TimelineItemContent::from_event(room, event).await?;
+    let sender_profile = Profile::load(room, &sender)
+        .await
+        .map(|profile| loaded_user_ref(sender.as_str(), profile));
+    Some(EventSummary {
+        event_id: Some(event_id),
+        sender: sender.to_string(),
+        sender_profile,
+        ts,
+        body: body(
+            &content,
+            shown.or(raw),
+            Unsigned::default(),
+            &PollViewer {
+                me,
+                own: sender == me,
+                may_end: &|ending| ending.sender == sender,
+            },
+        ),
+        local: false,
+        failed: false,
+    })
 }
 
 fn loaded_user_ref(user_id: &str, profile: Profile) -> UserRef {

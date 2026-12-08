@@ -1,0 +1,1239 @@
+//! The events that replies answer, for the reply lines whose event the
+//! timeline does not hold.
+//!
+//! The SDK's timeline fills a reply's line from its own items: the event
+//! replied to when it is loaded, as it is loaded, edited, redacted or
+//! decrypted there (`Changed for Dirac` in the fork). Every other one, such
+//! as a reply to a message older than all the timeline loaded, is resolved
+//! here, once per room and event for the whole account, whichever timelines
+//! show it: from the room's event cache, else from the homeserver (the event,
+//! and its context when the homeserver refuses the event alone, which is how
+//! the timeline jumps to it), with its latest edit as v1.9.3 showed it.
+//!
+//! A few events are fetched at a time, the ones asked for last first. A
+//! fetch the homeserver did not answer (a rate limit, an error of its own, no
+//! connection) is tried again after the delay it asks for, else after a
+//! growing pause, without holding a place meanwhile; the line shows its
+//! placeholder until then. Only an event the homeserver says it does not
+//! have or will not give is shown as failed. An event is fetched only while
+//! a timeline shows a reply to it, in a room the account is in; a timeline
+//! closed, the room left or the account signed out ends its fetch.
+//!
+//! What was resolved stays right: a redaction of the event shows it deleted,
+//! also when it arrives while the event is being fetched; an edit of it
+//! fetches it again; one that could not be decrypted is decrypted again when
+//! a key for its room arrives, also one that arrived while it was fetched.
+//! An event resolved and no longer shown is kept for a while (the most
+//! recent 512), and read again when it is shown again after a minute, for
+//! what this device may have missed meanwhile; so is one the homeserver did
+//! not give.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+
+use dirac_protocol::timeline::{Embedded, EventBody, EventSummary};
+use futures_util::{
+    StreamExt,
+    future::{AbortHandle, Abortable},
+    stream::FuturesUnordered,
+};
+use matrix_sdk::{
+    Client, Room, RoomState,
+    config::RequestConfig,
+    deserialized_responses::TimelineEvent,
+    event_handler::EventHandlerHandle,
+    room::MismatchedEventError,
+    ruma::{
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId, UserId,
+        api::error::{ErrorKind, RetryAfter},
+        events::{
+            relation::RelationType,
+            room::{
+                encrypted::OriginalSyncRoomEncryptedEvent,
+                message::{Relation, SyncRoomMessageEvent},
+                redaction::SyncRoomRedactionEvent,
+            },
+        },
+        time::Instant,
+        uint,
+    },
+    sleep::sleep,
+};
+use serde_json::Value;
+use tokio::sync::{Notify, broadcast, mpsc, watch};
+
+use crate::util::raw_value;
+
+/// An event replied to, by its room.
+pub(super) type Target = (OwnedRoomId, OwnedEventId);
+
+/// How many events an account fetches at once.
+const AT_ONCE: usize = 3;
+
+/// The pause before a failed fetch is tried again, doubled after each failure
+/// up to `LONGEST_PAUSE`, unless the homeserver names one.
+const FIRST_PAUSE: Duration = Duration::from_secs(1);
+const LONGEST_PAUSE: Duration = Duration::from_secs(60);
+
+/// How often a failure that is not the homeserver's answer (this device's
+/// store, its crypto) is tried before the event counts as failed.
+const LOCAL_ATTEMPTS: u32 = 5;
+
+/// How many events resolved and no longer shown are kept.
+const KEPT: usize = 512;
+
+/// After how long an event kept is read again when it is shown again.
+const RECHECK_AFTER: Duration = Duration::from_secs(60);
+
+/// What a reply line shows of an event.
+#[derive(Clone, Debug, PartialEq)]
+enum Shown {
+    Loading,
+    Ready(Box<EventSummary>),
+    /// The homeserver does not have it, will not give it, or the timeline
+    /// cannot show it.
+    Gone,
+}
+
+struct Entry {
+    shown: Shown,
+    /// The event as fetched, while it cannot be decrypted.
+    sealed: Option<TimelineEvent>,
+    /// The timelines that show a reply to it.
+    waiters: usize,
+    /// The fetch running for it.
+    running: Option<Running>,
+    /// A redaction of it was seen, with its reason.
+    redacted: Option<Option<String>>,
+    /// Waiting to be fetched.
+    queued: bool,
+    failures: u32,
+    not_before: Option<Instant>,
+    resolved_at: Option<Instant>,
+    /// When it was last asked for, for keeping the most recent.
+    used: u64,
+}
+
+impl Entry {
+    fn new(used: u64) -> Self {
+        Self {
+            shown: Shown::Loading,
+            sealed: None,
+            waiters: 0,
+            running: None,
+            redacted: None,
+            queued: false,
+            failures: 0,
+            not_before: None,
+            resolved_at: None,
+            used,
+        }
+    }
+}
+
+struct Running {
+    abort: AbortHandle,
+    /// The room's key generation when the fetch started.
+    keys: u64,
+    /// The event was edited while it was fetched: what the fetch brings is
+    /// already old.
+    outdated: bool,
+}
+
+#[derive(Default)]
+struct State {
+    entries: HashMap<Target, Entry>,
+    /// The events to fetch, the next first.
+    queue: VecDeque<Target>,
+    /// No fetch starts before then: the homeserver asked to wait.
+    paused_until: Option<Instant>,
+    /// How many times keys arrived for each room.
+    keys: HashMap<OwnedRoomId, u64>,
+    started: bool,
+    clock: u64,
+}
+
+impl State {
+    fn push_front(&mut self, target: &Target) {
+        if let Some(entry) = self.entries.get_mut(target)
+            && !entry.queued
+            && entry.running.is_none()
+        {
+            entry.queued = true;
+            self.queue.push_front(target.clone());
+        }
+    }
+
+    fn push_back(&mut self, target: &Target) {
+        if let Some(entry) = self.entries.get_mut(target)
+            && !entry.queued
+            && entry.running.is_none()
+        {
+            entry.queued = true;
+            self.queue.push_back(target.clone());
+        }
+    }
+
+    /// Forgets the least recently asked events no timeline shows, beyond
+    /// `KEPT`.
+    fn trim(&mut self) {
+        let unused = self
+            .entries
+            .values()
+            .filter(|entry| entry.waiters == 0)
+            .count();
+        if unused <= KEPT {
+            return;
+        }
+        let mut idle: Vec<(u64, Target)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.waiters == 0 && entry.running.is_none())
+            .map(|(target, entry)| (entry.used, target.clone()))
+            .collect();
+        idle.sort();
+        for (_, target) in idle.into_iter().take(unused - KEPT) {
+            self.entries.remove(&target);
+        }
+    }
+}
+
+struct Inner {
+    state: Mutex<State>,
+    wake: Arc<Notify>,
+    changed: broadcast::Sender<Target>,
+    /// Dropped with the account: its worker ends, and its fetches with it.
+    _stop: watch::Sender<()>,
+    stop: watch::Receiver<()>,
+}
+
+/// The account's resolution of the events replies answer.
+pub(crate) struct Replies {
+    inner: Arc<Inner>,
+}
+
+impl Default for Replies {
+    fn default() -> Self {
+        let (stop_tx, stop) = watch::channel(());
+        Self {
+            inner: Arc::new(Inner {
+                state: Mutex::default(),
+                wake: Arc::default(),
+                changed: broadcast::channel(256).0,
+                _stop: stop_tx,
+                stop,
+            }),
+        }
+    }
+}
+
+/// What one timeline stream asked for. Dropped with the stream: what no
+/// other timeline shows is no longer fetched.
+pub(super) struct Interest {
+    inner: Weak<Inner>,
+    targets: HashSet<Target>,
+}
+
+impl Drop for Interest {
+    fn drop(&mut self) {
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
+        let mut state = inner.state.lock().unwrap();
+        for target in self.targets.drain() {
+            let Some(entry) = state.entries.get_mut(&target) else {
+                continue;
+            };
+            entry.waiters = entry.waiters.saturating_sub(1);
+            if entry.waiters > 0 {
+                continue;
+            }
+            if let Some(running) = entry.running.take() {
+                running.abort.abort();
+            }
+            if entry.shown == Shown::Loading {
+                state.entries.remove(&target);
+            }
+        }
+        state.trim();
+    }
+}
+
+impl Replies {
+    pub(super) fn interest(&self) -> Interest {
+        Interest {
+            inner: Arc::downgrade(&self.inner),
+            targets: HashSet::new(),
+        }
+    }
+
+    /// The changes of what is shown of events, by room and event.
+    pub(super) fn subscribe(&self) -> broadcast::Receiver<Target> {
+        self.inner.changed.subscribe()
+    }
+
+    /// What a reply line shows of `event_id` of `room_id` now.
+    pub(super) fn shown(&self, room_id: &RoomId, event_id: &EventId) -> Embedded {
+        let state = self.inner.state.lock().unwrap();
+        match state
+            .entries
+            .get(&(room_id.to_owned(), event_id.to_owned()))
+            .map(|entry| &entry.shown)
+        {
+            Some(Shown::Ready(summary)) => Embedded::Ready {
+                event: summary.clone(),
+            },
+            Some(Shown::Gone) => Embedded::Unavailable,
+            Some(Shown::Loading) | None => Embedded::Loading,
+        }
+    }
+
+    /// Asks for the events of `room_id` that replies `interest` shows answer,
+    /// the last given first.
+    pub(super) fn want(
+        &self,
+        interest: &mut Interest,
+        client: &Client,
+        me: &UserId,
+        room_id: &RoomId,
+        event_ids: impl IntoIterator<Item = OwnedEventId>,
+    ) {
+        let mut state = self.inner.state.lock().unwrap();
+        if !state.started {
+            // Nothing was heard of the events kept while no worker ran: each
+            // is read again once it is shown again.
+            for entry in state.entries.values_mut() {
+                if entry.waiters == 0 {
+                    entry.resolved_at = None;
+                }
+            }
+        }
+        let mut asked = false;
+        for event_id in event_ids {
+            let target = (room_id.to_owned(), event_id);
+            if !interest.targets.insert(target.clone()) {
+                continue;
+            }
+            state.clock += 1;
+            let clock = state.clock;
+            let entry = state
+                .entries
+                .entry(target.clone())
+                .or_insert_with(|| Entry::new(clock));
+            entry.used = clock;
+            entry.waiters += 1;
+            let first = entry.waiters == 1;
+            let recheck = first
+                && entry
+                    .resolved_at
+                    .is_none_or(|at| at.elapsed() >= RECHECK_AFTER);
+            match &entry.shown {
+                Shown::Loading => state.push_front(&target),
+                // Keys may have arrived since it was fetched.
+                Shown::Ready(_) if entry.sealed.is_some() => state.push_front(&target),
+                // Kept while nobody showed it: what was missed meanwhile, and
+                // whether one the homeserver did not give is there now.
+                Shown::Ready(_) | Shown::Gone if recheck => state.push_back(&target),
+                _ => {}
+            }
+            asked = true;
+        }
+        if asked {
+            if !state.started {
+                state.started = true;
+                let inner = Arc::downgrade(&self.inner);
+                let wake = self.inner.wake.clone();
+                let stop = self.inner.stop.clone();
+                let client = client.clone();
+                let me = me.to_owned();
+                matrix_sdk::executor::spawn(work(inner, wake, stop, client, me));
+            }
+            drop(state);
+            self.inner.wake.notify_one();
+        }
+    }
+}
+
+/// What a fetch came to.
+enum Outcome {
+    Ready {
+        summary: Box<EventSummary>,
+        /// The event, while it cannot be decrypted.
+        sealed: Option<TimelineEvent>,
+    },
+    /// The homeserver does not have it or will not give it.
+    Gone,
+    /// To be tried again, after the homeserver's delay when it named one.
+    Retry {
+        after: Option<Duration>,
+        local: bool,
+    },
+}
+
+/// A room event the worker hears of.
+enum Heard {
+    Redacted {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+        reason: Option<String>,
+    },
+    Edited {
+        room_id: OwnedRoomId,
+        event_id: OwnedEventId,
+    },
+}
+
+type Fetch =
+    matrix_sdk::BoxFuture<'static, (Target, Result<Outcome, futures_util::future::Aborted>)>;
+
+/// The account's worker: starts the fetches, applies their outcomes, and
+/// what the account hears of the events resolved.
+async fn work(
+    inner: Weak<Inner>,
+    wake: Arc<Notify>,
+    mut stop: watch::Receiver<()>,
+    client: Client,
+    me: OwnedUserId,
+) {
+    let (heard_tx, mut heard) = mpsc::unbounded_channel();
+    let handlers = listen(&client, heard_tx);
+    let keys = client.encryption().room_keys_received_stream().await;
+    let mut keys = std::pin::pin!(futures_util::stream::iter(keys).flatten());
+    let mut running: FuturesUnordered<Fetch> = FuturesUnordered::new();
+    loop {
+        let next = {
+            let Some(inner) = inner.upgrade() else {
+                break;
+            };
+            match start(&inner, &client, &me, &mut running) {
+                Some(next) => next,
+                // Nothing shown, nothing running: the worker and its hold on
+                // the client end, as when the account signed out, and the
+                // next event asked for starts another.
+                None => break,
+            }
+        };
+        let pause = next.map(|at| at.saturating_duration_since(Instant::now()));
+        tokio::select! {
+            _ = stop.changed() => break,
+            () = wake.notified() => {}
+            () = async {
+                match pause {
+                    Some(pause) => sleep(pause).await,
+                    None => std::future::pending().await,
+                }
+            } => {}
+            Some((target, outcome)) = running.next() => {
+                let Ok(outcome) = outcome else { continue };
+                let Some(inner) = inner.upgrade() else { break };
+                finish(&inner, &client, &me, target, outcome).await;
+            }
+            Some(received) = keys.next() => {
+                let Some(inner) = inner.upgrade() else { break };
+                let rooms: Option<HashSet<OwnedRoomId>> = match received {
+                    Ok(keys) => Some(keys.into_iter().map(|key| key.room_id).collect()),
+                    // Some were missed: any room's may be among them.
+                    Err(_) => None,
+                };
+                keys_arrived(&inner, rooms);
+            }
+            Some(event) = heard.recv() => {
+                let Some(inner) = inner.upgrade() else { break };
+                hear(&inner, event);
+            }
+        }
+    }
+    for handle in handlers {
+        client.remove_event_handler(handle);
+    }
+    // The fetches running end with the worker.
+    drop(running);
+}
+
+/// Listens to the redactions and edits of the account's rooms.
+fn listen(client: &Client, heard: mpsc::UnboundedSender<Heard>) -> Vec<EventHandlerHandle> {
+    let redactions = heard.clone();
+    let redaction = client.add_event_handler(move |event: SyncRoomRedactionEvent, room: Room| {
+        let heard = redactions.clone();
+        async move {
+            if let SyncRoomRedactionEvent::Original(event) = event
+                && let Some(event_id) = event.content.redacts.clone().or(event.redacts.clone())
+            {
+                let _ = heard.send(Heard::Redacted {
+                    room_id: room.room_id().to_owned(),
+                    event_id,
+                    reason: event.content.reason.clone(),
+                });
+            }
+        }
+    });
+    let edit = client.add_event_handler(move |event: SyncRoomMessageEvent, room: Room| {
+        let heard = heard.clone();
+        async move {
+            if let SyncRoomMessageEvent::Original(event) = event
+                && let Some(Relation::Replacement(replacement)) = &event.content.relates_to
+            {
+                let _ = heard.send(Heard::Edited {
+                    room_id: room.room_id().to_owned(),
+                    event_id: replacement.event_id.clone(),
+                });
+            }
+        }
+    });
+    vec![redaction, edit]
+}
+
+/// Starts the fetches there is room for. Returns when the next waiting one
+/// may start, if one waits; `None` when the worker is no longer needed.
+fn start(
+    inner: &Inner,
+    client: &Client,
+    me: &UserId,
+    running: &mut FuturesUnordered<Fetch>,
+) -> Option<Option<Instant>> {
+    let mut state = inner.state.lock().unwrap();
+    if running.is_empty() && state.entries.values().all(|entry| entry.waiters == 0) {
+        state.started = false;
+        state.queue.clear();
+        for entry in state.entries.values_mut() {
+            entry.queued = false;
+        }
+        return None;
+    }
+    let now = Instant::now();
+    if let Some(until) = state.paused_until {
+        if until > now {
+            return Some(Some(until));
+        }
+        state.paused_until = None;
+    }
+    let mut later: Vec<Target> = Vec::new();
+    let mut next: Option<Instant> = None;
+    while running.len() < AT_ONCE {
+        let Some(target) = state.queue.pop_front() else {
+            break;
+        };
+        let keys = state.keys.get(&target.0).copied().unwrap_or_default();
+        let Some(entry) = state.entries.get_mut(&target) else {
+            continue;
+        };
+        entry.queued = false;
+        if entry.waiters == 0 || entry.running.is_some() {
+            continue;
+        }
+        if let Some(at) = entry.not_before
+            && at > now
+        {
+            next = Some(next.map_or(at, |next| next.min(at)));
+            later.push(target);
+            continue;
+        }
+        // Only in a room the account is in.
+        let Some(room) = client
+            .get_room(&target.0)
+            .filter(|room| room.state() == RoomState::Joined)
+        else {
+            continue;
+        };
+        let sealed = entry.sealed.clone();
+        let (abort, registration) = AbortHandle::new_pair();
+        entry.running = Some(Running {
+            abort,
+            keys,
+            outdated: false,
+        });
+        let me = me.to_owned();
+        let event_id = target.1.clone();
+        running.push(Box::pin(async move {
+            let outcome = Abortable::new(
+                async move { resolve(&room, &me, &event_id, sealed).await },
+                registration,
+            )
+            .await;
+            (target, outcome)
+        }));
+    }
+    for target in later.into_iter().rev() {
+        if let Some(entry) = state.entries.get_mut(&target) {
+            entry.queued = true;
+        }
+        state.queue.push_front(target);
+    }
+    Some(next)
+}
+
+/// Applies what a fetch came to.
+async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, outcome: Outcome) {
+    // A key that arrived during the fetch may decrypt what it brought.
+    let outcome = match outcome {
+        Outcome::Ready {
+            sealed: Some(sealed),
+            summary,
+        } if keys_since(inner, &target) => match client.get_room(&target.0) {
+            Some(room) => resolve(&room, me, &target.1, Some(sealed)).await,
+            None => Outcome::Ready {
+                summary,
+                sealed: None,
+            },
+        },
+        outcome => outcome,
+    };
+    let mut state = inner.state.lock().unwrap();
+    let now = Instant::now();
+    let mut paused = None;
+    let Some(entry) = state.entries.get_mut(&target) else {
+        return;
+    };
+    let Some(running) = entry.running.take() else {
+        return;
+    };
+    let before = entry.shown.clone();
+    let mut again = running.outdated;
+    match outcome {
+        Outcome::Ready { .. } if running.outdated => {}
+        Outcome::Ready {
+            mut summary,
+            sealed,
+        } => {
+            if let Some(reason) = &entry.redacted {
+                summary.body = EventBody::Redacted {
+                    reason: reason.clone(),
+                };
+            }
+            entry.shown = Shown::Ready(summary);
+            entry.sealed = sealed.filter(|_| entry.redacted.is_none());
+            entry.failures = 0;
+            entry.not_before = None;
+            entry.resolved_at = Some(now);
+        }
+        Outcome::Gone => {
+            // A copy already shown stays; it is kept right by what the
+            // account hears of it.
+            if !matches!(entry.shown, Shown::Ready(_)) {
+                entry.shown = Shown::Gone;
+            }
+            entry.resolved_at = Some(now);
+        }
+        Outcome::Retry { after, local } => {
+            entry.failures += 1;
+            if local && entry.failures >= LOCAL_ATTEMPTS {
+                if !matches!(entry.shown, Shown::Ready(_)) {
+                    entry.shown = Shown::Gone;
+                }
+            } else {
+                let pause = after.unwrap_or_else(|| {
+                    FIRST_PAUSE
+                        .saturating_mul(1 << entry.failures.saturating_sub(1).min(6))
+                        .min(LONGEST_PAUSE)
+                });
+                entry.not_before = Some(now + pause);
+                again = true;
+                paused = after.map(|after| now + after);
+            }
+        }
+    }
+    let changed = entry.shown != before;
+    let wanted = entry.waiters > 0;
+    if let Some(until) = paused {
+        state.paused_until = Some(state.paused_until.map_or(until, |at| at.max(until)));
+    }
+    if again && wanted {
+        state.push_front(&target);
+    }
+    if !wanted {
+        state.trim();
+    }
+    drop(state);
+    if changed {
+        let _ = inner.changed.send(target);
+    }
+}
+
+/// Whether keys arrived for the room of `target` since its fetch started.
+fn keys_since(inner: &Inner, target: &Target) -> bool {
+    let state = inner.state.lock().unwrap();
+    let now = state.keys.get(&target.0).copied().unwrap_or_default();
+    state
+        .entries
+        .get(target)
+        .and_then(|entry| entry.running.as_ref())
+        .is_some_and(|running| running.keys != now)
+}
+
+/// Keys arrived for `rooms` (all of them when some were missed): the events
+/// of theirs that could not be decrypted are decrypted again.
+fn keys_arrived(inner: &Inner, rooms: Option<HashSet<OwnedRoomId>>) {
+    let mut state = inner.state.lock().unwrap();
+    let all: HashSet<OwnedRoomId> = match rooms {
+        Some(rooms) => rooms,
+        None => state.entries.keys().map(|(room, _)| room.clone()).collect(),
+    };
+    for room in &all {
+        *state.keys.entry(room.clone()).or_default() += 1;
+    }
+    let sealed: Vec<Target> = state
+        .entries
+        .iter()
+        .filter(|((room, _), entry)| {
+            entry.sealed.is_some() && entry.waiters > 0 && all.contains(room)
+        })
+        .map(|(target, _)| target.clone())
+        .collect();
+    for target in &sealed {
+        state.push_front(target);
+    }
+    drop(state);
+    if !sealed.is_empty() {
+        inner.wake.notify_one();
+    }
+}
+
+/// A redaction or an edit of an event: what is shown of it follows.
+fn hear(inner: &Inner, heard: Heard) {
+    let mut state = inner.state.lock().unwrap();
+    match heard {
+        Heard::Redacted {
+            room_id,
+            event_id,
+            reason,
+        } => {
+            let target = (room_id, event_id);
+            let Some(entry) = state.entries.get_mut(&target) else {
+                return;
+            };
+            entry.redacted = Some(reason.clone());
+            entry.sealed = None;
+            let changed = match &mut entry.shown {
+                Shown::Ready(summary) => {
+                    summary.body = EventBody::Redacted { reason };
+                    true
+                }
+                _ => false,
+            };
+            drop(state);
+            if changed {
+                let _ = inner.changed.send(target);
+            }
+        }
+        Heard::Edited { room_id, event_id } => {
+            let target = (room_id, event_id);
+            let Some(entry) = state.entries.get_mut(&target) else {
+                return;
+            };
+            if entry.redacted.is_some() {
+                return;
+            }
+            match &mut entry.running {
+                Some(running) => running.outdated = true,
+                None if entry.waiters > 0 => {
+                    state.push_front(&target);
+                    drop(state);
+                    inner.wake.notify_one();
+                }
+                // Read again when it is shown again.
+                None => entry.resolved_at = None,
+            }
+        }
+    }
+}
+
+/// Resolves one event: decrypts `sealed` again when there is one, else loads
+/// it.
+async fn resolve(
+    room: &Room,
+    me: &UserId,
+    event_id: &EventId,
+    sealed: Option<TimelineEvent>,
+) -> Outcome {
+    let (event, edits) = match sealed {
+        Some(sealed) => (sealed, Vec::new()),
+        None => match load(room, event_id, false, Some(single_attempt())).await {
+            Ok(loaded) => loaded,
+            Err(error) => return failure(&error),
+        },
+    };
+    // An event the cache or the homeserver gave undecrypted is decrypted
+    // with the keys there are now.
+    let event = if event.kind.is_utd() {
+        match room
+            .decrypt_event(
+                event
+                    .raw()
+                    .cast_ref_unchecked::<OriginalSyncRoomEncryptedEvent>(),
+                None,
+            )
+            .await
+        {
+            Ok(decrypted) => decrypted,
+            Err(_) => event,
+        }
+    } else {
+        event
+    };
+    let sealed = event.kind.is_utd().then(|| event.clone());
+    let Some(raw) = raw_value(event.raw()) else {
+        return Outcome::Gone;
+    };
+    let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
+    if !super::mentions::redacted(&raw)
+        && let Some(bundled) = super::mentions::bundled_edit_of(room, &raw).await
+    {
+        copies.push(bundled);
+    }
+    let shown = super::mentions::latest_content(&raw, &copies);
+    match super::timeline::summary_of(room, me, event, shown).await {
+        Some(summary) => Outcome::Ready {
+            summary: Box::new(summary),
+            sealed,
+        },
+        None => Outcome::Gone,
+    }
+}
+
+/// One request, without retries of the HTTP client's own: the worker
+/// decides.
+fn single_attempt() -> RequestConfig {
+    RequestConfig::default().disable_retry()
+}
+
+/// A room's event with the edits this device has of it: from the room's
+/// event cache unless `fresh`, else from the homeserver: the event, or its
+/// context when the homeserver refuses the event alone.
+pub(super) async fn load(
+    room: &Room,
+    event_id: &EventId,
+    fresh: bool,
+    config: Option<RequestConfig>,
+) -> matrix_sdk::Result<(TimelineEvent, Vec<TimelineEvent>)> {
+    if !fresh
+        && let Some((cache, _handles)) = crate::util::room_event_cache(room).await
+        && let Ok(Some(found)) = cache
+            .find_event_with_relations(event_id, Some(vec![RelationType::Replacement]))
+            .await
+    {
+        return Ok(found);
+    }
+    match room.event(event_id, config).await {
+        Ok(event) => Ok((event, Vec::new())),
+        // Without the members of a large room: one event is wanted.
+        Err(error) if refused(&error) => match room
+            .event_with_context(event_id, true, uint!(0), config)
+            .await
+        {
+            Ok(context) => context.event.map(|event| (event, Vec::new())).ok_or(error),
+            Err(context_error) => Err(context_error),
+        },
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether the homeserver refused the event: unknown or not to be seen.
+fn refused(error: &matrix_sdk::Error) -> bool {
+    error
+        .as_client_api_error()
+        .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))
+}
+
+/// What a failed load comes to.
+fn failure(error: &matrix_sdk::Error) -> Outcome {
+    if let matrix_sdk::Error::UnknownError(error) = error
+        && error.is::<MismatchedEventError>()
+    {
+        return Outcome::Gone;
+    }
+    if let Some(api) = error.as_client_api_error() {
+        return match api.status_code.as_u16() {
+            429 => Outcome::Retry {
+                after: retry_after(api),
+                local: false,
+            },
+            408 | 500..=599 => Outcome::Retry {
+                after: None,
+                local: false,
+            },
+            _ => Outcome::Gone,
+        };
+    }
+    match error {
+        // No answer: the connection, a timeout.
+        matrix_sdk::Error::Http(_) => Outcome::Retry {
+            after: None,
+            local: false,
+        },
+        _ => Outcome::Retry {
+            after: None,
+            local: true,
+        },
+    }
+}
+
+/// The delay a rate limit asks for.
+fn retry_after(api: &matrix_sdk::ruma::api::error::Error) -> Option<Duration> {
+    match api.error_kind()? {
+        ErrorKind::LimitExceeded(limit) => match limit.retry_after.as_ref()? {
+            RetryAfter::Delay(delay) => Some(*delay),
+            RetryAfter::DateTime(when) => Some(
+                when.duration_since(matrix_sdk::ruma::time::SystemTime::now())
+                    .unwrap_or_default(),
+            ),
+        },
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn http_error(status: u16, body: serde_json::Value) -> matrix_sdk::Error {
+        use matrix_sdk::ruma::api::{EndpointError as _, error::FromHttpResponseError};
+        let body = body.to_string();
+        let response = matrix_sdk::ruma::exports::http::Response::builder()
+            .status(status)
+            .body(body.as_bytes())
+            .unwrap();
+        matrix_sdk::Error::Http(Box::new(matrix_sdk::HttpError::Api(Box::new(
+            FromHttpResponseError::Server(matrix_sdk::RumaApiError::from_http_response(response)),
+        ))))
+    }
+
+    fn error(status: u16, errcode: &str) -> matrix_sdk::Error {
+        http_error(
+            status,
+            serde_json::json!({ "errcode": errcode, "error": "x" }),
+        )
+    }
+
+    use matrix_sdk::ruma::{event_id, owned_room_id, user_id};
+
+    fn summary(text: &str) -> Box<EventSummary> {
+        Box::new(EventSummary {
+            event_id: Some("$question".to_owned()),
+            sender: "@friend:example.org".to_owned(),
+            sender_profile: None,
+            ts: 1,
+            body: EventBody::Message {
+                event_type: "m.room.message".to_owned(),
+                content: serde_json::json!({ "msgtype": "m.text", "body": text }),
+            },
+            local: false,
+            failed: false,
+        })
+    }
+
+    fn target() -> Target {
+        (
+            owned_room_id!("!room:example.org"),
+            event_id!("$question").to_owned(),
+        )
+    }
+
+    async fn offline_client() -> Client {
+        Client::builder()
+            .homeserver_url("http://127.0.0.1:9")
+            .build()
+            .await
+            .unwrap()
+    }
+
+    /// The account's replies with one event being fetched for one timeline,
+    /// its worker not started.
+    fn running() -> (Replies, Interest, AbortHandle) {
+        let replies = Replies::default();
+        let mut interest = replies.interest();
+        interest.targets.insert(target());
+        let (abort, _registration) = AbortHandle::new_pair();
+        let mut state = replies.inner.state.lock().unwrap();
+        state.started = true;
+        let mut entry = Entry::new(1);
+        entry.waiters = 1;
+        entry.running = Some(Running {
+            abort: abort.clone(),
+            keys: 0,
+            outdated: false,
+        });
+        state.entries.insert(target(), entry);
+        drop(state);
+        (replies, interest, abort)
+    }
+
+    fn shown(replies: &Replies) -> Embedded {
+        let (room, event) = target();
+        replies.shown(&room, &event)
+    }
+
+    #[tokio::test]
+    async fn a_redaction_heard_during_a_fetch_shows_the_event_deleted() {
+        let (replies, _interest, _) = running();
+        let (room_id, event_id) = target();
+        hear(
+            &replies.inner,
+            Heard::Redacted {
+                room_id,
+                event_id,
+                reason: Some("spam".to_owned()),
+            },
+        );
+        // The answer still has the words.
+        let me = user_id!("@me:example.org");
+        finish(
+            &replies.inner,
+            &offline_client().await,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: summary("the words"),
+                sealed: None,
+            },
+        )
+        .await;
+        let Embedded::Ready { event } = shown(&replies) else {
+            panic!("the event is shown");
+        };
+        assert_eq!(
+            event.body,
+            EventBody::Redacted {
+                reason: Some("spam".to_owned())
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redaction_heard_after_shows_the_shown_event_deleted() {
+        let (replies, _interest, _) = running();
+        let me = user_id!("@me:example.org");
+        finish(
+            &replies.inner,
+            &offline_client().await,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: summary("the words"),
+                sealed: None,
+            },
+        )
+        .await;
+        let mut changed = replies.subscribe();
+        let (room_id, event_id) = target();
+        hear(
+            &replies.inner,
+            Heard::Redacted {
+                room_id,
+                event_id,
+                reason: None,
+            },
+        );
+        assert_eq!(changed.try_recv().unwrap(), target());
+        let Embedded::Ready { event } = shown(&replies) else {
+            panic!("the event is shown");
+        };
+        assert_eq!(event.body, EventBody::Redacted { reason: None });
+    }
+
+    #[tokio::test]
+    async fn an_edit_heard_during_a_fetch_fetches_it_again() {
+        let (replies, _interest, _) = running();
+        let (room_id, event_id) = target();
+        hear(&replies.inner, Heard::Edited { room_id, event_id });
+        let me = user_id!("@me:example.org");
+        finish(
+            &replies.inner,
+            &offline_client().await,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: summary("before the edit"),
+                sealed: None,
+            },
+        )
+        .await;
+        assert_eq!(shown(&replies), Embedded::Loading);
+        assert_eq!(
+            replies.inner.state.lock().unwrap().queue.front(),
+            Some(&target())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_pauses_every_fetch_without_holding_a_place() {
+        let (replies, _interest, _) = running();
+        let client = offline_client().await;
+        let me = user_id!("@me:example.org");
+        finish(
+            &replies.inner,
+            &client,
+            me,
+            target(),
+            Outcome::Retry {
+                after: Some(Duration::from_secs(7)),
+                local: false,
+            },
+        )
+        .await;
+        // Still a placeholder, never a failure.
+        assert_eq!(shown(&replies), Embedded::Loading);
+        let mut started = FuturesUnordered::new();
+        let next = start(&replies.inner, &client, me, &mut started);
+        assert!(started.is_empty(), "nothing starts while paused");
+        let wait = next
+            .flatten()
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(wait > Duration::from_secs(6), "it waits as asked: {wait:?}");
+        let state = replies.inner.state.lock().unwrap();
+        assert!(state.entries[&target()].running.is_none());
+        assert_eq!(state.queue.front(), Some(&target()));
+    }
+
+    #[tokio::test]
+    async fn keys_for_its_room_decrypt_an_event_shown_undecrypted_again() {
+        let (replies, _interest, _) = running();
+        let me = user_id!("@me:example.org");
+        let sealed = TimelineEvent::from_utd(
+            matrix_sdk::ruma::serde::Raw::from_json_string(
+                serde_json::json!({
+                    "type": "m.room.encrypted",
+                    "event_id": "$question",
+                    "sender": "@friend:example.org",
+                    "origin_server_ts": 1,
+                    "content": {},
+                })
+                .to_string(),
+            )
+            .unwrap(),
+            matrix_sdk::deserialized_responses::UnableToDecryptInfo {
+                session_id: None,
+                reason: matrix_sdk::deserialized_responses::UnableToDecryptReason::Unknown,
+            },
+        );
+        finish(
+            &replies.inner,
+            &offline_client().await,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: summary("sealed"),
+                sealed: Some(sealed),
+            },
+        )
+        .await;
+        assert!(replies.inner.state.lock().unwrap().queue.is_empty());
+        // Keys of another room change nothing; of its room, it is read again.
+        keys_arrived(
+            &replies.inner,
+            Some(HashSet::from([owned_room_id!("!other:example.org")])),
+        );
+        assert!(replies.inner.state.lock().unwrap().queue.is_empty());
+        keys_arrived(&replies.inner, Some(HashSet::from([target().0])));
+        assert_eq!(
+            replies.inner.state.lock().unwrap().queue.front(),
+            Some(&target())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_event_shown_undecrypted_is_decrypted_again_when_shown_again() {
+        let (replies, interest, _) = running();
+        let me = user_id!("@me:example.org");
+        let client = offline_client().await;
+        {
+            let mut state = replies.inner.state.lock().unwrap();
+            let entry = state.entries.get_mut(&target()).unwrap();
+            entry.running = None;
+            entry.shown = Shown::Ready(summary("sealed"));
+            entry.sealed = Some(TimelineEvent::from_plaintext(
+                matrix_sdk::ruma::serde::Raw::from_json_string("{}".to_owned()).unwrap(),
+            ));
+            entry.resolved_at = Some(Instant::now());
+        }
+        // The timeline closes, and opens again later.
+        drop(interest);
+        let mut again = replies.interest();
+        replies.want(&mut again, &client, me, &target().0, [target().1]);
+        assert_eq!(
+            replies.inner.state.lock().unwrap().queue.front(),
+            Some(&target())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_timeline_closed_ends_the_fetch_only_it_asked_for() {
+        let (replies, interest, abort) = running();
+        drop(interest);
+        assert!(abort.is_aborted());
+        assert!(
+            replies.inner.state.lock().unwrap().entries.is_empty(),
+            "nothing resolved is kept"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_worker_ends_when_nothing_is_shown() {
+        let (replies, interest, _) = running();
+        let client = offline_client().await;
+        let me = user_id!("@me:example.org");
+        drop(interest);
+        let mut none = FuturesUnordered::new();
+        assert!(start(&replies.inner, &client, me, &mut none).is_none());
+        assert!(!replies.inner.state.lock().unwrap().started);
+    }
+
+    #[test]
+    fn only_a_refusal_of_the_homeserver_is_a_failure_for_good() {
+        assert!(matches!(failure(&error(404, "M_NOT_FOUND")), Outcome::Gone));
+        assert!(matches!(failure(&error(403, "M_FORBIDDEN")), Outcome::Gone));
+        // Any other refusal too, also one that stays: never tried forever.
+        assert!(matches!(
+            failure(&error(405, "M_UNRECOGNIZED")),
+            Outcome::Gone
+        ));
+        assert!(matches!(failure(&error(410, "M_UNKNOWN")), Outcome::Gone));
+        assert!(matches!(
+            failure(&error(502, "M_UNKNOWN")),
+            Outcome::Retry {
+                after: None,
+                local: false
+            }
+        ));
+        assert!(matches!(
+            failure(&error(408, "M_UNKNOWN")),
+            Outcome::Retry {
+                after: None,
+                local: false
+            }
+        ));
+        assert!(matches!(
+            failure(&matrix_sdk::Error::UnknownError(Box::new(
+                MismatchedEventError
+            ))),
+            Outcome::Gone
+        ));
+        assert!(matches!(
+            failure(&matrix_sdk::Error::InsufficientData),
+            Outcome::Retry { local: true, .. }
+        ));
+    }
+
+    #[test]
+    fn a_rate_limit_waits_as_long_as_the_homeserver_asks() {
+        let limited = http_error(
+            429,
+            serde_json::json!({
+                "errcode": "M_LIMIT_EXCEEDED",
+                "error": "Too many requests",
+                "retry_after_ms": 7000,
+            }),
+        );
+        assert!(matches!(
+            failure(&limited),
+            Outcome::Retry { after: Some(after), local: false } if after == Duration::from_secs(7)
+        ));
+        // The context is asked for after any 403 or 404, whatever its code.
+        assert!(refused(&error(404, "M_UNKNOWN")));
+        assert!(refused(&error(403, "M_FORBIDDEN")));
+        assert!(!refused(&error(429, "M_LIMIT_EXCEEDED")));
+    }
+}
