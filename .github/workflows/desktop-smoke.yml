@@ -208,8 +208,8 @@ jobs:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --no-bundle
-          test -x src-tauri/target/release/dirac
-          echo "SMOKE_APP=$PWD/src-tauri/target/release/dirac" >> "$GITHUB_ENV"
+          test -x src-tauri/target/release/Dirac
+          echo "SMOKE_APP=$PWD/src-tauri/target/release/Dirac" >> "$GITHUB_ENV"
       - name: Build, mount and copy the universal Mac app
         if: runner.os == 'macOS'
         env:
