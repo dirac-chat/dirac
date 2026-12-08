@@ -563,9 +563,6 @@ pub(crate) struct Told {
     /// The latest notifications that went out, to send again for a push of
     /// their event that a notifier did not acknowledge yet.
     sent: std::collections::VecDeque<Notification>,
-    /// Everything sent before this (`origin_server_ts`, ms) was read: a
-    /// count of zero came. By room for a room's.
-    read_before: u64,
 }
 
 /// How many notifications `Told` keeps to send again.
@@ -582,9 +579,11 @@ impl Told {
         self.sent.iter().rev().find(|n| n.event_id == id).cloned()
     }
 
-    /// Notes that everything sent before `ts` was read.
-    pub(crate) fn read_up_to(&mut self, ts: u64) {
-        self.read_before = self.read_before.max(ts);
+    /// Retires the notifications the count-only push closes. The count
+    /// cannot place any other event on a timeline.
+    pub(crate) fn clear_notifications(&mut self) {
+        self.sent.clear();
+        self.unread = Recent::default();
     }
 }
 
@@ -598,8 +597,6 @@ pub(crate) enum Telling {
     /// Nothing listens for the account's notifications: it went nowhere,
     /// and is not counted as told, so that the event is told again.
     Nobody,
-    /// The event was read before it could be told (`read_up_to`).
-    Read,
 }
 
 /// Sends a notification on to the UIs that listen, unless one went out for
@@ -612,11 +609,6 @@ pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) 
     let mut told = active.told.lock().unwrap();
     if told.told.contains(&id) && (!readable || !told.unread.contains(&id)) {
         return Telling::Already;
-    }
-    // A read that came first wins over a notification of what it read.
-    if notification.ts.is_some_and(|ts| ts < told.read_before) {
-        told.told.insert(id);
-        return Telling::Read;
     }
     // Under the lock, so that two tellings of one event never both go out.
     if active.notifications.send(notification.clone()).is_err() {

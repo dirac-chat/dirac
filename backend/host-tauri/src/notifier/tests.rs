@@ -1038,6 +1038,37 @@ fn a_room_read_elsewhere_closes_its_notification_and_wins_over_older_news() {
 }
 
 #[test]
+fn a_count_only_clear_does_not_hide_a_new_announcement_from_a_slow_clock() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        let now = now_ms();
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room_at("!a", "Alpha", 1, Some(now + 300_000))]),
+        )
+        .await;
+        let read = sub_of(&notifier, "readElsewhere", ANA);
+        notifier.take_in(snap(read, json!({"seq": 1}))).await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::Account {
+                account: ANA.into()
+            })
+        );
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(sent_at(notification("!a", "$new"), now - 300_000)).unwrap(),
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+    });
+}
+
+#[test]
 fn a_sealed_event_shown_is_remembered_as_sealed_and_replaced_once() {
     let recorder = Arc::new(Recorder::default());
     let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);

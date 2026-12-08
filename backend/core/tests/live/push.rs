@@ -1259,9 +1259,9 @@ async fn until_sync_state(ui: &mut Ui, account: &str, state: &'static str) {
 }
 
 /// A push is done with only once a notifier that keeps a record
-/// acknowledged what it produced; a clear wins over a notification of what
-/// was sent before it; and a sync that runs but does not bring the event
-/// leaves it to the push.
+/// acknowledged what it produced. After a clear, read markers still apply
+/// with clock skew. A sync that runs but does not bring the event leaves
+/// it to the push.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_push_is_done_with_only_once_a_notifier_has_it() {
     let Some((homeserver, accounts)) = live() else {
@@ -1282,6 +1282,33 @@ async fn a_push_is_done_with_only_once_a_notifier_has_it() {
                 && stalled.load(std::sync::atomic::Ordering::SeqCst)
             {
                 Verdict::Hang
+            } else if sliding || seen.path.contains("/context/") || seen.path.contains("/event/") {
+                Verdict::Edit(Box::new(|status, mut body| {
+                    fn skew_messages(value: &mut Value) {
+                        match value {
+                            Value::Object(object) => {
+                                let skew = match object
+                                    .get("content")
+                                    .and_then(|content| content["body"].as_str())
+                                {
+                                    Some("read fast" | "new fast") => 300_000,
+                                    Some("read slow" | "new slow") => -300_000,
+                                    _ => 0,
+                                };
+                                if let Some(ts) =
+                                    object.get_mut("origin_server_ts").filter(|_| skew != 0)
+                                {
+                                    *ts = json!(ts.as_i64().unwrap() + skew);
+                                }
+                                object.values_mut().for_each(skew_messages);
+                            }
+                            Value::Array(events) => events.iter_mut().for_each(skew_messages),
+                            _ => {}
+                        }
+                    }
+                    skew_messages(&mut body);
+                    (status, body)
+                }))
             } else {
                 Verdict::Forward
             }
@@ -1363,58 +1390,66 @@ async fn a_push_is_done_with_only_once_a_notifier_has_it() {
         PushOutcome::Nothing
     );
 
-    // A clear: what was sent before it is read, however late its push.
-    let second = send(&mut sender_ui, &kim, &lookout, text("second word")).await;
-    let cleared = Push {
-        tag: tag.clone(),
-        room_id: None,
-        event_id: None,
-        unread: Some(0),
-        high_priority: false,
-    };
-    assert_eq!(
-        push_through(&backend, &mut ui, &mut [&mut n], cleared).await,
-        PushOutcome::Cleared
-    );
-    assert_eq!(
-        push_through(
+    for (read_body, new_body) in [("read fast", "new slow"), ("read slow", "new fast")] {
+        let read_event = send(&mut sender_ui, &kim, &lookout, text(read_body)).await;
+        // A genuine read on the homeserver, unseen by the room-list sync.
+        ui.request::<p::RawRequest>(
+            Some(&gwen),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{}/read_markers", enc(&lookout)),
+                query: None,
+                body: Some(json!({"m.fully_read": read_event, "m.read": read_event})),
+            },
+        )
+        .await;
+        let clear = Push {
+            tag: tag.clone(),
+            room_id: None,
+            event_id: None,
+            unread: Some(0),
+            high_priority: false,
+        };
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], clear).await,
+            PushOutcome::Cleared
+        );
+        let read = push_through(
             &backend,
             &mut ui,
             &mut [&mut n],
-            pushed(&tag, &lookout, &second)
+            pushed(&tag, &lookout, &read_event),
         )
-        .await,
-        PushOutcome::Nothing
-    );
-    assert!(!told(ui.replica(n.told), &[lookout.as_str()]).contains(&second));
-
-    // The app comes back, but its sync brings nothing: the push does not
-    // leave the event to it for long.
-    stalled.store(true, std::sync::atomic::Ordering::SeqCst);
-    backend.set_background(false);
-    until_sync_state(&mut ui, &gwen, "running").await;
-    // Sent after the clear, as `origin_server_ts` has it.
-    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
-    let third = send(&mut sender_ui, &kim, &lookout, text("third word")).await;
-    let started = std::time::Instant::now();
-    assert_eq!(
-        push_through(
+        .await;
+        // The app comes back, but its sync brings nothing: the push
+        // does not leave the new event to it for long.
+        stalled.store(true, std::sync::atomic::Ordering::SeqCst);
+        backend.set_background(false);
+        until_sync_state(&mut ui, &gwen, "running").await;
+        let new_event = send(&mut sender_ui, &kim, &lookout, text(new_body)).await;
+        let started = std::time::Instant::now();
+        let unread = push_through(
             &backend,
             &mut ui,
             &mut [&mut n],
-            pushed(&tag, &lookout, &third)
+            pushed(&tag, &lookout, &new_event),
         )
-        .await,
-        PushOutcome::Notified
-    );
-    eprintln!(
-        "a push the stalled sync did not bring took {:?}",
-        started.elapsed()
-    );
-    ui.wait(n.told, "the notification of the third", |r| {
-        (r.value["eventId"] == third.as_str()).then_some(())
-    })
-    .await;
+        .await;
+        assert_eq!(
+            (read, unread),
+            (PushOutcome::Nothing, PushOutcome::Notified),
+            "{read_body}, {new_body}: the account's read marker decides"
+        );
+        assert!(!told(ui.replica(n.told), &[lookout.as_str()]).contains(&read_event));
+        eprintln!(
+            "a push the stalled sync did not bring took {:?}",
+            started.elapsed()
+        );
+        ui.wait(n.told, "the notification of the unread message", |r| {
+            (r.value["eventId"] == new_event.as_str()).then_some(())
+        })
+        .await;
+    }
     stalled.store(false, std::sync::atomic::Ordering::SeqCst);
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))

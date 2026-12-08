@@ -307,6 +307,48 @@ impl Reads {
     }
 }
 
+/// Whether the account's receipts or marker cover this notification. An
+/// event missing from the timeline cannot be placed against a different
+/// event, so only a receipt that names it can prove it read.
+pub(super) async fn notification_was_read(
+    room: &Room,
+    event: &TimelineEvent,
+    fresh_marker: Option<&EventId>,
+) -> bool {
+    let Some(event_id) = event.event_id() else {
+        return false;
+    };
+    if fresh_marker == Some(event_id) {
+        return true;
+    }
+    let links = super::placement::Links::of_event(event);
+    let root = links.thread.as_deref();
+    let read_scope_known = links.parent.is_none();
+    let reads = Reads::load(room, &root.into_iter().map(ToOwned::to_owned).collect()).await;
+    if reads.names(event_id, root) {
+        return true;
+    }
+    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+        return false;
+    };
+    let mut read = false;
+    cache
+        .rfind_map_event_in_memory_by(|event| {
+            let id = event.event_id()?;
+            if id == event_id {
+                return Some(read);
+            }
+            read |= reads.unthreaded.contains(id)
+                || read_scope_known
+                    && (reads.names(id, root) || (root.is_none() && fresh_marker == Some(id)));
+            None
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
 /// What the device knows of an unread message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Evidence {
@@ -2161,7 +2203,7 @@ impl Counting {
 }
 
 /// The event of the room's fully-read marker.
-async fn fully_read(room: &Room) -> Option<OwnedEventId> {
+pub(super) async fn fully_read(room: &Room) -> Option<OwnedEventId> {
     use matrix_sdk::ruma::events::fully_read::FullyReadEventContent;
     match room.account_data_static::<FullyReadEventContent>().await {
         Ok(Some(raw)) => raw.deserialize().ok().map(|event| event.content.event_id),

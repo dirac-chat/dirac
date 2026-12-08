@@ -27,8 +27,8 @@
 //! redacted, its sender ignored, the room left), the first is taken down
 //! (`readElsewhere` with its event).
 //!
-//! A count of zero (everything read) closes what is shown and wins over a
-//! notification of an event sent before it that was still on its way.
+//! A count of zero closes existing notifications. An event a later push
+//! brings is checked against the account's own receipts and read marker.
 
 use std::{
     sync::{
@@ -44,7 +44,7 @@ use matrix_sdk::{
     Room, RoomState,
     config::RequestConfig,
     deserialized_responses::{EncryptionInfo, TimelineEvent, TimelineEventKind},
-    ruma::{MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, time::Instant},
+    ruma::{OwnedEventId, OwnedRoomId, time::Instant},
 };
 use matrix_sdk_ui::{
     notification_client::{
@@ -57,6 +57,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
+    ledger::{fully_read, notification_was_read},
     notifications::{Recent, Telling, notice_unreadable, notice_with, settle, tell},
 };
 use crate::{
@@ -284,10 +285,6 @@ fn failed(code: ErrorCode, what: &str) -> PushOutcome {
     PushOutcome::Failed(BackendError::new(code, what))
 }
 
-fn now_ms() -> u64 {
-    u64::from(MilliSecondsSinceUnixEpoch::now().0)
-}
-
 /// What fetching a pushed event came to.
 enum Fetched {
     /// A notification went out for it.
@@ -432,8 +429,7 @@ impl Active {
         }
     }
 
-    /// Everything was read: closes what is shown, and lets no notification
-    /// of what was sent before go out after.
+    /// Closes what is shown and retires notifications already published.
     async fn clear(self: &Arc<Self>, deadline: Instant) -> PushOutcome {
         let remaining = deadline.saturating_duration_since(Instant::now());
         // After the fetches under way, which come first.
@@ -441,16 +437,19 @@ impl Active {
         else {
             return failed(ErrorCode::Timeout, "the clear did not get its turn in time");
         };
-        self.told.lock().unwrap().read_up_to(now_ms());
-        // What was kept unread is read now too.
         let kept: Vec<_> = self
             .pushes
             .kept_of(|_| true)
             .into_iter()
+            .filter(|kept| kept.shown)
             .map(|k| k.event_id)
             .collect();
+        let seq = {
+            let mut told = self.told.lock().unwrap();
+            told.clear_notifications();
+            self.take_down(None, None)
+        };
         self.pushes.forget_unread(&kept).await;
-        let seq = self.take_down(None, None);
         let acked = self
             .pushes
             .until(deadline, || {
@@ -568,6 +567,16 @@ impl Active {
             return Fetched::Failed(failed(ErrorCode::NotFound, "the room is not known"));
         };
         let event = TimelineEvent::from_plaintext(raw.clone());
+        // The small sync for this push brings room account data even when
+        // the normal sync is stopped. It may have a newer m.fully_read.
+        let marker = match client.get_room(room_id) {
+            Some(room) => fully_read(&room).await,
+            None => None,
+        };
+        if notification_was_read(&room, &event, marker.as_deref()).await {
+            settle(self, event_id);
+            return Fetched::Nothing;
+        }
         if raw.get_field::<String>("type").ok().flatten().as_deref() == Some(ENCRYPTED) {
             // Kept whether it is told now or not: read later, it may mention
             // the user; or a key that came meanwhile reads it now.
@@ -673,7 +682,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
         .ok()
         .flatten()
         .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
-    if redacted {
+    if redacted || notification_was_read(&room, &event, None).await {
         if settle(active, &kept.event_id) || kept.shown {
             active.take_down(
                 Some(kept.room_id.to_string()),

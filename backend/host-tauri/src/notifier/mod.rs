@@ -1181,14 +1181,9 @@ impl Notifier {
                     }
                 }
                 (None, _) => {
-                    let rooms: Vec<(String, Option<u64>)> = known
-                        .rooms
-                        .iter()
-                        .map(|(id, room)| (id.clone(), room.latest))
-                        .collect();
-                    for (room_id, latest) in rooms {
-                        known.settle(&room_id, latest);
-                    }
+                    // Counts give no position in any room. The backend
+                    // checks a later announcement against actual receipts.
+                    known.recent.clear();
                     Close::Account {
                         account: account.to_owned(),
                     }
