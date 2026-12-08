@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.2] - 2026-12-08
+
 ### Added
 
 - Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
@@ -47,7 +49,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Screen readers say a space's or folder's name on the rail, also when it has no picture.
 - Escape closes a dialog or menu also while you type in one of its fields, such as Invite, Report, Join with Address, Add Account, Jump to Time, the room and space settings and the emoji board's search; an open list of suggestions closes first. From a field you have typed into, or while an input method is composing, Escape keeps the dialog and your text.
 - Notifications leave out a message that was already deleted when it reached this device, also when its encryption keys arrive late.
-- On a phone, the room list beside the rail no longer shifts sideways out of place, and a room slid aside lets go of the keyboard.
+- On a phone, the room list beside the rail stays in place, and a room slid aside lets go of the keyboard.
 - On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button, and at a large Page Zoom they move to a row of their own so every button stays on the screen.
 - Home's Notifications shows its loading cards until it has its answer, instead of briefly saying you have read everything, keeps what it shows while it checks again, says so when it cannot check, and fills in as rooms sync and their counts catch up, without a manual refresh. It drops a message as soon as you ignore its sender, also on another device, and lists a message its author edited to mention you, also when you had read it before the edit.
 - The emoji board no longer offers the newest emoji that Dirac's emoji font cannot draw yet; they showed as a box with a code.
