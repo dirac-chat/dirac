@@ -984,6 +984,32 @@ impl Active {
         fetched_of(telling, false)
     }
 
+    /// A room this device does not know at all: the homeserver says, once,
+    /// whether the account may see the event there. Refused (not a room of
+    /// the account, or the event gone), nothing is owed; otherwise the room
+    /// is still to come with a sync, and the push is tried again.
+    async fn unknown_room(&self, room_id: &OwnedRoomId, event_id: &OwnedEventId) -> Fresh {
+        let request = matrix_sdk::ruma::api::client::room::get_room_event::v3::Request::new(
+            room_id.clone(),
+            event_id.clone(),
+        );
+        match self
+            .client
+            .send(request)
+            .with_request_config(RequestConfig::short_retry())
+            .await
+        {
+            Err(error)
+                if error
+                    .as_client_api_error()
+                    .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
+            {
+                Fresh::Refused
+            }
+            _ => Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known")),
+        }
+    }
+
     /// Fetches an event with the notification client, whose small sync
     /// also brings the room's newest events, its account data and the
     /// account's receipts there, as they are now on the homeserver.
@@ -1018,7 +1044,7 @@ impl Active {
             Some(fetched) => fetched,
             None => {
                 let Some(room) = room_of(self, &client, room_id) else {
-                    return Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known"));
+                    return self.unknown_room(room_id, event_id).await;
                 };
                 match room
                     .event(event_id, Some(RequestConfig::short_retry()))
@@ -1350,6 +1376,61 @@ mod tests {
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_for_a_room_the_account_is_not_in_is_owed_nothing() {
+        let (account, active, dir, _) =
+            crate::account::auth::tests::signed_in(|request| {
+                (request.method == "GET" && request.path.contains("/event/")).then(|| {
+                if request.path.contains("unknown-yet") {
+                    (200, json!({
+                        "room_id": "!new:example.org", "event_id": "$unknown-yet",
+                        "type": "m.room.message", "sender": "@writer:example.org",
+                        "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": "hi" },
+                    }))
+                } else {
+                    (403, json!({ "errcode": "M_FORBIDDEN", "error": "not in the room" }))
+                }
+            })
+            })
+            .await;
+        let mut turn = None;
+        // Never joined here, and the homeserver says the account is not in
+        // it: nothing is owed, and the push holds nothing behind it.
+        let fresh = active
+            .fetch_fresh(
+                &mut turn,
+                &OwnedRoomId::try_from("!elsewhere:example.org").unwrap(),
+                &OwnedEventId::try_from("$elsewhere").unwrap(),
+            )
+            .await;
+        assert!(matches!(fresh, Fresh::Refused), "{}", describe(&fresh));
+        // A room the account can see the event of is still to come with a
+        // sync: the push is tried again.
+        let fresh = active
+            .fetch_fresh(
+                &mut turn,
+                &OwnedRoomId::try_from("!new:example.org").unwrap(),
+                &OwnedEventId::try_from("$unknown-yet").unwrap(),
+            )
+            .await;
+        assert!(matches!(fresh, Fresh::Failed(_)), "{}", describe(&fresh));
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn describe(fresh: &Fresh) -> String {
+        match fresh {
+            Fresh::Event { .. } => "event".to_owned(),
+            Fresh::Redacted => "redacted".to_owned(),
+            Fresh::FilteredOut => "filtered out".to_owned(),
+            Fresh::Invite => "invite".to_owned(),
+            Fresh::Refused => "refused".to_owned(),
+            Fresh::Failed(outcome) => format!("{outcome:?}"),
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
