@@ -366,12 +366,20 @@ const run = async (context, page) => {
     test.restoreNotificationApis();
   });
 
-  // Reading everything clears the tab's icon.
+  // Reading everything clears the tab's icon. An unread room can open
+  // at its read marker while the latest message is still below the viewport.
   await page.goto(`${base}/#/direct/${encodeURIComponent(chat)}/`);
   await page.getByTestId('timeline').getByText('ah, there you are').waitFor(PATIENCE);
   await page.goto(`${base}/#/home/${encodeURIComponent(lounge)}/`);
-  await page.getByTestId('timeline').getByText('and this').waitFor(PATIENCE);
-  await eventually(async () => !/unread|highlight/.test(await icon()), PATIENCE);
+  await page
+    .getByTestId('timeline')
+    .getByText('Mention with no tab coordination', { exact: true })
+    .waitFor(PATIENCE);
+  const latest = page.getByText('Jump to Latest', { exact: true });
+  await eventually(async () => {
+    if (await latest.isVisible()) await latest.click(PATIENCE);
+    return !/unread|highlight/.test(await icon());
+  }, PATIENCE);
 
   // Deliver every notification for the first account while a different
   // account's Notifications are visible, and open the owning account on click.
