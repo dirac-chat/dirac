@@ -9,16 +9,28 @@ import { getHomeSearchPath, getSpaceSearchPath } from '../../../pages/pathUtils'
 import type { RoomSummary } from '../../../../backend/protocol.gen';
 import * as membersCss from '../MembersDrawer.css';
 import { HeaderSearchBar } from './HeaderSearchBar';
-import { FILTERS_PARAM, SIDE_PARAM, useSideSearchRooms, withoutSideSearch } from './sideSearch';
+import {
+  FILTERS_PARAM,
+  SEARCH_COLUMN_MAX,
+  SEARCH_COLUMN_MIN,
+  SIDE_PARAM,
+  TIMELINE_MIN,
+  useSideSearchRooms,
+  withoutSideSearch,
+} from './sideSearch';
 
-/** Wider than the member list, whose place it takes: results need the room. */
-export const SEARCH_COLUMN_WIDTH = toRem(420);
+/**
+ * Wider than the member list, whose place it takes: results need the room.
+ * It narrows before the timeline does, down to its least, and the timeline
+ * then down to its own.
+ */
+const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100% - ${toRem(
+  TIMELINE_MIN
+)}), ${toRem(SEARCH_COLUMN_MAX)})`;
 
 type SearchColumnProps = {
   room: RoomSummary;
   direct: boolean;
-  /** Over the room in a narrow window, where the header has no bar. */
-  overlay?: boolean;
 };
 
 /**
@@ -27,7 +39,7 @@ type SearchColumnProps = {
  * narrows beside them, and a result opened jumps in the timeline while the
  * column stays.
  */
-export function SearchColumn({ room, direct, overlay }: SearchColumnProps) {
+export function SearchColumn({ room, direct }: SearchColumnProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -61,7 +73,7 @@ export function SearchColumn({ room, direct, overlay }: SearchColumnProps) {
       direction="Column"
       shrink="No"
       data-testid="search-column"
-      style={{ width: SEARCH_COLUMN_WIDTH, maxWidth: '100%', height: '100%' }}
+      style={{ width: SEARCH_COLUMN_WIDTH, height: '100%' }}
     >
       <Header
         className={membersCss.MembersDrawerHeader}
@@ -73,7 +85,8 @@ export function SearchColumn({ room, direct, overlay }: SearchColumnProps) {
           key={location.search}
           room={room}
           direct={direct}
-          autoFocus={overlay && !params.get('term')}
+          // Opened empty from the header's search button: typed into at once.
+          autoFocus={!params.has('mode')}
         />
       </Header>
       <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>

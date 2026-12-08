@@ -2,7 +2,7 @@
 // as the full-page search keeps its own in its address, so that Back,
 // Forward, a reload and a link all keep it, and a result opened from it
 // keeps the column open beside the room it opens.
-import { useMemo } from 'react';
+import { createContext, useContext, useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useLocation, useSearchParams } from 'react-router-dom';
 import { useRooms } from '../../../hooks/useRooms';
@@ -12,6 +12,19 @@ import { allRoomsAtom } from '../../../state/room-list/roomList';
 import { mDirectAtom } from '../../../state/mDirectList';
 import { roomToParentsAtom } from '../../../state/room/roomToParents';
 import { useHomeRooms } from '../../../pages/client/home/useHomeRooms';
+
+/** The results column's width: its widest, and its least, at which a result still reads well. */
+export const SEARCH_COLUMN_MAX = 420;
+export const SEARCH_COLUMN_MIN = 300;
+/** The least the timeline goes down to beside the column, its composer still usable. */
+export const TIMELINE_MIN = 340;
+/** The room's width (timeline and column) from which the column is offered beside it. */
+export const SIDE_SEARCH_MIN = SEARCH_COLUMN_MIN + TIMELINE_MIN;
+/** The room's width from which the header has room for the search bar. */
+export const HEADER_BAR_MIN = 680;
+/** The room's width, timeline and side column together, as last measured. */
+export const RoomWidthContext = createContext(0);
+export const useRoomWidth = () => useContext(RoomWidthContext);
 
 /** Set while the search column is open beside the room. */
 export const SIDE_PARAM = 'search';
