@@ -108,6 +108,10 @@ pub struct HeldHost {
     prefix: String,
     reached: tokio::sync::watch::Sender<bool>,
     released: tokio::sync::watch::Sender<bool>,
+    /// With `hold_saves`: saves of keys under `prefix` are held, once armed,
+    /// instead of loads.
+    saves: bool,
+    armed: std::sync::atomic::AtomicBool,
 }
 
 impl HeldHost {
@@ -117,7 +121,38 @@ impl HeldHost {
             prefix: prefix.into(),
             reached: tokio::sync::watch::channel(false).0,
             released: tokio::sync::watch::channel(false).0,
+            saves: false,
+            armed: std::sync::atomic::AtomicBool::new(true),
         })
+    }
+
+    /// A host that holds the first save of a key under `prefix` made after
+    /// `arm`, until `release`; loads go through.
+    pub fn hold_saves(dir: &PathBuf, prefix: impl Into<String>) -> Arc<Self> {
+        Arc::new(Self {
+            dir: DirHost::new(dir, "Dirac test"),
+            prefix: prefix.into(),
+            reached: tokio::sync::watch::channel(false).0,
+            released: tokio::sync::watch::channel(false).0,
+            saves: true,
+            armed: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// From here, the next save under the prefix is held.
+    pub fn arm(&self) {
+        self.armed.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn hold(&self, key: &str) {
+        if key.starts_with(&self.prefix)
+            && self.armed.load(std::sync::atomic::Ordering::SeqCst)
+            && !*self.reached.borrow()
+        {
+            self.reached.send_replace(true);
+            let mut released = self.released.subscribe();
+            let _ = released.wait_for(|released| *released).await;
+        }
     }
 
     /// Waits until the backend is held.
@@ -171,15 +206,16 @@ impl Host for HeldHost {
 
     async fn load(&self, key: &str) -> Result<Option<String>, String> {
         let value = self.dir.load(key).await;
-        if key.starts_with(&self.prefix) && !*self.reached.borrow() {
-            self.reached.send_replace(true);
-            let mut released = self.released.subscribe();
-            let _ = released.wait_for(|released| *released).await;
+        if !self.saves {
+            self.hold(key).await;
         }
         value
     }
 
     async fn save(&self, key: &str, value: &str) -> Result<(), String> {
+        if self.saves {
+            self.hold(key).await;
+        }
         self.dir.save(key, value).await
     }
 
@@ -774,6 +810,8 @@ pub struct Seen<'a> {
     /// The query, without the `?`.
     pub query: &'a str,
     pub body: Value,
+    /// The access token the request carries, if any.
+    pub token: Option<&'a str>,
 }
 
 type Rule = dyn Fn(&Seen<'_>) -> Verdict + Send + Sync;
@@ -926,11 +964,17 @@ async fn relay(
     }
     let body = serde_json::from_slice(&request[head_end..]).unwrap_or(Value::Null);
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let token = head.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("authorization")
+            .then(|| value.trim().strip_prefix("Bearer "))?
+    });
     let mut verdict = rule(&Seen {
         method,
         path,
         query,
         body,
+        token,
     });
     while let Verdict::Wait(later) = verdict {
         verdict = later.await;

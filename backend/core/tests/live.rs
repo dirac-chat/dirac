@@ -14517,6 +14517,119 @@ async fn an_account_stopped_right_after_it_starts_stops() {
 /// removed in that moment is removed once its restore is done: its session
 /// ends on the homeserver and its sync stops, where the removal once
 /// deleted the stores under the restore, which then carried on.
+/// A refreshed pair of tokens is stored before anything uses it: while its
+/// write is held, no request carries the new access token, and a backend
+/// that stops there starts again on a pair the homeserver takes. A
+/// homeserver that rotates refresh tokens (Synapse, when asked for one, as
+/// the app does) refuses the previous refresh token once the new access
+/// token was used, so a stop between that use and the write would leave a
+/// session that can never refresh again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let expire = Arc::new(AtomicBool::new(false));
+    let tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let (expire, tokens) = (expire.clone(), tokens.clone());
+        move |seen| {
+            if let Some(token) = seen.token {
+                let mut tokens = tokens.lock().unwrap();
+                if !tokens.iter().any(|t| t == token) {
+                    tokens.push(token.to_owned());
+                }
+            }
+            // The access token runs out, once, as Synapse says it.
+            if seen.token.is_some()
+                && seen.path.contains("msc3575/sync")
+                && expire.swap(false, Ordering::SeqCst)
+            {
+                return Verdict::Answer(
+                    401,
+                    json!({
+                        "errcode": "M_UNKNOWN_TOKEN",
+                        "error": "Access token has expired",
+                        "soft_logout": true,
+                    }),
+                );
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let refreshes = || proxy.count("/refresh");
+    let dir = data_dir("refresh-stored-first");
+    let host = HeldHost::hold_saves(&dir, "session/");
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let mxid = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to be ready", |r| {
+        (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    tokio::time::timeout(PATIENCE, async {
+        while tokens.lock().unwrap().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a request with the access token");
+    let before: Vec<String> = tokens.lock().unwrap().clone();
+    assert_eq!(before.len(), 1, "one access token before the refresh");
+
+    // The refresh's write of the session is held.
+    host.arm();
+    expire.store(true, Ordering::SeqCst);
+    tokio::time::timeout(PATIENCE, host.reached())
+        .await
+        .expect("a write of the session after the refresh");
+    assert!(refreshes() >= 1, "no refresh reached the homeserver");
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    // Compared, never printed: a failure shows no token.
+    let held = tokens.lock().unwrap().clone();
+    assert!(
+        held == before,
+        "the new access token was used before the refreshed session was stored ({} tokens seen)",
+        held.len()
+    );
+    host.release();
+    tokio::time::timeout(PATIENCE, async {
+        while tokens.lock().unwrap().len() < 2 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the new access token is used once stored");
+    drop(ui);
+    backend.shutdown().await;
+
+    // Started again from what was stored: the new pair, which refreshes.
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to be ready again", |r| {
+        (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    let refreshed = refreshes();
+    expire.store(true, Ordering::SeqCst);
+    tokio::time::timeout(PATIENCE, async {
+        while refreshes() == refreshed || tokens.lock().unwrap().len() < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the stored refresh token is taken");
+    let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+    assert!(summary["attention"].is_null(), "{summary}");
+    drop(ui);
+    backend.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_account_stopped_while_it_restores_stays_stopped() {
     let Some((homeserver, accounts)) = live() else {

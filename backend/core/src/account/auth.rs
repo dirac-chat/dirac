@@ -320,6 +320,62 @@ fn session_writer(host: &dyn Host, slot: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+/// Where the reasons accounts were last shown as ended or unable to start
+/// are kept, newest last, for the user to copy from the browser's storage or
+/// the app's data: never a token, only what was said and by what.
+const WHY_ENDED_KEY: &str = "diagnostics/why-ended";
+
+/// Notes why `slot` was shown as it is now (`what`), with `detail`.
+async fn note_why(host: &dyn Host, slot: &str, what: &str, detail: &str) {
+    // The browser's clock: `SystemTime` panics in a wasm worker.
+    let at = u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get());
+    let line = serde_json::json!({ "at": at, "slot": slot, "what": what, "detail": detail });
+    let noted = host
+        .update(
+            WHY_ENDED_KEY,
+            Box::new(move |stored: Option<String>| {
+                let mut lines: Vec<serde_json::Value> = stored
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default();
+                lines.push(line);
+                let keep = lines.len().saturating_sub(20);
+                lines.drain(..keep);
+                crate::host::Update::Set(serde_json::Value::from(lines).to_string())
+            }),
+        )
+        .await;
+    if let Err(error) = noted {
+        tracing::warn!(%error, "could not note why the account stopped");
+    }
+}
+
+/// Stores `tokens`, a refreshed pair, as those of the session `sign_in`
+/// that `slot` holds, before the client uses them. Refused when the stored
+/// session is not that sign-in's any more (signed out, replaced): its tokens
+/// are then not used either.
+async fn store_refreshed(
+    host: &dyn Host,
+    slot: &str,
+    sign_in: &str,
+    tokens: matrix_sdk::SessionTokens,
+) -> Result<()> {
+    let key = format!("session/{slot}");
+    let _writer = session_writer(host, slot).lock_owned().await;
+    let mut stored = host
+        .load(&key)
+        .await
+        .context("storing the refreshed session")?
+        .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+        .filter(|stored| stored.sign_in.as_deref() == Some(sign_in))
+        .ok_or_else(|| BackendError::new(ErrorCode::Cancelled, "the session was signed out"))?;
+    let StoredAuth::Matrix(session) = &mut stored.auth;
+    session.tokens = tokens;
+    let json = serde_json::to_string(&stored).context("storing the refreshed session")?;
+    host.save(&key, &json)
+        .await
+        .context("storing the refreshed session")
+}
+
 /// Keeps the records of sessions to end consistent: each change reads the
 /// list, changes it and writes it back.
 static UNENDED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -2161,6 +2217,29 @@ impl Inner {
         // Before anything here sends a request: the homeserver can end the
         // session in answer to the very first.
         let mut changes = client.subscribe_to_session_changes();
+        // A refreshed pair of tokens is stored before anything uses it: a
+        // homeserver that rotates refresh tokens refuses the previous one
+        // once the new access token was used, and a stop between that use
+        // and a write after it would leave the next start a refresh token
+        // nothing takes any more (`store_refreshed`).
+        {
+            let (host, slot, sign_in) = (self.host.clone(), self.slot.clone(), sign_in.clone());
+            let store = move |tokens: matrix_sdk::SessionTokens| {
+                let (host, slot, sign_in) = (host.clone(), slot.clone(), sign_in.clone());
+                let stored: matrix_sdk::BoxFuture<
+                    'static,
+                    std::result::Result<(), matrix_sdk::authentication::SessionCallbackError>,
+                > = Box::pin(async move {
+                    store_refreshed(host.as_ref(), &slot, &sign_in, tokens)
+                        .await
+                        .map_err(|error| error.message.into())
+                });
+                stored
+            };
+            if client.set_refreshed_tokens_store(Box::new(store)).is_err() {
+                tracing::warn!("the client stores its refreshed tokens elsewhere already");
+            }
+        }
         // Before anything opens a room's queue, which would start sending
         // what is stale.
         let queued = super::send_queue::prepare(&client).await;
@@ -2378,6 +2457,17 @@ impl Inner {
                             Attention::LoggedOut
                         };
                         this.update_summary(|s| s.attention = Some(attention));
+                        let refresh = session_client
+                            .published_refresh_rejection()
+                            .map(|why| format!("; refused refresh: {why}"))
+                            .unwrap_or_default();
+                        note_why(
+                            this.host.as_ref(),
+                            &this.slot,
+                            "the homeserver refused the session's token",
+                            &format!("soft_logout: {}{refresh}", data.soft_logout),
+                        )
+                        .await;
                         if !data.soft_logout {
                             // Nothing the server says will bring this session
                             // back, and a sync left running asks again and
@@ -2922,6 +3012,12 @@ impl Inner {
     /// cache to finish, as such, never as a session that ended.
     fn start_failed(&self, error: &BackendError, clearing: bool) {
         tracing::error!(slot = %self.slot, %error, "could not start the account again");
+        {
+            let (host, slot, detail) = (self.host.clone(), self.slot.clone(), error.to_string());
+            spawn(async move {
+                note_why(host.as_ref(), &slot, "the account could not start", &detail).await;
+            });
+        }
         self.update_summary(|s| {
             s.phase = AccountPhase::Failed;
             s.attention = Some(if clearing {
