@@ -1461,3 +1461,91 @@ fn the_linux_app_closes_nothing_for_accounts_it_does_not_know() {
     });
     assert!(recorder.closed.lock().unwrap().is_empty());
 }
+
+#[test]
+fn with_message_content_off_what_an_earlier_run_left_loses_its_text_at_start() {
+    let dir = temp_dir("content-off-at-start");
+    ledger::write_private(
+        &dir.join(SETTINGS_FILE),
+        br#"{"enabled":true,"sound":true,"content":false}"#,
+    )
+    .unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+    let hidden = || {
+        recorder
+            .texts_hidden
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    tauri::async_runtime::block_on(async {
+        // Content was turned off, and the run stopped before it took the
+        // text out of what showed.
+        notifier.start(Box::new(|_| Box::pin(async { Err("not yet".to_owned()) })));
+        for _ in 0..100 {
+            if hidden() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert_eq!(hidden(), 1);
+    assert!(recorder.closed.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn switches_that_could_not_be_kept_are_kept_before_the_next_notification() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("switches-retried");
+    let file = dir.join(SETTINGS_FILE);
+    ledger::write_private(&file, br#"{"enabled":true,"sound":true,"content":true}"#).unwrap();
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+    let set_mode =
+        |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1)]),
+        )
+        .await;
+        // The folder takes no writes: neither the new switches nor the
+        // removal of the old ones.
+        set_mode(0o500);
+        notifier
+            .set_settings(Settings {
+                content: false,
+                ..Settings::default()
+            })
+            .await;
+        set_mode(0o700);
+        let unsaved = Notifier::new(
+            Arc::new(Recorder::default()),
+            Trigger::Native,
+            Some(dir.clone()),
+        );
+        // Running as a user the folder's rights bind (not root).
+        if unsaved.settings().content {
+            let notifications = sub_of(&notifier, "notifications", ANA);
+            notifier
+                .take_in(snap(
+                    notifications,
+                    serde_json::to_value(notification("!a", "$1")).unwrap(),
+                ))
+                .await;
+        }
+    });
+    set_mode(0o700);
+    let next = Notifier::new(
+        Arc::new(Recorder::default()),
+        Trigger::Native,
+        Some(dir.clone()),
+    );
+    assert!(
+        !next.settings().content,
+        "the next run shows message content"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

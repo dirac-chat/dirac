@@ -212,7 +212,8 @@ object DiracNotifications {
       val except = request.optJSONArray("except")?.let { strings(it) }
       val before = request.optLong("before", 0)
       val gone = mutableListOf<Pair<String, Int>>()
-      for (shown in standing(context)) {
+      val now = standing(context) ?: return@synchronized false
+      for (shown in now) {
         val extras = shown.notification.extras
         val ofAccount = extras.getString(EXTRA_ACCOUNT)
         if (shown.id == ID_TEST || shown.id == ID_SUMMARY || ofAccount == null) continue
@@ -232,9 +233,11 @@ object DiracNotifications {
       }
       val withdrawn = gate(context).withdraw(gone)
       // A group goes with its last member.
-      val summaries = standing(context).filter { shown ->
+      val after = standing(context) ?: return@synchronized false
+      val summaries = after.filter { shown ->
         val of = shown.notification.extras.getString(EXTRA_ACCOUNT)
-        shown.id == ID_SUMMARY && of != null && (account == null || of == account) && members(context, of).isEmpty()
+        shown.id == ID_SUMMARY && of != null && (account == null || of == account) &&
+          after.none { it.id != ID_SUMMARY && it.id != ID_TEST && it.notification.extras.getString(EXTRA_ACCOUNT) == of }
       }
       gate(context).withdraw(summaries.map { it.tag to it.id }) && withdrawn
     }
@@ -248,7 +251,8 @@ object DiracNotifications {
    */
   private fun withoutEvent(context: Context, account: String, room: String, event: String): Boolean? {
     val tag = roomTag(account, room)
-    val shown = standing(context).firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return true
+    val now = standing(context) ?: return null
+    val shown = now.firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return true
     val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification)
       ?: return false
     val left = style.messages.filter { it.extras.getString(EXTRA_EVENT_ID) != event }
@@ -275,7 +279,7 @@ object DiracNotifications {
   @JvmStatic
   fun hideText(context: Context): Boolean = synchronized(lock) {
     var done = true
-    for (shown in standing(context)) {
+    for (shown in standing(context) ?: return@synchronized false) {
       if (shown.id != ID_ROOM) continue
       val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification) ?: continue
       if (style.messages.all { it.text?.toString() == HIDDEN }) continue
@@ -305,7 +309,7 @@ object DiracNotifications {
 
   /** The account's notifications besides its summary. */
   private fun members(context: Context, account: String) =
-    standing(context).filter {
+    standing(context).orEmpty().filter {
       it.id != ID_SUMMARY && it.id != ID_TEST && it.notification.extras.getString(EXTRA_ACCOUNT) == account
     }
 
@@ -412,12 +416,15 @@ object DiracNotifications {
   private fun send(context: Context, tag: String, id: Int, notification: Notification): Boolean =
     gate(context).post(tag, id, notification)
 
-  /** Dirac's notifications as Android lists them. */
-  private fun standing(context: Context): List<Posted> {
+  /**
+   * Dirac's notifications as Android lists them; null when Android did not
+   * say, which is never taken for "none".
+   */
+  private fun standing(context: Context): List<Posted>? {
     val listed = try {
       listedNow(context)
     } catch (error: RuntimeException) {
-      emptyList()
+      return null
     }
     return listed.map { Posted(it.tag ?: "", it.id, it.notification, it.postTime) }
   }
@@ -485,7 +492,9 @@ object DiracNotifications {
     val me = Person.Builder().setName("You").setKey(account).build()
     val sender = Person.Builder().setName(senderName).setKey(request.optString("sender")).build()
     // The messages already shown for the room stay, newest last.
-    val previous = standing(context).firstOrNull { it.tag == tag && it.id == ID_ROOM }
+    // Unknown what the room's notification holds: built on nothing, it would
+    // drop the messages it shows.
+    val previous = (standing(context) ?: return false).firstOrNull { it.tag == tag && it.id == ID_ROOM }
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
     if (!content) withoutText(style)

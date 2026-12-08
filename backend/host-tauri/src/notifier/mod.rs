@@ -669,6 +669,9 @@ pub struct Notifier {
     /// Where the ledger and the switches are kept (Android).
     ledger_file: Option<PathBuf>,
     settings_file: Option<PathBuf>,
+    /// The switches changed and could not be written (nor the old ones
+    /// removed): written again before anything more is shown.
+    settings_unsaved: std::sync::atomic::AtomicBool,
     /// When this run began, in milliseconds since the epoch.
     began: u64,
     /// What the notifier sent, for the tests.
@@ -714,6 +717,7 @@ impl Notifier {
             connection: Mutex::default(),
             ledger_file,
             settings_file,
+            settings_unsaved: std::sync::atomic::AtomicBool::new(false),
             began,
             #[cfg(test)]
             sent: Mutex::default(),
@@ -727,9 +731,18 @@ impl Notifier {
         let this = self.clone();
         tauri::async_runtime::spawn(async move {
             // What an earlier run left while notifications were off goes.
-            if this.trigger == Trigger::Native && !this.settings().enabled {
+            if this.trigger == Trigger::Native {
                 let _turn = this.turn.lock().await;
-                let _ = this.output.close(&Close::All).await;
+                let settings = this.settings();
+                if !settings.enabled {
+                    let _ = this.output.close(&Close::All).await;
+                } else if !settings.content
+                    && let Err(error) = this.output.hide_text().await
+                {
+                    // An earlier run may have stopped before it took the
+                    // text out.
+                    tracing::warn!("what notifications said was not all taken out: {error}");
+                }
             }
             let mut wait = RETRY_FIRST;
             loop {
@@ -793,23 +806,11 @@ impl Notifier {
             }
             before
         };
-        if let Some(file) = &self.settings_file
-            && before != settings
-        {
-            let written = serde_json::to_vec(&settings)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| ledger::write_private(file, &bytes));
-            if let Err(error) = written {
-                tracing::warn!("the notification switches were not kept: {error}");
-                // A run that reads none shows no message content, where the
-                // last kept switches might.
-                if let Err(error) = std::fs::remove_file(file)
-                    && error.kind() != std::io::ErrorKind::NotFound
-                {
-                    tracing::warn!("the old notification switches stay: {error}");
-                }
-            }
+        if before != settings {
+            self.settings_unsaved
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
+        self.keep_settings();
         let _turn = self.turn.lock().await;
         // A later call may have changed them again meanwhile.
         let now = self.settings();
@@ -820,6 +821,36 @@ impl Notifier {
             && let Err(error) = self.output.hide_text().await
         {
             tracing::warn!("what notifications said was not all taken out: {error}");
+        }
+    }
+
+    /// Writes the switches if they changed since they were last written. A
+    /// write that fails removes the old ones, so that a later run that reads
+    /// none shows no message content; when neither works, the next show
+    /// tries again.
+    fn keep_settings(&self) {
+        use std::sync::atomic::Ordering;
+        let Some(file) = &self.settings_file else {
+            return;
+        };
+        if !self.settings_unsaved.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let settings = self.settings();
+        let written = serde_json::to_vec(&settings)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| ledger::write_private(file, &bytes));
+        let Err(error) = written else {
+            return;
+        };
+        tracing::warn!("the notification switches were not kept: {error}");
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!("the old notification switches stay: {error}");
+                self.settings_unsaved.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -1283,6 +1314,7 @@ impl Notifier {
     /// is handed over again.
     async fn consider(&self, account: &str, notification: &Notification) {
         let _turn = self.turn.lock().await;
+        self.keep_settings();
         let in_front = self.output.in_front();
         let now = now_ms();
         let (decision, slot) = {
