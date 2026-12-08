@@ -666,6 +666,25 @@ fn message(
     }
 }
 
+/// What the notifier asked of Android and must ask again until it is done:
+/// what it shows must not keep private text, nor anything of an account no
+/// longer signed in.
+#[derive(Debug, Default)]
+struct Owed {
+    /// Message content is off: what shows must lose its text.
+    scrub: bool,
+    /// Everything of the accounts not among these goes.
+    except: Option<Vec<String>>,
+}
+
+/// How long the notifier waits before it asks Android again for what it
+/// owes.
+const OWED_RETRY: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_secs(30)
+};
+
 #[derive(Clone, Debug)]
 enum Sub {
     Accounts,
@@ -711,6 +730,9 @@ pub struct Notifier {
     /// The switches changed and could not be written (nor the old ones
     /// removed): written again before anything more is shown.
     settings_unsaved: std::sync::atomic::AtomicBool,
+    /// What Android has not confirmed yet and is asked again until it does
+    /// (Android only).
+    owed: Mutex<Owed>,
     /// When this run began, in milliseconds since the epoch.
     began: u64,
     /// What the notifier sent, for the tests.
@@ -757,6 +779,7 @@ impl Notifier {
             ledger_file,
             settings_file,
             settings_unsaved: std::sync::atomic::AtomicBool::new(false),
+            owed: Mutex::default(),
             began,
             #[cfg(test)]
             sent: Mutex::default(),
@@ -775,13 +798,27 @@ impl Notifier {
                 let settings = this.settings();
                 if !settings.enabled {
                     let _ = this.output.close(&Close::All).await;
-                } else if !settings.content
-                    && let Err(error) = this.output.hide_text().await
-                {
+                } else if !settings.content {
                     // An earlier run may have stopped before it took the
                     // text out.
-                    tracing::warn!("what notifications said was not all taken out: {error}");
+                    this.owed.lock().unwrap().scrub = true;
+                    this.pay_owed().await;
                 }
+                // Asked again until Android has done it.
+                let again = this.clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(OWED_RETRY).await;
+                        let owes = {
+                            let owed = again.owed.lock().unwrap();
+                            owed.scrub || owed.except.is_some()
+                        };
+                        if owes {
+                            let _turn = again.turn.lock().await;
+                            again.pay_owed().await;
+                        }
+                    }
+                });
             }
             let mut wait = RETRY_FIRST;
             loop {
@@ -855,11 +892,60 @@ impl Notifier {
         let now = self.settings();
         if !now.enabled {
             let _ = self.output.close(&Close::All).await;
-        } else if before.content
-            && !now.content
-            && let Err(error) = self.output.hide_text().await
-        {
-            tracing::warn!("what notifications said was not all taken out: {error}");
+        } else if before.content && !now.content {
+            self.owed.lock().unwrap().scrub = true;
+            self.pay_owed().await;
+        }
+    }
+
+    /// Whether the switches are kept for the next run.
+    pub fn settings_kept(&self) -> bool {
+        !self
+            .settings_unsaved
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Asks Android again for what it has not confirmed. Called in the
+    /// notifier's turn.
+    async fn pay_owed(&self) {
+        if self.trigger != Trigger::Native {
+            return;
+        }
+        let (scrub, except) = {
+            let mut owed = self.owed.lock().unwrap();
+            // Turned on again meanwhile: nothing to take out.
+            if self.settings().content {
+                owed.scrub = false;
+            }
+            (owed.scrub, owed.except.clone())
+        };
+        if scrub {
+            match self.output.hide_text().await {
+                Ok(()) => self.owed.lock().unwrap().scrub = false,
+                Err(error) => {
+                    tracing::warn!("what notifications said was not all taken out: {error}");
+                }
+            }
+        }
+        if let Some(accounts) = except {
+            match self
+                .output
+                .close(&Close::Except {
+                    accounts: accounts.clone(),
+                })
+                .await
+            {
+                Ok(()) => {
+                    let mut owed = self.owed.lock().unwrap();
+                    // Only when no newer list took its place meanwhile.
+                    if owed.except.as_ref() == Some(&accounts) {
+                        owed.except = None;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!("what signed-out accounts left was not all closed: {error}");
+                }
+            }
         }
     }
 
@@ -883,6 +969,22 @@ impl Notifier {
             return;
         };
         tracing::warn!("the notification switches were not kept: {error}");
+        // The folder may take no new file while the file itself can still be
+        // written over.
+        let in_place = serde_json::to_vec(&settings)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                use std::io::Write;
+                let mut out = std::fs::OpenOptions::new()
+                    .write(true)
+                    .truncate(true)
+                    .open(file)?;
+                out.write_all(&bytes)?;
+                out.sync_all()
+            });
+        if in_place.is_ok() {
+            return;
+        }
         match std::fs::remove_file(file) {
             Ok(()) => {}
             Err(gone) if gone.kind() == std::io::ErrorKind::NotFound => {}
@@ -1061,9 +1163,8 @@ impl Notifier {
             && let Some(accounts) = signed_in
         {
             let _turn = self.turn.lock().await;
-            if let Err(error) = self.output.close(&Close::Except { accounts }).await {
-                tracing::warn!("what signed-out accounts left was not all closed: {error}");
-            }
+            self.owed.lock().unwrap().except = Some(accounts);
+            self.pay_owed().await;
         }
         for (account, now) in seen {
             let (follow, drop) = {
@@ -1111,6 +1212,12 @@ impl Notifier {
     }
 
     fn follow(&self, account: &str, now: AccountSeen) {
+        // A close still owed for the accounts signed out spares this one.
+        if let Some(except) = self.owed.lock().unwrap().except.as_mut()
+            && !except.iter().any(|a| a == account)
+        {
+            except.push(account.to_owned());
+        }
         tracing::debug!(account, sign_in = ?now.sign_in, "notifier: following");
         let streams = match self.trigger {
             Trigger::Page => PAGE_STREAMS,
@@ -1361,6 +1468,7 @@ impl Notifier {
     async fn consider(&self, account: &str, notification: &Notification) {
         let _turn = self.turn.lock().await;
         self.keep_settings();
+        self.pay_owed().await;
         let in_front = self.output.in_front();
         let now = now_ms();
         let (decision, slot) = {

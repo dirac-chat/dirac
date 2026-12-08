@@ -21,8 +21,15 @@ fn notifier() -> Result<std::sync::Arc<notifier::Notifier>, String> {
 /// not run.
 #[tauri::command]
 async fn set_settings(settings: Settings) -> Result<(), String> {
-    notifier()?.set_settings(settings).await;
-    Ok(())
+    let notifier = notifier()?;
+    notifier.set_settings(settings).await;
+    // In force for this run either way; the page hears that a later run
+    // may not know them.
+    if notifier.settings_kept() {
+        Ok(())
+    } else {
+        Err("the notification switches could not be kept for the next start".to_owned())
+    }
 }
 
 /// What the page has in front of the user: no notification for it while the

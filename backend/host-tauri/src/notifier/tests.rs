@@ -402,6 +402,8 @@ struct Recorder {
     closes_fail: std::sync::atomic::AtomicBool,
     /// How many times what messages say was taken out.
     texts_hidden: std::sync::atomic::AtomicUsize,
+    /// How many of the next text removals Android does not take.
+    hides_refused: std::sync::atomic::AtomicUsize,
 }
 
 impl Output for Recorder {
@@ -429,9 +431,19 @@ impl Output for Recorder {
     }
 
     fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
-        self.texts_hidden
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Box::pin(async { Ok(()) })
+        use std::sync::atomic::Ordering;
+        self.texts_hidden.fetch_add(1, Ordering::SeqCst);
+        let refused = self
+            .hides_refused
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+            .is_ok();
+        Box::pin(async move {
+            if refused {
+                Err("not taken".to_owned())
+            } else {
+                Ok(())
+            }
+        })
     }
 
     fn in_front(&self) -> bool {
@@ -1570,5 +1582,129 @@ fn switches_that_could_not_be_kept_are_kept_before_the_next_notification() {
         !next.settings().content,
         "the next run shows message content"
     );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_text_removal_android_did_not_take_at_start_is_asked_again() {
+    use std::sync::atomic::Ordering;
+    let dir = temp_dir("scrub-retried");
+    ledger::write_private(
+        &dir.join(SETTINGS_FILE),
+        br#"{"enabled":true,"sound":true,"content":false}"#,
+    )
+    .unwrap();
+    let recorder = Arc::new(Recorder::default());
+    recorder.hides_refused.store(2, Ordering::SeqCst);
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, Some(dir.clone()));
+    tauri::async_runtime::block_on(async {
+        notifier.start(Box::new(|_| Box::pin(async { Err("not yet".to_owned()) })));
+        for _ in 0..200 {
+            if recorder.texts_hidden.load(Ordering::SeqCst) >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // Taken at the third try, then nothing more is asked.
+        assert_eq!(recorder.texts_hidden.load(Ordering::SeqCst), 3);
+        tokio::time::sleep(OWED_RETRY * 4).await;
+    });
+    assert_eq!(recorder.texts_hidden.load(Ordering::SeqCst), 3);
+    assert!(!notifier.owed.lock().unwrap().scrub);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_close_of_signed_out_accounts_android_did_not_take_is_asked_again() {
+    use std::sync::atomic::Ordering;
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    let excepts = || {
+        recorder
+            .closed
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|close| matches!(close, Close::Except { .. }))
+            .count()
+    };
+    tauri::async_runtime::block_on(async {
+        notifier.start(Box::new(|_| Box::pin(async { Err("not yet".to_owned()) })));
+        recorder.closes_fail.store(true, Ordering::SeqCst);
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "ready")])))
+            .await;
+        assert_eq!(excepts(), 1);
+        // Owed: asked again, and again, until Android takes it.
+        for _ in 0..200 {
+            if excepts() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        recorder.closes_fail.store(false, Ordering::SeqCst);
+        for _ in 0..200 {
+            if notifier.owed.lock().unwrap().except.is_none() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    assert!(excepts() >= 3);
+    assert!(notifier.owed.lock().unwrap().except.is_none());
+    // An account followed meanwhile is spared by a close still owed.
+    let mut owed = Owed {
+        scrub: false,
+        except: Some(vec![ANA.to_owned()]),
+    };
+    *notifier.owed.lock().unwrap() = std::mem::take(&mut owed);
+    notifier.follow(
+        BO,
+        AccountSeen {
+            slot: slot(BO),
+            sign_in: Some("s".into()),
+            name: "Bo".into(),
+            ready: true,
+            leaving: false,
+        },
+    );
+    assert_eq!(
+        notifier.owed.lock().unwrap().except.as_deref(),
+        Some([ANA.to_owned(), BO.to_owned()].as_slice())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn switches_are_written_in_place_when_the_folder_takes_no_new_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("switches-in-place");
+    let file = dir.join(SETTINGS_FILE);
+    ledger::write_private(&file, br#"{"enabled":true,"sound":true,"content":true}"#).unwrap();
+    let notifier = Notifier::new(
+        Arc::new(Recorder::default()),
+        Trigger::Native,
+        Some(dir.clone()),
+    );
+    let set_mode =
+        |mode| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    set_mode(0o500);
+    tauri::async_runtime::block_on(notifier.set_settings(Settings {
+        content: false,
+        ..Settings::default()
+    }));
+    // Read while the folder still takes nothing: the next run knows.
+    let next = Notifier::new(
+        Arc::new(Recorder::default()),
+        Trigger::Native,
+        Some(dir.clone()),
+    );
+    set_mode(0o700);
+    assert!(
+        !next.settings().content,
+        "the next run shows message content"
+    );
+    assert!(notifier.settings_kept());
     let _ = std::fs::remove_dir_all(dir);
 }
