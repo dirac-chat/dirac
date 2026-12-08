@@ -14,7 +14,7 @@ writeFileSync(new URL('../../web/dist/config.json', import.meta.url), JSON.strin
 }));
 
 if (process.platform === 'darwin') {
-  const script = readFileSync(new URL('./media-probe.js', import.meta.url), 'utf8');
+  const script = readFileSync(new URL('./media-probe.mjs', import.meta.url), 'utf8');
   writeFileSync(new URL('../../web/dist/desktop-smoke-media.js', import.meta.url),
     script + '\nexposeMediaDimensions();\n');
   const html = new URL('../../web/dist/index.html', import.meta.url);

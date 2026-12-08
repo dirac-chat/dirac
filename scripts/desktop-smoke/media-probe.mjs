@@ -13,7 +13,8 @@ export function mediaDimensions() {
   return Object.fromEntries(Object.entries(cases).map(([name, selector]) => {
     const images = Array.from(document.querySelectorAll(selector));
     const rendered = images.find((image) =>
-      image.getClientRects().length > 0 && image.naturalWidth > 0 && image.naturalHeight > 0
+      image.getBoundingClientRect().width > 0 && image.getBoundingClientRect().height > 0
+      && image.naturalWidth > 0 && image.naturalHeight > 0
       && /^(?:blob:|dirac-media:|https?:\/\/dirac-media\.localhost\/)/.test(image.currentSrc));
     return [name, rendered ? [rendered.naturalWidth, rendered.naturalHeight] : null];
   }));

@@ -149,6 +149,9 @@ async function serve(request, response) {
   if (!/^\/_matrix\/(client|media)\//.test(path) || /\/register(?:\/|$)/.test(path)) {
     return respond(response, 404);
   }
+  const sync = session && path.endsWith('/sync');
+  const started = Date.now();
+  if (sync) session.syncTimeouts.add(Number(url.searchParams.get('timeout')));
   const forward = http.request(`${upstream}${request.url}`, {
     method: request.method,
     headers: { ...request.headers, host: new URL(upstream).host },
@@ -166,9 +169,6 @@ async function serve(request, response) {
       });
     }
     if (session) {
-      const sync = path.endsWith('/sync');
-      const started = Date.now();
-      if (sync) session.syncTimeouts.add(Number(url.searchParams.get('timeout')));
       reply.on('end', () => {
         if (sync) {
           session.syncReplies.push({ status: reply.statusCode, ms: Date.now() - started });

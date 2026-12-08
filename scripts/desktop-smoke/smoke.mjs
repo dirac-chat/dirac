@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
 import { createMacDiscovery, macDiscovery } from './mac-discovery.mjs';
-import { mediaDimensions } from './media-probe.js';
+import { mediaDimensions } from './media-probe.mjs';
 import { findControl, resetFixtureSession } from './controls.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
@@ -78,12 +78,12 @@ const textPresent = async (text) => mac
   ? (await session.find(nativeText(text), 'xpath')).length > 0
   : session.execute('return document.body.innerText.includes(arguments[0])', text);
 const waitText = (text) => eventually(() => textPresent(text), { what: 'expected text' });
-const clickText = async (text, scope = 'button') => {
+const clickText = async (text, scope = 'button', timeout) => {
   const target = await eventually(async () => mac
     ? (await session.find(nativeButton(text), 'xpath'))[0]
     : elementId(await session.execute(`return [...document.querySelectorAll(arguments[0])]
         .find((el) => el.innerText.trim() === arguments[1]) ?? null`, scope, text)),
-  { what: 'button with expected label' });
+  { timeout, what: 'button with expected label' });
   await session.click(target);
 };
 
@@ -140,8 +140,8 @@ async function start() {
   } else {
     // WebView2 opens on about:blank before the shell finishes installing its
     // capture guards and sends the window to the app.
-    await eventually(async () => /^tauri:\/\/localhost$|^https?:\/\/tauri\.localhost$/.test(
-      await session.execute('return location.origin')), { what: 'Dirac main webview origin' });
+    await eventually(async () => /^(?:tauri:\/\/localhost|https?:\/\/tauri\.localhost)(?:[\/#?]|$)/.test(
+      await session.url()), { what: 'Dirac main webview address' });
   }
   checkpoint = task;
 }
@@ -493,16 +493,22 @@ async function observeWebView2Media() {
         /^https?:\/\/dirac-media\.localhost\//.test(params.request.url)) {
       // Only record the native scheme's operation. Its query can contain keys.
       const operation = new URL(params.request.url).pathname.split('/')[2] ?? 'other';
-      if (/^(download|thumbnail|encrypted)$/.test(operation)) requests.set(params.requestId, operation);
+      if (/^(download|thumbnail|encrypted)$/.test(operation)) {
+        requests.set(params.requestId, { operation, status: undefined });
+      }
     }
-    const operation = requests.get(params?.requestId);
-    if (!operation) return;
-    if (method === 'Network.responseReceived') count(`${operation} HTTP ${params.response.status}`);
+    const request = requests.get(params?.requestId);
+    if (!request) return;
+    if (method === 'Network.responseReceived') request.status = params.response.status;
+    if (method === 'Network.responseReceivedExtraInfo') request.status = params.statusCode;
     if (method === 'Network.loadingFailed') {
       const code = /^net::ERR_[A-Z_]+$/.test(params.errorText) ? params.errorText : 'failed';
-      count(`${operation} ${code}`);
+      count(`${request.operation} ${code}`);
     }
-    if (method === 'Network.loadingFailed' || method === 'Network.loadingFinished') requests.delete(params.requestId);
+    if (method === 'Network.loadingFailed' || method === 'Network.loadingFinished') {
+      if (request.status) count(`${request.operation} HTTP ${request.status}`);
+      requests.delete(params.requestId);
+    }
   });
   await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
   socket.send(JSON.stringify({ id: 1, method: 'Network.enable' }));
@@ -510,12 +516,20 @@ async function observeWebView2Media() {
 
 async function currentMedia() {
   if (!mac) return session.execute(`return (${mediaDimensions.toString()})();`);
-  const tree = await session.find(nativeTextContaining('smoke-image-'), 'xpath');
-  if (tree.length === 0) return {};
-  const text = await session.attribute(tree[0], 'label') ||
-    await session.attribute(tree[0], 'value') || '';
-  return Object.fromEntries([...text.matchAll(/smoke-([a-zA-Z]+)-(\d+)x(\d+)/g)]
-    .map(([, name, width, height]) => [name, [Number(width), Number(height)]]));
+  const tree = await session.find(
+    nativeTextContaining('smoke-image-').replace('//*', '//XCUIElementTypeStaticText'), 'xpath',
+  );
+  const sizes = {};
+  for (const element of tree) {
+    for (const attribute of ['label', 'value', 'name', 'title']) {
+      const value = await session.attribute(element, attribute).catch(() => undefined);
+      if (typeof value !== 'string') continue;
+      for (const [, name, width, height] of value.matchAll(/smoke-([a-zA-Z]+)-(\d+)x(\d+)/g)) {
+        sizes[name] = [Number(width), Number(height)];
+      }
+    }
+  }
+  return sizes;
 }
 
 async function readMediaCases(names) {
@@ -543,7 +557,7 @@ await runTier(tiers[3], async () => {
   await login(details);
   await openRoom(details);
   results.sync.signInToRoomMs = Math.round(performance.now() - signIn);
-  checkpoint = 'decode timeline images, avatars, emoji, sticker and link preview';
+  checkpoint = 'decode timeline images, avatars, emoji and link preview';
   await readMediaCases(['image', 'memberAvatar', 'roomAvatar', 'messageEmoji', 'preview']);
   checkpoint = 'decode the custom emoji from the emoji board';
   try {
@@ -557,6 +571,7 @@ await runTier(tiers[3], async () => {
   }
   checkpoint = 'decode an image in the encrypted room';
   await openRoom({ room: details.vault, roomName: details.vaultName });
+  await clickText('Keep off', 'button', 2_500).catch(() => undefined);
   await readMediaCases(['encryptedImage']);
   await openRoom(details);
   checkpoint = 'time a message from another client';
@@ -569,6 +584,7 @@ await runTier(tiers[3], async () => {
   const newRoom = await progress('/restart-room', 'POST');
   const coldStart = performance.now();
   await start();
+  results.sync.startToWebViewMs = Math.round(performance.now() - coldStart);
   await roomInSidebar(newRoom);
   results.sync.startToCurrentListMs = Math.round(performance.now() - coldStart);
   const state = await progress();
