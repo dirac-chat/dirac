@@ -471,6 +471,7 @@ function SpaceTabView({
       ref={(node) => {
         targetRef.current = node;
       }}
+      aria-label={space.name}
       aria-disabled={disabled}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}
@@ -614,6 +615,7 @@ function ClosedSpaceFolder({
       ref={(node) => {
         handlerRef.current = node;
       }}
+      aria-label={tooltipName}
       aria-disabled={disabled}
       data-drop-child={dropType === 'make-child'}
       data-drop-above={dropType === 'reorder-above'}
