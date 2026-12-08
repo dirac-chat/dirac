@@ -29,6 +29,7 @@ import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import {
   cachedPreviewImage,
   cachedUrlPreview,
+  keepBounded,
   imageKey,
   keepPreviewImage,
   keepTwitter,
@@ -280,7 +281,9 @@ function useAuthenticatedImgSrc(
     const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
     const mustFetch = isAppMediaUrl(httpUrl);
     if (!mustFetch && (!useAuthentication || !token)) return httpUrl;
-    return cachedPreviewImage(imageKey(owner, httpUrl, useAuthentication ? token : undefined)) ?? null;
+    return (
+      cachedPreviewImage(imageKey(owner, httpUrl, useAuthentication ? token : undefined)) ?? null
+    );
   };
   const [blobUrl, setBlobUrl] = useState<string | null>(ready);
 
@@ -334,6 +337,22 @@ function useAuthenticatedImgSrc(
 }
 
 /**
+ * How large each preview image was drawn, by its address, for as long as
+ * this tab runs: an image whose fetched copy was dropped keeps its place
+ * while it is fetched again. Sizes only, so many are kept.
+ */
+const SHOWN_IMAGE_SIZE_LIMIT = 2000;
+const shownImageSizes = new Map<string, { width: number; height: number }>();
+const shownImageSize = (src: string) => shownImageSizes.get(src);
+const keepShownImageSize = (src: string, box: { width: number; height: number }) =>
+  keepBounded(
+    shownImageSizes,
+    src,
+    { width: Math.round(box.width), height: Math.round(box.height) },
+    SHOWN_IMAGE_SIZE_LIMIT
+  );
+
+/**
  * Img element that fetches authenticated media via Bearer token and displays as blob URL.
  * onResolvedClick receives the resolved (blob) URL instead of the original src.
  */
@@ -352,8 +371,39 @@ function AuthImg({
 }) {
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
-  if (!blobSrc || errored) return null;
-  const imageNode = <img {...imgProps} src={blobSrc} alt={alt} onError={() => setErrored(true)} />;
+  if (errored) return null;
+  if (!blobSrc) {
+    // An image shown before whose copy is being fetched again (its cached
+    // copy made room for newer ones): its place is kept, so that nothing
+    // around it moves when it comes.
+    const shown = src ? shownImageSize(src) : undefined;
+    if (!shown) return null;
+    return (
+      <span
+        aria-hidden
+        className={imgProps.className}
+        style={{
+          ...imgProps.style,
+          display: 'inline-block',
+          width: `${shown.width}px`,
+          height: `${shown.height}px`,
+        }}
+      />
+    );
+  }
+  const imageNode = (
+    <img
+      {...imgProps}
+      src={blobSrc}
+      alt={alt}
+      onError={() => setErrored(true)}
+      onLoad={(evt) => {
+        imgProps.onLoad?.(evt);
+        const box = evt.currentTarget.getBoundingClientRect();
+        if (src && box.width > 0 && box.height > 0) keepShownImageSize(src, box);
+      }}
+    />
+  );
 
   if (!onResolvedClick) return imageNode;
 
@@ -850,6 +900,10 @@ function TwitterEmbed({
           src={imgSrc}
           alt={previewTitle || 'Image preview'}
           onError={() => setImgErrored(true)}
+          onLoad={(evt) => {
+            const box = evt.currentTarget.getBoundingClientRect();
+            if (fullImgUrl && box.width > 0 && box.height > 0) keepShownImageSize(fullImgUrl, box);
+          }}
           style={{
             maxWidth: '100%',
             maxHeight: '400px',
@@ -863,6 +917,20 @@ function TwitterEmbed({
           }}
         />
       </button>
+    );
+  } else if (fullImgUrl && !imgErrored && shownImageSize(fullImgUrl)) {
+    // Shown before, its copy being fetched again: its place is kept.
+    const shown = shownImageSize(fullImgUrl);
+    mediaNode = (
+      <span
+        aria-hidden
+        style={{
+          display: 'block',
+          marginTop: '4px',
+          width: `${shown?.width}px`,
+          height: `${shown?.height}px`,
+        }}
+      />
     );
   }
 
