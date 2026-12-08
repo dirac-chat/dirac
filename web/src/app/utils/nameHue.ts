@@ -1,3 +1,4 @@
+import type { UserRef } from '../../backend/protocol.gen';
 import { ThemeKind } from '../hooks/themePreference';
 
 /*
@@ -7,6 +8,12 @@ import { ThemeKind } from '../hooks/themePreference';
  * Only the hue is drawn from the picture. Lightness and chroma are fixed per
  * theme kind, so names differ by hue alone and always read on the timeline.
  */
+
+/** The live member can change its picture before a timeline event's sender profile refreshes. */
+export const namePictureUrl = (
+  member: Pick<UserRef, 'avatarUrl'> | undefined,
+  eventProfile: Pick<UserRef, 'avatarUrl'> | undefined
+): string | undefined => (member ?? eventProfile)?.avatarUrl;
 
 /** Side of the square the picture is scaled down to before it is read. */
 export const NAME_HUE_SAMPLE_SIZE = 16;

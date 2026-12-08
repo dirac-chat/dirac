@@ -269,11 +269,15 @@ const run = async (page) => {
   // A new picture gives the name its color.
   await red.setAvatar(await red.upload(png(64, AMBER)));
   let changed;
+  let changedReply;
   await eventually(async () => {
     changed = await colorOf(senderName(texts[red.userId], red.userId));
-    return takesHue(changed, AMBER);
+    changedReply = await shownColor(replyName());
+    return takesHue(changed, AMBER) && changedReply === changed;
   }, PATIENCE).catch(() => {
-    throw new Error(`after a new picture the name is ${changed}`);
+    throw new Error(
+      `after a new picture the name is ${changed} and the reply name is ${changedReply}`
+    );
   });
 
   // Off again: the role colors.

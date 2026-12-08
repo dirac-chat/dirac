@@ -12,6 +12,7 @@ import { ReplyLayout, ThreadIndicator } from './Reply';
 import { EventBody, InReplyTo } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { usePictureNameColor } from '../../hooks/usePictureNameColor';
+import { namePictureUrl } from '../../utils/nameHue';
 
 /** One line that stands for an event inside another. */
 const previewOf = (body: EventBody): ReactNode => {
@@ -85,7 +86,7 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
     const member = useMember(roomId, sender ?? '');
 
     const pictureColor = usePictureNameColor(
-      event?.senderProfile?.avatarUrl ?? member?.avatarUrl,
+      namePictureUrl(member, event?.senderProfile),
       !!pictureNameColor && !!sender
     );
     const usernameColor = pictureColor ?? (sender ? senderColor?.(sender) : undefined);

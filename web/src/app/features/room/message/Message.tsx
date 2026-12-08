@@ -72,6 +72,7 @@ import {
   PICTURE_COLOR_OVERRIDES_ROLE_COLOR,
   usePictureNameColor,
 } from '../../../hooks/usePictureNameColor';
+import { namePictureUrl } from '../../../utils/nameHue';
 import { SenderLook } from '../../../hooks/usePowerTags';
 import { PopOut } from '../../../components/popout';
 import {
@@ -1010,7 +1011,7 @@ export const Message = as<'div', MessageProps>(
     const senderAvatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
 
     const pictureColor = usePictureNameColor(
-      senderAvatarMxc,
+      namePictureUrl(member, item.senderProfile),
       !!pictureNameColor && !collapse && (PICTURE_COLOR_OVERRIDES_ROLE_COLOR || !senderLook?.ranked)
     );
     const usernameColor = pictureColor ?? senderLook?.color;

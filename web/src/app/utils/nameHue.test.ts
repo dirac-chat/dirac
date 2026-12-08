@@ -8,6 +8,7 @@ import {
   NAME_COLOR_TONE,
   NAME_HUE_SAMPLE_SIZE,
   nameColor,
+  namePictureUrl,
   oklchToSrgb,
   srgbToOklab,
 } from './nameHue';
@@ -40,6 +41,14 @@ const near = (actual: number | undefined, expected: number, tolerance = 4) => {
     `hue ${actual} is not within ${tolerance} of ${expected}`
   );
 };
+
+test('name colors follow the live member picture when a timeline profile is stale', () => {
+  const eventProfile = { avatarUrl: 'mxc://example.test/old' };
+  const member = { avatarUrl: 'mxc://example.test/new' };
+  assert.equal(namePictureUrl(member, eventProfile), member.avatarUrl);
+  assert.equal(namePictureUrl({}, eventProfile), undefined);
+  assert.equal(namePictureUrl(undefined, eventProfile), eventProfile.avatarUrl);
+});
 
 test('a flat colored picture gives its own hue', () => {
   near(
