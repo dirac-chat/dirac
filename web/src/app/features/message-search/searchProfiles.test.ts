@@ -93,7 +93,12 @@ test('keeps the names the homeserver gave and reads nothing for them', async () 
           context: {
             events_before: [],
             events_after: [],
-            profile_info: { '@ines:example.org': { displayname: 'Ines Varga' } },
+            profile_info: {
+              '@ines:example.org': {
+                displayname: 'Ines Varga',
+                avatar_url: 'mxc://example.org/homeserver-portrait',
+              },
+            },
           },
         },
       ],
@@ -102,7 +107,69 @@ test('keeps the names the homeserver gave and reads nothing for them', async () 
   const [group] = await withStoredProfiles(command, groups);
   // Ola is not stored: the pill falls back to the user ID, as before.
   assert.deepEqual(group.items[0].context.profile_info, {
-    '@ines:example.org': { displayname: 'Ines Varga' },
+    '@ines:example.org': {
+      displayname: 'Ines Varga',
+      avatar_url: 'mxc://example.org/homeserver-portrait',
+    },
   });
   assert.deepEqual(asked, ['@ola:example.org']);
+});
+
+test('fills a missing sender picture without overwriting the search result name', async () => {
+  const sender = '@ines:example.org';
+  const avatarUrl = 'mxc://example.org/room-portrait';
+  const command = (async () => [{ content: { avatar_url: avatarUrl } }]) as unknown as RunCommand;
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: message(sender, { body: 'the rope is short' }),
+          context: {
+            events_before: [],
+            events_after: [],
+            profile_info: { [sender]: { displayname: 'Ines Varga' } },
+          },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  assert.deepEqual(group.items[0].context.profile_info, {
+    [sender]: { displayname: 'Ines Varga', avatar_url: avatarUrl },
+  });
+});
+
+test('reads an uncached sender once for the page, without reading the whole member list', async () => {
+  const sender = '@ines:example.org';
+  const avatarUrl = 'mxc://example.org/room-portrait';
+  const asked: string[] = [];
+  const command = (async (method: string, params: { stateKey?: string; path?: string }) => {
+    asked.push(method);
+    if (method === 'room.getState') {
+      assert.equal(params.stateKey, sender);
+      return [];
+    }
+    assert.equal(method, 'raw.request');
+    assert.match(params.path ?? '', /\/state\/m\.room\.member\/%40ines%3Aexample\.org$/);
+    return { displayname: 'Ines Varga', avatar_url: avatarUrl };
+  }) as unknown as RunCommand;
+  const groups = ['the rope', 'the lantern'].map(
+    (body): ResultGroup => ({
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: message(sender, { body }),
+          context: { events_before: [], events_after: [], profile_info: {} },
+        },
+      ],
+    })
+  );
+  const results = await withStoredProfiles(command, groups);
+  assert.deepEqual(asked, ['room.getState', 'raw.request']);
+  results.forEach((result) => {
+    assert.deepEqual(result.items[0].context.profile_info, { [sender]: { avatar_url: avatarUrl } });
+  });
 });

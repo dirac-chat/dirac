@@ -34,6 +34,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixed
 
 - Recent encrypted messages keep looking for their keys when the homeserver is temporarily unavailable or asks Dirac to slow down.
+- Message search results show senders’ pictures in encrypted and unencrypted rooms.
 - Recent encrypted messages become readable without reloading when another device backs up the missing room key.
 - Deleted messages stay out of notifications when their encryption keys arrive late.
 - An account stays signed in across reloads and restarts on homeservers that renew sign-ins every few minutes: Dirac saves each renewed sign-in before using it, where a reload at the wrong moment, or a save that failed, could leave the account unable to continue and shown as signed out by its homeserver.

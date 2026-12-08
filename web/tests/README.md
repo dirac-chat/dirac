@@ -8,7 +8,7 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `encrypted-first-message`, `home-addresses`, `home-list`, `home-phone`, `inbox`, `join`,
 `long-timeline`, `mark-read`, `media-filter`, `members`, `message-details`, `multi-account-send`,
 `notifications`, `packs`, `people`, `private-storage`, `read-position`, `recovery`, `room`,
-`room-settings`, `search`, `search-encrypted`, `search-reload`, `senders`, `session-ended`,
+`room-settings`, `search`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `session-ended`,
 `settings`, `spaces`, `switch-details`, `switch-no-flash`, `timeline-details`, `unread`, `uploads`,
 and `verification`
 need a homeserver and test accounts. `register` needs a homeserver alone. The shared helpers are in
@@ -130,6 +130,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | room-settings | `node tests/room-settings.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | search | `node tests/search.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | search-encrypted | `node tests/search-encrypted.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
+| search-portraits | `node tests/search-portraits.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `ROOM_TEST_SCREENSHOT` |
 | search-reload | `node tests/search-reload.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `SEARCH_RELOAD_MESSAGES` |
 | search-settings | `node tests/search-settings.browser.mjs` | 8095 | `SEARCH_SETTINGS_TEST_URL` | `SEARCH_SETTINGS_TEST_BROWSER` |
 | senders | `node tests/senders.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `ROOM_TEST_SCREENSHOT` |
