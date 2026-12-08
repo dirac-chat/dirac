@@ -15,6 +15,7 @@ on:
         default: smoke
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -132,6 +133,22 @@ jobs:
           echo "SMOKE_RESULTS=$RUNNER_TEMP/desktop-smoke-result.json" >> "$GITHUB_ENV"
           echo "SMOKE_DIAGNOSTICS=$RUNNER_TEMP/desktop-smoke-diagnostics" >> "$GITHUB_ENV"
           mkdir -p "$RUNNER_TEMP/desktop-smoke-diagnostics"
+      - name: Wait for the healthy smoke fixture
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for ((attempt=0; attempt<38; attempt++)); do
+            if gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+                --name "desktop-smoke-lease-$GITHUB_RUN_ATTEMPT" \
+                --dir "$(dirname "$SMOKE_LEASE")" >/dev/null 2>&1 && [[ -s "$SMOKE_LEASE" ]]; then
+              exit 0
+            fi
+            sleep 15
+          done
+          echo 'The hosted fixture never published a healthy handoff.'
+          exit 1
       - uses: actions/checkout@v7
         with:
           submodules: true
@@ -285,23 +302,6 @@ jobs:
           echo "SMOKE_LIVEKIT=$executable" >> "$GITHUB_ENV"
       # Both jobs are already running. A dependency on the fixture would wait
       # for its job to finish and tear down the tunnel before we can use it.
-      - uses: actions/download-artifact@v8
-        if: always()
-        id: lease
-        continue-on-error: true
-        with:
-          name: desktop-smoke-lease-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/desktop-smoke-lease
-      - name: Allow a slow fixture to finish starting
-        if: always() && steps.lease.outcome == 'failure'
-        shell: bash
-        run: sleep 30
-      - uses: actions/download-artifact@v8
-        if: always() && steps.lease.outcome == 'failure'
-        continue-on-error: true
-        with:
-          name: desktop-smoke-lease-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/desktop-smoke-lease
       - name: Run the Windows desktop smoke
         if: runner.os == 'Windows'
         timeout-minutes: 10

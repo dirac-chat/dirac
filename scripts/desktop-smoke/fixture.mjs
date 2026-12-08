@@ -254,12 +254,23 @@ rc_invites:
   docker(['run', '-d', '--name', container, '--label', 'dirac.build=desktop-smoke',
     '--log-opt', 'max-size=5m', '-p', '127.0.0.1::8008', '-v', mount, ...identity, image]);
   upstream = `http://${docker(['port', container, '8008/tcp'])}`;
-  const healthy = async (origin) => eventually(async () => {
-    try {
-      const reply = await fetch(`${origin}/_matrix/client/versions`, { signal: AbortSignal.timeout(5_000) });
-      return reply.ok && (await reply.json()).versions?.includes('v1.12');
-    } catch { return false; }
-  }, { timeout: 65_000, every: 1_000 });
+  const healthy = async (origin) => {
+    let last = 'no response';
+    await eventually(async () => {
+      try {
+        const reply = await fetch(`${origin}/_matrix/client/versions`, { signal: AbortSignal.timeout(5_000) });
+        last = `HTTP ${reply.status}`;
+        return reply.ok && (await reply.json()).versions?.includes('v1.12');
+      } catch (error) {
+        const code = error.cause?.code;
+        last = typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'network failure';
+        return false;
+      }
+    }, { timeout: 65_000, every: 1_000 }).catch((error) => {
+      console.log(`fixture health probe ended with ${last}`);
+      throw error;
+    });
+  };
   await healthy(upstream);
   for (const platform of lanes) {
     const account = { user: `smoke_${platform}`, password: random() };
@@ -338,7 +349,7 @@ async function startBridge(healthy) {
       tunnel?.kill();
       tunnel = undefined;
       console.log(`fixture quick tunnel attempt ${attempt} failed during ${phase}`);
-      if (attempt === 3 || stopping) throw error;
+      if (attempt === 5 || stopping) throw error;
       await delay(attempt * 5_000);
       if (stopping) throw error;
     }
