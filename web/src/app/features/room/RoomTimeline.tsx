@@ -1829,65 +1829,66 @@ export function RoomTimeline({
     // The event seen is named: the backend reads up to it, not up to
     // whatever came in since.
     const read = { ...params, private: hideActivity, upTo: latestEventId };
-    if (inThread) {
-      // A thread is read as soon as it shows, and again with every reply
-      // that comes while it is followed: its own receipt, whatever the
-      // room's count says.
-      // The newest event is remembered while its receipt is on its way, so
-      // that it goes once, and forgotten if it failed, so that the next look
-      // (focus, a scroll, a reply) tries again. The backend picks the reply
-      // the receipt is for: the newest that is not the root or removed.
-      if (markedRef.current === latestEventId) return;
-      markedRef.current = latestEventId;
-      command('timeline.markRead', read).catch((error) => {
-        if (markedRef.current === latestEventId) markedRef.current = undefined;
-        console.error('[RoomTimeline] Failed to mark the thread as read:', error);
-      });
-      return;
-    }
     // Its newest message seen, the room is read, also with Jump to Unread
     // offered (it opened at the bottom before its read marker was known, or
     // the marker is further back than what is loaded): the offer goes with
     // the read, as in v1.9.3.
-    const offered = !!unreadTargetRef.current;
-    if (provisionalRef.current) return;
-    if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
-    // The room's count can say read while its read marker, which places
-    // the "New Messages" line and where the room opens, is still behind:
-    // another client sent only a receipt, or the user's own message came
-    // last. Seen to the end, the marker comes along.
-    // From what the page knows, not only from a marker row: the room's read
-    // marker is not on its newest event (or there is none), also when the
-    // marker's event is further back than what is loaded, or one the
-    // timeline does not show.
-    const behind = markerBehindRef.current || fullyReadEventIdRef.current !== latestEventId;
-    // Once in each visit the room is read even when nothing says it is
-    // behind (as v1.9.3 read it at the bottom): its read marker can be on an
-    // event this device does not hold, which the page cannot compare. The
-    // backend writes nothing when neither the receipt nor the marker would
-    // move.
-    if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
-    // One read at a time; the event counts as read, and the offer goes,
-    // only once the read went through. A failed one is tried again, less
-    // and less often, while the newest message stays in view.
-    if (readingRef.current === latestEventId) return;
+    const offered = !inThread && !!unreadTargetRef.current;
+    if (inThread) {
+      // A thread is read as soon as it shows, and again with every reply
+      // that comes while it is followed: its own receipt, whatever the
+      // room's count says. The backend picks the reply the receipt is for:
+      // the newest up to the one seen that is not the root or removed.
+      if (markedRef.current === latestEventId) return;
+    } else {
+      if (provisionalRef.current) return;
+      if (focus.t === 'live' && hasUnreadRef.current && !unreadLookedRef.current) return;
+      // The room's count can say read while its read marker, which places
+      // the "New Messages" line and where the room opens, is still behind:
+      // another client sent only a receipt, or the user's own message came
+      // last. Seen to the end, the marker comes along.
+      // From what the page knows, not only from a marker row: the room's
+      // read marker is not on its newest event (or there is none), also when
+      // the marker's event is further back than what is loaded, or one the
+      // timeline does not show.
+      const behind = markerBehindRef.current || fullyReadEventIdRef.current !== latestEventId;
+      // Once in each visit the room is read even when nothing says it is
+      // behind (as v1.9.3 read it at the bottom): its read marker can be on
+      // an event this device does not hold, which the page cannot compare.
+      // The backend writes nothing when neither the receipt nor the marker
+      // would move.
+      if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
+    }
+    // One read at a time, in the order the messages were seen: a newer one
+    // waits for the read on its way and is looked at again once that one
+    // ended, so that an older read never ends after a newer one. The event
+    // counts as read, and the offer goes, only once the read went through.
+    // A failed one is tried again, less and less often, while the newest
+    // message stays in view.
+    if (readingRef.current !== undefined) return;
     const reading = latestEventId;
     readingRef.current = reading;
     command('timeline.markRead', read)
       .then(() => {
+        readingRef.current = undefined;
         markedRef.current = reading;
         failedDelayRef.current = FAILED_READ_MS;
         if (offered && unreadTargetRef.current) setUnreadTarget(undefined);
+        // A newer message came while this read was on its way.
+        if (latestEventIdRef.current !== reading) markReadCheckRef.current();
       })
       .catch((error) => {
-        console.error('[RoomTimeline] Failed to mark the room as read:', error);
+        readingRef.current = undefined;
+        console.error(
+          inThread
+            ? '[RoomTimeline] Failed to mark the thread as read:'
+            : '[RoomTimeline] Failed to mark the room as read:',
+          error
+        );
         const delay = failedDelayRef.current;
         failedDelayRef.current = Math.min(delay * 2, FAILED_READ_MAX_MS);
         window.clearTimeout(failedTimerRef.current);
         failedTimerRef.current = window.setTimeout(() => markReadCheckRef.current(), delay);
-      })
-      .finally(() => {
-        if (readingRef.current === reading) readingRef.current = undefined;
       });
   }, [inThread, command, params, focus, hideActivity, latestEventId]);
 
@@ -1973,12 +1974,18 @@ export function RoomTimeline({
     fullyReadEventId,
   ]);
 
+  // The offer goes once the room is read: refused, the room stays unread and
+  // the offer stays, to be pressed again.
   const handleMarkAsRead = () => {
     if (!paintedRef.current) return;
-    dismissUnreadTarget();
-    command('timeline.markRead', { ...params, private: hideActivity }).catch((error) => {
-      console.error('[RoomTimeline] Failed to mark the room as read:', error);
-    });
+    const offer = unreadTargetRef.current;
+    command('timeline.markRead', { ...params, private: hideActivity })
+      .then(() => {
+        if (unreadTargetRef.current === offer) dismissUnreadTarget();
+      })
+      .catch((error) => {
+        console.error('[RoomTimeline] Failed to mark the room as read:', error);
+      });
   };
 
   useDocumentFocusChange(

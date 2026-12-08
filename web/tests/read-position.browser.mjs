@@ -149,6 +149,18 @@ const covered = await room('Covered');
 await markers(covered.roomId, covered.latest, covered.latest);
 const escaped = await room('Escaped');
 const refused = await room('Refused', 'marker not loaded');
+const suggested = await room('Suggested');
+await me.send(suggested.roomId, 'Suggested mine');
+const offered = await room('Offered', 'marker not loaded');
+const overlap = await room('Overlap');
+await markers(overlap.roomId, overlap.latest, overlap.latest);
+const threaded = await room('Threaded');
+await markers(threaded.roomId, threaded.latest, threaded.latest);
+const threadReply = await friend.sendEvent(threaded.roomId, 'm.room.message', {
+  msgtype: 'm.text',
+  body: 'Threaded reply',
+  'm.relates_to': { rel_type: 'm.thread', event_id: threaded.latest },
+});
 const sliver = await room('Sliver');
 await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
@@ -204,6 +216,10 @@ const fullyRead = async ({ roomId }) =>
       )
       .catch(() => undefined)
   )?.event_id;
+const readUpTo = (target, eventId) =>
+  eventually(async () => (await fullyRead(target)) === eventId, PATIENCE).catch(async () =>
+    assert.fail(`the read marker stays on ${await fullyRead(target)}, not ${eventId}`)
+  );
 let lastRoom = '';
 const open = async (target) => {
   lastRoom = target.roomId;
@@ -493,6 +509,149 @@ try {
     await page.mouse.click(4, 4);
     await reason.waitFor({ state: 'detached', ...PATIENCE });
     await controls('releaseReads');
+  });
+
+  // An Escape the composer uses, to close its suggestions or to end an
+  // edit, is not one that reads the room; an Escape in the composer with
+  // nothing to close still reads it, as in v1.9.3.
+  await check('Escape that closes suggestions or ends an edit does not read the room', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    const escapes = async () =>
+      (await controls('reads')).filter(
+        ({ roomId, method }) => roomId === suggested.roomId && method === 'room.markRead'
+      ).length;
+    await controls('holdReads');
+    await open(suggested);
+    // The own message to edit is the newest: in view, its editor is too.
+    await toBottom();
+    const composer = page.locator('[data-editable-name="RoomInput"]');
+    await composer.click();
+    await page.keyboard.type(`@${friend.userId.slice(1, 4)}`);
+    const suggestions = page.getByText('Mentions', { exact: true });
+    await suggestions.waitFor(PATIENCE).catch(() => assert.fail('no suggestions'));
+    await composer.focus();
+    await page.keyboard.press('Escape');
+    await suggestions.waitFor({ state: 'detached', ...PATIENCE });
+    await pause(SETTLE);
+    assert.equal(await escapes(), 0, 'Escape that closed the suggestions read the room');
+    const own = timeline.locator('[data-item-id]').filter({ hasText: 'Suggested mine' }).last();
+    await own.hover();
+    await page.getByRole('button', { name: 'Edit message' }).click(PATIENCE);
+    // The message's own editor, in place of its text.
+    const editing = timeline.locator('[data-slate-editor]');
+    await editing.waitFor(PATIENCE).catch(() => assert.fail('no edit'));
+    await editing.click();
+    await page.keyboard.press('Escape');
+    await editing.waitFor({ state: 'detached', ...PATIENCE });
+    await pause(SETTLE);
+    assert.equal(await escapes(), 0, 'Escape that ended the edit read the room');
+    await composer.focus();
+    await page.keyboard.press('Escape');
+    await eventually(async () => (await escapes()) === 1, PATIENCE).catch(() =>
+      assert.fail('Escape with nothing to close did not read the room')
+    );
+    await controls('releaseReads');
+  });
+
+  // Mark as Read next to Jump to Unread, refused: the room stays unread and
+  // the offer stays up, to be pressed again.
+  await check('a refused Mark as Read keeps the offer', async () => {
+    await page.evaluate(() => Reflect.get(window, 'readControls').setFocus(false));
+    try {
+      await open(offered);
+      const jump = page.getByText('Jump to Unread', { exact: true });
+      const markRead = page.getByText('Mark as Read', { exact: true });
+      await jump.waitFor(PATIENCE);
+      await page.evaluate(() => Reflect.get(window, 'readControls').failReads(1));
+      await markRead.click(PATIENCE);
+      await pause(SETTLE);
+      assert.equal(await jump.count(), 1, 'the offer went with a refused read');
+      assert.equal(await fullyRead(offered), offered.read, 'read although refused');
+      await markRead.click(PATIENCE);
+      await jump.waitFor({ state: 'detached', ...PATIENCE });
+      await readUpTo(offered, offered.latest);
+    } finally {
+      await page.evaluate(() => Reflect.get(window, 'readControls').setFocus(true));
+    }
+  });
+
+  // A message that comes while the read of the one before it is on its way
+  // is read after that read ends, never beside it: an older read cannot end
+  // after a newer one.
+  await check('a newer read waits for the one on its way', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    await open(overlap);
+    await toBottom();
+    await controls('holdReads');
+    try {
+      const first = await friend.send(overlap.roomId, `${overlap.name} first`);
+      await eventually(async () => (await controls('heldReadCount')) === 1, PATIENCE).catch(() =>
+        assert.fail('the first message was not read')
+      );
+      const text = `${overlap.name} second`;
+      const second = await friend.send(overlap.roomId, text);
+      await timeline.locator('[data-item-id]').filter({ hasText: text }).first().waitFor(PATIENCE);
+      await pause(SETTLE);
+      const held = (await controls('reads')).filter(
+        ({ roomId, method }) => roomId === overlap.roomId && method === 'timeline.markRead'
+      );
+      assert.equal(
+        await controls('heldReadCount'),
+        1,
+        `a second read started beside the first: ${JSON.stringify(held.slice(-3))}`
+      );
+      assert.equal(held[held.length - 1].upTo, first);
+      await controls('releaseReads');
+      await readUpTo(overlap, second);
+    } finally {
+      await controls('releaseReads');
+    }
+  });
+
+  // A thread's read the homeserver refuses is tried again while the thread
+  // stays on screen, also when nothing else happens in it afterwards.
+  await check('a refused thread read is tried again', async () => {
+    await open(threaded);
+    await timeline.locator(`[data-thread-root="${threaded.latest}"]`).first().click(PATIENCE);
+    await page.getByTestId('thread-header').waitFor(PATIENCE);
+    const tries = (reply) =>
+      page.evaluate(
+        ([id, wanted]) =>
+          Reflect.get(window, 'readControls')
+            .reads()
+            .filter(
+              ({ roomId, method, upTo }) =>
+                roomId === id && method === 'timeline.markRead' && upTo === wanted
+            ),
+        [threaded.roomId, reply]
+      );
+    await eventually(
+      async () => (await tries(threadReply)).some(({ answer }) => answer === 'ok'),
+      PATIENCE
+    ).catch(() => assert.fail('the open thread was not read'));
+    await pause(SETTLE);
+    // Refused once everything the reply changes has settled: only a try
+    // again of the read itself can read it then.
+    await page.evaluate(() => Reflect.get(window, 'readControls').failReads(1, 5000));
+    const later = await friend.sendEvent(threaded.roomId, 'm.room.message', {
+      msgtype: 'm.text',
+      body: 'Threaded later',
+      'm.relates_to': { rel_type: 'm.thread', event_id: threaded.latest },
+    });
+    await eventually(
+      async () => (await tries(later)).some(({ answer }) => answer === 'ok'),
+      PATIENCE
+    ).catch(async () => assert.fail(`not tried again: ${JSON.stringify(await tries(later))}`));
+    assert.equal((await tries(later))[0].answer, 'refused for the test');
+    await page.keyboard.press('Escape');
   });
 
   // A read the homeserver refuses leaves the room unread and its offer up,

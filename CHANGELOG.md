@@ -102,6 +102,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room is marked as read only up to the newest message that was on screen: one that arrives as you open the room, or just as you look away, stays unread until it is shown.
 - Reading a room no longer marks the replies in its unopened threads as read; Mark as Read and Escape still read everything.
 - Escape pressed in a dialog no longer marks the room behind it as read.
+- Escape that closes the message box's suggestions, or ends an edit, no longer marks the room as read.
+- Mark as Read next to Jump to Unread keeps the offer up when the homeserver refuses the read, and a thread whose read was refused is read on the next try.
 - Marking several rooms as read at once leaves a message that arrives while it works unread.
 - Escape that closes the message box's suggestions, or ends an edit, no longer marks the room as read.
 - Mark as Read next to Jump to Unread keeps the offer up when the homeserver refuses the read, and a thread whose read was refused is read on the next try.

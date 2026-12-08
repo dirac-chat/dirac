@@ -11,6 +11,7 @@ export function installReadControls() {
   /** `timeline.markRead` requests waiting while reads are held. */
   let heldReads;
   let failing = 0;
+  let failDelay = 50;
   let heldMethods = ['timeline.markRead'];
   /** The page's own listener of each transport, to answer it. */
   const listeners = new WeakMap();
@@ -78,9 +79,13 @@ export function installReadControls() {
     },
     heldReadMethods: () => (heldReads ?? []).map(({ method }) => method),
     heldReadCount: () => heldReads?.length ?? 0,
-    /** The next `count` page reads of a room fail, as a homeserver refusing them. */
-    failReads: (count) => {
+    /**
+     * The next `count` page reads of a room fail, as a homeserver refusing
+     * them, each answered after `delay` milliseconds.
+     */
+    failReads: (count, delay = 50) => {
       failing = count;
+      failDelay = delay;
     },
     /** The last unread state the page was given for the room. */
     unreadOf: (roomId) => unread.get(roomId),
@@ -153,7 +158,7 @@ export function installReadControls() {
           };
           setTimeout(
             () => listeners.get(this)?.call(this, new MessageEvent('message', { data: answer })),
-            50
+            failDelay
           );
           return undefined;
         }

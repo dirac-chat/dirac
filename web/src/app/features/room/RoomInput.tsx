@@ -63,6 +63,7 @@ import { NoticeToasts } from './NoticeToasts';
 import { useTypingNotice } from '../../hooks/useTypingNotice';
 import { usePrepareToEncrypt } from '../../hooks/usePrepareToEncrypt';
 import { useEscapeWhile } from '../../hooks/useEscapeWhile';
+import { takeEscape } from '../../utils/escapeTaken';
 import { useFilePicker } from '../../hooks/useFilePicker';
 import { useFilePasteHandler } from '../../hooks/useFilePasteHandler';
 import { isEditorLocked, lockEditor } from '../../components/editor/lock';
@@ -1065,10 +1066,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
           if (autocompleteQuery) {
+            takeEscape(evt.nativeEvent);
             setAutocompleteQuery(undefined);
             return;
           }
           if (editing) {
+            takeEscape(evt.nativeEvent);
             // A save on its way cannot be taken back.
             abortEdit();
             return;

@@ -19,6 +19,7 @@ import { Page } from '../../components/page';
 import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { editableActiveElement, overlayOpen } from '../../utils/dom';
+import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
 import { settingsAtom } from '../../state/settings';
 import { useSetting } from '../../state/hooks/settings';
 import { PerfProfiler } from '../../perf/PerfProbe';
@@ -239,7 +240,9 @@ export function RoomView({
     };
     const onKeyDown = (evt: KeyboardEvent) => {
       const view = readViewRef.current;
-      if (view && isKeyHotkey('escape', evt) && !escapeTaken) {
+      // So does one the editor with the focus used, closing its
+      // suggestions or ending an edit.
+      if (view && isKeyHotkey('escape', evt) && !escapeTaken && !escapeUsed(evt)) {
         if (view.painted) markAsRead(roomId);
         else view.markOnPaint = true;
       }

@@ -51,6 +51,7 @@ import { isCancelledEdit, useEditSave } from './useEditSave';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
+import { takeEscape } from '../../../utils/escapeTaken';
 
 type MessageEditorProps = {
   roomId: string;
@@ -160,6 +161,7 @@ export const MessageEditor = as<'div', MessageEditorProps>(
         }
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
+          takeEscape(evt.nativeEvent);
           handleCancel();
         }
       },
