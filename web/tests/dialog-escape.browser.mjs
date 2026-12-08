@@ -226,31 +226,19 @@ try {
         // eslint-disable-next-line no-await-in-loop
         await eventually(async () => (await overlays()) > 0, `${label} opens`);
         if (inside) {
-          // A point inside the open menu, on its heading: the menu's own box
-          // (a desktop menu's outer layer covers the window), near its left
-          // edge (its Close button is on the right).
-          // eslint-disable-next-line no-await-in-loop
-          const point = await page.evaluate(() => {
-            const roots = [
-              ...document.querySelectorAll('[data-vaul-drawer][data-state="open"]'),
-              ...Array.from(document.getElementById('portalContainer')?.children ?? []).filter(
-                (child) =>
-                  !child.matches('[role="tooltip"]') && !child.querySelector('[role="tooltip"]')
-              ),
-            ];
-            const box = roots
-              .flatMap((root) => [root, ...root.querySelectorAll('*')])
-              .map((element) => element.getBoundingClientRect())
-              .find(
-                (rect) =>
-                  rect.width > 40 &&
-                  rect.height > 40 &&
-                  (rect.width < window.innerWidth * 0.9 || rect.height < window.innerHeight * 0.9)
-              );
-            return { x: box.left + 30, y: box.top + 16 };
-          });
-          // eslint-disable-next-line no-await-in-loop
-          await page.mouse.click(point.x, point.y);
+          const menuSurface = page.locator(
+            width === 390 ? '[data-vaul-drawer][data-state="open"]' : '#portalContainer'
+          );
+          if (menu === 'More options') {
+            // Click the action container's padding without activating the button.
+            const markAsRead = menuSurface.locator('button').filter({ hasText: /^Mark as Read$/ });
+            // eslint-disable-next-line no-await-in-loop
+            await markAsRead.locator('..').click({ position: { x: 2, y: 2 }, ...PATIENCE });
+          } else {
+            // The actual heading also lets Playwright wait for the sheet to settle.
+            // eslint-disable-next-line no-await-in-loop
+            await menuSurface.locator('header').getByText(menu, { exact: true }).click(PATIENCE);
+          }
           // eslint-disable-next-line no-await-in-loop
           await pause(300);
           // eslint-disable-next-line no-await-in-loop
