@@ -1472,6 +1472,7 @@ impl Active {
         // The events reply lines show that the timeline does not hold are
         // the account's to resolve (see `replies`), the newest first; the
         // lines follow what it resolves.
+        self.timelines.replies.know_deletions(&self.search);
         let mut resolved = self.timelines.replies.subscribe();
         let mut interest = self.timelines.replies.interest();
         let want_replies =
@@ -3183,7 +3184,7 @@ impl EditCancel {
 
 /// The event `known` stands for, where it differs from the copy `raw` it
 /// was made of (`Active::as_known_here`): `None` where it does not.
-fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
+pub(super) fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
     if *raw == known {
         return None;
     }

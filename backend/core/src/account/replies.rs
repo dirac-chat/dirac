@@ -136,6 +136,9 @@ struct Entry {
     resolved_at: Option<Instant>,
     /// When it was last asked for, for keeping the most recent.
     used: u64,
+    /// Kept while nothing listened for its redactions: not shown until it is
+    /// read again.
+    unchecked: bool,
 }
 
 impl Entry {
@@ -152,6 +155,7 @@ impl Entry {
             not_before: None,
             resolved_at: None,
             used,
+            unchecked: false,
         }
     }
 }
@@ -174,6 +178,9 @@ struct State {
     paused_until: Option<Instant>,
     /// How many times keys arrived for each room.
     keys: HashMap<OwnedRoomId, u64>,
+    /// The rooms the account was last heard to have left: a membership event
+    /// of its own changes what is shown only when it joins or leaves.
+    left: HashSet<OwnedRoomId>,
     started: bool,
     clock: u64,
 }
@@ -230,6 +237,9 @@ struct Inner {
     /// Dropped with the account: its worker ends, and its fetches with it.
     _stop: watch::Sender<()>,
     stop: watch::Receiver<()>,
+    /// The account's search index, for what this device knows deleted
+    /// beyond the SDK's copies (see `search::known_here`).
+    search: Mutex<Weak<super::search::SearchIndex>>,
 }
 
 /// The account's resolution of the events replies answer.
@@ -247,6 +257,7 @@ impl Default for Replies {
                 changed: broadcast::channel(256).0,
                 _stop: stop_tx,
                 stop,
+                search: Mutex::new(Weak::new()),
             }),
         }
     }
@@ -292,6 +303,12 @@ impl Replies {
         }
     }
 
+    /// Gives the resolver the account's search index: what it knows deleted
+    /// is applied to every event resolved, as to any other reader's.
+    pub(super) fn know_deletions(&self, search: &Arc<super::search::SearchIndex>) {
+        *self.inner.search.lock().unwrap() = Arc::downgrade(search);
+    }
+
     /// The changes of what is shown of events, by room and event.
     pub(super) fn subscribe(&self) -> broadcast::Receiver<Target> {
         self.inner.changed.subscribe()
@@ -303,13 +320,16 @@ impl Replies {
         match state
             .entries
             .get(&(room_id.to_owned(), event_id.to_owned()))
-            .map(|entry| &entry.shown)
+            .map(|entry| (&entry.shown, entry.unchecked))
         {
-            Some(Shown::Ready(summary)) => Embedded::Ready {
+            // Kept from before a gap in listening: it may have been deleted
+            // meanwhile, so it waits until it is read again.
+            Some((Shown::Ready(_), true)) => Embedded::Loading,
+            Some((Shown::Ready(summary), false)) => Embedded::Ready {
                 event: summary.clone(),
             },
-            Some(Shown::Gone) => Embedded::Unavailable,
-            Some(Shown::Loading) | None => Embedded::Loading,
+            Some((Shown::Gone, _)) => Embedded::Unavailable,
+            Some((Shown::Loading, _)) | None => Embedded::Loading,
         }
     }
 
@@ -330,6 +350,7 @@ impl Replies {
             for entry in state.entries.values_mut() {
                 if entry.waiters == 0 {
                     entry.resolved_at = None;
+                    entry.unchecked = matches!(entry.shown, Shown::Ready(_));
                 }
             }
         }
@@ -354,8 +375,11 @@ impl Replies {
                     .is_none_or(|at| at.elapsed() >= RECHECK_AFTER);
             match &entry.shown {
                 Shown::Loading => state.push_front(&target),
-                // Keys may have arrived since it was fetched.
-                Shown::Ready(_) if entry.sealed.is_some() => state.push_front(&target),
+                // Keys may have arrived since it was fetched; or it is
+                // withheld until read again.
+                Shown::Ready(_) if entry.sealed.is_some() || entry.unchecked => {
+                    state.push_front(&target)
+                }
                 // Kept while nobody showed it: what was missed meanwhile, and
                 // whether one the homeserver did not give is there now.
                 Shown::Ready(_) | Shown::Gone if recheck => state.push_back(&target),
@@ -594,9 +618,10 @@ fn start(
         });
         let me = me.to_owned();
         let event_id = target.1.clone();
+        let search = inner.search.lock().unwrap().upgrade();
         running.push(Box::pin(async move {
             let outcome = Abortable::new(
-                async move { resolve(&room, &me, &event_id, sealed).await },
+                async move { resolve(&room, &me, &event_id, sealed, search).await },
                 registration,
             )
             .await;
@@ -621,7 +646,10 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
             summary,
             edit,
         } if keys_since(inner, &target) => match client.get_room(&target.0) {
-            Some(room) => resolve(&room, me, &target.1, Some(sealed)).await,
+            Some(room) => {
+                let search = inner.search.lock().unwrap().upgrade();
+                resolve(&room, me, &target.1, Some(sealed), search).await
+            }
             None => Outcome::Ready {
                 summary,
                 edit,
@@ -662,6 +690,7 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
                 };
             }
             entry.shown = Shown::Ready(summary);
+            entry.unchecked = false;
             entry.sealed = sealed.filter(|_| entry.redacted.is_none());
             entry.failures = 0;
             entry.not_before = None;
@@ -673,6 +702,7 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
             // gives.
             entry.shown = Shown::Gone;
             entry.sealed = None;
+            entry.unchecked = false;
             entry.resolved_at = Some(now);
         }
         Outcome::Retry { after, local } => {
@@ -830,6 +860,16 @@ fn hear(inner: &Inner, heard: Heard) {
             }
         }
         Heard::Membership { room_id, joined } => {
+            // Sync repeats the account's own membership with the room's
+            // state: only a change counts.
+            let changed = if joined {
+                state.left.remove(&room_id)
+            } else {
+                state.left.insert(room_id.clone())
+            };
+            if !changed {
+                return;
+            }
             let targets: Vec<Target> = state
                 .entries
                 .keys()
@@ -895,6 +935,7 @@ async fn resolve(
     me: &UserId,
     event_id: &EventId,
     sealed: Option<TimelineEvent>,
+    search: Option<Arc<super::search::SearchIndex>>,
 ) -> Outcome {
     let (event, edits) = match sealed {
         Some(sealed) => (sealed, Vec::new()),
@@ -925,22 +966,57 @@ async fn resolve(
     let Some(raw) = raw_value(event.raw()) else {
         return Outcome::Gone;
     };
+    // What this device knows deleted that the copy read here may not say
+    // yet: the event deleted, or without an edit deleted since.
+    let (event, raw, deleted) = match &search {
+        Some(search) => {
+            let known = super::search::known_here(search, room, raw.clone()).await;
+            if super::mentions::redacted(&known) && !super::mentions::redacted(&raw) {
+                (event, raw, true)
+            } else {
+                match super::timeline::known_copy(&raw, known.clone()) {
+                    Some(copy) => (copy, known, false),
+                    None => (event, raw, false),
+                }
+            }
+        }
+        None => (event, raw, false),
+    };
     let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
     if !super::mentions::redacted(&raw)
         && let Some(bundled) = super::mentions::bundled_edit_of(room, &raw).await
     {
         copies.push(bundled);
     }
+    // Nor an edit it knows deleted.
+    if let Some(search) = &search {
+        let ids: Vec<String> = copies
+            .iter()
+            .filter_map(|copy| copy["event_id"].as_str().map(str::to_owned))
+            .collect();
+        if let Some(deleted) = super::search::known_redacted(search, room, ids).await {
+            copies.retain(|copy| {
+                copy["event_id"]
+                    .as_str()
+                    .is_none_or(|id| !deleted.contains(id))
+            });
+        }
+    }
     let (edit, shown) = match super::mentions::latest_edit(&raw, &copies) {
-        Some((edit, content)) => (EventId::parse(edit).ok(), Some(content)),
-        None => (None, None),
+        Some((edit, content)) if !deleted => (EventId::parse(edit).ok(), Some(content)),
+        _ => (None, None),
     };
     match super::timeline::summary_of(room, me, event, shown).await {
-        Some(summary) => Outcome::Ready {
-            summary: Box::new(summary),
-            edit,
-            sealed,
-        },
+        Some(mut summary) => {
+            if deleted {
+                summary.body = EventBody::Redacted { reason: None };
+            }
+            Outcome::Ready {
+                summary: Box::new(summary),
+                edit,
+                sealed: sealed.filter(|_| !deleted),
+            }
+        }
         None => Outcome::Gone,
     }
 }
@@ -1302,42 +1378,36 @@ mod tests {
     #[tokio::test]
     async fn leaving_the_room_withdraws_its_quotes_and_ends_their_fetches() {
         let (replies, _interest, abort) = running();
-        hear(
-            &replies.inner,
-            Heard::Membership {
-                room_id: target().0,
-                joined: false,
-            },
-        );
+        let membership = |joined| {
+            hear(
+                &replies.inner,
+                Heard::Membership {
+                    room_id: target().0,
+                    joined,
+                },
+            )
+        };
+        // Sync repeating that the account is in the room changes nothing.
+        membership(true);
+        assert!(!abort.is_aborted());
+        membership(false);
         assert!(abort.is_aborted());
-        // A quote shown before is withdrawn too.
+        // Joined again, it is fetched again.
+        membership(true);
+        assert_eq!(
+            replies.inner.state.lock().unwrap().queue.front(),
+            Some(&target())
+        );
+        // A quote shown before is withdrawn when the room is left.
         {
             let mut state = replies.inner.state.lock().unwrap();
             let entry = state.entries.get_mut(&target()).unwrap();
             entry.shown = Shown::Ready(summary("the words"));
         }
         let mut changed = replies.subscribe();
-        hear(
-            &replies.inner,
-            Heard::Membership {
-                room_id: target().0,
-                joined: false,
-            },
-        );
+        membership(false);
         assert_eq!(changed.try_recv().unwrap(), target());
         assert_eq!(shown(&replies), Embedded::Loading);
-        // Joined again, it is fetched again.
-        hear(
-            &replies.inner,
-            Heard::Membership {
-                room_id: target().0,
-                joined: true,
-            },
-        );
-        assert_eq!(
-            replies.inner.state.lock().unwrap().queue.front(),
-            Some(&target())
-        );
     }
 
     #[tokio::test]
@@ -1462,6 +1532,30 @@ mod tests {
         drop(interest);
         let mut again = replies.interest();
         replies.want(&mut again, &client, me, &target().0, [target().1]);
+        assert_eq!(
+            replies.inner.state.lock().unwrap().queue.front(),
+            Some(&target())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_quote_kept_while_nothing_listened_waits_until_read_again() {
+        let replies = Replies::default();
+        let me = user_id!("@me:example.org");
+        let client = offline_client().await;
+        {
+            let mut state = replies.inner.state.lock().unwrap();
+            let mut entry = Entry::new(1);
+            entry.shown = Shown::Ready(summary("the words"));
+            entry.resolved_at = Some(Instant::now());
+            state.entries.insert(target(), entry);
+        }
+        // No worker runs: a timeline opens again and shows a reply to it.
+        let mut interest = replies.interest();
+        replies.want(&mut interest, &client, me, &target().0, [target().1]);
+        // It may have been deleted meanwhile: not shown until read again,
+        // and read again first.
+        assert_eq!(shown(&replies), Embedded::Loading);
         assert_eq!(
             replies.inner.state.lock().unwrap().queue.front(),
             Some(&target())

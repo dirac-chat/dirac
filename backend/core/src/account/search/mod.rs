@@ -1624,74 +1624,7 @@ impl Active {
     /// as its redaction leaves it, or without the edit bundled with it,
     /// where one of them does. Unchanged where nothing is known.
     pub(crate) async fn as_known_here(&self, room: &matrix_sdk::Room, raw: Value) -> Value {
-        if super::mentions::redacted(&raw) {
-            return raw;
-        }
-        let room_id = room.room_id().as_str();
-        let Some(id) = raw
-            .get("event_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-        else {
-            return raw;
-        };
-        let edit = raw
-            .pointer("/unsigned/m.relations/m.replace/event_id")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        let ids: Vec<String> = std::iter::once(id.clone()).chain(edit.clone()).collect();
-        let mut known = self
-            .search_known_redacted(room_id, ids.clone())
-            .await
-            .unwrap_or_default();
-        if self
-            .search
-            .targets
-            .pending_rooms()
-            .is_none_or(|pending| pending.contains(room_id))
-        {
-            known.extend(self.waiting_targets(room.room_id(), &ids).await);
-        }
-        if known.contains(&id) {
-            return redacted_form(room, raw);
-        }
-        let mut raw = raw;
-        if let Some(edit) = edit
-            && known.contains(&edit)
-            && let Some(relations) = raw
-                .pointer_mut("/unsigned/m.relations")
-                .and_then(Value::as_object_mut)
-        {
-            relations.remove("m.replace");
-        }
-        raw
-    }
-
-    /// Which of `ids` of `room_id` a redaction target waiting for the index
-    /// names, as far as the first `WAITING_LOOKUP` targets go.
-    async fn waiting_targets(
-        &self,
-        room_id: &matrix_sdk::ruma::RoomId,
-        ids: &[String],
-    ) -> HashSet<String> {
-        use matrix_sdk_base::store::redaction_targets::RedactionTargetKind;
-        match self.client.redaction_targets().read(WAITING_LOOKUP).await {
-            Ok(targets) => targets
-                .into_iter()
-                .filter_map(|target| match (target.room_id, target.kind) {
-                    (Some(room), RedactionTargetKind::Event(id))
-                        if room == room_id && ids.iter().any(|wanted| wanted == id.as_str()) =>
-                    {
-                        Some(id.to_string())
-                    }
-                    _ => None,
-                })
-                .collect(),
-            Err(error) => {
-                tracing::warn!(%error, "could not read the redactions waiting for the search index");
-                HashSet::new()
-            }
-        }
+        known_here(&self.search, room, raw).await
     }
 
     /// Which of `event_ids` of `room_id` the search index knows redacted,
@@ -3020,6 +2953,100 @@ const WAITING_LOOKUP: usize = 10_000;
 
 /// `raw`, an event of `room`, as its redaction leaves it, by the room's
 /// rules; with the envelope only where those cannot be applied to it.
+/// What a reader shows of `raw`, an event of `room` as the SDK's copies
+/// hold it (see [`Active::as_known_here`]), for readers that hold the search
+/// index but not the account, such as the reply resolver.
+pub(crate) async fn known_here(search: &SearchIndex, room: &matrix_sdk::Room, raw: Value) -> Value {
+    if super::mentions::redacted(&raw) {
+        return raw;
+    }
+    let Some(id) = raw
+        .get("event_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        return raw;
+    };
+    let edit = raw
+        .pointer("/unsigned/m.relations/m.replace/event_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let ids: Vec<String> = std::iter::once(id.clone()).chain(edit.clone()).collect();
+    let known = known_redacted(search, room, ids).await.unwrap_or_default();
+    if known.contains(&id) {
+        return redacted_form(room, raw);
+    }
+    let mut raw = raw;
+    if let Some(edit) = edit
+        && known.contains(&edit)
+        && let Some(relations) = raw
+            .pointer_mut("/unsigned/m.relations")
+            .and_then(Value::as_object_mut)
+    {
+        relations.remove("m.replace");
+    }
+    raw
+}
+
+/// Which of `ids` of `room` this device knows redacted beyond the SDK's
+/// copies: what the search index knows, and what a redaction target waiting
+/// for it names. `None` when the index cannot say now.
+pub(crate) async fn known_redacted(
+    search: &SearchIndex,
+    room: &matrix_sdk::Room,
+    ids: Vec<String>,
+) -> Option<HashSet<String>> {
+    if ids.is_empty() {
+        return Some(HashSet::new());
+    }
+    let room_id = room.room_id().as_str();
+    let op = Op::Redacted {
+        room_id: room_id.to_owned(),
+        event_ids: ids.clone(),
+    };
+    let mut known = tombstones(search.run(op).await);
+    if search
+        .targets
+        .pending_rooms()
+        .is_none_or(|pending| pending.contains(room_id))
+    {
+        let waiting = waiting_targets(&room.client(), room.room_id(), &ids).await;
+        if let Some(known) = known.as_mut() {
+            known.extend(waiting);
+        } else if !waiting.is_empty() {
+            known = Some(waiting);
+        }
+    }
+    known
+}
+
+/// Which of `ids` of `room_id` a redaction target waiting for the index
+/// names, as far as the first `WAITING_LOOKUP` targets go.
+async fn waiting_targets(
+    client: &matrix_sdk::Client,
+    room_id: &matrix_sdk::ruma::RoomId,
+    ids: &[String],
+) -> HashSet<String> {
+    use matrix_sdk_base::store::redaction_targets::RedactionTargetKind;
+    match client.redaction_targets().read(WAITING_LOOKUP).await {
+        Ok(targets) => targets
+            .into_iter()
+            .filter_map(|target| match (target.room_id, target.kind) {
+                (Some(room), RedactionTargetKind::Event(id))
+                    if room == room_id && ids.iter().any(|wanted| wanted == id.as_str()) =>
+                {
+                    Some(id.to_string())
+                }
+                _ => None,
+            })
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "could not read the redactions waiting for the search index");
+            HashSet::new()
+        }
+    }
+}
+
 fn redacted_form(room: &matrix_sdk::Room, raw: Value) -> Value {
     use matrix_sdk::ruma::{CanonicalJsonObject, canonical_json::redact};
     let rules = room.clone_info().room_version_rules_or_default().redaction;
