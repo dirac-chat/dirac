@@ -60,6 +60,7 @@ test("reads the app's sources, not its tests or the SDK fork", () => {
   for (const file of [
     'backend/sdk/crates/matrix-sdk/src/client/mod.rs',
     'backend/core/tests/live.rs',
+    'backend/core/examples/push_test_sender.rs',
     'backend/core/src/account/ledger/tests.rs',
     'web/src/app/plugins/call/CallBridge.test.ts',
     'web/tests/encrypted-first-message.browser.mjs',

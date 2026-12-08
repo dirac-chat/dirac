@@ -76,8 +76,9 @@ export const GATED = new Map([
 export function isChecked(file) {
   if (!ROOTS.some((root) => file.startsWith(root)) || !SOURCE.test(file)) return false;
   if (file.startsWith('backend/sdk/') || file.startsWith('backend/target/')) return false;
-  // Test code: mock homeservers and test devices of its own.
-  if (/(?:^|\/)tests?\//.test(file) || /(?:^|\/)tests\.rs$/.test(file)) return false;
+  // Test code: mock homeservers and test devices of its own, and Cargo's
+  // examples, which no build of the app contains (the push suite's sender).
+  if (/(?:^|\/)(?:tests?|examples)\//.test(file) || /(?:^|\/)tests\.rs$/.test(file)) return false;
   if (/\.(?:test|spec)\.[a-z]+$/.test(file)) return false;
   return !REFUSING.has(file);
 }
