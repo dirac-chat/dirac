@@ -60,6 +60,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room you have read to the end opens at its end, without a "New Messages" line, also when its newest message is your own or another app marked it read: scrolling to the bottom now moves your read position there.
 - Having a room's newest message on screen marks the room as read, also when where you stopped reading is far back in its history or Jump to Unread is showing, so the room no longer reopens at the same place every time.
 - A room opened at its newest message stays there instead of drifting up while the messages below it finish loading.
+- A link preview you have already seen appears with its message when you come back to a room, instead of loading again and pushing the room's messages up.
 - A room whose read the homeserver refused is marked as read on the next try, and Jump to Unread stays until it is.
 - Escape pressed in a dialog no longer marks the room behind it as read.
 - A room is not marked as read while a dialog, the image viewer or the room list covers its newest message, or while only part of that message is in view.

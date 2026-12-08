@@ -25,7 +25,7 @@ import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { MediaClient } from '../../utils/media/mediaClient';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand } from '../../../backend/hooks';
 import { UrlPreview, UrlPreviewContent, UrlPreviewDescription } from './UrlPreview';
 import * as urlPreviewCss from './UrlPreview.css';
 import { hiddenUrlKey, revealedUrlKey } from '../../state/hiddenMedia';
@@ -133,8 +133,30 @@ type TwitterStatItem = {
 // profile handle, as `loadUrlPreview` keeps the homeserver's previews. Without
 // them, cards visibly re-load and shift layout on every channel switch. Caching
 // the parsed result lets a previously-seen tweet render on the first frame.
+// Keyed by account as well: what one account looked at is not shown, ready
+// made, to another signed in beside it.
 const twitterStatusCache = new Map<string, TwitterStatus | null>();
 const twitterProfileCache = new Map<string, TwitterProfile | null>();
+const TWITTER_CACHE_LIMIT = 200;
+
+/** Keeps `value` under `key`, newest last, dropping the oldest past `limit`. */
+const keepBounded = <T,>(
+  cache: Map<string, T>,
+  key: string,
+  value: T,
+  limit: number,
+  drop?: (value: T) => void
+) => {
+  cache.delete(key);
+  cache.set(key, value);
+  while (cache.size > limit) {
+    const oldest = cache.keys().next();
+    if (oldest.done) break;
+    const dropped = cache.get(oldest.value);
+    cache.delete(oldest.value);
+    if (drop && dropped !== undefined) drop(dropped);
+  }
+};
 
 function isTemplatePlaceholder(value: string): boolean {
   const trimmed = value.trim();
@@ -263,18 +285,33 @@ type PreviewCommand = (
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PREVIEW_CACHE_LIMIT = 200;
 const previewCache = new Map<string, Promise<UrlPreviewResponse>>();
+/**
+ * The answers that came, so that a card shown again renders them in its
+ * first render instead of growing from nothing under the user's eyes.
+ */
+const previewAnswers = new Map<string, UrlPreviewResponse>();
+
+/** Per account (its own homeserver answered), link and day. */
+const previewKey = (account: string, url: string, ts: number) =>
+  `${account}\n${Math.floor(ts / DAY_MS) * DAY_MS}_${url}`;
+
+/** The account's preview of a link, if it already came this session. */
+const cachedUrlPreview = (account: string, url: string, ts: number) =>
+  previewAnswers.get(previewKey(account, url, ts));
 
 /**
  * Asks the homeserver for its preview of a link. The answer is kept for the
- * session, per link and day, so a message shown again does not ask again.
+ * session, per account, link and day, so a message shown again does not ask
+ * again.
  */
 const loadUrlPreview = (
   command: PreviewCommand,
+  account: string,
   url: string,
   ts: number
 ): Promise<UrlPreviewResponse> => {
   const day = Math.floor(ts / DAY_MS) * DAY_MS;
-  const key = `${day}_${url}`;
+  const key = previewKey(account, url, ts);
   const cached = previewCache.get(key);
   if (cached) return cached;
   const preview = command('raw.request', {
@@ -285,15 +322,29 @@ const loadUrlPreview = (
       ['ts', String(day)],
     ],
   }) as Promise<UrlPreviewResponse>;
-  previewCache.set(key, preview);
-  // A failed lookup may work later.
-  preview.catch(() => previewCache.delete(key));
-  if (previewCache.size > PREVIEW_CACHE_LIMIT) {
-    const oldest = previewCache.keys().next().value;
-    if (oldest !== undefined) previewCache.delete(oldest);
-  }
+  keepBounded(previewCache, key, preview, PREVIEW_CACHE_LIMIT);
+  preview.then(
+    (answer) => {
+      if (previewCache.get(key) === preview) {
+        keepBounded(previewAnswers, key, answer, PREVIEW_CACHE_LIMIT);
+      }
+    },
+    // A failed lookup may work later.
+    () => {
+      if (previewCache.get(key) === preview) previewCache.delete(key);
+    }
+  );
   return preview;
 };
+
+/**
+ * Authenticated preview images, fetched once per session and sign-in (the
+ * token is part of the key): a card shown again shows its image at once.
+ * An image dropped from here has its blob URL revoked.
+ */
+const IMAGE_CACHE_LIMIT = 100;
+const imageCache = new Map<string, string>();
+const imageKey = (httpUrl: string, token: string | null | undefined) => `${token ?? ''}\n${httpUrl}`;
 
 /**
  * Hook to load an image via fetch with auth headers, returning a blob URL.
@@ -307,12 +358,21 @@ function useAuthenticatedImgSrc(
 ): string | null {
   const mx = useMediaClient();
   const baseUrl = mx.getHomeserverUrl();
-  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  // What can be shown without waiting: a plain URL, or an image already
+  // fetched for this sign-in.
+  const ready = (): string | null => {
+    if (!httpUrl) return null;
+    const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
+    const mustFetch = isAppMediaUrl(httpUrl);
+    if (!mustFetch && (!useAuthentication || !token)) return httpUrl;
+    return imageCache.get(imageKey(httpUrl, useAuthentication ? token : undefined)) ?? null;
+  };
+  const [blobUrl, setBlobUrl] = useState<string | null>(ready);
 
   useEffect(() => {
     if (!httpUrl) {
-      // Gated again (Re-hide): the previous run's cleanup revoked its blob,
-      // so the stale URL must not survive to be handed to an <img> later.
+      // Gated again (Re-hide): the stale URL must not survive to be handed
+      // to an <img> later.
       setBlobUrl(null);
       return undefined;
     }
@@ -326,25 +386,30 @@ function useAuthenticatedImgSrc(
       setBlobUrl(httpUrl);
       return undefined;
     }
+    const key = imageKey(httpUrl, useAuthentication ? token : undefined);
+    const cached = imageCache.get(key);
+    if (cached) {
+      setBlobUrl(cached);
+      return undefined;
+    }
 
-    let revoked = false;
-    let objectUrl: string | undefined;
-
+    let stopped = false;
     downloadMedia(httpUrl, useAuthentication ? token : undefined)
       .then((blob) => receivedImage(blob))
       .then((blob) => {
-        if (revoked) return;
         if (blob.size === 0) return;
-        objectUrl = URL.createObjectURL(blob);
-        setBlobUrl(objectUrl);
+        const objectUrl = imageCache.get(key) ?? URL.createObjectURL(blob);
+        keepBounded(imageCache, key, objectUrl, IMAGE_CACHE_LIMIT, (dropped) =>
+          URL.revokeObjectURL(dropped)
+        );
+        if (!stopped) setBlobUrl(objectUrl);
       })
       .catch(() => {
-        if (!revoked) setBlobUrl(mustFetch ? null : httpUrl);
+        if (!stopped) setBlobUrl(mustFetch ? null : httpUrl);
       });
 
     return () => {
-      revoked = true;
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      stopped = true;
     };
   }, [httpUrl, useAuthentication, accessToken, baseUrl]);
 
@@ -1306,21 +1371,24 @@ export const UrlPreviewCard = as<
 >(({ url, ts, senderId, mediaAutoLoad, markedAsSpoiler, spoilerReason, ...props }, ref) => {
   const mx = useMediaClient();
   const command = useCommand();
+  const account = useAccount();
   const useAuthentication = useMediaAuthentication();
   const gallery = useContext(UrlPreviewGalleryContext);
   const profileHandle = getTwitterProfileHandle(url);
   const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
+  const profileKey = profileHandle ? `${account}\n${profileHandle}` : '';
+  const statusKey = twitterStatusApiUrl ? `${account}\n${twitterStatusApiUrl}` : '';
   const [profile, setProfile] = useState<TwitterProfile | null>(() =>
-    profileHandle ? twitterProfileCache.get(profileHandle) ?? null : null
+    profileKey ? twitterProfileCache.get(profileKey) ?? null : null
   );
   const [status, setStatus] = useState<TwitterStatus | null>(() =>
-    twitterStatusApiUrl ? twitterStatusCache.get(twitterStatusApiUrl) ?? null : null
+    statusKey ? twitterStatusCache.get(statusKey) ?? null : null
   );
   const [profileSettled, setProfileSettled] = useState(
-    () => !profileHandle || twitterProfileCache.has(profileHandle)
+    () => !profileKey || twitterProfileCache.has(profileKey)
   );
   const [statusSettled, setStatusSettled] = useState(
-    () => !twitterStatusApiUrl || twitterStatusCache.has(twitterStatusApiUrl)
+    () => !statusKey || twitterStatusCache.has(statusKey)
   );
   const [localImgViewer, setLocalImgViewer] = useState<{
     src: string;
@@ -1385,8 +1453,22 @@ export const UrlPreviewCard = as<
   );
   // Direct image links collapse to a compact restore chip rather than a URL bar.
   const isImageLink = useMemo(() => /\.(png|jpe?g|gif|webp|svg|avif|bmp)(\?|$)/i.test(url), [url]);
-  const [previewStatus, loadPreview] = useAsyncCallback(
-    useCallback(() => loadUrlPreview(command, getPreviewUrl(url), ts), [url, ts, command])
+  const [loadStatus, loadPreview] = useAsyncCallback(
+    useCallback(
+      () => loadUrlPreview(command, account, getPreviewUrl(url), ts),
+      [url, ts, command, account]
+    )
+  );
+  // A preview that already came is shown in the first render, as it will be
+  // once the (cached) lookup answers.
+  const cachedPreview = cachedUrlPreview(account, getPreviewUrl(url), ts);
+  const previewStatus = useMemo<typeof loadStatus>(
+    () =>
+      cachedPreview &&
+      (loadStatus.status === AsyncStatus.Idle || loadStatus.status === AsyncStatus.Loading)
+        ? { status: AsyncStatus.Success, data: cachedPreview }
+        : loadStatus,
+    [cachedPreview, loadStatus]
   );
   // Direct image links whole-gate: there is no text to show, so skip even the
   // metadata fetch until the chip is clicked. All other links fetch metadata
@@ -1420,8 +1502,8 @@ export const UrlPreviewCard = as<
       setProfileSettled(true);
       return undefined;
     }
-    if (twitterProfileCache.has(profileHandle)) {
-      setProfile(twitterProfileCache.get(profileHandle) ?? null);
+    if (twitterProfileCache.has(profileKey)) {
+      setProfile(twitterProfileCache.get(profileKey) ?? null);
       setProfileSettled(true);
       return undefined;
     }
@@ -1434,7 +1516,7 @@ export const UrlPreviewCard = as<
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         const parsed = parseFxTwitterProfile(data, profileHandle);
-        twitterProfileCache.set(profileHandle, parsed);
+        keepBounded(twitterProfileCache, profileKey, parsed, TWITTER_CACHE_LIMIT);
         if (disposed) return;
         setProfile(parsed);
         setProfileSettled(true);
@@ -1448,7 +1530,7 @@ export const UrlPreviewCard = as<
     return () => {
       disposed = true;
     };
-  }, [collapsed, spoilerGated, profileHandle]);
+  }, [collapsed, spoilerGated, profileHandle, profileKey]);
 
   useEffect(() => {
     if (collapsed || spoilerGated) return undefined;
@@ -1457,8 +1539,8 @@ export const UrlPreviewCard = as<
       setStatusSettled(true);
       return undefined;
     }
-    if (twitterStatusCache.has(twitterStatusApiUrl)) {
-      setStatus(twitterStatusCache.get(twitterStatusApiUrl) ?? null);
+    if (twitterStatusCache.has(statusKey)) {
+      setStatus(twitterStatusCache.get(statusKey) ?? null);
       setStatusSettled(true);
       return undefined;
     }
@@ -1471,7 +1553,7 @@ export const UrlPreviewCard = as<
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         const parsed = parseFxTwitterStatus(data);
-        twitterStatusCache.set(twitterStatusApiUrl, parsed);
+        keepBounded(twitterStatusCache, statusKey, parsed, TWITTER_CACHE_LIMIT);
         if (disposed) return;
         setStatus(parsed);
         setStatusSettled(true);
@@ -1485,7 +1567,7 @@ export const UrlPreviewCard = as<
     return () => {
       disposed = true;
     };
-  }, [collapsed, spoilerGated, twitterStatusApiUrl]);
+  }, [collapsed, spoilerGated, twitterStatusApiUrl, statusKey]);
 
   const getGalleryImageInfo = useCallback(
     (prev: UrlPreviewResponse): { src: string; alt: string } | null => {
