@@ -190,6 +190,31 @@ export const openExternalUrl = async (url: string | URL): Promise<boolean> => {
   return true;
 };
 
+/**
+ * Opens an external page that is known only once an answer the click waits
+ * for has come: in a browser, which lets a page open only while the click
+ * lasts, a window opens at once and is sent to the page once it is known,
+ * or closed when there is none; in the apps the page opens as
+ * `openExternalUrl()` opens it. Call it in the click itself, before anything
+ * is awaited.
+ */
+export const openExternalUrlOnceKnown = () => {
+  const blank = isTauriApp() ? null : window.open('', '_blank');
+  if (blank) blank.opener = null;
+  return {
+    open: async (url: string | URL): Promise<boolean> => {
+      if (blank && !blank.closed) {
+        blank.location.replace((url instanceof URL ? url : new URL(url)).toString());
+        return true;
+      }
+      return openExternalUrl(url);
+    },
+    cancel: () => {
+      blank?.close();
+    },
+  };
+};
+
 // Reflect unread/ping state on the OS taskbar, dock, or tray — the desktop
 // counterpart of the favicon dot the browser build shows in the tab. No-op in a
 // plain browser and on Android, which have no taskbar badge to drive. Best

@@ -58,7 +58,7 @@ import {
 } from '../../../../backend/hooks';
 import { AccountManagement, Device } from '../../../../backend/protocol.gen';
 import { BackendError } from '../../../../backend/client';
-import { openExternalUrl } from '../../../utils/desktop';
+import { openExternalUrl, openExternalUrlOnceKnown } from '../../../utils/desktop';
 import {
   deviceVerification,
   recoveryNeed,
@@ -680,16 +680,25 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
   const clearPicked = useCallback(() => setPicked([]), []);
   // The removal page is asked for again at the click, as every other action
   // on a device checks the homeserver's list when it is submitted: nothing
-  // opens for a device that left since the page last asked.
+  // opens for a device that left since the page last asked. In a browser the
+  // window opens at the click, while the click still allows it, and goes to
+  // the page once the homeserver has answered.
   const removeAtProvider = useCallback(
     async (deviceId: string) => {
       setUnavailable(undefined);
-      const answer = await command('devices.accountManagement', { deviceIds: [deviceId] });
+      const page = openExternalUrlOnceKnown();
+      const answer = await command('devices.accountManagement', {
+        deviceIds: [deviceId],
+      }).catch((error: unknown) => {
+        page.cancel();
+        throw error;
+      });
       const url = answer.remove[deviceId];
       if (url) {
-        await openExternalUrl(url);
+        await page.open(url);
         return;
       }
+      page.cancel();
       if (answer.unreachable) {
         setUnavailable('Could not reach your homeserver to sign this device out.');
       } else if (answer.devices) setUnavailable('device not found');

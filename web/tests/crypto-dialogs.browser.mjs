@@ -486,9 +486,11 @@ try {
       [provider, remove]
     );
   await management(['TABLET']);
-  let popups = 0;
-  const popup = () => {
-    popups += 1;
+  // In a browser a window opens at the click, while the click allows one,
+  // and closes again when there is no page to show.
+  const popups = [];
+  const popup = (page) => {
+    popups.push(page);
   };
   devices.context().on('page', popup);
   await phone.getByTestId('remove-at-provider').click(PATIENCE);
@@ -497,7 +499,13 @@ try {
     .getByText('device not found', { exact: false })
     .waitFor(PATIENCE);
   devices.context().off('page', popup);
-  assert.equal(popups, 0, 'no page opens for a device no longer listed');
+  await Promise.all(
+    popups.map((page) => (page.isClosed() ? undefined : page.waitForEvent('close', PATIENCE)))
+  );
+  assert.ok(
+    popups.every((page) => !page.url().includes('auth.example.org')),
+    'no page opens for a device no longer listed'
+  );
   assert.deepEqual((await callsOf(devices, 'devices.accountManagement')).slice(asked), [
     { deviceIds: ['PHONE'] },
   ]);
@@ -506,6 +514,24 @@ try {
     await opened(() => phone.getByTestId('remove-at-provider').click(PATIENCE)),
     `${provider}?action=org.matrix.device_delete&device_id=PHONE`
   );
+  // A slow answer: the window opened at the click, before the answer, and
+  // goes to the removal page once the answer comes.
+  await devices.evaluate(() => window.cryptoDialogs.holdManagement(true));
+  const [slow] = await Promise.all([
+    devices.context().waitForEvent('page', PATIENCE),
+    phone.getByTestId('remove-at-provider').click(PATIENCE),
+  ]);
+  await waitingFor(devices, 'devices.accountManagement');
+  assert.ok(!slow.url().includes('auth.example.org'), 'opened before the answer');
+  await answer(devices, 'devices.accountManagement', {
+    unreachable: false,
+    devices: `${provider}?action=org.matrix.devices_list`,
+    remove: { PHONE: `${provider}?action=org.matrix.device_delete&device_id=PHONE` },
+  });
+  await slow.waitForURL(/auth\.example\.org/, PATIENCE);
+  assert.equal(slow.url(), `${provider}?action=org.matrix.device_delete&device_id=PHONE`);
+  await slow.close();
+  await devices.evaluate(() => window.cryptoDialogs.holdManagement(false));
   await devices
     .getByTestId('device-security')
     .getByText('device not found', { exact: false })
@@ -780,7 +806,9 @@ try {
   await completedBeforeRole.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
   await checking.waitFor(PATIENCE);
   await completedBeforeRole.evaluate(() => window.cryptoDialogs.session({ verified: true }));
-  await completedBeforeRole.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
+  await completedBeforeRole
+    .getByText('This device is verified.', { exact: true })
+    .waitFor(PATIENCE);
   assert.equal(
     await completedBeforeRole.getByText(/It can read your encrypted messages now/).count(),
     0
