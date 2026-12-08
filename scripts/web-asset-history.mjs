@@ -1,9 +1,11 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { FILE_LIMIT, MiB, filesBySize, sizeProblem } from './check-web-dist.mjs';
+import { verifyPublishedRelease } from './release-publication.mjs';
 
 const HOUR = 60 * 60 * 1000;
 const FILE_COUNT = 20_000;
@@ -125,10 +127,66 @@ async function parallel(items, work) {
   );
 }
 
+async function inventory(dir, files = filesBySize(dir)) {
+  const entries = [];
+  for (const { path, bytes } of files) {
+    const url = path.split(sep).join('/');
+    if (isHashedAsset(url)) {
+      entries.push([url, { bytes, digest: sha256(await readFile(join(dir, path))) }]);
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
+/** Before production has an inventory, find the previous release's exact web artifact. */
+export function previousReleaseArtifact(repository, api) {
+  const releases = `repos/${repository}`;
+  const previous = api(
+    `${releases}/actions/workflows/release.yml/runs?event=push&status=success&per_page=1`
+  ).workflow_runs[0];
+  if (!previous) return undefined;
+  const state = api(`${releases}/releases/tags/${encodeURIComponent(previous.head_branch)}`);
+  const { run, artifact } = verifyPublishedRelease(state, { commit: previous.head_sha });
+  if (run !== String(previous.id)) throw new Error('The previous release names a different run');
+  const archived = api(`${releases}/actions/artifacts/${artifact}`);
+  if (archived.expired) return undefined;
+  const created = Date.parse(archived.created_at);
+  if (
+    String(archived.id) !== artifact ||
+    String(archived.workflow_run?.id) !== run ||
+    !isTime(created)
+  ) {
+    throw new Error('The previous web artifact does not belong to the previous release');
+  }
+  return { run, artifact, created };
+}
+
+async function seedHistory(origin, { dir, created }) {
+  const response = await request(origin, '/');
+  const archived = await readFile(join(dir, 'index.html'));
+  const served = Buffer.from(await response.arrayBuffer());
+  if (!response.ok || !archived.equals(served)) {
+    console.warn('::warning::The saved release does not match the live web build. Starting a new inventory.');
+    return undefined;
+  }
+  const assets = await inventory(dir);
+  const metadata = await readFile(join(dir, BUILD), 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '{}';
+    throw error;
+  });
+  const build = JSON.parse(metadata);
+  return validateHistory({
+    active: { id: isBuild(build) ? build.builtAt : created, paths: Object.keys(assets).sort() },
+    previous: [],
+    assets,
+  });
+}
+
 export async function mergeAssets({
   dir,
   origin,
   target,
+  seed,
   now = Date.now(),
   maxFiles = FILE_COUNT,
   maxBytes = TOTAL_BYTES,
@@ -139,18 +197,15 @@ export async function mergeAssets({
   const files = filesBySize(dir).filter(({ path }) => path !== '_headers' && path !== '_redirects');
   const sizes = sizeProblem(files);
   if (sizes) throw new Error(sizes);
-  const ownAssets = files.filter(({ path }) => isHashedAsset(path.split(sep).join('/')));
-  if (ownAssets.length === 0) throw new Error('The new build has no hashed assets');
-  const assets = Object.fromEntries(
-    await Promise.all(
-      ownAssets.map(async ({ path, bytes }) => [
-        path.split(sep).join('/'),
-        { bytes, digest: sha256(await readFile(join(dir, path))) },
-      ])
-    )
-  );
+  const assets = await inventory(dir, files);
+  if (Object.keys(assets).length === 0) throw new Error('The new build has no hashed assets');
   const active = { id: build.builtAt, paths: Object.keys(assets).sort() };
-  const live = await readLiveHistory(origin);
+  const published = await readLiveHistory(origin);
+  const seedDirectory = published ? undefined : seed?.dir;
+  const live = published ?? (seed && await seedHistory(origin, seed).catch((error) => {
+    console.warn(`::warning::Could not seed the live asset inventory from the previous release: ${error.message}`);
+    return undefined;
+  }));
   const candidates = [
     ...(live && live.active.id !== active.id ? [{ ...live.active, retiredAt: now }] : []),
     ...(live?.previous ?? []).filter(({ id }) => id !== active.id),
@@ -196,22 +251,25 @@ export async function mergeAssets({
     }
   }
 
-  await parallel(downloads, (path) =>
-    retry(async () => {
+  await parallel(downloads, (path) => retry(async () => {
+    let data;
+    if (seedDirectory) {
+      data = await readFile(join(seedDirectory, path));
+    } else {
       const response = await request(origin, path);
       if (!response.ok || response.headers.get('content-type')?.startsWith('text/html')) {
         await response.body?.cancel();
         throw new Error(`Could not keep ${path} (HTTP ${response.status})`);
       }
-      const data = Buffer.from(await response.arrayBuffer());
-      if (data.length !== assets[path].bytes || sha256(data) !== assets[path].digest) {
-        throw new Error(`The live bytes for ${path} do not match the inventory`);
-      }
-      const destination = join(dir, path);
-      await mkdir(dirname(destination), { recursive: true });
-      await writeFile(destination, data);
-    })
-  );
+      data = Buffer.from(await response.arrayBuffer());
+    }
+    if (data.length !== assets[path].bytes || sha256(data) !== assets[path].digest) {
+      throw new Error(`The previous bytes for ${path} do not match the inventory`);
+    }
+    const destination = join(dir, path);
+    await mkdir(dirname(destination), { recursive: true });
+    await writeFile(destination, data);
+  }));
   const history = JSON.stringify({ active, previous, assets });
   const metadata = JSON.stringify({ ...build, retained: previous.map(({ id }) => id) });
   if (
@@ -261,9 +319,20 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     if (!Object.hasOwn(targets, target)) throw new Error('Expected staging or production');
     const { origin } = targets[target];
-    if (command === 'merge' && args.length === 2) {
-      const [dir, verification] = args;
-      const result = await mergeAssets({ dir, origin, target });
+    if (command === 'seed' && target === 'production' && args.length === 0) {
+      if (!await readLiveHistory(origin)) {
+        const seed = previousReleaseArtifact(process.env.GITHUB_REPOSITORY, (path) =>
+          JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8' }))
+        );
+        if (seed) {
+          await writeFile(process.env.GITHUB_OUTPUT,
+            `run=${seed.run}\nartifact=${seed.artifact}\ncreated=${seed.created}\n`, { flag: 'a' });
+        }
+      }
+    } else if (command === 'merge' && (args.length === 2 || args.length === 4)) {
+      const [dir, verification, seedDir, created] = args;
+      const seed = seedDir ? { dir: seedDir, created: Number(created) } : undefined;
+      const result = await mergeAssets({ dir, origin, target, seed });
       await writeFile(verification, JSON.stringify(result));
     } else if (command === 'verify' && args.length === 1) {
       await verifyAssets(origin, JSON.parse(await readFile(args[0], 'utf8')));

@@ -4,7 +4,9 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { mergeAssets, verifyAssets } from './web-asset-history.mjs';
+import { ASSETS } from './release-assets.mjs';
+import { hostedDigest, releaseMarker } from './release-publication.mjs';
+import { mergeAssets, previousReleaseArtifact, verifyAssets } from './web-asset-history.mjs';
 
 const HOUR = 60 * 60 * 1000;
 const START = 100 * 24 * HOUR;
@@ -36,7 +38,7 @@ async function fixture(t, target) {
   });
   const origin = `http://127.0.0.1:${server.address().port}`;
 
-  async function deploy(id, hours, { maxFiles, maxBytes, extra = {} } = {}) {
+  async function deploy(id, hours, { maxFiles, maxBytes, extra = {}, legacy = false, seed } = {}) {
     const dir = await mkdtemp(join(root, 'build-'));
     const files = {
       [metadata]: JSON.stringify({ commit: 'a'.repeat(40), version: '2.0.0', protocol: 45, builtAt: id }),
@@ -53,7 +55,12 @@ async function fixture(t, target) {
       await mkdir(dirname(path), { recursive: true });
       await writeFile(path, contents);
     }
-    const plan = await mergeAssets({ dir, origin, target, now: START + hours * HOUR, maxFiles, maxBytes });
+    if (legacy) {
+      await rm(join(dir, metadata));
+      live = dir;
+      return { dir };
+    }
+    const plan = await mergeAssets({ dir, origin, target, now: START + hours * HOUR, maxFiles, maxBytes, seed });
     live = dir;
     return {
       plan,
@@ -64,6 +71,59 @@ async function fixture(t, target) {
   }
   return { deploy, origin };
 }
+
+test('finds the exact prior production artifact from the published release', () => {
+  const project = 'repos/example/dirac';
+  const commit = 'a'.repeat(40);
+  const run = '123';
+  const artifact = '456';
+  const tag = 'v2.0.0-alpha.1';
+  const assets = [...ASSETS.map(({ name }) => name), 'latest.json'].map((name) => ({
+    name,
+    size: 10,
+    state: 'uploaded',
+    digest: `sha256:${'b'.repeat(64)}`,
+  }));
+  const state = {
+    draft: false,
+    prerelease: false,
+    assets,
+    body: releaseMarker({ commit, run, artifact, assets: hostedDigest(assets) }),
+  };
+  const created_at = new Date(START).toISOString();
+  const archive = { id: Number(artifact), expired: false, workflow_run: { id: Number(run) }, created_at };
+  const responses = {
+    [`${project}/actions/workflows/release.yml/runs?event=push&status=success&per_page=1`]: {
+      workflow_runs: [{ id: Number(run), head_branch: tag, head_sha: commit }],
+    },
+    [`${project}/releases/tags/${tag}`]: state,
+    [`${project}/actions/artifacts/${artifact}`]: archive,
+  };
+  const find = () => previousReleaseArtifact('example/dirac', (path) => responses[path]);
+  assert.deepEqual(find(), { run, artifact, created: START });
+  archive.expired = true;
+  assert.equal(find(), undefined);
+});
+
+test('seeds the first production inventory from a saved release that matches live HTML', async (t) => {
+  const { deploy, origin } = await fixture(t, 'production');
+  const saved = await deploy(1, 0, { legacy: true });
+  // The downloaded artifact and the live deployment came from the same
+  // build, but the live site did not publish an inventory yet.
+  const two = await deploy(2, 1, { seed: { dir: saved.dir, created: START } });
+  assert.deepEqual(two.retained, [START]);
+  assert.equal(await two.read(worker(1)), 'worker 1');
+  assert.deepEqual(new Set(two.plan.paths), new Set([worker(1), call(1), shared]));
+  await verifyAssets(origin, two.plan, 0);
+});
+
+test('does not seed from a saved release whose entrypoint differs from the live site', async (t) => {
+  const { deploy } = await fixture(t, 'production');
+  const saved = await deploy(1, 0, { legacy: true });
+  await deploy(2, 1, { legacy: true });
+  const three = await deploy(3, 2, { seed: { dir: saved.dir, created: START } });
+  assert.deepEqual(three.retained, []);
+});
 
 test('retains the old workers, WASM and call chunks and replaces the entrypoints', async (t) => {
   const { deploy, origin } = await fixture(t, 'staging');

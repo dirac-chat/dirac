@@ -137,6 +137,7 @@ export function verifyPublishedRelease(state, expected) {
   if (assets !== hostedDigest(state.assets) || (expected.assets !== undefined && assets !== expected.assets)) {
     throw new Error('The published release asset digests do not match');
   }
+  return { run, artifact };
 }
 
 function deployedInAnEarlierAttempt(repository, run, attempt) {

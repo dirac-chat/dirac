@@ -146,9 +146,37 @@ jobs:
         # Wrangler Action installs Wrangler in its working directory. Keep that
         # install outside the web package and its dependency tree.
         run: cp web/wrangler.jsonc "$RUNNER_TEMP/dirac-web/wrangler.jsonc"
+      - name: Find the previous release's web artifact for the first deployment with retention
+        id: previous
+        if: steps.publication.outputs.deploy == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/web-asset-history.mjs seed production
+      - name: Download the previous release's web artifact
+        id: previous-download
+        if: steps.previous.outputs.artifact != ''
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ steps.previous.outputs.artifact }}
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.previous.outputs.run }}
+          path: ${{ runner.temp }}/dirac-web-previous
       - name: Keep recently deployed assets
         if: steps.publication.outputs.deploy == 'true'
-        run: node scripts/web-asset-history.mjs merge production "$RUNNER_TEMP/dirac-web/dist" "$RUNNER_TEMP/web-assets-to-verify.json"
+        shell: bash
+        env:
+          PREVIOUS_ARTIFACT: ${{ steps.previous-download.outcome }}
+          PREVIOUS_CREATED: ${{ steps.previous.outputs.created }}
+        run: |
+          seed=()
+          if [[ "$PREVIOUS_ARTIFACT" == success ]]; then
+            seed=("$RUNNER_TEMP/dirac-web-previous" "$PREVIOUS_CREATED")
+          fi
+          node scripts/web-asset-history.mjs merge production "$RUNNER_TEMP/dirac-web/dist" "$RUNNER_TEMP/web-assets-to-verify.json" "${seed[@]}"
       - name: Deploy to Cloudflare
         if: steps.publication.outputs.deploy == 'true'
         uses: cloudflare/wrangler-action@v4
