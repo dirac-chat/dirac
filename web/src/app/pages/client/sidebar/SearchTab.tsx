@@ -16,6 +16,7 @@ export function SearchTab() {
       type="button"
       onClick={open}
       data-testid="find-rooms-tab"
+      aria-label="Find Rooms"
     >
       <SidebarItemTooltip tooltip="Find Rooms">
         {(triggerRef) => (

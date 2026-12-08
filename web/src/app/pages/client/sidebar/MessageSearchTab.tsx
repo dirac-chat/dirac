@@ -35,6 +35,7 @@ export function MessageSearchTab() {
       type="button"
       onClick={handleClick}
       data-testid="search-tab"
+      aria-label="Search Messages"
     >
       <SidebarItemTooltip tooltip="Search Messages">
         {(triggerRef) => (

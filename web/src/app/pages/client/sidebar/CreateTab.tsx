@@ -195,6 +195,7 @@ export function CreateTab({ account }: CreateTabProps = {}) {
               outlined
               onClick={handleMenu}
               data-testid="create-tab"
+              aria-label="Add"
             >
               <Icon src={Icons.Plus} />
             </SidebarAvatar>

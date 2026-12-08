@@ -320,6 +320,23 @@ try {
     0,
     'nothing in the layout scrolled sideways'
   );
+  // Every control a phone shows has a name a screen reader can say: nothing
+  // hovers there, so a tooltip is no name.
+  assert.deepEqual(
+    await page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid="client-layout"] :is(button, a[href])')]
+        .filter((element) => !element.closest('[inert]'))
+        .filter((element) => element.getBoundingClientRect().width > 0)
+        .filter(
+          (element) =>
+            !element.getAttribute('aria-label') &&
+            !element.getAttribute('aria-labelledby') &&
+            !element.textContent?.trim()
+        )
+        .map((element) => element.dataset.testid ?? element.outerHTML.slice(0, 80))
+    ),
+    []
+  );
 
   // In the Android app, drawn edge to edge, the layers reach under the
   // system bars and pad themselves clear of them: the rail in its color.
