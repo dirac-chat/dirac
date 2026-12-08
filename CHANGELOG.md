@@ -97,7 +97,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Restoring your key backup goes on when the homeserver briefly fails to answer, instead of starting over from the beginning, so a finished restore is not run again when you reload and the message keys status in the sidebar ends by itself.
 - Settings > About lists Cinny and its license in Credits.
 - The desktop app opens in your theme from its first frame, with no white or gray window before Dirac appears, and so does the single sign-on window.
-- On Android, the splash screen, the window before Dirac appears and the status and navigation bar icons follow your theme, also when it differs from the system's and when you change it while Dirac is open.
+- On Android, the splash screen, the window before Dirac appears and the status and navigation bar icons follow your theme, also when it differs from the system's and when you change it while Dirac is open. Android 10 to 12 draw the splash screen in the system's theme, which apps cannot change there.
 - In a browser that colors its toolbar to match the page, the toolbar follows Dirac's theme instead of staying black.
 - Message search results name the people a message mentions, and in encrypted rooms its sender, as Dirac knows them instead of by their user ID.
 - A message in Home's Notifications stays listed while the list is checked, instead of disappearing for a moment and coming back.
