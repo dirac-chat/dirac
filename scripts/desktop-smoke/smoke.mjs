@@ -42,6 +42,10 @@ let livekitFailed = false;
 // after the UI adapter is the same scenario and uses the same Matrix peer.
 const names = (text) => `@label=${JSON.stringify(text)} or @name=${JSON.stringify(text)} or @value=${JSON.stringify(text)}`;
 const nativeText = (text) => `//XCUIElementTypeWebView//*[${names(text)}]`;
+const nativeTextContaining = (text) => {
+  const quoted = JSON.stringify(text);
+  return `//XCUIElementTypeWebView//*[contains(@label,${quoted}) or contains(@name,${quoted}) or contains(@value,${quoted})]`;
+};
 const nativeButton = (text) => `//XCUIElementTypeWebView//XCUIElementTypeButton[${names(text)} or .//*[${names(text)}]]`;
 const locators = {
   server: ['input:not([name])', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[1]'],
@@ -199,9 +203,18 @@ async function hoverButton(tooltip) {
 async function logout() {
   checkpoint = 'open Settings for the signed-in account';
   await click(locators.settings);
-  checkpoint = 'open the logout confirmation';
-  await clickText('Logout');
-  await waitText('You’re about to log out. Are you sure?');
+  if (mac) {
+    checkpoint = 'find the Settings navigation';
+    await waitText('Devices');
+    checkpoint = 'select Logout in Settings';
+    await click(['', nativeButton('Logout'), nativeText('Logout')]);
+    checkpoint = 'observe the logout confirmation';
+    await first(['', nativeTextContaining('about to log out')]);
+  } else {
+    checkpoint = 'open the logout confirmation';
+    await clickText('Logout');
+    await waitText('You’re about to log out. Are you sure?');
+  }
   checkpoint = 'confirm logout and see the signed-out screen';
   if (mac) {
     const buttons = await session.find(nativeButton('Logout'), 'xpath');
