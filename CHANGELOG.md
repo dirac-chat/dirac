@@ -8,186 +8,112 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Test installers for Windows, macOS, and Linux run alongside the regular Dirac app and keep their own data.
 - After you sign in on a device that is not verified, Dirac asks you to verify it right away, with your Recovery Key or passphrase or with another of your devices. Choose "Continue for now" to skip; the reminder in the sidebar stays. An account without device verification is offered to set it up. Dirac asks once per sign-in, not each time it starts.
-- Add Account signs in another account while you stay signed in to the ones you have, with a password or single sign-on, on any homeserver. It opens over the page you are on: Cancel, Escape or Back returns you there, and the new account opens at its Home. Single sign-on opens in a window of its own, so the page you are on, a call in it and unsent text stay as they are. A sign-in you cancel never signs the account in, even if the homeserver answers later. Signing in to an account that is already signed in goes to it and says so.
-- Home holds your direct chats and your inbox in one list: Notifications and Invites at the top, then pinned rooms, People (direct chats, with + to start one), Rooms (with + to create a room or join one by its address) and muted rooms.
-- Home holds your direct chats and your inbox in one list: Notifications and Invites at the top, then pinned rooms, People (direct chats, with + to start one), Rooms (with + to create a room or join one by its address) and muted rooms. Its menu marks the people or the rooms as read.
-- The Android app shows system notifications for messages and invitations, for every signed-in account: one conversation per room with its latest messages, grouped by account, with Dirac's own sounds in channels you can tune in Android's settings. The lock screen shows only the room's name. For now they arrive while Dirac runs, including briefly in the background.
+- Add Account signs in another account while you stay signed in to the ones you have, with a password or single sign-on, on any homeserver. It opens over the page you are on: Cancel, Escape or Back returns you there, and the new account opens at its Home. Single sign-on opens in a window of its own, so the page you are on, a call in it and unsent text stay as they are. A sign-in you cancel does not sign the account in, even if the homeserver answers later. Signing in to an account that is already signed in goes to it and says so.
+- Home holds your direct chats and your inbox in one list: Notifications and Invites at the top, then pinned rooms, People (direct chats, with + to start one), Rooms (with + to create a room or join one by its address) and muted rooms. Its menu marks the people or the rooms as read. The list keeps itself current: a renamed room moves to its place, a direct chat with new activity moves to the top of People, and a room's link follows a change of its address.
+- The Android app shows system notifications for messages and invitations, for every signed-in account: one conversation per room with its latest messages, grouped by account, with Dirac's own sounds in channels you can tune in Android's settings. The lock screen shows only the room's name. Notifications arrive while Dirac runs and, for each account whose homeserver delivers them through Dirac's push service, also while Dirac is closed or swiped away. An encrypted message shows its text once its key has reached the phone; until then the notification says a message arrived, without its text.
 - On Android, tapping a notification opens its account at the room and the message, also when Dirac was not open. With more than one account signed in, each notification names its account.
 - On Android, Dirac asks once after you sign in whether it may show notifications. Settings > Notifications shows whether Android allows them, with Allow or Open Settings, a Show Message Content switch (turning it off also takes the text out of notifications already shown, and the row says so if the device could not save the choice), a test notification, and whether each account is notified while Dirac is closed.
-- Settings > Messages has a Name Colors from Profile Pictures switch, off by default: with it on, each sender's name in the timeline and on their profile takes a color from their profile picture. Senders without a picture, or with a gray one, keep their role's color.
+- On Android, notifications are shown only for messages you have not read, in rooms you have not muted (also muted in another app): a late push of a message you read on another device shows nothing, also when you read a later message there, and a notification goes away once you read its message or mute its room, also when it was on its way while you read. Server clocks do not decide what counts as read. A notification is taken down when its message, or the message it edits, is deleted, and Dirac keeps trying until Android has closed it, also after a restart; a retried notification never brings deleted text back.
+- On Android, notifications survive an unreachable homeserver: a notification that cannot be fetched yet is kept, however long that lasts, and shown once the homeserver answers, without holding up your other accounts, and repeated pushes of one message are stored once. When more messages arrive for an account than Android can show, Dirac keeps the newest and, once the homeserver answers, shows what is still unread from the rest. A message that arrives while Dirac reconnects its notifications is still notified, and your homeserver retries a push that could not reach the phone for a moment.
+- Settings > Messages has a Name Colors from Profile Pictures switch, off by default: with it on, a sender's name in the timeline, in the quote above a reply and on their profile takes a color from their profile picture once that picture has loaded. Senders without a picture, with a gray one, or whose picture cannot be loaded keep their role's color.
 - The notice that an account's session has ended or expired says why, as Dirac recorded it on this device, and when: your homeserver refused to renew the sign-in, asked for a new login or no longer accepts the sign-in, or Dirac could not start the account on this device.
+- Settings > About lists Cinny and its license in Credits.
 
 ### Changed
 
 - On a phone, a room's top bar keeps call, search and the menu, with the room's whole name beside them; Members, Pinned Messages and Recent Mentions are the first entries of the menu.
 - Dates follow the date format chosen in Settings > General everywhere: the day dividers in the timeline, a room's intro, Jump to Time, the image viewer's details, link previews of posts, the date filters of message search and a room's search index page.
 - Dirac has its own logo: on the sign-in page, the start screen, Welcome and About, in the browser tab and in the system tray (with a gray dot for unread messages and a red one for mentions), as the app icon on the desktop and on Android (also as a themed icon and on the start screen), and in the status bar for Android notifications.
-- New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Dirac opens in your theme from the first moment, also on the sign-in page, and the theme choice is Light or Dark.
-- Menu entries, option buttons and selected choices are gray with plain text; blue is kept for main buttons.
+- New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Menu entries, option buttons and selected choices are gray with plain text, and red buttons such as Delete and Logout are easier to read in the dark theme. The theme choice is Light or Dark.
+- Dirac opens in your theme: the sign-in page; the desktop app's window and its single sign-on window from their first frame, with no white or gray window before Dirac appears, also on a first start with a dark theme on a light system; and on Android the splash screen, the window before Dirac appears and the status and navigation bar icons, also when your theme differs from the system's or changes while Dirac is open (on Android 10 to 12 the splash screen follows the system's theme). In a browser that colors its toolbar to match the page, the toolbar follows Dirac's theme.
 - An unread room shows its name in bold with a heavier icon instead of a dot; rooms with mentions still show their red count, now easier to read in dark.
 - The sign-in page has a plain background.
 - Avatars share one rounded-square shape at every size, switches have a white knob on a filled track, and a focused field or room shows a blue focus ring.
 - The room header shows a plain room icon for rooms without a picture, and headers have a soft shadow.
 - Settings group the rows of each section into one card with dividers.
 - The message composer has no border.
-- Emoji are always shown as Twemoji, avatars are always rounded squares, the people following the conversation always show as small avatars under the composer, names always take their role's color (each person has a color of their own in direct chats), and messages use the Modern or Compact layout: the Twitter Emoji, Round Avatars, Avatar Following Indicator and Legacy Username Color settings and the Bubble layout are gone.
-- The rail on the left shows each signed-in account as a group: its picture opens its Home and counts its direct chats, rooms and invitations, and below it are its spaces and folders and an add button. One click on any of them opens that account where you left off. A group collapses to its picture. Explore Community is in the add button's menu, and Search Messages, Find Rooms and Settings sit at the bottom of the rail. The reminder to verify or set up recovery is a small shield on the account's picture.
-- Switching accounts keeps the window and the rail on screen, with no loading screen, and Back returns to the account you came from.
+- Emoji are always shown as Twemoji, avatars are always rounded squares, the people following the conversation always show as small avatars under the composer, names take their role's color (each person has a color of their own in direct chats) unless Name Colors from Profile Pictures is on, and messages use the Modern or Compact layout: the Twitter Emoji, Round Avatars, Avatar Following Indicator and Legacy Username Color settings and the Bubble layout are gone.
+- The rail on the left shows each signed-in account as a group: its picture opens its Home and counts its direct chats, rooms and invitations, and below it are its spaces and folders and an add button. One click on any of them opens that account where you left off. A group collapses to its picture. Explore Community is in the add button's menu, and Search Messages, Find Rooms and Settings sit at the bottom of the rail. The reminder to verify or set up recovery is a small shield on the account's picture. The menu of another account's space has the same entries as for the open account: Invite and Space Settings open that account at the space first, and Unpin takes the space off that account's rail right away; clicking outside or pressing Escape closes it.
+- Switching accounts keeps the window and the rail on screen, with no loading screen, and with every account's and space's picture in place; Back returns to the account you came from.
 - Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
 - In the Android app on a phone, the rail, the room list and the page reach under the status bar and the navigation bar in their own colors, and menus that open from the bottom reach the screen's edge.
-- On a touch screen, a tile on the rail takes taps across the rail's whole width, and tapping it no longer leaves its name in a bubble over the room list.
+- On a touch screen, a tile on the rail takes taps across the rail's whole width, and tapping it does not leave its name in a bubble over the room list.
 
 ### Fixed
 
 - An open browser tab can keep loading parts of Dirac after a new web build is deployed.
-
-- The "New Messages" line stays where it was when you opened the room, above the first message you had not read, and goes once you have read past it or marked the room as read: messages that arrive while you are looking at the room no longer bring it back above each of them, and messages that arrive while the window is in the background get one line, above the first of them. Showing hidden events no longer takes it away.
+- The "New Messages" line is placed once when you open a room, above the first message you had not read, and stays there until you have read the room and scrolled past it, or until you use Mark as Read or Escape. Messages that arrive while you are looking at the room get no line; messages that arrive while the window is in the background get one line, above the first of them. Showing hidden events keeps the line. A room you have read to the end opens at its end with no line, also when its newest message is your own or another app marked it read.
 - Screen readers say a space's or folder's name on the rail, also when it has no picture.
-- Escape closes a dialog or menu also while you type in one of its fields, such as Invite, Report, Join with Address, Add Account, the room and space settings and the emoji board's search; an open list of suggestions closes first. From a field you have typed into, Escape keeps the dialog and your text.
-- Escape closes a dialog or menu also while you type in one of its fields, such as Invite, Report, Join with Address, Add Account, the room and space settings and the emoji board's search; an open list of suggestions closes first.
-- No notification shows a message that was already deleted when it reached this device.
-- A notification is taken down when its message, or the message it edits, is deleted, and Dirac keeps trying until Android has closed it, also after a restart.
-- Dirac builds on Windows and macOS with the new sign-in verification screen.
-
+- Escape closes a dialog or menu also while you type in one of its fields, such as Invite, Report, Join with Address, Add Account, Jump to Time, the room and space settings and the emoji board's search; an open list of suggestions closes first. From a field you have typed into, or while an input method is composing, Escape keeps the dialog and your text.
+- Notifications leave out a message that was already deleted when it reached this device, also when its encryption keys arrive late.
 - On a phone, the room list beside the rail no longer shifts sideways out of place, and a room slid aside lets go of the keyboard.
-- The desktop app's window appears in your theme also on a start where the app has no record of it yet, such as a dark theme chosen on a light system, instead of opening light first.
-- On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button.
-- Home's Notifications shows its loading cards until it has its answer, instead of briefly saying you have read everything, keeps what it shows while it checks again, and says so when it cannot check.
-- Home's Notifications drops a message as soon as you ignore its sender, also on another device.
-- Home's Notifications lists a message its author edited to mention you, also when you had read it before the edit.
-- In Home, a renamed room moves to its place, a direct chat with new activity moves to the top of People, and a room's link follows a change of its address.
-- The menu of a space of another signed-in account on the rail has the same entries as for the open account: Invite and Space Settings open that account at the space first, and Unpin takes the space off that account's rail right away.
+- On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button, and at a large Page Zoom they move to a row of their own so every button stays on the screen.
+- Home's Notifications shows its loading cards until it has its answer, instead of briefly saying you have read everything, keeps what it shows while it checks again, says so when it cannot check, and fills in as rooms sync and their counts catch up, without a manual refresh. It drops a message as soon as you ignore its sender, also on another device, and lists a message its author edited to mention you, also when you had read it before the edit.
 - The emoji board no longer offers the newest emoji that Dirac's emoji font cannot draw yet; they showed as a box with a code.
 - On a phone, Invite, Jump to Time and Leave Room from a room's menu close the menu as they open, instead of opening over it.
-- On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button, and at a large Page Zoom they move to a row of their own so every button stays on the screen.
-- Message search leaves out messages from people you ignore, including when it counts results.
+- Where a message is quoted or previewed, Dirac does not show the name or words of someone you ignore: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results leave them out, also after a reload. Message search leaves out their messages, also when it counts results. All of it shows again once you stop ignoring them.
 - A thread's summary under the message it starts at (its number of replies and the latest one) stays after Dirac is reloaded or restarted.
-- The quote above a reply to an older edited message shows the latest edit also on homeservers that do not send edits along with the message.
-- Nothing shows the name or words of someone you ignore where a message is quoted or previewed: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results show nothing of them, also after a reload. All of it shows again once you stop ignoring them.
-- A message search result that answers another message shows the message it answers above it.
-- The quote above a reply never shows a message this device already knows was deleted, also when you come back to a room after a while.
-- The quote above a reply drops an edit of the quoted message once that edit is deleted, and quotes of a room's messages are no longer loaded or shown after you leave it.
+- A reply shows the message it answers instead of "Failed to load message" when that message is loaded later, such as one right above it after a reload or further up once you scroll to it, and when the room has not loaded it at all: Dirac fetches it, a few at a time, waits as long as the homeserver asks when it is busy, and decrypts it once its key arrives. "Failed to load message" is left for a message the homeserver does not have or will not show. A reply to a poll shows the poll's question.
+- The quote above a reply shows the quoted message as it reads after its latest edit, also on homeservers that do not send edits along with the message, and drops an edit once that edit is deleted. It does not show a message this device knows was deleted, also when you come back to a room after a while, and quotes of a room's messages are not loaded or shown after you leave it. Pinned messages, Recent Mentions and message search results show the message a reply answers above it, like the room does.
 - In a room with many pinned messages, an older pinned message that is deleted or edited while Pinned Messages is open shows the change, also when it was being loaded at that moment.
-- Search results show each sender's current room name and picture.
+- Message search results show each sender's current name and picture in the room, in encrypted and unencrypted rooms, also in rooms you have not opened yet and after the sender has left; where Dirac cannot read a sender's room profile they keep the name and picture the homeserver supplied. Results name the people a message mentions as Dirac knows them instead of by their user ID.
 - Sender portraits in the room timeline update when people change their profile pictures.
-- Unencrypted search shows an edited message only when its current text matches.
-- Deleted messages disappear from open unencrypted search results.
-- The number of search results counts only the results you can see: while more can still load it reads, for example, "20+ total results", and once all are loaded it is exact. It never goes down as more results load.
+- Unencrypted search matches an edited message only on its current text, takes a deleted message, or the text of a deleted edit, out of results already open or still loading, and still shows its results when Dirac cannot check one of them with the homeserver; that result shows as the homeserver found it.
+- The number of search results counts only the results you can see: while more can still load it reads, for example, "20+ total results", and once all are loaded it is exact. It does not go down as more results load.
 - While Dirac is still fetching older messages of the rooms you search, an encrypted search that finds nothing says "No results so far" and shows results as they arrive, instead of "No results found".
-- Deleting the edit an open unencrypted search result shows removes the edited text from the results, and a message deleted while a search is still loading no longer appears in its results.
-- An unencrypted search still shows its results when Dirac cannot check one of them with the homeserver; that result shows as the homeserver found it.
-- Search results keep the sender's name and picture that the homeserver supplied when Dirac cannot read the sender's room profile.
 - Going back from a message you opened in message search, with Back, the back gesture on Android or the back arrow, shows the search as you left it: the same results at the same place, without loading them again.
 - Where you are in message search results is kept in the address: reloading the page, restarting the app at that address, or going back to a search after a reload opens it with the same result on screen (it reads up to 10 pages, 200 results, to find it).
 - Custom emoji in messages and search results load when the browser reports being offline but the homeserver can still be reached, and an emoji whose picture has not loaded shows its shortcode once, as :star: instead of ::star::.
-- Recent encrypted messages keep looking for their keys when the homeserver is temporarily unavailable or asks Dirac to slow down.
-- Message search results show senders’ pictures in encrypted and unencrypted rooms.
-- Message search keeps a sender’s picture and name when they leave the room.
-- Search results show sender names from rooms you haven’t opened yet.
-- Recent encrypted messages become readable without reloading when another device backs up the missing room key.
-- Deleted messages stay out of notifications when their encryption keys arrive late.
-- Android keeps deleted message text out of notification retries.
-- Homeservers can retry Android notifications when delivery to one device temporarily fails in a request for several devices.
-- Homeservers can remove Android push registrations that the gateway cannot use.
-- Android notifies you about a message that arrived while Dirac was reconnecting its notifications, instead of missing it.
-- On Android, an encrypted message that arrives while Dirac is closed shows its text in the notification, also when its key reached the phone a moment earlier.
-- On Android, a notification that cannot be fetched while your homeserver is unreachable is kept, however long that lasts, and shown once the homeserver answers; it no longer holds up your other accounts, and repeated pushes of one message no longer pile up on the phone.
-- On Android, when more messages arrive for an account than Android can show while your homeserver is unreachable, Dirac keeps the newest and, once the homeserver answers, shows whatever is still unread from the rest; the waiting notifications take little room on the phone.
-- Android shows a notification only for messages you have not read: a late push of a message you read on another device shows nothing, also when you read a later message there, a retried notification goes away once you read its message or mute its room, and a late "all read" from your homeserver leaves the notifications of messages that arrived after it. Server clocks no longer decide what counts as read.
-- Android does not notify about a room you muted in another app, also while Dirac is closed.
-- On Android, a notification that was on its way while you read its room no longer stays shown.
-- When an account cannot start on a device, Dirac no longer says that its homeserver ended the session, and an account is removed from a device only for your own Logout or Log in again, never on its own.
+- Recent encrypted messages become readable without a reload when another device backs up their missing keys, and keep looking for their keys while the homeserver is briefly unavailable or asks Dirac to slow down.
 - An account stays signed in across reloads and restarts on homeservers that renew sign-ins every few minutes: Dirac saves each renewed sign-in before using it, where a reload at the wrong moment, or a save that failed, could leave the account unable to continue and shown as signed out by its homeserver.
-- Deleted text stays deleted in pinned messages, threads, and timelines opened at a message.
-- A delayed send confirmation or an older thread preview cannot bring back a deleted message.
-- A room preview stops showing an erased message, including while its deletion is waiting to send.
-- A room preview stops showing the edited text of a message that is deleted, including while its deletion is waiting to send.
-- A room's thread list never shows the text of a deleted edit, also when the list is opened again or after a restart, and a reply you delete leaves it at once, before the deletion is sent.
-- A message decrypted with a room key that was later replaced by a different one no longer takes on the new key's verified shield, shields stay current in timelines opened at a message, and a room preview ignores an unencrypted edit of an encrypted message.
-- A deleted verification request no longer starts a verification when its key arrives late.
-- A deleted message no longer comes back from what Dirac stored when it learned of the deletion from somewhere other than the room's live updates, such as a notification, a search or a jump to a message, also after a restart.
-- An opened thread never shows the text of a deleted edit, also after a restart.
+- Dirac does not sign an account out of a device on its own when its session cannot be used, for example after a reload, or when the account cannot start on the device: it says the session has ended, without blaming the homeserver when the homeserver did not end it, and keeps the account and its keys on the device until you choose Log in again or Logout.
+- A deleted message stays deleted in the timeline, pinned messages, threads and timelines opened at a message, also when Dirac learned of the deletion from a notification, a search or a jump to a message, after a restart, and when a delayed send confirmation or an older thread preview arrives later.
+- A room's preview in the room list drops a deleted message, or the edited text of one, as soon as you delete it, while the deletion is still waiting to send.
+- A room's thread list and an opened thread do not show the text of a deleted edit, also when opened again or after a restart, and a reply you delete leaves the list at once, before the deletion is sent. On homeservers that send a thread's replies without their edits, such as Tuwunel, the list shows a reply's edited text also on a device signed in after the edit.
+- A message decrypted with a room key that was later replaced by a different one keeps its own shield instead of taking on the new key's, shields stay current in timelines opened at a message, and a room preview ignores an unencrypted edit of an encrypted message.
+- A deleted verification request does not start a verification when its key arrives late.
 - A room no longer stops updating, its messages and thread list included, when encryption keys arrive while its older messages load.
-- On homeservers that send a thread's replies without their edits, such as Tuwunel, the thread list shows a reply's edited text also on a device signed in after the edit.
-- Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
-- Account and space pictures stay visible on the rail when you switch accounts.
-- Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
 - In a browser too old to keep Dirac to one tab (without shared workers and Web Locks), Dirac says so instead of starting, since two tabs running the same account could end its session.
 - In the browser, encrypted search starts on a slow connection instead of failing after it tried a few times, and downloads what it needs only once.
-- If the browser's search worker fails to start, encrypted search retries using the index you already have.
-- When encrypted search cannot start its index, it says that your index is kept and that reloading (or, in the app, restarting) Dirac tries again. Resetting the index is suggested only when the stored index itself cannot be read.
+- If encrypted search cannot start, it tries again with the index you already have; if that fails too, it says that your index is kept and that reloading (or, in the app, restarting) Dirac tries again. Resetting the index is suggested only when the stored index itself cannot be read.
 - A reload or exit while Dirac fetches a room's messages no longer clears the room's search index or restarts its history download.
 - Pinned messages, reply previews and View Source no longer show a deleted message's text while Dirac is still taking it out of search, and a message that quotes a deletion in its own content no longer disappears from search.
 - If the homeserver stops accepting the place where a room's search history download had got to, Dirac asks the homeserver where the history before the oldest indexed message begins and goes on from there, keeping what is already indexed, instead of retrying the same place and leaving the room out of search for good.
 - A message deleted while Dirac was stopped in the middle of loading it no longer stays searchable.
 - Messages in public rooms send promptly and rooms are marked read promptly in the browser when several accounts use the same homeserver.
-- A room you have read to the end opens at its end, without a "New Messages" line, also when its newest message is your own or another app marked it read: scrolling to the bottom now moves your read position there.
-- Having a room's newest message on screen marks the room as read, also when where you stopped reading is far back in its history or Jump to Unread is showing, so the room no longer reopens at the same place every time.
-- A room opened at its newest message stays there instead of drifting up while the messages below it finish loading.
-- A link preview you have already seen appears with its message when you come back to a room, instead of loading again and pushing the room's messages up.
-- A link preview's picture that has to load again keeps its place in the card, so the messages around it do not move.
-- A room scrolled up even a little from its bottom stays where you put it when a new message or a preview arrives.
-- A room whose read the homeserver refused is marked as read on the next try, and Jump to Unread stays until it is.
-- A room is marked as read only up to the newest message that was on screen: one that arrives as you open the room, or just as you look away, stays unread until it is shown.
-- Reading a room no longer marks the replies in its unopened threads as read; Mark as Read and Escape still read everything.
-- Escape pressed in a dialog no longer marks the room behind it as read.
-- Escape that closes the message box's suggestions, ends an edit or drops a reply no longer marks the room as read.
-- Mark as Read next to Jump to Unread keeps the offer up when the homeserver refuses the read, and a thread whose read was refused is read on the next try.
+- Having a room's newest message on screen, or scrolling to the bottom, marks the room as read, also when where you stopped reading is far back in its history or Jump to Unread is showing, so the room does not reopen at the same place every time. A room opened at its newest message stays there instead of drifting up while the messages below it finish loading.
+- A room is marked as read only up to the newest message that was fully on screen: not while a dialog, the image viewer or the room list covers it, and a message that arrives as you open the room, or just as you look away, stays unread until it is shown.
+- A link preview you have already seen appears with its message when you come back to a room, instead of loading again and pushing the room's messages up, and a preview's picture that has to load again keeps its place in the card. A room scrolled up even a little from its bottom stays where you put it when a new message or a preview arrives.
+- When the homeserver refuses to mark a room or a thread as read, Dirac marks it on the next try, and Jump to Unread, with its Mark as Read, stays until it has.
+- Reading a room does not mark the replies in its unopened threads as read; Mark as Read and Escape still read everything. An Escape that closes a dialog or the message box's suggestions, ends an edit or drops a reply does not mark the room as read.
 - Marking several rooms as read at once leaves unread a message that arrives while it works, and a room you mark as unread on another device meanwhile.
-- A room is not marked as read while a dialog, the image viewer or the room list covers its newest message, or while only part of that message is in view.
-- Red buttons such as Delete and Logout are easier to read in the dark theme.
 - A mention shows the person's name as soon as Dirac knows it, also when the room's members load after the message is shown.
 - The message you jump to from a reply, a link, a notification or a search result is highlighted for two seconds instead of blinking without end.
 - Debian package managers recognize Dirac prereleases as older than the stable release.
 - Dirac takes up less disk space on Linux and macOS.
-- Settings > Devices keeps your selection and the device dashboard during refreshes, and shows an error when it cannot check device verification.
-- Settings > Devices pauses actions when it cannot refresh the device list and offers to retry the check.
+- Settings > Devices keeps your selection and the device dashboard during refreshes. When it cannot refresh the device list or check device verification, it says so, pauses its actions and offers to try again.
 - This device counts as verified only under an identity it verified itself: when another device or your homeserver replaces your identity and signs this device with it, Dirac asks you to verify this device again.
-- A Recovery Key that holds none of your identity's keys says it could not verify this device, also when your identity changes while it is being used, and a failed recovery is reported as one of a verified device only while this device is verified.
-- Settings > Devices shows another device as verified only while the keys Dirac holds for it are the ones your homeserver has now: a device signed in again under the same ID, or one whose new keys are not checked yet, shows as being checked.
-- A recovery with your Recovery Key or passphrase reports success only once this device is verified, and says so when it could not sign this device or could not check its verification.
-- The Recovery Key dialog never shows a verified device over a recovery that failed, and takes the key while this device's verification is being checked.
-- Settings > Devices shows other devices as verified or unverified only while this device is verified, and as verified only when your homeserver's current record of that device is signed by your identity and is, key for key, the record Dirac holds. This device's verification shows as being checked until your homeserver has answered about your keys, also right after Dirac starts, and while its answer contradicts this device's keys.
-- A device signed in again under the same ID with new keys shows as unverified in Settings > Devices, with a line that says its keys changed, and Verify checks its new keys.
+- A recovery with your Recovery Key or passphrase reports success only once this device is verified, and says so when it could not sign this device or could not check its verification. A Recovery Key that holds none of your identity's keys says it could not verify this device, also when your identity changes while it is being used, and the Recovery Key dialog does not show a verified device over a recovery that failed.
+- Settings > Devices shows other devices as verified or unverified only while this device is verified, and as verified only when your homeserver's current record of that device is signed by your identity and is, key for key, the record Dirac holds. A device signed in again under the same ID with new keys shows as unverified, with a line that says its keys changed, and Verify checks its new keys. This device's verification shows as being checked until your homeserver has answered about your keys, also right after Dirac starts, and while its answer contradicts this device's keys.
 - The shield on your account's picture points to other devices whose verification cannot be checked for two minutes at most; Settings > Devices keeps showing them.
-- When you verify another device from this one, the end of the verification says that device is verified only once Settings > Devices shows it verified. Sign Out at your account's identity provider checks that the device is still signed in before it opens the provider's page.
-- The end of a verification of another device says Dirac could not check that device when the check has not settled after 30 seconds, or when the device has no encryption keys.
+- When you verify another device from this one, the end of the verification says that device is verified only once Settings > Devices shows it verified, and says Dirac could not check it when the check has not settled after 30 seconds or the device has no encryption keys.
+- Sign Out at your account's identity provider checks that the device is still signed in before it opens the provider's page, and Sign Out in Settings > Devices stays available when your homeserver cannot say where devices are signed out, for an account that signs in with a password or that the homeserver said has no identity provider; a provider it named keeps its pages.
 - A device signed by an identity it never verified, as one that replaced yours, does not ask your other devices for your account's keys until you verify it.
-- Sign Out in Settings > Devices stays available when your homeserver cannot say where devices are signed out, for an account that signs in with a password or that the homeserver said has no identity provider; a provider it named keeps its pages.
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
-- The startup screen says “Loading.”
+- The startup screen says "Loading."
 - After you verify a new sign-in, messages in the rooms you open are readable as soon as their keys come from your key backup, also with a large backup, while the homeserver asks Dirac to slow down, or after your key backup was replaced, instead of showing "no key on this device" until you reload or open the room again.
 - Right after you delete your key backup, changing your Recovery Key works, where it could fail until Dirac was restarted.
-- Restoring your key backup goes on when the homeserver briefly fails to answer, instead of starting over from the beginning, so a finished restore is not run again when you reload and the message keys status in the sidebar ends by itself.
-- A restore of your key backup that a reload or a closed window interrupts goes on where it was, instead of reading every key again.
-- A restore of your key backup counts as finished only once the homeserver has sent every key the backup holds; when it sends only part of them, the restore is tried again instead of leaving the rest of your messages unreadable. An automatic restore also no longer counts as finished when your trust in the device that signed the backup ends during it.
+- A restore of your key backup goes on where it was when the homeserver briefly fails to answer or a reload or closed window interrupts it, instead of starting over and reading every key again, so the message keys status in the sidebar ends by itself. A restore counts as finished only once the homeserver has sent every key the backup holds; when it sends only part of them, the restore is tried again. An automatic restore does not count as finished when your trust in the device that signed the backup ends during it.
 - Restore Backup in Settings > Devices no longer waits forever when you press it just as Dirac checks the backup by itself.
 - When some message keys could not be backed up, Dirac tries again by itself after a few seconds, then less often, until they are; Settings > Devices says so until then, also when you open it later.
 - On desktop and Android, a message key that your key backup once filed under the wrong room no longer keeps a corrected copy from being restored.
-- Settings > About lists Cinny and its license in Credits.
-- The desktop app opens in your theme from its first frame, with no white or gray window before Dirac appears, and so does the single sign-on window.
-- On Android, the splash screen, the window before Dirac appears and the status and navigation bar icons follow your theme, also when it differs from the system's and when you change it while Dirac is open. On Android 10 to 12 the splash screen is drawn in the system's theme.
-- In a browser that colors its toolbar to match the page, the toolbar follows Dirac's theme instead of staying black.
-- Message search results name the people a message mentions, and in encrypted rooms its sender, as Dirac knows them instead of by their user ID.
-- A message in Home's Notifications stays listed while the list is checked, instead of disappearing for a moment and coming back.
-- Unread messages appear in Home's Notifications as their rooms sync and their counts catch up, without a manual refresh.
-- The notification sound plays only for a message or invitation that arrives while Dirac is open, once, and no longer for messages that were already there when Dirac starts, reloads or opens an account.
-- A new message in a room you just joined can notify you even when the sender’s server clock is off. Older messages in rooms that load at sign-in stay quiet.
-- Android can notify you about new messages after you read your notifications on another device, even when the sender’s server clock is off.
+- The notification sound plays only for a message or invitation that arrives while Dirac is open, once, and not for messages that were already there when Dirac starts, reloads or opens an account.
+- A new message in a room you just joined can notify you even when the sender's server clock is off. Older messages in rooms that load at sign-in stay quiet.
 - Messages and invitations for your other signed-in accounts can notify you while you use Dirac. Clicking a notification opens its account.
 - If your device refuses a notification banner or sound, Dirac can try it again if the message is delivered again.
-- Notification history stays consistent across tabs and keeps a full day of deliveries for busy accounts.
-- In a browser, a new message shows one notification and plays one sound across open tabs, including when notification history cannot be saved.
+- In a browser, a new message shows one notification and plays one sound across open tabs, also when notification history cannot be saved. Notification history stays consistent across tabs and keeps a full day of deliveries for busy accounts.
 - A waiting notification stays quiet if you read through its message on another device or leave the room before it can appear, including mentions added by an edit.
-
-### Changed
-
-- Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.
-- A reply shows the message it answers instead of "Failed to load message" when that message is loaded after the reply, such as a message right above it after a reload or one further up once you scroll to it.
-- A reply to a message the room has not loaded shows that message instead of "Failed to load message": Dirac fetches it, a few at a time, waits as long as the homeserver asks when it is busy, follows its edits and deletions (also in pinned messages), decrypts it once its key arrives, and shows "Failed to load message" only for a message the homeserver does not have or will not show.
-- Pinned messages, Recent Mentions and search results show the message a reply answers like the room does: from its context when the homeserver will not give it alone, and as it reads after its latest edit.
-- A reply to a poll shows the poll's question, as in v1.9.3, instead of only "Poll".
 
 ## [v2.0.0-alpha.1] - 2026-12-06
 
