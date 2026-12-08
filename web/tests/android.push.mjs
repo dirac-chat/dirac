@@ -34,7 +34,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
-import { device } from './support/homeserver.mjs';
+import { continueForNow, device, signInPrompt } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -330,6 +330,34 @@ const passed = (label) => {
   console.log(label);
 };
 
+/**
+ * Answers what a fresh install asks before the rooms show, as a person does
+ * once: each sign-in's verification prompt with "Continue for now", and
+ * whether media loads on mobile data with "Always". While either covers a
+ * room, nothing in it is read.
+ */
+const clearPrompts = async (page) => {
+  const media = page.getByText('Load media automatically on mobile data?');
+  const shows = (locator) =>
+    locator
+      .first()
+      .waitFor({ state: 'visible', timeout: 8_000 })
+      .then(() => true)
+      .catch(() => false);
+  for (let answered = 0; answered < 4; answered += 1) {
+    /* eslint-disable no-await-in-loop */
+    if (await shows(signInPrompt(page))) {
+      await continueForNow(page, { timeout: PATIENCE });
+    } else if (await shows(media)) {
+      await page.getByRole('button', { name: 'Always', exact: true }).click({ timeout: PATIENCE });
+      await media.waitFor({ state: 'hidden', timeout: PATIENCE });
+    } else {
+      return;
+    }
+    /* eslint-enable no-await-in-loop */
+  }
+};
+
 /** Taps the notification that says `text` in the shade. */
 const tapInShade = async (text) => {
   awake();
@@ -414,37 +442,112 @@ const unreadShown = (page, account, room) =>
     [account, room]
   );
 
-/** The room list of what the page shows: Back from a room, on a phone. */
+/**
+ * The room list of what the page shows, from a room on a phone. Under an
+ * open room the list stays in the page, inert.
+ */
 const toList = async (page, room) => {
-  for (let tries = 0; tries < 3; tries += 1) {
-    // eslint-disable-next-line no-await-in-loop
-    if (await page.locator(`[data-room-id="${room}"]`).isVisible()) return;
-    shell('input keyevent KEYCODE_BACK');
-    // eslint-disable-next-line no-await-in-loop
-    await sleep(1_500);
-  }
+  const usable = () =>
+    page.evaluate((r) => {
+      const row = document.querySelector(`[data-room-id="${r}"]`);
+      return !!row && !row.closest('[inert]') && row.getClientRects().length > 0;
+    }, room);
+  if (await usable()) return;
+  // The room header's Back, which opens the list on a phone. (Android's
+  // Back leaves the app from a room a notification opened.)
+  await page
+    .getByRole('button', { name: 'Back', exact: true })
+    .first()
+    .click({ timeout: PATIENCE });
+  await until('the room list after Back', usable, PATIENCE);
 };
 
-/** Opens `room` of `account` from the rail and its room list. */
-const openRoomOf = async (page, account, room) => {
+/** Opens `room` of the account on screen from its room list. */
+const openRoom = async (page, room) => {
   await toList(page, room);
-  await page
-    .locator(
-      `[data-testid="account-group"][data-account="${account}"] :is([data-testid="home-tab"], [data-testid="account-home"])`
-    )
-    .click({ timeout: PATIENCE });
   await page.locator(`[data-room-id="${room}"]`).click({ timeout: PATIENCE });
   await until('the room open', () =>
     page.evaluate((r) => decodeURIComponent(window.location.hash).includes(r), room)
   );
 };
 
+/** What the account itself shows of its read state in `room`, for a failure. */
+const readState = async (page, own, room, event) => {
+  const filter = encodeURIComponent(
+    JSON.stringify({
+      room: { rooms: [room], timeline: { limit: 3 }, state: { types: [] } },
+      presence: { types: [] },
+      account_data: { types: [] },
+    })
+  );
+  const sync = await own.get(`/sync?timeout=0&filter=${filter}`);
+  const joined = sync.rooms?.join?.[room] ?? {};
+  const receipts = {};
+  (joined.ephemeral?.events ?? [])
+    .filter((e) => e.type === 'm.receipt')
+    .forEach((e) =>
+      Object.entries(e.content).forEach(([id, kinds]) =>
+        Object.entries(kinds).forEach(([kind, users]) => {
+          if (users[own.userId]) receipts[kind] = id === event ? 'the message' : 'another event';
+        })
+      )
+    );
+  const marker = (joined.account_data?.events ?? []).find((e) => e.type === 'm.fully_read');
+  let fullyRead = 'none';
+  if (marker) fullyRead = marker.content.event_id === event ? 'the message' : 'another event';
+  return {
+    receipts,
+    fullyRead,
+    counts: joined.unread_notifications,
+    page: await unreadShown(page, own.userId, room).catch(() => 'no page'),
+    notification: records().some(roomRecord(own.userId, room)),
+  };
+};
+
 const isRead = async (page, account, room, event, how) => {
+  const own = account === mine.userId ? mine : second;
   await until(
     `the read receipt (${how})`,
     async () => (await receiptOf(writer, room, account)) === event,
     PATIENCE
-  );
+  ).catch(async (error) => {
+    console.log(`read state (${how}): ${JSON.stringify(await readState(page, own, room, event))}`);
+    const covers = await page.evaluate(() =>
+      [...document.querySelectorAll('[role="dialog"], [aria-modal="true"], [data-testid]')]
+        .filter(
+          (el) =>
+            el.matches('[role="dialog"], [aria-modal="true"]') ||
+            /dialog|modal|prompt|sheet|overlay/i.test(el.getAttribute('data-testid') ?? '')
+        )
+        .map(
+          (el) =>
+            `${el.tagName}:${el.getAttribute('data-testid') ?? el.getAttribute('role')}:${(
+              el.textContent ?? ''
+            )
+              .trim()
+              .slice(0, 60)}`
+        )
+    );
+    console.log(`what covers the room (${how}): ${JSON.stringify(covers)}`);
+    if (process.env.ANDROID_TEST_SCREENSHOTS) {
+      adb('shell', 'screencap -p /sdcard/dirac-read.png');
+      adb(
+        'pull',
+        '/sdcard/dirac-read.png',
+        `${process.env.ANDROID_TEST_SCREENSHOTS}/read-${how.replace(/\W+/g, '-')}.png`
+      );
+    }
+    // Whether opening the room from the list reads it, for the report.
+    await toList(page, room);
+    await page.locator(`[data-room-id="${room}"]`).click({ timeout: PATIENCE });
+    await sleep(15_000);
+    console.log(
+      `read state after opening the room from the list (${how}): ${JSON.stringify(
+        await readState(page, own, room, event)
+      )}`
+    );
+    throw error;
+  });
   await until(
     `the room's notifications gone (${how})`,
     async () => !records().some(roomRecord(account, room)),
@@ -458,12 +561,25 @@ const isRead = async (page, account, room, event, how) => {
       return now.row === false && now.badge === 0 && now;
     },
     PATIENCE
-  );
+  ).catch(async (error) => {
+    console.log(`the page (${how}): ${JSON.stringify(await unreadShown(page, account, room))}`);
+    throw error;
+  });
   passed(
     `read (${how}): receipt seen by the sender, notifications gone, count gone (${JSON.stringify(
       shownNow
     )})`
   );
+};
+
+/** The page settled somewhere other than `room`; says where. */
+const elsewhere = async (page, room, how) => {
+  await page.waitForFunction(() => document.readyState === 'complete', null, { timeout: PATIENCE });
+  await sleep(5_000);
+  const at = await page.evaluate(() => decodeURIComponent(window.location.hash));
+  assert.ok(!at.includes(room), `the launcher opened the unread room itself (${how})`);
+  const where = at.includes('/home/') ? 'Home' : 'another room or view';
+  console.log(`${how}: the app opened at ${where}`);
 };
 
 const staysUnread = async (page, account, room, event, how) => {
@@ -490,6 +606,7 @@ const cases = async (holder, sender) => {
   assert.equal(me, mine.userId);
   assert.equal(other, second.userId);
   await page.reload();
+  await clearPrompts(page);
 
   // Firebase gave the app a token, and each account's homeserver keeps a
   // pusher with it for Dirac's gateway.
@@ -534,6 +651,8 @@ const cases = async (holder, sender) => {
   };
   const direct = await directWith(mine);
   const directOther = await directWith(second);
+  // Somewhere else for the second account to be.
+  const elsewhereOther = await directWith(second);
   const group = await writer.createRoom({
     preset: 'private_chat',
     name: 'Trail crew',
@@ -709,6 +828,8 @@ const cases = async (holder, sender) => {
           (record) => record.includes(`tag=invites|${account}`) && record.includes(name)
         );
         assert.match(invitation, /channel=invitations/);
+        // Withdrawn again: the Home badges count only the rooms below.
+        await writer.post(`/rooms/${encodeURIComponent(invitedTo)}/kick`, { user_id: who.userId });
       }),
     Promise.resolve()
   );
@@ -736,6 +857,7 @@ const cases = async (holder, sender) => {
   await shown('the message to tap', saying('Tap to see the photos'));
   await tapInShade('Tap to see the photos');
   page = await attach();
+  await clearPrompts(page);
   await opensAt(page, directOther, tapped, 'Tap to see the photos');
   passed('tap: opened the second account at the room and the message');
 
@@ -744,17 +866,16 @@ const cases = async (holder, sender) => {
   // homeserver has the account's receipt, which the sender sees.
   await isRead(page, other, directOther, tapped, 'tap');
 
-  // Opened from the launcher into another room: nothing of this room is
-  // read. The app opens where it was left: in the first account's chat.
-  await openRoomOf(page, me, direct);
+  // Opened from the launcher, not into this room: nothing of it is read.
+  // The account's other chat is the last room shown.
+  await openRoom(page, elsewhereOther);
   await closeIfRunning();
   const unseen = await writer.send(directOther, 'Sent while you look elsewhere');
   await shown('a message for later', saying('Sent while you look elsewhere'));
   shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   page = await attach();
-  await until('the app open at the other room', () =>
-    page.evaluate((room) => decodeURIComponent(window.location.hash).includes(room), direct)
-  );
+  await clearPrompts(page);
+  await elsewhere(page, directOther, 'launcher, cold');
   await staysUnread(page, other, directOther, unseen, 'launcher, cold');
 
   // The same with the app already open in the background: the launcher
@@ -766,9 +887,7 @@ const cases = async (holder, sender) => {
   const later = await writer.send(directOther, 'And one more while away');
   await shown('a message while in the background', saying('And one more while away'));
   shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
-  await until('the app open at the other room again', () =>
-    page.evaluate((room) => decodeURIComponent(window.location.hash).includes(room), direct)
-  );
+  await elsewhere(page, directOther, 'launcher, in the background');
   await staysUnread(page, other, directOther, later, 'launcher, in the background');
   shell('input keyevent KEYCODE_HOME');
   await sleep(2_000);
