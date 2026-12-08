@@ -1,12 +1,23 @@
-// Home on a phone (390 px), against a real homeserver: its sections, the
+// Home on a phone (390 px unless told otherwise), against a real homeserver: its sections, the
 // notifications and invites opened from it and Back from each, a room and a
 // direct chat opened from it and Back to the list, and the old Direct and
 // Inbox addresses opened cold, which lead into Home and leave no entry that
 // Back would return to. It needs what the `app` suite needs; see the README.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, keepLinkPreviewsOff } from './support/homeserver.mjs';
 
+// The phone's width and theme also come from `tmp/home-phone.<PORT>.json`
+// or else `tmp/home-phone.json` (in `web/`), for runners that pass no
+// environment of their own: { "width", "scheme" }.
+const optionsFile = (name) =>
+  readFile(new URL(`../tmp/${name}`, import.meta.url), 'utf8').then((text) => JSON.parse(text));
+const options = await optionsFile(`home-phone.${process.env.PORT}.json`)
+  .catch(() => optionsFile('home-phone.json'))
+  .catch(() => ({}));
+const width = Number(process.env.HOME_PHONE_WIDTH ?? options.width ?? 390);
+const scheme = process.env.HOME_PHONE_SCHEME ?? options.scheme ?? 'light';
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -67,8 +78,9 @@ try {
   await friend.invite(invite, me.userId);
 
   const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
+    viewport: { width, height: 844 },
     hasTouch: true,
+    colorScheme: scheme,
   });
   await context.route('**/config.json', (route) =>
     route.fulfill({
