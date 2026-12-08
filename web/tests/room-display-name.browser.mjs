@@ -56,6 +56,42 @@ try {
       }
     }
   }
+  // The nickname taken away while a history page asked for under it is still
+  // on its way: the menu starts over without that page, and finds what
+  // mentions the global profile's name.
+  for (const mobile of [false, true]) {
+    const context = await browser.newContext(
+      mobile ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : {}
+    );
+    try {
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      await page.goto(
+        `${
+          process.env.MENTIONS_TEST_URL ?? 'http://127.0.0.1:8083'
+        }/tests/recent-mentions.html?roomname&hold${mobile ? '&mobile' : ''}`
+      );
+      const highlights = page.getByTestId('room-name-highlights');
+      await highlights.locator('mark').filter({ hasText: 'ChannelAlias' }).waitFor();
+      await page.getByRole('button', { name: 'Open mentions', exact: true }).click();
+      const deadline = Date.now() + 10_000;
+      while ((await page.evaluate(() => window.mentionHarness.held())) === 0) {
+        assert.ok(Date.now() < deadline, 'no history page was asked for');
+        await page.waitForTimeout(50);
+      }
+      await page.evaluate(() => window.mentionHarness.rename(''));
+      await highlights.locator('mark').filter({ hasText: 'GlobalAlias' }).waitFor();
+      await page.waitForTimeout(300);
+      await page.evaluate(() => window.mentionHarness.release());
+      await page.getByText('GlobalAlias mention 1', { exact: true }).waitFor({ timeout: 10_000 });
+      assert.equal(await page.getByText('ChannelAlias mention 9', { exact: true }).count(), 0);
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ mobile, heldPageAfterNicknameRemoved: true }));
+    } finally {
+      await context.close();
+    }
+  }
 } finally {
   await browser.close();
 }

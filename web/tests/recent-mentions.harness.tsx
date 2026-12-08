@@ -47,6 +47,11 @@ const offline = params.has('offline');
 // With `?opening` the index is still opening when the menu opens, and ready
 // a moment later.
 const opening = params.has('opening');
+// With `?hold` the homeserver's history pages wait for `mentionHarness.release()`,
+// and message 1 mentions only the global profile's name.
+let holding = params.has('hold');
+let held: Array<() => void> = [];
+const globalOnly = (n: number) => params.has('hold') && n === 1;
 const roomId = '!mentions:example.org';
 const backend = new MockBackend({
   account: '@me:example.org',
@@ -72,14 +77,19 @@ const history = Array.from({ length: 10 }, (_, index) => {
     eventId: `$mention${n}`,
     sender: '@other:example.org',
     ts: 1_700_000_000_000 + n * 60_000,
-    body: textBody(n % 2 === 0 ? `@me:example.org mention ${n}` : `${fixtureAlias} mention ${n}`),
+    body: textBody(
+      n % 2 === 0
+        ? `@me:example.org mention ${n}`
+        : `${globalOnly(n) ? 'GlobalAlias' : fixtureAlias} mention ${n}`
+    ),
   }) as EventItem;
 });
 // Messages deleted while the menu is open.
 const deleted = new Set<string>();
 const mentionsUser = (n: number, names: boolean) =>
   !deleted.has(`$mention${n}`) &&
-  (n % 2 === 0 || (names && (!roomName || namesNow().includes(fixtureAlias))));
+  (n % 2 === 0 ||
+    (names && (!roomName || namesNow().includes(globalOnly(n) ? 'GlobalAlias' : fixtureAlias))));
 
 // What the index holds with `?indexed`: 1500 messages of another member, the
 // first 45 mentioning the user. None of them is in a page of `room.mentions`.
@@ -182,7 +192,8 @@ const indexedItem = (eventId: string): EventItem | undefined => {
 };
 backend.handle('room.mentions', async (params) => {
   if (offline) throw new Error('The homeserver cannot be reached.');
-  return {
+  // Read under the names of when it was asked for, answered when released.
+  const page = {
     found: history
       .filter((_, index) => mentionsUser(9 - index, params.names ?? false))
       .map((item) => ({ eventId: item.eventId ?? item.id, ts: item.ts })),
@@ -194,6 +205,8 @@ backend.handle('room.mentions', async (params) => {
     changed: [],
     names: params.names ? (roomName ? namesNow() : ['Me', 'me']) : [],
   };
+  if (holding) await new Promise<void>((resolve) => held.push(resolve));
+  return page;
 });
 backend.handle('room.mention', async (params) => {
   if (withheldNow) return { item: undefined, stamp, withheld: true };
@@ -229,6 +242,14 @@ Object.assign(window, {
       alias = name;
       // An empty name takes the nickname away, as a membership event without one does.
       roster.upsert(member({ userId: backend.account, displayName: name || undefined }));
+    },
+    /** How many history pages are waiting to be answered. */
+    held: () => held.length,
+    /** Answers the waiting pages and every later one at once. */
+    release: () => {
+      holding = false;
+      held.forEach((resolve) => resolve());
+      held = [];
     },
   },
   deleteMention: (n: number) => {

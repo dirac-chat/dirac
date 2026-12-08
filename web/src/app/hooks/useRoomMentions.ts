@@ -245,8 +245,12 @@ export function useRoomMentions(
   );
   // The mentions among the events this device held when the menu opened.
   const loadedRef = useRef<FoundMention[]>([]);
-  // The scan in flight: a call while it runs waits for it.
-  const inFlightRef = useRef<Promise<ScanStep>>(undefined);
+  // Each start of the menu's scan (a room, a kind of scan, a new nickname)
+  // is a session of its own: a page asked for in an earlier one is neither
+  // shown nor kept when it arrives.
+  const sessionRef = useRef(0);
+  // The scan in flight and its session: a call while it runs waits for it.
+  const inFlightRef = useRef<{ session: number; step: Promise<ScanStep> }>(undefined);
   // Set while "scan until a new mention is found" is running.
   const autoScanRef = useRef(false);
   const [autoScanning, setAutoScanning] = useState(false);
@@ -284,8 +288,10 @@ export function useRoomMentions(
 
   /** The next page of the index's mentions; restarts when the names change. */
   const indexPage = useCallback(
-    async (count: number): Promise<ScanStep> => {
+    async (count: number, session: number): Promise<ScanStep> => {
+      const current = () => sessionRef.current === session;
       const names = includeNames ? await command('room.mentionNames', { roomId }) : [];
+      if (!current()) return noStep;
       if (!sameNames(indexNamesRef.current, names)) {
         // Renamed: what was found matched names that no longer count.
         indexNamesRef.current = names;
@@ -303,6 +309,7 @@ export function useRoomMentions(
         (content) => matchesRecentMention(content, account, names),
         Math.min(count, 100)
       );
+      if (!current()) return noStep;
       takePage(scan, {
         found: found.map((mention) => ({ eventId: mention.eventId, ts: mention.originServerTs })),
         scanned: 0,
@@ -331,7 +338,8 @@ export function useRoomMentions(
 
   /** A scan of the room's history from the homeserver. */
   const livePage = useCallback(
-    async (count: number, extend: boolean): Promise<ScanStep> => {
+    async (count: number, extend: boolean, session: number): Promise<ScanStep> => {
+      const ours = () => activeRef.current && sessionRef.current === session;
       // Work on a copy and put it in the cache after every page, so that a
       // closed menu keeps what was scanned so far.
       const scan: MentionScan = { ...(scanRef.current ?? kept() ?? emptyScan()) };
@@ -347,13 +355,16 @@ export function useRoomMentions(
         {
           budget: count,
           extend,
-          active: () => activeRef.current,
-          progress: (current) => {
-            persist(current);
-            show(current);
+          active: ours,
+          progress: (progressed) => {
+            if (!ours()) return;
+            persist(progressed);
+            show(progressed);
           },
         }
       );
+      // Asked for under a nickname since changed: what it found is not this session's.
+      if (!ours()) return noStep;
       persist(scan);
       show(scan, { loading: false, loadingMore: false, hasMore });
       return {
@@ -367,13 +378,22 @@ export function useRoomMentions(
 
   const loadMore = useCallback(
     (count: number = HISTORY_BATCH_SIZE, extend = true): Promise<ScanStep> => {
-      // One scan at a time: a call while one runs gets that one's result.
-      if (inFlightRef.current) return inFlightRef.current;
+      // One scan at a time: a call while one of this session runs gets that
+      // one's result; one of an earlier session is waited for, then the
+      // scan starts on its own.
+      const session = sessionRef.current;
+      const earlier = inFlightRef.current;
+      if (earlier?.session === session) return earlier.step;
       if (!activeRef.current) return Promise.resolve(noStep);
       setState((current) => ({ ...current, error: undefined, loadingMore: !current.loading }));
-      useIndexRef.current ??= indexedRoomRef.current !== undefined;
-      const run = (useIndexRef.current ? indexPage(count) : livePage(count, extend)).catch(
-        (err): ScanStep => {
+      const run = (earlier?.step ?? Promise.resolve(noStep))
+        .then(() => {
+          if (sessionRef.current !== session) return noStep;
+          useIndexRef.current ??= indexedRoomRef.current !== undefined;
+          return useIndexRef.current ? indexPage(count, session) : livePage(count, extend, session);
+        })
+        .catch((err): ScanStep => {
+          if (sessionRef.current !== session) return noStep;
           const scan = scanRef.current ?? emptyScan();
           show(scan, {
             loading: false,
@@ -382,13 +402,13 @@ export function useRoomMentions(
             error: err instanceof Error ? err.message : 'Failed to load mentions.',
           });
           return { ...noStep, hasMore: state.hasMore };
-        }
-      );
-      const inFlight = run.finally(() => {
-        inFlightRef.current = undefined;
+        });
+      const inFlight = { session, step: run };
+      run.finally(() => {
+        if (inFlightRef.current === inFlight) inFlightRef.current = undefined;
       });
       inFlightRef.current = inFlight;
-      return inFlight;
+      return run;
     },
     [indexPage, livePage, show, state.hasMore]
   );
@@ -521,6 +541,7 @@ export function useRoomMentions(
     // since and heal any gap, but skip the deep extend — so a normal reopen
     // stays quick and the scanned count does not creep up.
     if (!indexKnown) return undefined;
+    sessionRef.current += 1;
     // A name the index cannot look up is scanned for, as v1.9.3 did.
     useIndexRef.current = undefined;
     indexSearchRef.current = emptyIndexedMentions();
