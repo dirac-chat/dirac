@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 43;
+export const PROTOCOL_VERSION = 44;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -1383,7 +1383,14 @@ ts?: number,
  * warns: the notification then leaves out what the event says
  * (`content` is empty), and names only the sender and the room.
  */
-shield?: Shield, };
+shield?: Shield,
+/**
+ * Rises with every notification the account sends, in this run of the
+ * backend, a notification sent again included. A room whose unread
+ * state says it is read with `told` at or above it has read it
+ * (`Unread::told`): it is old news, whenever it arrives.
+ */
+seq?: number, };
 
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 
@@ -2853,7 +2860,12 @@ listed: number,
  * room was counted. It shows, but nothing reads the room on its say
  * (a room opened marks itself read only once this is false).
  */
-provisional: boolean, };
+provisional: boolean,
+/**
+ * The highest `seq` of the room's notifications (`Notification::seq`)
+ * that this state takes in: read here, every one of them is read.
+ */
+told?: number, };
 
 /**
  * This device's notification settings: what an event does, by what it is

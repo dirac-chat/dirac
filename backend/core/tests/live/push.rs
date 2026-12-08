@@ -1805,7 +1805,23 @@ async fn a_push_is_judged_by_what_was_read_since() {
     })
     .await;
     n.ack(&mut ui).await;
+    let read_live_seq = ui
+        .replica(n.told)
+        .values
+        .iter()
+        .rev()
+        .find(|v| v["eventId"] == read_live.as_str())
+        .and_then(|v| v["seq"].as_u64())
+        .expect("the notification is numbered");
     read_at(&mut ui, &rae, &room, &read_live).await;
+    // The room, read, says it read every notification up to that one.
+    let rooms = ui.subscribe::<p::Rooms>(Some(&rae), Empty {}).await;
+    ui.wait(rooms, "the room read, with what it read", |r| {
+        let unread = &r.keyed.get(room.as_str())?["unread"];
+        (unread["messages"] == 0 && unread["told"].as_u64() >= Some(read_live_seq)).then_some(())
+    })
+    .await;
+    ui.unsubscribe(rooms);
     let newer = send(&mut sender_ui, &kim, &room, text("newer than the count")).await;
     ui.wait(n.told, "the newer notification", |r| {
         (r.value["eventId"] == newer.as_str()).then_some(())

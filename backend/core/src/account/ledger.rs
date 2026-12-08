@@ -211,6 +211,10 @@ pub(crate) struct Counting {
     /// an event not held, came after the record, and may read what the
     /// record has unread (`Book::evidence`).
     pub frontier: Option<Arc<BTreeSet<Slot>>>,
+    /// The highest `seq` of the room's notifications told before it was
+    /// counted, under the same syncs (`Book::stamp`); 0 for none, or for a
+    /// state not counted in this run.
+    pub told: u64,
 }
 
 /// What the receipts whose events the device holds read of everything
@@ -974,6 +978,11 @@ pub(crate) struct Book {
     /// Without records, the rooms count from the stores at once as before,
     /// provisional until that sync.
     strict: std::sync::atomic::AtomicBool,
+    /// The last `seq` given a notification, and per room the highest
+    /// (`Notification::seq`): a count takes in the room's, and a room shown
+    /// read with it has read every notification up to it (`Unread::told`).
+    told_last: std::sync::atomic::AtomicU64,
+    told_rooms: Mutex<HashMap<OwnedRoomId, u64>>,
     /// Tests: holds the next count before it looks at the room.
     #[cfg(test)]
     pub hold: Mutex<Option<Arc<Hold>>>,
@@ -1049,6 +1058,16 @@ impl Default for Book {
             restored: Mutex::default(),
             fresh: Mutex::default(),
             strict: std::sync::atomic::AtomicBool::new(false),
+            // Rising also across a sign-in or session started again in one
+            // run of the process, which a notifier may follow on: from the
+            // device's clock (it orders the numbers, it judges nothing), a
+            // thousand and more per millisecond, within what JSON's numbers
+            // hold exactly.
+            told_last: std::sync::atomic::AtomicU64::new(
+                u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
+                    .saturating_mul(1024),
+            ),
+            told_rooms: Mutex::default(),
             #[cfg(test)]
             hold: Mutex::default(),
             #[cfg(test)]
@@ -1124,7 +1143,29 @@ impl Book {
             checked: 0,
             receipts: Arc::default(),
             frontier: None,
+            told: 0,
         }
+    }
+
+    /// The next notification's `seq`, of a notification of this room.
+    pub(crate) fn stamp(&self, room_id: &RoomId) -> u64 {
+        let mut rooms = self.told_rooms.lock().unwrap();
+        let seq = self
+            .told_last
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        rooms.insert(room_id.to_owned(), seq);
+        seq
+    }
+
+    /// The highest `seq` given a notification of the room.
+    fn told_of(&self, room_id: &RoomId) -> u64 {
+        self.told_rooms
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn memory(&self, room_id: &RoomId) -> Arc<tokio::sync::Mutex<Memory>> {
@@ -1900,6 +1941,9 @@ impl Book {
         };
         let (cache, _handles) = crate::util::room_event_cache(room).await?;
         let room_id = room.room_id();
+        // Under the count's hold of the syncs applied: a notification told
+        // before is judged on these syncs or older ones (`Book::stamp`).
+        let told = self.told_of(room_id);
         match Membership::of(room).await {
             Some(membership) => {
                 let (seen, same) = membership.follow(memory.membership.as_ref());
@@ -2521,6 +2565,7 @@ impl Book {
             } else {
                 None
             },
+            told,
         })
     }
 }
@@ -2544,6 +2589,7 @@ impl Counting {
             checked: 0,
             receipts: Arc::default(),
             frontier: None,
+            told: 0,
         }
     }
 
@@ -2945,6 +2991,7 @@ pub(crate) fn as_unread(rules: &Rules, room: &Room, counting: &Counting) -> Unre
         dot: !shown.muted && (activity || marked_unread),
         activity,
         provisional: counting.provisional,
+        told: (counting.told > 0).then_some(counting.told),
     }
 }
 

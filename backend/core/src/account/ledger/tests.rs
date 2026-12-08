@@ -4036,3 +4036,29 @@ async fn a_placement_without_an_answer_is_not_known_and_a_long_one_takes_the_cou
         super::Judged::Read
     );
 }
+
+/// A count takes in the room's last notification told before it, under the
+/// same syncs, and the room's unread state says it: read there, every
+/// notification up to it is read. One told after is not taken in.
+#[tokio::test]
+async fn a_count_takes_in_the_notifications_told_before_it() {
+    let mut lab = Lab::new().await;
+    let message = lab.message("$m");
+    lab.sync(vec![message], (1, 0)).await;
+    assert_eq!(lab.count().await.told, 0);
+    let first = lab.book.stamp(&lab.room_id);
+    let other = lab
+        .book
+        .stamp(owned_room_id!("!other:example.org").as_ref());
+    assert!(other > first);
+    let counting = lab.count().await;
+    assert_eq!(counting.told, first, "another room's is not this room's");
+    assert_eq!(
+        super::as_unread(&lab.rules, &lab.room(), &counting).told,
+        Some(first)
+    );
+    let later = lab.book.stamp(&lab.room_id);
+    assert!(later > other);
+    assert_eq!(counting.told, first);
+    assert_eq!(lab.count().await.told, later);
+}

@@ -330,6 +330,7 @@ impl Record {
                 checked: 0,
                 receipts: receipts.clone(),
                 frontier: Some(receipts),
+                told: 0,
             },
             membership,
             parts: self.parts.map(|(main, threads)| Parts {

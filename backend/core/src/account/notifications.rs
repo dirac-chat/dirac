@@ -307,6 +307,13 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                         current
                     };
                     let notification = notice(&active, &room, &event).await;
+                    // On the device's list before it goes out.
+                    if notification.is_some() {
+                        active
+                            .pushes
+                            .record_posted(room.room_id().to_owned(), event_id.clone())
+                            .await;
+                    }
                     // A sync can delete the message while we decrypt it or
                     // calculate the notification, or bring a read of it.
                     // Hold its view through sending.
@@ -351,8 +358,20 @@ async fn tell_unread(
     event: &TimelineEvent,
     notification: Notification,
 ) -> Option<Telling> {
+    // On the device's list before it goes out: a process that ends after
+    // it is told knows of it in the next run.
+    let id = event.event_id().map(ToOwned::to_owned);
+    if let Some(id) = &id {
+        active
+            .pushes
+            .record_posted(room.room_id().to_owned(), id.clone())
+            .await;
+    }
     let _applied = active.client.hold_applied_sync().await;
     if held_notification_was_read(room, event).await {
+        if let Some(id) = id {
+            active.pushes.unlist_posted(id);
+        }
         return None;
     }
     Some(tell(active, notification, true))
@@ -543,6 +562,7 @@ pub(super) async fn notice_by(
         },
         ts: parsed.origin_server_ts.as_u64(),
         shield,
+        seq: None,
     })
 }
 
@@ -693,7 +713,7 @@ pub(crate) enum Telling {
 /// Sends a notification on to the UIs that listen, unless one went out for
 /// its event already; `readable` says whether it says what the event says,
 /// in which case it also replaces one that went out unread.
-pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) -> Telling {
+pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bool) -> Telling {
     let Ok(id) = OwnedEventId::try_from(notification.event_id.as_str()) else {
         return Telling::Already;
     };
@@ -702,6 +722,10 @@ pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) 
         return Telling::Already;
     }
     let notification_room = notification.room_id.clone();
+    // Numbered under the lock, in the order they go out (`Book::stamp`).
+    if let Ok(room_id) = RoomId::parse(&notification.room_id) {
+        notification.seq = Some(active.book.stamp(&room_id));
+    }
     // Under the lock, so that two tellings of one event never both go out.
     if active.notifications.send(notification.clone()).is_err() {
         return Telling::Nobody;
@@ -788,6 +812,7 @@ pub(super) async fn notice_unreadable_by(
         matched: None,
         ts: parsed.origin_server_ts.as_u64(),
         shield: None,
+        seq: None,
     })
 }
 

@@ -39,7 +39,11 @@ use std::{
     time::Duration,
 };
 
-use dirac_protocol::{BackendError, ErrorCode, notifications::AckParams, push::ReadElsewhere};
+use dirac_protocol::{
+    BackendError, ErrorCode,
+    notifications::{AckParams, Notification},
+    push::ReadElsewhere,
+};
 use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::{
     Room, RoomState,
@@ -62,7 +66,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    ledger::{Judged, notification_judged},
+    ledger::{Judged, held_notification_was_read, notification_judged},
     notifications::{Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell},
 };
 use crate::{
@@ -222,6 +226,23 @@ impl Pushes {
     /// Whether the list as it was when `count` was current is on disk.
     fn posted_saved(&self, count: u64) -> bool {
         self.posted_saved.load(Ordering::SeqCst) >= count
+    }
+
+    /// Lists a notification about to be told and waits until the list is
+    /// on disk: a process that ends right after it is told still knows of
+    /// it in the next run. A list that cannot be written does not hold the
+    /// notification back.
+    pub(crate) async fn record_posted(&self, room_id: OwnedRoomId, event_id: OwnedEventId) {
+        self.note_posted(room_id, event_id);
+        let count = self.posted_gen.load(Ordering::SeqCst);
+        if self.load_posted().await && !self.posted_saved(count) {
+            self.save_posted().await;
+        }
+    }
+
+    /// Takes an event off the list: read before it was told.
+    pub(crate) fn unlist_posted(&self, id: OwnedEventId) {
+        self.forget_posted(&HashSet::from([id]));
     }
 
     /// Takes these events off the list: closed.
@@ -728,6 +749,8 @@ impl Active {
         let Some(now) = now else {
             return Ok(Replayed::Withdraw);
         };
+        // On the device's list before it goes out again.
+        self.pushes.record_posted(room_id.clone(), id.clone()).await;
         // As with the late-key live path, hold the applied view and the
         // cache copy through publication. A clear can also retire the row
         // while the request is in flight, so read it under Told's lock.
@@ -737,6 +760,12 @@ impl Active {
                 ErrorCode::Cancelled,
                 "the room's sync is still being applied",
             ));
+        }
+        // Read by what the syncs brought meanwhile.
+        if let Some(main) = self.client.get_room(room_id)
+            && held_notification_was_read(&main, &event).await
+        {
+            return Ok(Replayed::Withdraw);
         }
         let publish = |current: Option<&TimelineEvent>| {
             if current.is_some_and(is_redacted) {
@@ -749,7 +778,10 @@ impl Active {
             if let Some(now) = &now {
                 told.resend(now.clone());
             }
-            let notification = told.sent(id.as_str()).cloned().expect("kept above");
+            let mut notification = told.sent(id.as_str()).cloned().expect("kept above");
+            // Sent again: after any read the rooms stream told of before.
+            notification.seq = Some(self.book.stamp(room_id));
+            told.resend(notification.clone());
             self.notifications.send(notification).map_err(|_| {
                 failed(
                     ErrorCode::Cancelled,
@@ -1071,9 +1103,12 @@ impl Active {
         if raw.get_field::<String>("type").ok().flatten().as_deref() == Some(ENCRYPTED) {
             // Kept whether it is told now or not: read later, it may mention
             // the user; or a key that came meanwhile reads it now.
-            let telling = notice_unreadable_by(self, &room, &event, &rules_from)
-                .await
-                .map(|notification| tell(self, notification, false));
+            let telling = match notice_unreadable_by(self, &room, &event, &rules_from).await {
+                Some(notification) => {
+                    tell_recorded(self, room_id, &event, notification, false).await
+                }
+                None => None,
+            };
             let kept = Kept {
                 room_id: room_id.clone(),
                 event_id: event_id.clone(),
@@ -1089,9 +1124,10 @@ impl Active {
             let told = self.told.lock().unwrap().was_told(event_id);
             return fetched_of(telling, told);
         }
-        let telling = notice_by(self, &room, &event, info.as_deref(), &rules_from)
-            .await
-            .map(|notification| tell(self, notification, true));
+        let telling = match notice_by(self, &room, &event, info.as_deref(), &rules_from).await {
+            Some(notification) => tell_recorded(self, room_id, &event, notification, true).await,
+            None => None,
+        };
         fetched_of(telling, false)
     }
 
@@ -1375,9 +1411,51 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
         .as_ref()
         .map_or_else(|| active.client.clone(), Room::client);
     match notice_by(active, &room, &event, info.as_deref(), &rules_from).await {
-        Some(notification) => !matches!(tell(active, notification, true), Telling::Nobody),
+        Some(notification) => {
+            match tell_recorded(active, &kept.room_id, &event, notification, true).await {
+                Some(telling) => !matches!(telling, Telling::Nobody),
+                // Read by what the syncs brought meanwhile.
+                None => take_down(),
+            }
+        }
         None => take_down(),
     }
+}
+
+/// Tells a notification a push or a late key produced: on the device's list
+/// first, then under the syncs applied, unless they read the event by now.
+/// None where they did.
+async fn tell_recorded(
+    active: &Active,
+    room_id: &OwnedRoomId,
+    event: &TimelineEvent,
+    notification: Notification,
+    readable: bool,
+) -> Option<Telling> {
+    let Some(id) = event.event_id().map(ToOwned::to_owned) else {
+        return Some(tell(active, notification, readable));
+    };
+    let listed = active
+        .pushes
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|p| p.event_id == id);
+    active
+        .pushes
+        .record_posted(room_id.clone(), id.clone())
+        .await;
+    let _applied = active.client.hold_applied_sync().await;
+    if let Some(main) = active.client.get_room(room_id)
+        && held_notification_was_read(&main, event).await
+    {
+        if !listed {
+            active.pushes.forget_posted(&HashSet::from([id]));
+        }
+        return None;
+    }
+    Some(tell(active, notification, readable))
 }
 
 /// Keeps the list of notifications told on the device: takes in what an
@@ -1866,6 +1944,80 @@ mod tests {
         assert!(pushes.load_posted().await);
         assert_eq!(*pushes.posted.lock().unwrap(), vec![earlier, told]);
         assert!(pushes.save_posted().await);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A notification of the live sync is on the device's list before it
+    /// goes out: a process that ends at any step after it is told finds it
+    /// there. Each one is numbered, rising.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_live_notification_is_listed_on_disk_before_it_goes_out() {
+        let room_id = room_id!("!listed:example.org");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
+            (request.method == "POST" && request.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": room_id })))
+        })
+        .await;
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let mut rules = UnreadRules::default();
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let name: String = posted_key(&active.pushes.slot)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let file = dir.join("values").join(format!("{name}.json"));
+        let mut feed = active.notifications.subscribe();
+        // Reads the list the moment each notification goes out.
+        let watcher = {
+            let file = file.clone();
+            std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                for _ in 0..2 {
+                    let told = feed.blocking_recv().unwrap();
+                    let on_disk = std::fs::read_to_string(&file).unwrap_or_default();
+                    seen.push((told.seq, on_disk.contains(&told.event_id)));
+                }
+                seen
+            })
+        };
+        for id in ["$first", "$second"] {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events.push(TimelineEvent::from_plaintext(
+                Raw::from_json_string(
+                    json!({
+                        "event_id": id, "type": "m.room.message", "sender": "@writer:example.org",
+                        "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": "hi" },
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            ));
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(room_id.to_owned(), joined);
+            super::super::notifications::announce(&active, &updates).await;
+        }
+        let seen = watcher.join().unwrap();
+        assert!(
+            seen.iter().all(|(_, listed)| *listed),
+            "told before listed: {seen:?}"
+        );
+        let (first, second) = (seen[0].0.unwrap(), seen[1].0.unwrap());
+        assert!(second > first, "{seen:?}");
+        // A process started now reads both.
+        let next = Pushes::new(active.pushes.host.clone(), active.pushes.slot.clone());
+        assert!(next.load_posted().await);
+        let listed: Vec<String> = next
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.event_id.to_string())
+            .collect();
+        assert_eq!(listed, ["$first", "$second"]);
 
         account.shutdown().await;
         drop((account, active));

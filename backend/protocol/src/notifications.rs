@@ -49,6 +49,13 @@ pub struct Notification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shield: Option<crate::timeline::Shield>,
+    /// Rises with every notification the account sends, in this run of the
+    /// backend, a notification sent again included. A room whose unread
+    /// state says it is read with `told` at or above it has read it
+    /// (`Unread::told`): it is old news, whenever it arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub seq: Option<u64>,
 }
 
 /// The `notifications` stream's parameters.
