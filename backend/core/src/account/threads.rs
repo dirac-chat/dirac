@@ -436,11 +436,12 @@ async fn edits_for(
     // A bundled edit is as old as the copy of the event it came with (a
     // root's summary kept in the event cache, a reply fetched long ago): the
     // event cache says whether the edit was removed since, also where it
-    // never held the edit itself.
+    // never held the edit itself. Where that cannot be read, the edit is left
+    // out: older text in its place, never deleted text.
     if let Some(bundled) = event
         .pointer("/unsigned/m.relations/m.replace")
         .and_then(event_id_of)
-        && cache.knows_deleted(&bundled).await.unwrap_or(false)
+        && cache.knows_deleted(&bundled).await.unwrap_or(true)
     {
         edits.retain(|edit| event_id_of(edit).as_ref() != Some(&bundled));
     }
