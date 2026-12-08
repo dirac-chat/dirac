@@ -9,9 +9,9 @@ on:
         options: [baseline, picker]
         default: baseline
       mode:
-        description: Both smoke platforms, macOS smoke only, or the universal macOS release bundle
+        description: Desktop smoke, focused media, released Windows media, or the macOS bundle
         type: choice
-        options: [smoke, mac-smoke, mac-bundle]
+        options: [smoke, media, media-alpha1, mac-smoke, mac-bundle]
         default: smoke
 
 permissions:
@@ -58,7 +58,7 @@ jobs:
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
         env:
-          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || 'windows,macos' }}
+          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || inputs.mode == 'media-alpha1' && 'windows' || 'windows,macos,linux' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
@@ -114,15 +114,16 @@ jobs:
     name: Desktop smoke (${{ matrix.platform }})
     if: inputs.mode != 'mac-bundle'
     needs: prepare-web
-    runs-on: ${{ matrix.platform == 'macos' && 'macos-15' || 'windows-2025' }}
+    runs-on: ${{ matrix.platform == 'macos' && 'macos-15' || matrix.platform == 'linux' && 'ubuntu-24.04' || 'windows-2025' }}
     timeout-minutes: ${{ matrix.platform == 'macos' && 65 || 80 }}
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || '["windows","macos"]') }}
+        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || inputs.mode == 'media-alpha1' && '["windows"]' || '["windows","macos","linux"]') }}
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
+      SMOKE_MEDIA_ONLY: ${{ inputs.mode == 'media' || inputs.mode == 'media-alpha1' }}
     steps:
       - name: Set smoke paths
         shell: bash
@@ -140,6 +141,14 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             web/package-lock.json
+      - name: Install Linux build and driver dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            libayatana-appindicator3-dev librsvg2-dev webkit2gtk-driver xvfb xauth dbus-x11
+          cargo install tauri-driver --version 2.1.0 --locked
       - name: Install the pinned Rust toolchain
         shell: bash
         run: |
@@ -160,25 +169,44 @@ jobs:
           name: desktop-smoke-wasm-${{ github.run_attempt }}
           path: web/backend-pkg
       - name: Build the NSIS installer
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && inputs.mode != 'media-alpha1'
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download the released Windows installer
+        if: runner.os == 'Windows' && inputs.mode == 'media-alpha1'
+        run: |
+          $uri = 'https://github.com/dirac-chat/dirac/releases/download/v2.0.0-alpha.1/Dirac_x64-setup.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'Dirac-alpha1-setup.exe'
+          Invoke-WebRequest $uri -OutFile $installer
+          "SMOKE_INSTALLER=$installer" >> $env:GITHUB_ENV
       - name: Install the Windows smoke bundle
         if: runner.os == 'Windows'
         timeout-minutes: 5
         run: |
-          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
-          if ($installer.Count -ne 1) { throw 'Expected one NSIS installer' }
+          $installer = $env:SMOKE_INSTALLER
+          if (!$installer) {
+            $built = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+            if ($built.Count -ne 1) { throw 'Expected one NSIS installer' }
+            $installer = $built[0].FullName
+          }
           $dir = Join-Path $env:RUNNER_TEMP 'Dirac-smoke'
-          $setup = Start-Process $installer[0].FullName -ArgumentList "/S /D=$dir" -PassThru
+          $setup = Start-Process $installer -ArgumentList "/S /D=$dir" -PassThru
           if (!$setup.WaitForExit(180000)) { Stop-Process -Id $setup.Id; throw 'NSIS installation timed out' }
           if ($setup.ExitCode -ne 0) { throw 'NSIS installation failed' }
           $app = Join-Path $dir 'Dirac.exe'
           if (!(Test-Path -LiteralPath $app)) { throw 'Installed Dirac.exe is missing' }
           "SMOKE_APP=$app" >> $env:GITHUB_ENV
+      - name: Build the Linux desktop app
+        if: runner.os == 'Linux'
+        env:
+          NODE_OPTIONS: --max_old_space_size=4096
+        run: |
+          npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --no-bundle
+          test -x src-tauri/target/release/dirac
+          echo "SMOKE_APP=$PWD/src-tauri/target/release/dirac" >> "$GITHUB_ENV"
       - name: Build, mount and copy the universal Mac app
         if: runner.os == 'macOS'
         env:
@@ -226,14 +254,14 @@ jobs:
           echo "APPIUM_HOME=$APPIUM_HOME" >> "$GITHUB_ENV"
           echo "SMOKE_APPIUM=$tools/node_modules/.bin/appium" >> "$GITHUB_ENV"
       - uses: actions/setup-go@v6
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && env.SMOKE_MEDIA_ONLY != 'true'
         id: go
         continue-on-error: true
         with:
           go-version: '1.26.0'
           cache: false
       - name: Download the loopback LiveKit server for tier 3 on Windows
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.SMOKE_MEDIA_ONLY != 'true'
         continue-on-error: true
         run: |
           $zip = Join-Path $env:RUNNER_TEMP 'livekit.zip'
@@ -305,7 +333,8 @@ jobs:
             New-ItemProperty -Path $policy -Name $exe -PropertyType String -Value "--remote-debugging-port=$env:SMOKE_WEBVIEW2_PORT --remote-debugging-address=127.0.0.1" | Out-Null
             $policyAdded = $true
             $driver = Start-Process tauri-driver -ArgumentList "--port 4444 --native-driver `"$env:SMOKE_EDGE_DRIVER`"" -PassThru
-            node scripts/desktop-smoke/smoke.mjs
+            if ($env:SMOKE_MEDIA_ONLY -eq 'true') { node scripts/desktop-smoke/smoke.mjs 4 }
+            else { node scripts/desktop-smoke/smoke.mjs }
             exit $LASTEXITCODE
           } finally {
             if ($driver) { Stop-Process -Id $driver.Id -ErrorAction SilentlyContinue }
@@ -322,7 +351,22 @@ jobs:
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
           driver=$!
           trap 'kill "$driver" 2>/dev/null || true; pkill -x -u "$(id -u)" Dirac 2>/dev/null || true' EXIT
-          node scripts/desktop-smoke/smoke.mjs
+          if [ "$SMOKE_MEDIA_ONLY" = true ]; then node scripts/desktop-smoke/smoke.mjs 4
+          else node scripts/desktop-smoke/smoke.mjs
+          fi
+      - name: Run the Linux desktop media smoke
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: '1'
+          WEBKIT_DISABLE_COMPOSITING_MODE: '1'
+        run: |
+          xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash -c '
+            tauri-driver --port 4444 &
+            driver=$!
+            trap "kill $driver 2>/dev/null || true" EXIT
+            node scripts/desktop-smoke/smoke.mjs 4
+          '
       - name: Record early failures and remove the fixture credentials
         if: always()
         shell: bash

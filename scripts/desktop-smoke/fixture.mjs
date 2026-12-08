@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import http from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { previewTitle, provisionMedia } from './media-fixture.mjs';
 import { device, eventually } from '../../web/tests/support/homeserver.mjs';
 
 const image = 'matrixdotorg/synapse@sha256:b425a347880b59350e76cee66da0a0aa68476b564c356952a9597f2e3fc2cfcc'; // 1.166.0
@@ -20,6 +21,7 @@ const data = join(directory, 'synapse');
 const registration = random();
 const sfuSecret = random();
 const rooms = new Map();
+const sessions = new Map();
 let bridge;
 let tunnel;
 let upstream;
@@ -95,7 +97,15 @@ async function issueToken(request, response) {
 }
 
 async function serve(request, response) {
-  const path = new URL(request.url, 'http://localhost').pathname;
+  const url = new URL(request.url, 'http://localhost');
+  const path = url.pathname;
+  const session = sessions.get(request.headers.authorization);
+  if (path.endsWith('/media/preview_url') && session?.media?.previewUrl === url.searchParams.get('url')) {
+    return respond(response, 200, {
+      'og:title': previewTitle, 'og:description': 'A test link preview.', 'og:image': session.media.preview,
+      'og:image:width': 64, 'og:image:height': 64, 'og:image:type': 'image/png',
+    });
+  }
   if (path === '/.well-known/matrix/client') {
     return respond(response, 200, {
       'm.homeserver': { base_url: publicUrl },
@@ -111,17 +121,27 @@ async function serve(request, response) {
       rtc_transports: [{ type: 'livekit', livekit_service_url: `${publicUrl}/sfu` }],
     });
   }
-  const match = /^\/lease\/([a-z]+)(\/done)?$/.exec(path);
+  const match = /^\/lease\/([a-z]+)(\/done|\/pulse|\/restart-room)?$/.exec(path);
   if (match) {
     const lane = rooms.get(match[1]);
     if (request.headers.authorization !== `Bearer ${lease}` || !lane) return respond(response, 404);
-    if (match[2] && request.method === 'POST') {
+    if (match[2] === '/done' && request.method === 'POST') {
       lane.done = true;
       return respond(response, 200);
     }
+    if (match[2] === '/pulse' && request.method === 'POST') {
+      const body = `Smoke sync ${random().slice(0, 12)}`;
+      await lane.peer.send(lane.room, body);
+      return respond(response, 200, { body });
+    }
+    if (match[2] === '/restart-room' && request.method === 'POST') {
+      const roomName = `Smoke Restart ${random().slice(0, 8)}`;
+      const room = await lane.owner.createRoom({ name: roomName, preset: 'private_chat' });
+      return respond(response, 200, { room, roomName });
+    }
     if (!match[2] && request.method === 'GET') {
-      const { peer, done, ...details } = lane;
-      return respond(response, 200, { ...details, sfuSecret, sfuPort });
+      const { owner, peer, done, media, syncTimeouts, ...details } = lane;
+      return respond(response, 200, { ...details, vault: media.vault, vaultName: media.vaultName, syncTimeouts: [...syncTimeouts], sfuSecret, sfuPort });
     }
   }
   // The registration endpoint, Synapse admin API and federation listener are
@@ -134,6 +154,33 @@ async function serve(request, response) {
     headers: { ...request.headers, host: new URL(upstream).host },
   }, (reply) => {
     response.writeHead(reply.statusCode, { ...reply.headers, 'cache-control': 'no-store' });
+    if (path.endsWith('/login') && request.method === 'POST' && reply.statusCode === 200) {
+      const chunks = [];
+      reply.on('data', (chunk) => chunks.push(chunk));
+      reply.on('end', () => {
+        try {
+          const { user_id, access_token } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const lane = Array.from(rooms.values()).find((entry) => entry.userId === user_id);
+          if (lane && typeof access_token === 'string') sessions.set(`Bearer ${access_token}`, lane);
+        } catch { /* Leave the homeserver's response untouched. */ }
+      });
+    }
+    if (session) {
+      const sync = path.endsWith('/sync');
+      const started = Date.now();
+      if (sync) session.syncTimeouts.add(Number(url.searchParams.get('timeout')));
+      reply.on('end', () => {
+        if (sync) {
+          session.syncReplies.push({ status: reply.statusCode, ms: Date.now() - started });
+          if (session.syncReplies.length > 30) session.syncReplies.shift();
+        }
+        if (reply.statusCode >= 400) {
+          const kind = path.includes('/media/') ? 'media' : sync ? 'sync' : path.split('/').filter(Boolean).slice(3, 5)[0];
+          const key = `${request.method} ${kind ?? 'other'} ${reply.statusCode}`;
+          session.failures[key] = (session.failures[key] ?? 0) + 1;
+        }
+      });
+    }
     reply.pipe(response);
   });
   forward.on('error', () => {
@@ -213,8 +260,10 @@ rc_invites:
     const roomName = `Desktop Smoke ${platform}`;
     const room = await owner.createRoom({ name: roomName, preset: 'private_chat', invite: [peer.userId] });
     await peer.join(room);
+    const media = await provisionMedia(owner, peer, room, platform);
     rooms.set(platform, {
-      account, peer, room, roomName, userId: owner.userId,
+      account, owner, peer, room, roomName, media, userId: owner.userId,
+      syncTimeouts: new Set(), syncReplies: [], failures: {},
       outgoing: `desktop says ${random().slice(0, 12)}`, incoming: `peer says ${random().slice(0, 12)}`,
       replied: false, inCall: false, rtcTokenIssued: false, done: false,
     });
