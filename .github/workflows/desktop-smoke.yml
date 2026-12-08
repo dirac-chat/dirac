@@ -130,6 +130,8 @@ jobs:
         run: |
           echo "SMOKE_LEASE=$RUNNER_TEMP/desktop-smoke-lease/lease.json" >> "$GITHUB_ENV"
           echo "SMOKE_RESULTS=$RUNNER_TEMP/desktop-smoke-result.json" >> "$GITHUB_ENV"
+          echo "SMOKE_DIAGNOSTICS=$RUNNER_TEMP/desktop-smoke-diagnostics" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/desktop-smoke-diagnostics"
       - uses: actions/checkout@v7
         with:
           submodules: true
@@ -360,8 +362,6 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 10
         run: |
-          export SMOKE_DIAGNOSTICS="$RUNNER_TEMP/desktop-smoke-diagnostics"
-          mkdir -p "$SMOKE_DIAGNOSTICS"
           open "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &

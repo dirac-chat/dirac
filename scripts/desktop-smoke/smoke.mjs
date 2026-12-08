@@ -541,6 +541,11 @@ async function readMediaCases(names) {
     return names.every((name) => values[name]);
   }, { timeout: 15_000, what: 'the requested media decoded' }).catch(() => undefined);
   for (const name of names) results.media[name] = values[name] ?? null;
+  if (diagnostics && names.some((name) => !values[name])) {
+    try {
+      writeFileSync(join(diagnostics, `media-${names[0]}.png`), await session.screenshot());
+    } catch { /* The decoded sizes already record the failed check. */ }
+  }
 }
 
 await runTier(tiers[3], async () => {
@@ -565,6 +570,7 @@ await runTier(tiers[3], async () => {
     .find(({ timeout, ms }) => timeout > 0 && ms >= 1_000),
   { timeout: 5_000, what: 'a sync request held open' }).catch(() => undefined);
   results.sync.pollBeforePeerMessage = heldPoll ?? null;
+  const peerStart = performance.now();
   const livePulse = await progress('/pulse', 'POST');
   const sent = performance.now();
   if (mac) await waitText(livePulse.body);
@@ -574,7 +580,9 @@ await runTier(tiers[3], async () => {
       livePulse.body,
     ), { what: 'peer message visible in the timeline' });
   }
-  results.sync.peerAcknowledgedToVisibleMs = Math.round(performance.now() - sent);
+  const visible = performance.now();
+  results.sync.peerAcknowledgedToVisibleMs = Math.round(visible - sent);
+  results.sync.peerSendToVisibleMs = Math.round(visible - peerStart);
 
   await openRoom({ room: details.vault, roomName: details.vaultName });
   checkpoint = 'decode an image in the encrypted room';
@@ -592,7 +600,7 @@ await runTier(tiers[3], async () => {
     results.media.boardEmoji = null;
   }
 
-  checkpoint = 'time cold restart until a new message updates the room list';
+  checkpoint = 'time cold restart until the new room appears in the list';
   await quit();
   const newRoom = await progress('/restart-room', 'POST');
   const coldStart = performance.now();
