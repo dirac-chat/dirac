@@ -9,7 +9,7 @@ import { queryClient } from './queryClient';
 import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys';
 import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
 import { onSignInsChanged, watchSignIns } from './signIns';
-import { dropAccountQueries } from './accountStorage';
+import { dropAccountQueries } from './accountQueries';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and

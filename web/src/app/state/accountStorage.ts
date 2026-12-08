@@ -1,4 +1,6 @@
-import type { QueryClient } from '@tanstack/react-query';
+import { syncJoinedKey } from './accountDataMirror';
+import { HIDDEN_MEDIA_SYNC_FEATURE } from './hiddenMediaSync';
+import { ROOM_NOTIFICATION_SYNC_FEATURE } from './roomNotificationSync';
 
 /*
  * What the page keeps for an account in the storage all its tabs share, and
@@ -7,51 +9,82 @@ import type { QueryClient } from '@tanstack/react-query';
  * v1.9.3, and nothing of it is left for the accounts that stay.
  */
 
-type KeyStorage = Pick<Storage, 'key' | 'length' | 'removeItem' | 'getItem' | 'setItem'>;
+type KeyStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 /** The rail's list of collapsed account groups (`AccountRail`). */
 export const RAIL_COLLAPSED_KEY = 'dirac-rail-collapsed';
 
 /**
- * Deletes every stored value of `account`: the stores kept per account name
- * it at the end of their key (`closedNavCategories@user:example.org`,
- * `last_active_path:@user:example.org`, ...). A user ID's localpart holds no
- * `@`, so a key that ends with `@user:example.org` is that account's and no
- * other's. The account also leaves the rail's collapsed groups.
+ * The keys of the values the page stores per account, each the account's
+ * user ID after a fixed prefix. Matched exactly: an older user ID may hold
+ * an `@` of its own, so no key is taken for an account by its ending alone.
  */
-export const forgetAccountStorage = (account: string, storage?: KeyStorage): void => {
-  let store = storage;
-  try {
-    store = store ?? window.localStorage;
-  } catch {
-    return;
-  }
-  if (!store) return;
-  try {
-    const keys: string[] = [];
-    for (let index = 0; index < store.length; index += 1) {
-      const key = store.key(index);
-      if (key !== null && key.endsWith(account)) keys.push(key);
-    }
-    keys.forEach((key) => store?.removeItem(key));
+export const accountStorageKeys = (account: string): string[] =>
+  [
+    'closedNavCategories',
+    'closedLobbyCategories',
+    'navToActivePath',
+    'openedSidebarFolder',
+    'callPreferences',
+    'hiddenMedia',
+    'roomNotificationOverrides',
+    'spaceRooms',
+  ]
+    .map((prefix) => `${prefix}${account}`)
+    .concat([
+      syncJoinedKey(HIDDEN_MEDIA_SYNC_FEATURE, account),
+      syncJoinedKey(ROOM_NOTIFICATION_SYNC_FEATURE, account),
+    ]);
 
-    const collapsed: unknown = JSON.parse(store.getItem(RAIL_COLLAPSED_KEY) ?? '[]');
-    if (Array.isArray(collapsed) && collapsed.includes(account)) {
-      store.setItem(
-        RAIL_COLLAPSED_KEY,
-        JSON.stringify(collapsed.filter((entry) => entry !== account))
-      );
-    }
+const browserStorage = (): KeyStorage | undefined => {
+  try {
+    return window.localStorage;
   } catch {
-    // Storage unavailable: nothing to delete.
+    return undefined;
   }
 };
 
 /**
- * Drops every query of `account` from the page's query cache: each names the
- * account in its key (`[account, roomId, eventId, 'event.raw']`,
- * `['inbox-notifications', account, ...]`).
+ * Deletes what `account` stored per account, and takes it off the rail's
+ * collapsed groups. Done before the account's session is removed, when no
+ * later sign-in of the same user can have written anything yet; answers a
+ * function that puts it all back, for a removal that fails.
  */
-export const dropAccountQueries = (client: QueryClient, account: string): void => {
-  client.removeQueries({ predicate: (query) => query.queryKey.includes(account) });
+export const takeAccountStorage = (
+  account: string,
+  storage: KeyStorage | undefined = browserStorage()
+): (() => void) => {
+  if (!storage) return () => undefined;
+  const taken = new Map<string, string>();
+  try {
+    accountStorageKeys(account).forEach((key) => {
+      const value = storage.getItem(key);
+      if (value === null) return;
+      taken.set(key, value);
+      storage.removeItem(key);
+    });
+    const collapsed: unknown = JSON.parse(storage.getItem(RAIL_COLLAPSED_KEY) ?? '[]');
+    if (Array.isArray(collapsed) && collapsed.includes(account)) {
+      storage.setItem(
+        RAIL_COLLAPSED_KEY,
+        JSON.stringify(collapsed.filter((entry) => entry !== account))
+      );
+      taken.set(RAIL_COLLAPSED_KEY, account);
+    }
+  } catch {
+    // Storage unavailable: nothing to delete.
+  }
+  return () => {
+    try {
+      taken.forEach((value, key) => {
+        if (key === RAIL_COLLAPSED_KEY) {
+          const now: unknown = JSON.parse(storage.getItem(key) ?? '[]');
+          const list = Array.isArray(now) ? now : [];
+          if (!list.includes(value)) storage.setItem(key, JSON.stringify([...list, value]));
+        } else if (storage.getItem(key) === null) storage.setItem(key, value);
+      });
+    } catch {
+      // Storage unavailable: nothing to put back.
+    }
+  };
 };

@@ -55,6 +55,17 @@ export const signInAsked = (account: string) => {
   writeMarks(marks);
 };
 
+/**
+ * Forgets the mark of the session `deviceId` of `account`, as when it is
+ * removed; a later sign-in's mark, for another session, stays.
+ */
+export const forgetSignInMark = (account: string, deviceId: string | undefined) => {
+  const marks = readMarks();
+  if (deviceId === undefined || marks[account] !== deviceId) return;
+  delete marks[account];
+  writeMarks(marks);
+};
+
 export type SignInPrompt = 'verify' | 'unverified' | 'damaged';
 
 /**

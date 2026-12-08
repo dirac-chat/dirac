@@ -24,7 +24,15 @@ Object.assign(globalThis, {
 });
 
 const summary = (slot: string, account: string, signIn: string): AccountSummary =>
-  ({ slot, account, userId: account, phase: 'ready', order: 0, signIn } as AccountSummary);
+  ({
+    slot,
+    account,
+    userId: account,
+    phase: 'ready',
+    order: 0,
+    signIn,
+    deviceId: `DEV${account.slice(1, 2).toUpperCase()}`,
+  } as AccountSummary);
 
 const fakeBackend = (accounts: AccountSummary[], removed: string[]) =>
   ({
@@ -124,6 +132,8 @@ test('removing one of two accounts deletes what it stored per account, and nothi
   const A = '@c:example.org';
   const B = '@d:example.org';
   const LOOKALIKE = '@xc:example.org';
+  // A historical user ID may hold an `@` of its own.
+  const HISTORICAL = '@bridge@c:example.org';
   const perAccount = [
     'closedNavCategories',
     'closedLobbyCategories',
@@ -140,6 +150,7 @@ test('removing one of two accounts deletes what it stored per account, and nothi
     storage.setItem(`${prefix}${A}`, '["!room:example.org"]');
     storage.setItem(`${prefix}${B}`, '["!room:example.org"]');
     storage.setItem(`${prefix}${LOOKALIKE}`, '["!room:example.org"]');
+    storage.setItem(`${prefix}${HISTORICAL}`, '["!room:example.org"]');
   });
   storage.setItem('dirac-rail-collapsed', JSON.stringify([A, B]));
   storage.setItem(
@@ -149,7 +160,7 @@ test('removing one of two accounts deletes what it stored per account, and nothi
       { id: '2', account: B, from: '!a', to: '!b', text: 'kept', at: Date.now() },
     ])
   );
-  storage.setItem('dirac-verify-sign-ins', JSON.stringify({ [A]: 'DEVA', [B]: 'DEVB' }));
+  storage.setItem('dirac-verify-sign-ins', JSON.stringify({ [A]: 'DEVC', [B]: 'DEVD' }));
   queryClient.setQueryData([A, '!room:example.org', '$event', 'event.raw'], { body: 'secret' });
   queryClient.setQueryData(['inbox-notifications', A, false], [{ body: 'secret' }]);
   queryClient.setQueryData([B, '!room:example.org', '$event', 'event.raw'], { body: 'kept' });
@@ -161,12 +172,16 @@ test('removing one of two accounts deletes what it stored per account, and nothi
     assert.equal(storage.getItem(`${prefix}${A}`), null, `${prefix} of the removed account`);
     assert.ok(storage.getItem(`${prefix}${B}`), `${prefix} of the other account stays`);
     assert.ok(storage.getItem(`${prefix}${LOOKALIKE}`), `${prefix} of a lookalike account stays`);
+    assert.ok(storage.getItem(`${prefix}${HISTORICAL}`), `${prefix} of a historical user ID stays`);
   });
   assert.deepEqual(JSON.parse(storage.getItem('dirac-rail-collapsed') ?? '[]'), [B]);
   assert.ok(!(storage.getItem('dirac.movedTexts') ?? '').includes('secret'));
   assert.ok((storage.getItem('dirac.movedTexts') ?? '').includes('kept'));
-  assert.deepEqual(JSON.parse(storage.getItem('dirac-verify-sign-ins') ?? '{}'), { [B]: 'DEVB' });
-  assert.equal(queryClient.getQueryData([A, '!room:example.org', '$event', 'event.raw']), undefined);
+  assert.deepEqual(JSON.parse(storage.getItem('dirac-verify-sign-ins') ?? '{}'), { [B]: 'DEVD' });
+  assert.equal(
+    queryClient.getQueryData([A, '!room:example.org', '$event', 'event.raw']),
+    undefined
+  );
   assert.equal(queryClient.getQueryData(['inbox-notifications', A, false]), undefined);
   assert.deepEqual(queryClient.getQueryData([B, '!room:example.org', '$event', 'event.raw']), {
     body: 'kept',
@@ -174,4 +189,41 @@ test('removing one of two accounts deletes what it stored per account, and nothi
   assert.equal(getCachedMessage(A, '$event'), undefined);
   // Its timers would keep the test process open.
   queryClient.clear();
+});
+
+test('a removal never deletes what a later sign-in of the same user stored, and puts back what a failed one took', async () => {
+  const { removeAccount } = await import('./accountRemoval');
+  const E = '@e:example.org';
+  storage.setItem(`closedNavCategories${E}`, '["old"]');
+  storage.setItem('dirac-verify-sign-ins', JSON.stringify({ [E]: 'DEVE' }));
+  // The backend finishes the removal; before this page goes on, the same
+  // user signs in again in another tab and stores its own choices.
+  const backend = {
+    accounts: { all: () => [summary('s5', E, 'sign-in-5'), summary('s7', '@g:example.org', 'g')] },
+    client: {
+      request: async () => {
+        storage.setItem(`closedNavCategories${E}`, '["new"]');
+        storage.setItem('dirac-verify-sign-ins', JSON.stringify({ [E]: 'DEVNEW' }));
+        return { sessionEnded: true, neverReached: false };
+      },
+    },
+  } as never;
+  await removeAccount(backend, E, { signIn: 'sign-in-5' });
+  assert.equal(storage.getItem(`closedNavCategories${E}`), '["new"]');
+  assert.deepEqual(JSON.parse(storage.getItem('dirac-verify-sign-ins') ?? '{}'), {
+    [E]: 'DEVNEW',
+  });
+
+  const F = '@f:example.org';
+  storage.setItem(`hiddenMedia${F}`, '["kept"]');
+  const refusing = {
+    accounts: { all: () => [summary('s6', F, 'sign-in-6'), summary('s7', '@g:example.org', 'g')] },
+    client: {
+      request: async () => {
+        throw new Error('refused');
+      },
+    },
+  } as never;
+  await assert.rejects(removeAccount(refusing, F, { signIn: 'sign-in-6' }));
+  assert.equal(storage.getItem(`hiddenMedia${F}`), '["kept"]', 'put back');
 });

@@ -18,9 +18,10 @@ import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
-import { dropAccountQueries, forgetAccountStorage } from '../state/accountStorage';
+import { takeAccountStorage } from '../state/accountStorage';
+import { dropAccountQueries } from '../state/accountQueries';
 import { forgetMovedTexts } from '../state/room/movedTexts';
-import { signInAsked } from '../features/recovery/signInVerificationState';
+import { forgetSignInMark } from '../features/recovery/signInVerificationState';
 import { keepEndedSignIns, retireSignIn } from '../state/signIns';
 import { broadcastAvatarCacheClear } from './media/avatarSession';
 
@@ -54,11 +55,17 @@ export const removeAccount = async (
   // No tab keeps texts for it from here on, whether or not it has heard of
   // the removal yet.
   markAccountRemoving(account);
+  // What it stored per account on this device (where it was, folders,
+  // categories, hidden media, room notification settings, call choices)
+  // goes now, while no later sign-in of the same user can have written its
+  // own; it comes back if the removal fails.
+  const putBack = takeAccountStorage(account);
   // That very slot, whatever account key it is listed under by now.
   const removed = await backend.client
     .request('accounts.remove', { account: `pending:${slot}` })
     .catch((error: unknown) => {
       unmarkAccountRemoving(account);
+      putBack();
       throw error;
     });
   deleteLastActivePath(account);
@@ -84,12 +91,10 @@ export const removeAccount = async (
   if (signIn !== undefined) forgetNameHues(signIn);
   // Texts an earlier version moved into its composers.
   forgetMovedTexts(account);
-  // Whether its sign-in is still to be asked to verify the device.
-  signInAsked(account);
-  // Everything else it stored per account on this device (where it was,
-  // folders, categories, hidden media, room notification settings, call
-  // choices), and what its queries fetched.
-  forgetAccountStorage(account);
+  // Whether its sign-in is still to be asked to verify the device; a later
+  // sign-in's mark is its own.
+  forgetSignInMark(account, summary.deviceId);
+  // What its queries fetched.
   dropAccountQueries(queryClient, account);
   if (!removed.sessionEnded || options.ended) {
     announceSessionLeft({
