@@ -92,6 +92,8 @@ backend.handle('room.prepareToEncrypt', async () => false);
 // `?composer` mounts an empty room composer after the inline editor, as the
 // timeline and RoomInput sit in RoomView. Opening an edit re-renders both.
 const withComposer = scenario.has('composer');
+// The composer hides a reply to someone the account ignores: nobody is.
+backend.value('accountData', { type: 'm.ignored_user_list' }, null);
 // `?touch` mounts the composer of a phone (the suite gives the page a phone's
 // user agent), editing the message in place.
 const touch = scenario.has('touch');
