@@ -2086,11 +2086,19 @@ mod tests {
             },
         )
         .await;
-        let queue = f.active.client.send_queue();
-        queue.set_enabled(false).await;
         let room = f.room(HALL);
-        let handle = room
-            .send_queue()
+        let queue = room.send_queue();
+        // The account releases the send queues in a startup task. Wait
+        // until it has enabled this room before holding the message here.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !queue.is_enabled() {
+                sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("startup released the room's queue");
+        queue.set_enabled(false);
+        let handle = queue
             .send(RoomMessageEventContent::text_plain("still here").into())
             .await
             .expect("queued");
@@ -2098,18 +2106,19 @@ mod tests {
         assert_eq!(f.active.reconcile_joined_rooms().await.unwrap(), marked(1));
 
         // The queue tries while the room is left here, and gives up on it.
-        queue.set_enabled(true).await;
+        queue.set_enabled(true);
         let stopped = async {
             for _ in 0..200 {
-                let (echoes, _) = room.send_queue().subscribe().await.unwrap();
+                let (echoes, _) = queue.subscribe().await.unwrap();
                 if echoes.iter().any(|echo| {
-                    matches!(
-                        &echo.content,
-                        LocalEchoContent::Event {
-                            send_error: Some(_),
-                            ..
-                        }
-                    )
+                    echo.transaction_id.as_str() == txn
+                        && matches!(
+                            &echo.content,
+                            LocalEchoContent::Event {
+                                send_error: Some(QueueWedgeError::GenericApiError { msg }),
+                                ..
+                            } if msg.starts_with("wrong room state")
+                        )
                 }) {
                     return true;
                 }

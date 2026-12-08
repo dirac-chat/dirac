@@ -3132,11 +3132,10 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
         )
         .await
         .then_some(())
-        .ok_or_else(|| {
-            "the page could not be written to the index"
-                .to_owned()
-                .into()
-        })
+        .ok_or_else(|| "the page could not be written to the index".to_owned())?;
+    #[cfg(test)]
+    active.search.fetch_step("written").await;
+    Ok(())
 }
 
 /// What a page of history does for its job.
@@ -4583,6 +4582,18 @@ mod tests {
                 if received.method == "POST" && path.contains("/join") {
                     Some((200, json!({ "room_id": HALL })))
                 } else if received.method == "GET" && path.ends_with("/messages") {
+                    if received
+                        .target
+                        .split(['?', '&'])
+                        .any(|part| part == "from=s2")
+                    {
+                        // Keep the checkpoint at s2 without replaying the
+                        // first page's deletions as a second page.
+                        return Some((
+                            503,
+                            json!({ "errcode": "M_UNKNOWN", "error": "next page unavailable" }),
+                        ));
+                    }
                     if restarted.load(Ordering::SeqCst) {
                         if unreachable.load(Ordering::SeqCst) > 0 {
                             unreachable.fetch_sub(1, Ordering::SeqCst);
@@ -4643,7 +4654,7 @@ mod tests {
         // The app stops at `step`. Written: the room is picked, and the
         // history fetcher takes the job the index hands out and writes it.
         let reached = Arc::new(Notify::new());
-        if !matches!(step, "sent" | "written") {
+        if step != "sent" {
             *active.search.stop_fetch_at.lock().unwrap() = Some((step, reached.clone()));
         }
         match step {
@@ -4662,14 +4673,10 @@ mod tests {
                     })
                     .await
                     .unwrap();
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-                while count_of(&active.search, &[HALL], "zqxpaged").await == 0 {
-                    assert!(
-                        tokio::time::Instant::now() < deadline,
-                        "the page was not written"
-                    );
-                    sleep(Duration::from_millis(50)).await;
-                }
+                tokio::time::timeout(Duration::from_secs(30), reached.notified())
+                    .await
+                    .expect("the page was not written");
+                assert_eq!(count_of(&active.search, &[HALL], "zqxpaged").await, 1);
             }
             "sent" => {
                 let fetching = tokio::spawn({
