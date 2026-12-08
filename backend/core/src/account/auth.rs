@@ -2645,14 +2645,23 @@ impl Inner {
         let search = active.search.clone();
         let queue_gate = active.queue_gate.clone();
         active.keep(spawn(async move {
-            // The media route gets the token only once its session is
-            // stored: never one of a session signed out meanwhile.
+            // The media route gets the token the client holds, which was
+            // stored before the client took it up (`prepare_client`). The
+            // session is not written here: a write that went by a snapshot
+            // of the client taken before a later refresh would put a pair
+            // the homeserver no longer takes over the stored one.
             let store = async || {
-                if let Err(error) = this
-                    .store_session(&session_client, &sign_in, stores.as_deref(), false, true)
+                // Never the token of a session signed out meanwhile.
+                let current = this
+                    .host
+                    .load(&this.session_key())
                     .await
-                {
-                    tracing::error!(%error, "could not store the refreshed session");
+                    .ok()
+                    .flatten()
+                    .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+                    .is_some_and(|stored| stored.sign_in.as_deref() == Some(sign_in.as_str()));
+                if current {
+                    this.publish_media_session(&sign_in, &session_client).await;
                 }
             };
             loop {
@@ -4809,6 +4818,87 @@ pub(super) mod tests {
             tokens_of(&now),
             ("token-2".to_owned(), Some("refresh-2".to_owned()))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refreshed pair is written once, by the refresh itself, before the
+    /// client takes it up: nothing writes the session again after it from a
+    /// snapshot of the client, which a later refresh could have outdated.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refresh_writes_the_session_once_before_the_client_takes_it_up() {
+        let homeserver = fake::homeserver(move |received| {
+            fake::basics(received).unwrap_or_else(|| {
+                match (received.method.as_str(), received.path.as_str()) {
+                    ("POST", "/_matrix/client/v3/login") => (
+                        200,
+                        json!({
+                            "user_id": "@me:example.org",
+                            "access_token": "token-first",
+                            "refresh_token": "refresh-first",
+                            "expires_in_ms": 300000,
+                            "device_id": "DEVICE",
+                        }),
+                    ),
+                    ("POST", "/_matrix/client/v3/refresh") => (
+                        200,
+                        json!({
+                            "access_token": "token-refreshed",
+                            "refresh_token": "refresh-refreshed",
+                            "expires_in_ms": 300000,
+                        }),
+                    ),
+                    _ => (404, json!({ "errcode": "M_UNRECOGNIZED", "error": "no" })),
+                }
+            })
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("dirac-refresh-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        let (account, _claims) = account_on(&homeserver, host.clone()).await;
+        account
+            .inner
+            .login_password(password(&homeserver))
+            .await
+            .expect("signed in");
+        let Phase::Active(active) = account.inner.phase.borrow().clone() else {
+            panic!("the account is not signed in");
+        };
+        let client = active.client.clone();
+        drop(active);
+
+        let gate = host.gate_saving("session/");
+        let refreshing = tokio::spawn({
+            let client = client.clone();
+            async move { client.matrix_auth().refresh_access_token().await }
+        });
+        tokio::time::timeout(WAIT, gate.arrived.notified())
+            .await
+            .expect("the refresh writes the session");
+        // Not taken up before it is written.
+        assert_eq!(client.access_token().as_deref(), Some("token-first"));
+        gate.open.add_permits(1);
+        tokio::time::timeout(WAIT, refreshing)
+            .await
+            .expect("the refresh ends")
+            .unwrap()
+            .expect("refreshed");
+        assert_eq!(client.access_token().as_deref(), Some("token-refreshed"));
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), gate.arrived.notified())
+                .await
+                .is_err(),
+            "the session was written again after the refresh"
+        );
+        let stored: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&stored),
+            (
+                "token-refreshed".to_owned(),
+                Some("refresh-refreshed".to_owned())
+            )
+        );
+        account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 
