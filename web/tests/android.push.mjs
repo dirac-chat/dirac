@@ -72,8 +72,11 @@ const until = async (what, check, timeout = PATIENCE) => {
   }
 };
 
-const phones = await android.devices();
-const phone = serial ? phones.find((one) => one.serial() === serial) : phones[0];
+const findPhone = async () => {
+  const phones = await android.devices();
+  return serial ? phones.find((one) => one.serial() === serial) : phones[0];
+};
+let phone = await findPhone();
 assert.ok(phone, 'no Android device');
 
 /** The app's page in the process running now, once it has loaded. */
@@ -156,6 +159,11 @@ const close = async () => {
     shell(`am kill ${pkg}`);
     return !pid();
   });
+};
+
+/** Each case starts with the app's process ended, as in a pocket. */
+const closeIfRunning = async () => {
+  if (pid()) await close();
 };
 
 /** The homeserver's port, which the device reaches through adb reverse. */
@@ -268,6 +276,7 @@ const run = async () => {
   passed(`swiped away: shown (process ${ended ? 'ended' : 'kept by Android'})`);
 
   // The device idle.
+  await closeIfRunning();
   try {
     shell('dumpsys battery unplug');
     assert.match(shell('dumpsys deviceidle force-idle'), /deep idle/i);
@@ -280,12 +289,14 @@ const run = async () => {
   }
 
   // Two accounts: the second is told of its own chat, under its own tag.
+  await closeIfRunning();
   await writer.send(directOther, 'Did you get the map?');
   const forOther = await shown('a message for the second account', saying('Did you get the map?'));
   assert.ok(roomRecord(other, directOther)(forOther), 'told under the second account');
   passed('two accounts: shown for each');
 
   // A mention in a group room.
+  await closeIfRunning();
   await writer.sendEvent(group, 'm.room.message', {
     msgtype: 'm.text',
     body: `${mine.userId} can you lead the hike?`,
@@ -296,6 +307,7 @@ const run = async () => {
   passed('mention: shown in Mentions and keywords');
 
   // An encrypted message the phone has no key for: told without its text.
+  await closeIfRunning();
   await writer.sendEvent(sealed, 'm.room.encrypted', {
     algorithm: 'm.megolm.v1.aes-sha2',
     sender_key: 'Q2xpbWJpbmcgaXMgZnVuIGluIHRoZSBzdW1tZXI',
@@ -308,6 +320,7 @@ const run = async () => {
   passed('encrypted: shown without its text');
 
   // Deleted before its push arrived: nothing is shown.
+  await closeIfRunning();
   adb('logcat', '-c');
   shell('svc wifi disable');
   shell('svc data disable');
@@ -336,6 +349,7 @@ const run = async () => {
   passed('deleted before its push: nothing shown');
 
   // An invitation.
+  await closeIfRunning();
   const invitedTo = await writer.createRoom({ preset: 'private_chat', name: 'Summit dinner' });
   await writer.invite(invitedTo, mine.userId);
   const invitation = await shown(
@@ -352,6 +366,9 @@ const run = async () => {
   await until('the reboot', async () => shell('getprop sys.boot_completed') === '1', 240_000);
   adb('reverse', `tcp:${reversePort}`, `tcp:${reversePort}`);
   awake();
+  // The connection to the device went with the reboot.
+  await phone.close().catch(() => undefined);
+  phone = await until('the device after the reboot', findPhone);
   // Google Play services connect again a moment after the start.
   await sleep(20_000);
   assert.equal(pid(), '', 'the app runs after the reboot');
