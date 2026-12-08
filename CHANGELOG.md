@@ -77,6 +77,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Deleting the edit an open unencrypted search result shows removes the edited text from the results, and a message deleted while a search is still loading no longer appears in its results.
 - An unencrypted search still shows its results when Dirac cannot check one of them with the homeserver; that result shows as the homeserver found it.
 - Search results keep the sender's name and picture that the homeserver supplied when Dirac cannot read the sender's room profile.
+- Going back from a message you opened in message search, with Back, the back gesture on Android or the back arrow, shows the search as you left it: the same results at the same place, without loading them again.
 - Custom emoji in messages and search results load when the browser reports being offline but the homeserver can still be reached, and an emoji whose picture has not loaded shows its shortcode once, as :star: instead of ::star::.
 - Recent encrypted messages keep looking for their keys when the homeserver is temporarily unavailable or asks Dirac to slow down.
 - Message search results show senders’ pictures in encrypted and unencrypted rooms.

@@ -515,6 +515,111 @@ const run = async () => {
   await waitFor(`[data-room-id="${vault}"]`);
   await shot('2-room-list');
 
+  // Search, open a result far down, and go back: the same search at the same
+  // place, its rows drawn in every frame.
+  {
+    const logbook = await me.createRoom({ name: 'Logbook', preset: 'public_chat' });
+    for (let i = 1; i <= 70; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await me.send(logbook, `Dropped anchor at mooring ${i}`);
+    }
+    await js("location.hash = '#/home/search/?term=anchor'");
+    await eventually(
+      async () => {
+        const found = await js(
+          `return Array.from(document.querySelectorAll('[data-testid="search-result"]'))
+             .some((row) => row.innerText.includes('Dropped anchor')) || null`
+        );
+        if (found) return true;
+        await js(
+          `document.querySelector('input[name="searchInput"]')?.form?.requestSubmit?.();`
+        ).catch(() => undefined);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 2_000);
+        });
+        return null;
+      },
+      { timeout: 120_000, what: 'search results from the homeserver' }
+    );
+    const scroller = `
+      const first = document.querySelector('[data-testid="search-result-group"]');
+      let scroller = first?.parentElement ?? null;
+      while (scroller && !(scroller.scrollHeight > scroller.clientHeight + 1 &&
+        ['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY))) {
+        scroller = scroller.parentElement;
+      }`;
+    for (let i = 0; i < 8; i += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await js(`${scroller} if (scroller) scroller.scrollTop = scroller.scrollHeight;`);
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 1_200);
+      });
+    }
+    const target = await js(`
+      const ids = Array.from(document.querySelectorAll('[data-testid="search-result"]'))
+        .map((row) => row.getAttribute('data-event-id'));
+      return ids[Math.floor(ids.length / 2)];`);
+    const place = () =>
+      js(
+        `${scroller}
+         const row = document.querySelector('[data-testid="search-result"][data-event-id="' + arguments[0] + '"]');
+         const box = row?.getBoundingClientRect();
+         return { top: Math.round(scroller?.scrollTop ?? -1), row: box ? Math.round(box.top) : null,
+           inView: !!box && box.bottom > 0 && box.top < window.innerHeight };`,
+        target
+      );
+    await js(
+      `document.querySelector('[data-testid="search-result"][data-event-id="' + arguments[0] + '"]')
+         .scrollIntoView({ block: 'center' });`,
+      target
+    );
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1_000);
+    });
+    const before = await place();
+    assert.ok(before.top > 500, `the result is not far down: ${JSON.stringify(before)}`);
+    await js(
+      `Array.from(document.querySelector('[data-testid="search-result"][data-event-id="' + arguments[0] + '"]')
+         .querySelectorAll('button, [role="button"]')).find((el) => el.innerText?.trim() === 'Open').click();`,
+      target
+    );
+    await waitFor('[data-testid="room-title"]');
+    await js(`
+      const frames = [];
+      window.searchFrames = frames;
+      const sample = () => {
+        if (document.querySelector('input[name="searchInput"]')) {
+          frames.push(document.querySelectorAll('[data-testid="search-result"]').length);
+        }
+        if (frames.length < 60) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      history.back();`);
+    await waitFor('input[name="searchInput"]');
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2_000);
+    });
+    const frames = await js('return window.searchFrames');
+    const after = await place();
+    assert.deepEqual(
+      frames.filter((rows) => rows === 0),
+      [],
+      `frames without results after Back: ${JSON.stringify(frames)}`
+    );
+    assert.ok(
+      after.inView,
+      `the opened result is not on screen after Back: ${JSON.stringify(after)}`
+    );
+    assert.ok(
+      after.row !== null && Math.abs(after.row - before.row) < 4,
+      `the opened result came back at ${after.row} px, left at ${before.row}`
+    );
+    console.log(`search: Back returned to the same place (${after.top} px)`);
+    await js("location.hash = '#/home/'");
+    await waitFor(`[data-room-id="${talk}"]`);
+  }
+
   // The page cannot read or write any file through the fs plugin, which the
   // app no longer has: the backend keeps account data and keys in the app's
   // own directories and saves files itself. Every call is refused by the

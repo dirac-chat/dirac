@@ -36,7 +36,10 @@ import { HIDE_SECRETS, captureFailure, sameSecret, secretMatches } from './suppo
 import { within } from './support/bounded.mjs';
 import { checkAndroidStarts } from './support/androidStart.mjs';
 import { authorityOutcome, authorityScript, leftByRun } from './support/androidDevice.mjs';
-import { checkAndroidPushWake, checkAndroidPushWithoutNotifier } from './support/androidPushWake.mjs';
+import {
+  checkAndroidPushWake,
+  checkAndroidPushWithoutNotifier,
+} from './support/androidPushWake.mjs';
 
 /** How long each step of a failure's diagnostics may take. */
 const DIAGNOSTIC_WAIT = 15_000;
@@ -583,12 +586,15 @@ const checkClosedAppPush = async (webPage) => {
     const unread = notification.counts ? notification.counts.unread ?? 0 : undefined;
     const inject = async (eventId, highPriority, unreadCount, inRoom = room) => {
       const unreadArg = Number.isInteger(unreadCount) ? ` --ei unread ${unreadCount}` : '';
-      const eventArgs = eventId == null
-        ? ''
-        : ` --es room_id ${shellArg(inRoom)} --es event_id ${shellArg(eventId)}`;
+      const eventArgs =
+        eventId == null
+          ? ''
+          : ` --es room_id ${shellArg(inRoom)} --es event_id ${shellArg(eventId)}`;
       const result = await phone.shell(
         `am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.DiracDebugPushReceiver -a chat.dirac.DEBUG_PUSH` +
-          ` --es tag ${shellArg(target.data.tag)}${eventArgs}${unreadArg} --ez high_priority ${highPriority}`
+          ` --es tag ${shellArg(
+            target.data.tag
+          )}${eventArgs}${unreadArg} --ez high_priority ${highPriority}`
       );
       assert.match(
         result.toString().match(/Broadcast completed: result=-?\d+/)?.[0] ?? '',
@@ -988,6 +994,111 @@ const run = async () => {
   await showRoomList();
   await shot('1-room-list-again');
 
+  // Search, open a result far down, and go back by the system's Back: the
+  // same search at the same place, its rows on screen in every frame.
+  const logbook = await me.createRoom({ name: 'Logbook', preset: 'public_chat' });
+  for (let i = 1; i <= 70; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.send(logbook, `Dropped anchor at mooring ${i}`);
+  }
+  await page.evaluate(() => {
+    window.location.hash = '#/home/search/?term=anchor';
+  });
+  const searchRows = page.getByTestId('search-result');
+  await eventually(
+    async () => {
+      if ((await searchRows.filter({ hasText: 'Dropped anchor' }).count()) > 0) return true;
+      await page
+        .locator('input[name="searchInput"]')
+        .press('Enter')
+        .catch(() => {});
+      await page.waitForTimeout(2_000);
+      return false;
+    },
+    { timeout: 120_000 }
+  );
+  const searchScroller = () =>
+    page.evaluate(() => {
+      const first = document.querySelector('[data-testid="search-result-group"]');
+      let scroller = first?.parentElement ?? null;
+      while (
+        scroller &&
+        !(
+          scroller.scrollHeight > scroller.clientHeight + 1 &&
+          ['auto', 'scroll'].includes(getComputedStyle(scroller).overflowY)
+        )
+      ) {
+        scroller = scroller.parentElement;
+      }
+      return scroller ? Math.round(scroller.scrollTop) : -1;
+    });
+  const rowsInView = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('[data-testid="search-result"]')]
+        .filter((row) => {
+          const box = row.getBoundingClientRect();
+          return box.bottom > 0 && box.top < window.innerHeight;
+        })
+        .map((row) => row.getAttribute('data-event-id'))
+    );
+  for (let i = 0; i < 8; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await searchRows.last().scrollIntoViewIfNeeded();
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForTimeout(1_200);
+  }
+  const farId = await searchRows.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-event-id')).at(-3)
+  );
+  const farRow = page.locator(`[data-testid="search-result"][data-event-id="${farId}"]`);
+  await farRow.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(600);
+  const placeBefore = await searchScroller();
+  assert.ok(placeBefore > 500, `the result is not far down: ${placeBefore}`);
+  const rowBefore = Math.round((await farRow.boundingBox())?.y ?? -1);
+  // Pressed where it is: a click by the driver would scroll it first.
+  await farRow.evaluate((element) =>
+    [...element.querySelectorAll('button')]
+      .find((button) => button.innerText.trim() === 'Open')
+      ?.click()
+  );
+  await page.getByTestId('room-title').getByText('Logbook').waitFor(PATIENCE);
+  await page.evaluate(() => {
+    const frames = [];
+    const w = /** @type {any} */ (window);
+    w.searchFrames = frames;
+    const sample = () => {
+      if (document.querySelector('input[name="searchInput"]')) {
+        frames.push(document.querySelectorAll('[data-testid="search-result"]').length);
+      }
+      if (frames.length < 60) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+  });
+  await back();
+  await page.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  await page.waitForTimeout(2_000);
+  const searchFrames = await page.evaluate(() => /** @type {any} */ (window).searchFrames);
+  const placeAfter = await searchScroller();
+  assert.ok(await inFront(), 'Back from a search result left the app');
+  assert.deepEqual(
+    searchFrames.filter((rows) => rows === 0),
+    [],
+    `frames without results after Back: ${JSON.stringify(searchFrames)}`
+  );
+  assert.ok(
+    (await rowsInView()).includes(farId),
+    `the opened result is not on screen after Back: list at ${await searchScroller()}, was ${placeBefore}; ${
+      (await rowsInView()).length
+    } rows on screen`
+  );
+  const rowAfter = Math.round((await farRow.boundingBox())?.y ?? -1);
+  assert.ok(
+    Math.abs(rowAfter - rowBefore) < 4,
+    `the opened result came back at ${rowAfter} px, left at ${rowBefore} (list at ${placeAfter}, was ${placeBefore})`
+  );
+  console.log(`search: Back from a result returned to the same place (${placeAfter} px)`);
+  await showRoomList();
 
   // In both orientations the app keeps clear of the status bar, the
   // navigation bar and the camera cutout that Android reports to it, also
@@ -1716,16 +1827,18 @@ const run = async () => {
   // Read on another device of the account, it goes.
   await reopen();
   await row.waitFor(PATIENCE);
-  await me.post(`/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`, {});
+  await me.post(
+    `/rooms/${encodeURIComponent(talk)}/receipt/m.read/${encodeURIComponent(second)}`,
+    {}
+  );
   await eventually(async () => (await roomNotification()) === undefined, { timeout: 30_000 });
   // A tap in the shade opens the app at the room, at the message.
   await back();
   await eventually(async () => !(await inFront()), { timeout: 5_000 });
   const tapped = await mentionMe('tap to open');
-  await eventually(
-    async () => /tap to open/.test((await roomNotification()) ?? ''),
-    { timeout: 25_000 }
-  );
+  await eventually(async () => /tap to open/.test((await roomNotification()) ?? ''), {
+    timeout: 25_000,
+  });
   await phone.shell('cmd statusbar expand-notifications');
   await eventually(
     async () => {
@@ -2713,7 +2826,10 @@ try {
   await run();
   if (pushWithoutNotifier || pushOnly) console.log('android push steps: ok');
   else if (tlsStep) console.log('android app: ok');
-  else console.log('android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)');
+  else
+    console.log(
+      'android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)'
+    );
 } catch (error) {
   // The page may have stopped answering: each step has a while, and the
   // cleanup below runs whatever they do.

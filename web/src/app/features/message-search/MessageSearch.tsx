@@ -2,6 +2,7 @@ import React, {
   RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -23,9 +24,9 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { hashKey, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { useLocation, useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
@@ -75,11 +76,26 @@ import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
 import { unchangedSearchGroups, usePublicSearchChanges } from './usePublicSearchChanges';
+import { SEARCH_KEEP_MS, keepPlace, PlaceAnchor, placeKey, placeOf } from './searchPlace';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
 
 type SearchMode = 'unencrypted' | 'encrypted';
+
+/**
+ * The row of `opened`, else the top row on screen, in the scrolling list
+ * `scroll`, and where it stands.
+ */
+const topRow = (scroll: HTMLElement, opened?: string): PlaceAnchor | undefined => {
+  const { top } = scroll.getBoundingClientRect();
+  const rows = [...scroll.querySelectorAll('[data-testid="search-result"]')];
+  const row =
+    rows.find((candidate) => opened && candidate.getAttribute('data-event-id') === opened) ??
+    rows.find((candidate) => candidate.getBoundingClientRect().bottom > top + 1);
+  const eventId = row?.getAttribute('data-event-id');
+  return row && eventId ? { eventId, offset: row.getBoundingClientRect().top - top } : undefined;
+};
 
 /** How soon a search that found nothing while history comes in is asked again. */
 const FILLING_RECHECK_MS = 3_000;
@@ -595,6 +611,40 @@ export function MessageSearch({
       ? !!msgSearchParams.term
       : !!msgSearchParams.term || hasEncryptedFilters);
 
+  const queryKey = searchKey(
+    account,
+    slot,
+    searchStamp,
+    msgSearchParams.kind,
+    msgSearchParams.term,
+    msgSearchParams.order,
+    msgSearchParams.rooms,
+    msgSearchParams.senders,
+    ignoredSenders,
+    msgSearchParams.mentionedUserIds,
+    msgSearchParams.domains,
+    msgSearchParams.reactions,
+    msgSearchParams.mentionedUser,
+    msgSearchParams.mentionedRoom,
+    msgSearchParams.hasTypes,
+    msgSearchParams.afterTs,
+    msgSearchParams.beforeTs
+  );
+  const queryHash = hashKey(queryKey);
+  const queryClient = useQueryClient();
+  // Where this search was left, when it is shown again with its pages still
+  // in memory (Back from a result): shown as it was, without a fetch. Decided
+  // once, as it mounts.
+  const location = useLocation();
+  const thisPlace = placeKey(account, slot, location.pathname, searchParams);
+  const [restored] = useState(() => {
+    const kept = placeOf(thisPlace);
+    return kept && slot !== undefined && queryClient.getQueryData(queryKey) !== undefined
+      ? { ...kept, queryHash }
+      : undefined;
+  });
+  const restoredNow = restored?.queryHash === queryHash;
+
   const {
     status: searchStatus,
     data: found,
@@ -609,32 +659,23 @@ export function MessageSearch({
     refetch,
   } = useInfiniteQuery({
     enabled: searchEnabled,
-    queryKey: searchKey(
-      account,
-      slot,
-      searchStamp,
-      msgSearchParams.kind,
-      msgSearchParams.term,
-      msgSearchParams.order,
-      msgSearchParams.rooms,
-      msgSearchParams.senders,
-      ignoredSenders,
-      msgSearchParams.mentionedUserIds,
-      msgSearchParams.domains,
-      msgSearchParams.reactions,
-      msgSearchParams.mentionedUser,
-      msgSearchParams.mentionedRoom,
-      msgSearchParams.hasTypes,
-      msgSearchParams.afterTs,
-      msgSearchParams.beforeTs
-    ),
+    queryKey,
+    // Kept through a visit to a room; a search shown again from memory is
+    // not read again.
+    gcTime: SEARCH_KEEP_MS,
+    refetchOnMount: (query: { queryHash: string }) =>
+      !(restored && query.queryHash === restored.queryHash),
     queryFn: ({ pageParam, signal }) => searchMessages(pageParam, signal),
     initialPageParam: '',
     getNextPageParam: (lastPage) => lastPage.nextToken,
   });
   // Public cached rows may have been deleted while this search was closed.
+  // A search shown again from memory follows them from where it was left.
   const waitingForPublicSearch =
-    searchMode === 'unencrypted' && !isFetchedAfterMount && searchStatus === 'success';
+    searchMode === 'unencrypted' &&
+    !isFetchedAfterMount &&
+    searchStatus === 'success' &&
+    !restoredNow;
   const status = waitingForPublicSearch ? 'pending' : searchStatus;
   // What a refresh that failed would have replaced is not shown either, nor
   // anything while the search cannot run.
@@ -657,7 +698,6 @@ export function MessageSearch({
       }))
       .filter(({ items }) => items.length > 0);
   }, [data, searchMode, roomKinds]);
-  const queryClient = useQueryClient();
   // Per room, the change up to which the public search checked what it shows.
   const publicSeen = useMemo(() => {
     const seen = new Map<string, number>();
@@ -667,9 +707,13 @@ export function MessageSearch({
         seen.set(roomId, Math.min(seq, seen.get(roomId) ?? seq))
       )
     );
+    // Shown again from memory: followed on from where it was left.
+    if (restored && restoredNow) {
+      Object.entries(restored.seen).forEach(([roomId, seq]) => seen.set(roomId, seq));
+    }
     return seen;
-  }, [data, searchMode]);
-  usePublicSearchChanges(
+  }, [data, searchMode, restored, restoredNow]);
+  const followedChanges = usePublicSearchChanges(
     account,
     slot,
     searchMode === 'unencrypted' ? groups : [],
@@ -725,8 +769,122 @@ export function MessageSearch({
     getScrollElement: () => scrollRef.current,
     estimateSize: () => 40,
     overscan: 1,
+    initialOffset: restored?.scrollTop,
+    initialMeasurementsCache: restored?.measurements,
+    // Its rows are drawn in the first frame, before the list is measured.
+    initialRect: restored ? { width: 0, height: window.innerHeight } : undefined,
   });
   const vItems = virtualizer.getVirtualItems();
+
+  // Back to a search kept in memory: at its place before the first paint.
+  // The page's scroll element is attached after this component's first
+  // layout effects, and nothing else draws it again (nothing is fetched): a
+  // second render, before the paint, binds the list to it.
+  // Some engines (WebKit) lay out the rows below only in the next frames,
+  // and hold the offset short of it meanwhile: it is put back each frame
+  // until it stays.
+  const [bound, setBound] = useState(!restored);
+  const restoringPlace = useRef(!!restored);
+  useLayoutEffect(() => {
+    if (!bound) {
+      setBound(true);
+      return undefined;
+    }
+    const scroll = scrollRef.current;
+    if (!restored || !scroll) {
+      restoringPlace.current = false;
+      return undefined;
+    }
+    const target = restored.scrollTop;
+    const { anchor } = restored;
+    scroll.scrollTop = target;
+    // How far the list is from where it was left: by its top row where it
+    // is drawn, else by the offset.
+    const away = () => {
+      const row = anchor
+        ? scroll.querySelector(
+            `[data-testid="search-result"][data-event-id="${CSS.escape(anchor.eventId)}"]`
+          )
+        : null;
+      if (!anchor || !row) return target - scroll.scrollTop;
+      return row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - anchor.offset;
+    };
+    let frame = 0;
+    let still = 0;
+    let tries = 0;
+    const hold = () => {
+      const off = away();
+      if (Math.abs(off) > 1) {
+        scroll.scrollTop += off;
+        still = 0;
+      } else {
+        still += 1;
+      }
+      tries += 1;
+      if (still >= 3 || tries > 60) {
+        restoringPlace.current = false;
+        return;
+      }
+      frame = requestAnimationFrame(hold);
+    };
+    frame = requestAnimationFrame(hold);
+    return () => cancelAnimationFrame(frame);
+    // Once bound, as it mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bound]);
+
+  // Where the list is, as it is scrolled.
+  const placeNow = useRef<{ scrollTop: number; anchor?: PlaceAnchor }>({
+    scrollTop: restored?.scrollTop ?? 0,
+    anchor: restored?.anchor,
+  });
+  // The place by the row opened, when the search is left for it.
+  const notePlace = useCallback(
+    (opened?: string) => {
+      const scroll = scrollRef.current;
+      if (scroll) {
+        placeNow.current = { scrollTop: scroll.scrollTop, anchor: topRow(scroll, opened) };
+      }
+    },
+    [scrollRef]
+  );
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll) return undefined;
+    const onScroll = () => notePlace(undefined);
+    scroll.addEventListener('scroll', onScroll, { passive: true });
+    return () => scroll.removeEventListener('scroll', onScroll);
+  }, [scrollRef, notePlace]);
+
+  // Where the search is left, for the way back to it: kept as it goes, with
+  // the change streams of its rooms held so that what changes meanwhile is
+  // known when it is shown again.
+  const leaving = useRef({ thisPlace, groups, searchMode, followedChanges });
+  leaving.current = { thisPlace, groups, searchMode, followedChanges };
+  const replica = useReplica();
+  const signIn = useSignIn();
+  useLayoutEffect(
+    () => () => {
+      const left = leaving.current;
+      if (left.groups.length === 0) return;
+      const stores =
+        left.searchMode === 'unencrypted'
+          ? [...new Set(left.groups.map(({ roomId }) => roomId))].map((roomId) =>
+              replica.store('eventChanges', { roomId }, account, signIn)
+            )
+          : [];
+      stores.forEach((store) => replica.retain(store));
+      keepPlace(left.thisPlace, {
+        scrollTop: placeNow.current.scrollTop,
+        anchor: placeNow.current.anchor,
+        measurements: virtualizer.measurementsCache.slice(),
+        seen: left.searchMode === 'unencrypted' ? left.followedChanges() : {},
+        release: () => stores.forEach((store) => replica.release(store)),
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
 
   const handleSearch = (term: string) => {
     if (term === searchPathSearchParams.term) {
@@ -1306,9 +1464,10 @@ export function MessageSearch({
                     searchTerm={msgSearchParams.term}
                     debugFilter={debugFilter}
                     items={group.items}
-                    onOpen={(roomId, eventId, threadRootId) =>
-                      navigateRoom(roomId, eventId, undefined, threadRootId)
-                    }
+                    onOpen={(roomId, eventId, threadRootId) => {
+                      notePlace(eventId);
+                      navigateRoom(roomId, eventId, undefined, threadRootId);
+                    }}
                     showReplyContext
                     legacyUsernameColor={mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}

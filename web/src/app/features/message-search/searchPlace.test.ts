@@ -1,0 +1,30 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dropPlaces, keepPlace, placeKey, placeOf } from './searchPlace';
+
+test('a search is named by its address', () => {
+  const a = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('term=anchor&order=rank'));
+  const b = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('order=rank&term=anchor'));
+  assert.equal(a, b);
+  assert.notEqual(a, placeKey('@a:x', 's2', '/home/search/', new URLSearchParams('term=anchor')));
+  assert.notEqual(a, placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('term=rope')));
+});
+
+test('the last few places are kept, the older let go, and an account takes its own away', () => {
+  const released: number[] = [];
+  for (let i = 0; i < 7; i += 1) {
+    keepPlace(`@a:x\ns\n/p\n${i}`, {
+      scrollTop: i,
+      measurements: [],
+      seen: {},
+      release: () => released.push(i),
+    });
+  }
+  assert.deepEqual(released, [0, 1]);
+  assert.equal(placeOf('@a:x\ns\n/p\n0'), undefined);
+  assert.equal(placeOf('@a:x\ns\n/p\n6')?.scrollTop, 6);
+  keepPlace('@b:x\ns\n/p\n0', { scrollTop: 9, measurements: [], seen: {} });
+  dropPlaces('@a:x');
+  assert.deepEqual(released, [0, 1, 2, 3, 4, 5, 6]);
+  assert.equal(placeOf('@b:x\ns\n/p\n0')?.scrollTop, 9);
+});

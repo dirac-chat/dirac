@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 import { useStreamValuesOfMany } from '../../../backend/hooks';
 import type { EventChanges } from '../../../backend/protocol.gen';
 import type { ResultGroup, ResultItem } from './useMessageSearch';
@@ -100,4 +100,16 @@ export const usePublicSearchChanges = (
       onChange(changed);
     }
   });
+
+  /** Per room, the change up to which the rows were followed. */
+  return useCallback((): Record<string, number> => {
+    const followed: Record<string, number> = {};
+    seen.forEach((seq, roomId) => {
+      followed[roomId] = seq;
+    });
+    previous.current.snapshots.forEach((snapshot, roomId) => {
+      followed[roomId] = snapshot.seq;
+    });
+    return followed;
+  }, [seen]);
 };

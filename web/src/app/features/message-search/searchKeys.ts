@@ -1,5 +1,6 @@
 import type { QueryClient } from '@tanstack/react-query';
 import type { AccountSummary } from '../../../backend/protocol.gen';
+import { dropPlaces } from './searchPlace';
 
 /**
  * Keys of the search's queries. The app has one query cache for all its
@@ -22,6 +23,7 @@ export const searchCountKey = (account: string, ...params: unknown[]) => [
 export const dropSearchCache = (client: QueryClient, account: string, slot?: string): void => {
   const login = slot === undefined ? [] : [slot];
   client.removeQueries({ queryKey: searchKey(account, ...login) });
+  dropPlaces(account, slot);
   client.removeQueries({ queryKey: searchCountKey(account, ...login) });
 };
 

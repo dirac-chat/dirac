@@ -1,0 +1,67 @@
+// Where a search was left, for the way back to it from a result opened in
+// its room, within the running app: the list's scroll offset and measured
+// rows, and where the open results' rooms' changes stood, by the search's
+// address. The pages themselves stay in the query cache. A search shown
+// again from here is shown as it was, without a fetch.
+import type { VirtualItem } from '@tanstack/react-virtual';
+
+/** How long a search's pages stay in memory unseen: longer than a visit to a room. */
+export const SEARCH_KEEP_MS = 30 * 60_000;
+
+/** A row of the list and how far below the list's top it stood. */
+export type PlaceAnchor = { eventId: string; offset: number };
+
+export type SearchPlace = {
+  scrollTop: number;
+  /**
+   * The top row on screen: the place as the eye sees it, which holds while
+   * rows above it change height as they are drawn again.
+   */
+  anchor?: PlaceAnchor;
+  measurements: VirtualItem[];
+  /** Per room, the change of its events up to which the rows were followed. */
+  seen: Record<string, number>;
+  /** Lets go of what was kept for it: the rooms' change streams. */
+  release?: () => void;
+};
+
+/** The last few searches left. */
+const MAX_PLACES = 5;
+const places = new Map<string, SearchPlace>();
+
+/** Names a search: its account and login, its page and its address. */
+export const placeKey = (
+  account: string,
+  slot: string | undefined,
+  path: string,
+  params: URLSearchParams
+): string => {
+  const rest = new URLSearchParams(params);
+  rest.sort();
+  return [account, slot ?? '', path, rest.toString()].join('\n');
+};
+
+export const placeOf = (key: string): SearchPlace | undefined => places.get(key);
+
+/** Keeps where the search `key` was left, as the latest; the oldest go. */
+export const keepPlace = (key: string, place: SearchPlace): void => {
+  const old = places.get(key);
+  places.delete(key);
+  if (old && old !== place) old.release?.();
+  places.set(key, place);
+  while (places.size > MAX_PLACES) {
+    const [oldest, kept] = places.entries().next().value as [string, SearchPlace];
+    places.delete(oldest);
+    kept.release?.();
+  }
+};
+
+/** Forgets the places of an account's searches, or of one of its logins. */
+export const dropPlaces = (account: string, slot?: string): void => {
+  [...places.entries()].forEach(([key, place]) => {
+    const [owner, login] = key.split('\n');
+    if (owner !== account || (slot !== undefined && login !== slot)) return;
+    places.delete(key);
+    place.release?.();
+  });
+};
