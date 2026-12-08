@@ -2163,6 +2163,173 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deleted_verification_request_cannot_be_admitted_after_decryption() {
+        use matrix_sdk::{
+            deserialized_responses::{TimelineEvent, UnableToDecryptInfo, UnableToDecryptReason},
+            sync::{JoinedRoomUpdate, RoomUpdates},
+        };
+        use matrix_sdk_base::crypto::{
+            Account, DeviceData,
+            olm::{InboundGroupSession, SenderData},
+            store::{
+                CryptoStore,
+                types::{Changes, DeviceChanges},
+            },
+            types::EventEncryptionAlgorithm,
+            vodozemac::megolm::{GroupSession, SessionConfig},
+        };
+
+        const ROOM: &str = "!verify:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "POST" && request.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": ROOM })))
+        })
+        .await;
+        let room_id = room_id!("!verify:example.org");
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let cache = active.client.event_cache().unwrap();
+        let (room_cache, cache_handles) = cache.room(room_id).await.unwrap();
+        let request_id = event_id!("$request");
+        // In-room requests from the account's own user are never taken in:
+        // the request comes from someone else.
+        let other = user_id!("@other:example.org");
+        let device_id = device_id!("OTHERDEVICE");
+        let sender = Account::with_device_id(other, device_id);
+        let keys = sender.identity_keys();
+        let mut outbound = GroupSession::new(SessionConfig::version_1());
+        let inbound = InboundGroupSession::new(
+            keys.curve25519,
+            keys.ed25519,
+            room_id,
+            &outbound.session_key(),
+            SenderData::sender_verified(other, device_id, keys.ed25519),
+            None,
+            EventEncryptionAlgorithm::MegolmV1AesSha2,
+            None,
+            false,
+        )
+        .unwrap();
+        let timestamp = MilliSecondsSinceUnixEpoch::now().0;
+        let session_id = outbound.session_id();
+        let mut request = |id: &EventId| {
+            let ciphertext = outbound.encrypt(
+                json!({
+                    "room_id": ROOM, "type": "m.room.message", "content": {
+                        "body": "Verify this device", "msgtype": "m.key.verification.request",
+                        "from_device": device_id, "methods": ["m.sas.v1"], "to": active.user_id,
+                    },
+                })
+                .to_string(),
+            );
+            Raw::from_json_string(
+                json!({
+                    "event_id": id, "sender": other, "origin_server_ts": timestamp,
+                    "type": "m.room.encrypted", "content": {
+                        "algorithm": "m.megolm.v1.aes-sha2",
+                        "ciphertext": ciphertext.to_base64(),
+                        "session_id": session_id,
+                        "sender_key": keys.curve25519.to_base64(),
+                        "device_id": device_id,
+                    },
+                })
+                .to_string(),
+            )
+            .unwrap()
+        };
+        let raw = request(request_id);
+        // Another request, not deleted: taken in, which shows the deleted
+        // one is left out for its deletion alone.
+        let kept_id = event_id!("$kept-request");
+        let kept = request(kept_id);
+        // As a sync leaves them before the key arrives: undecryptable.
+        let utd = |event| {
+            TimelineEvent::from_utd(
+                event,
+                UnableToDecryptInfo {
+                    session_id: Some(session_id.clone()),
+                    reason: UnableToDecryptReason::MissingMegolmSession {
+                        withheld_code: None,
+                    },
+                },
+            )
+        };
+        let updates = |event| {
+            let mut update = JoinedRoomUpdate::default();
+            update.timeline.events.push(event);
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(room_id.to_owned(), update);
+            updates
+        };
+        cache
+            .handle_room_updates(updates(utd(raw.clone())))
+            .await
+            .unwrap();
+        cache
+            .handle_room_updates(updates(utd(kept.clone())))
+            .await
+            .unwrap();
+        let redaction = Raw::from_json_string(json!({
+            "event_id": "$redaction", "type": "m.room.redaction", "sender": other,
+            "origin_server_ts": timestamp, "redacts": request_id, "content": { "redacts": request_id },
+        }).to_string()).unwrap();
+        cache
+            .handle_room_updates(updates(TimelineEvent::from_plaintext(redaction)))
+            .await
+            .unwrap();
+        let current = room_cache.find_event(request_id).await.unwrap().unwrap();
+        assert!(current.raw().deserialize().unwrap().is_redacted());
+
+        {
+            let machine = active.client.olm_machine_for_testing().await;
+            let store = machine.as_ref().unwrap().store();
+            CryptoStore::save_changes(
+                &**store,
+                Changes {
+                    devices: DeviceChanges {
+                        new: vec![DeviceData::from_account(&sender)],
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            CryptoStore::save_inbound_group_sessions(&**store, vec![inbound], None)
+                .await
+                .unwrap();
+        }
+        cache
+            .retry_stored_ciphertext_for_testing(room_id, request_id.to_owned(), raw)
+            .await
+            .unwrap();
+        cache
+            .retry_stored_ciphertext_for_testing(room_id, kept_id.to_owned(), kept)
+            .await
+            .unwrap();
+        assert!(
+            active
+                .client
+                .encryption()
+                .get_verification_request(other, kept_id)
+                .await
+                .is_some(),
+            "a request decrypted late is taken in"
+        );
+        assert!(
+            active
+                .client
+                .encryption()
+                .get_verification_request(other, request_id)
+                .await
+                .is_none(),
+            "the SDK must not admit the deleted request"
+        );
+        account.shutdown().await;
+        drop((account, active, room_cache, cache_handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     fn vouches(verified: bool) -> UserVerification {
         UserVerification {
             has_identity: true,
