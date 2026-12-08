@@ -3618,6 +3618,9 @@ pub(super) mod tests {
         })
         .await;
         let (account, _claims, dir) = test_account(&homeserver).await;
+        // Direct client creation bypasses the login's lifecycle lock.
+        // Let startup remove leftover stores before opening these.
+        let _turn = account.inner.lifecycle.lock().await;
 
         let holder = |client: &Client| match client.cross_process_lock_config() {
             CrossProcessLockConfig::MultiProcess { holder_name } => holder_name.clone(),
@@ -3655,6 +3658,13 @@ pub(super) mod tests {
         let host = DirHost::new(&dir, "Dirac test");
         host.take_root_lock(std::time::Duration::ZERO).unwrap();
         let (alone, _claims) = account_on(&homeserver, Arc::new(host)).await;
+        let (shared, _claims) =
+            account_on(&homeserver, Arc::new(DirHost::new(&dir, "Dirac test"))).await;
+        // Both account fixtures start by deleting leftovers from this
+        // directory. Finish both restores before creating clients directly.
+        drop(alone.inner.lifecycle.lock().await);
+        drop(shared.inner.lifecycle.lock().await);
+
         let client = alone
             .inner
             .build_client(&homeserver, Stores::Login("login-a"))
@@ -3677,8 +3687,6 @@ pub(super) mod tests {
             .unwrap();
 
         // The same directory without the lock: as upstream, every time.
-        let (shared, _claims) =
-            account_on(&homeserver, Arc::new(DirHost::new(&dir, "Dirac test"))).await;
         for _ in 0..2 {
             let client = shared
                 .inner

@@ -1183,10 +1183,8 @@ mod tests {
     #[tokio::test]
     async fn a_backend_whose_folder_is_in_use_starts_once_it_is_free() {
         let (state, dir) = state();
-        let other = DirHost::new(&dir, "Dirac test");
-        other
-            .take_root_lock(std::time::Duration::ZERO)
-            .expect("the folder's lock");
+        let other = std::fs::File::create_new(dir.join("stores.lock")).unwrap();
+        other.lock().expect("the folder's lock");
         for _ in 0..2 {
             let error = state.backend().await.err().expect("not started");
             assert!(error.starts_with("Another copy of Dirac"), "{error}");
@@ -1194,9 +1192,10 @@ mod tests {
         assert!(state.process.started().is_none(), "nothing was started");
         assert!(!state.host.opens_stores_alone());
 
-        // The other copy closes: Retry starts the backend, as the only user
-        // of the folder's stores.
-        drop(other);
+        // Release explicitly: a sibling test may have forked while this
+        // descriptor was open, and close-on-exec only runs after the fork.
+        // Retry starts the backend as the only user of the folder's stores.
+        other.unlock().expect("released the folder's lock");
         state.backend().await.expect("started");
         assert!(state.host.opens_stores_alone());
         let _ = std::fs::remove_dir_all(dir);
