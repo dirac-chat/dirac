@@ -3,10 +3,12 @@
 // the search page's filters as the backend takes them.
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { isTauriApp } from '../../utils/desktop';
 import type {
   EmojiAlias,
   HasKind,
   IndexState,
+  IndexUnavailable,
   IndexedRoom,
   MessageHit,
   ReactionPredicate,
@@ -21,11 +23,52 @@ export const ENCRYPTED_SEARCH_DISABLED_REASON =
 export const ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON =
   'Encrypted search is unavailable in this window because Dirac cannot access the private storage it needs to keep the search index. Try a regular browser window if you are browsing privately.';
 
-export const ENCRYPTED_SEARCH_FAILED_REASON =
-  'Encrypted search is unavailable in this window because Dirac could not start or read the search index. Try reloading, or reset the index under Settings, Search.';
+/**
+ * The index could not be started here (`failed`): what is stored was not
+ * found wrong, and is kept. In a browser Dirac tries again by itself, and
+ * a reload does; in the apps the index starts with the app. A reset would
+ * delete an index that the next try opens, so nothing here suggests one.
+ */
+export const encryptedSearchFailedReason = (app: boolean): string =>
+  `Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. ${
+    app ? 'Restart' : 'Reload'
+  } Dirac to try again.`;
+
+/**
+ * What is stored cannot be read (`unreadable`), at a second try too. Only
+ * a reset makes the index again, and one that could not be read gives the
+ * new index no rooms to fetch the history of.
+ */
+export const encryptedSearchUnreadableReason = (app: boolean): string =>
+  `Dirac could not read the search index for encrypted rooms. ${
+    app ? 'Restart' : 'Reload'
+  } Dirac to try again. If this message stays, reset the index under Settings > Search; Dirac then starts a new index, and you choose again which rooms it fetches the history of.`;
 
 export const ENCRYPTED_SEARCH_NEWER_REASON =
   'The search index on this device was made by a newer version of Dirac, which this one cannot read. Update Dirac, or delete the index and make it again under Settings, Search.';
+
+/**
+ * Why the index cannot be used, in words, for the states that last;
+ * `app` in the desktop and Android apps. Nothing for an index that works,
+ * or is only opening or busy.
+ */
+export const indexUnavailableReason = (
+  unavailable: IndexUnavailable | undefined,
+  app: boolean
+): string | undefined => {
+  switch (unavailable) {
+    case 'noStorage':
+      return ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON;
+    case 'failed':
+      return encryptedSearchFailedReason(app);
+    case 'unreadable':
+      return encryptedSearchUnreadableReason(app);
+    case 'newer':
+      return ENCRYPTED_SEARCH_NEWER_REASON;
+    default:
+      return undefined;
+  }
+};
 
 /** An event as a search returns it: the raw event with the room it is in. */
 export type SearchEvent = {
@@ -283,14 +326,9 @@ export function useEncryptedSearchAvailability(): EncryptedSearchAvailability {
   const loading = state === undefined || (pending && !state.roomsKnown);
   const encryptedSearchEnabled = state?.enabled ?? true;
   const persistentStorageAvailable = !loading && (unavailable === undefined || pending);
-  let unavailableReason: string | undefined;
-  if (encryptedSearchEnabled && state?.unavailable === 'noStorage') {
-    unavailableReason = ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON;
-  } else if (encryptedSearchEnabled && state?.unavailable === 'failed') {
-    unavailableReason = ENCRYPTED_SEARCH_FAILED_REASON;
-  } else if (encryptedSearchEnabled && state?.unavailable === 'newer') {
-    unavailableReason = ENCRYPTED_SEARCH_NEWER_REASON;
-  }
+  const unavailableReason = encryptedSearchEnabled
+    ? indexUnavailableReason(unavailable, isTauriApp())
+    : undefined;
   return {
     loading,
     encryptedSearchEnabled,

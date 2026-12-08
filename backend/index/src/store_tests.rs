@@ -1409,6 +1409,54 @@ fn an_index_of_an_earlier_schema_is_made_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Only a file SQLite cannot read is told as unreadable: a failure to
+/// open that says nothing about what is stored is not.
+#[test]
+fn only_a_file_that_cannot_be_read_is_told_as_unreadable() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-unreadable-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Not a database at all.
+    let garbage = dir.join("garbage.sqlite3");
+    std::fs::write(&garbage, b"not an index at all ".repeat(400)).unwrap();
+    let error = Index::open(&garbage, Journal::Wal).err().expect("refused");
+    assert!(error.to_string().contains(crate::UNREADABLE), "{error}");
+    // A database whose pages were overwritten after its header.
+    let damaged = dir.join("damaged.sqlite3");
+    {
+        let mut index = Index::open(&damaged, Journal::Truncate).unwrap();
+        apply(
+            &mut index,
+            vec![Change::Message(message("$1", ROOM, BOB, 1, "kept words"))],
+        );
+    }
+    let mut bytes = std::fs::read(&damaged).unwrap();
+    for byte in &mut bytes[100..] {
+        *byte = 0xa5;
+    }
+    std::fs::write(&damaged, &bytes).unwrap();
+    let error = Index::open(&damaged, Journal::Truncate)
+        .err()
+        .expect("refused");
+    assert!(error.to_string().contains(crate::UNREADABLE), "{error}");
+    // Nothing there to open: the file was never read.
+    let absent = dir.join("no-such-folder").join("search.sqlite3");
+    let error = Index::open(&absent, Journal::Wal).err().expect("refused");
+    assert!(!error.to_string().contains(crate::UNREADABLE), "{error}");
+    // One a newer version wrote can be read, by that version.
+    let newer = dir.join("newer.sqlite3");
+    {
+        let index = Index::open(&newer, Journal::Truncate).unwrap();
+        index
+            .conn
+            .execute_batch(&format!("PRAGMA user_version = {}", super::SCHEMA + 1))
+            .unwrap();
+    }
+    let error = Index::open(&newer, Journal::Wal).err().expect("refused");
+    assert!(error.to_string().contains(crate::NEWER), "{error}");
+    assert!(!error.to_string().contains(crate::UNREADABLE), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 #[test]
 fn an_index_from_a_newer_version_is_left_alone() {
     let dir = std::env::temp_dir().join(format!("dirac-index-newer-{}", std::process::id()));

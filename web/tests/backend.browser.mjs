@@ -903,6 +903,82 @@ try {
     found.includes('gulls along the pier')
   );
 
+  // An index whose file the login's key does not open is told apart from
+  // one that could not be started: it cannot be read at any try, no worker
+  // is started in its place, and only a reset makes it again.
+  const [unreadableDirectory] = await loginDirectories(second, holdSlot);
+  assert.ok(unreadableDirectory, 'the index has no directory');
+  await second.evaluate(
+    (key) =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open('dirac-app', 1);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const transaction = database.transaction('values', 'readwrite');
+          const values = transaction.objectStore('values');
+          const had = values.get(key);
+          had.onsuccess = () => {
+            if (!(had.result instanceof Uint8Array)) transaction.abort();
+            else values.put(crypto.getRandomValues(new Uint8Array(32)), key);
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(undefined);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error ?? new Error('the index has no key'));
+          };
+        };
+      }),
+    `search-key/.dirac-search/${unreadableDirectory}`
+  );
+  await second.reload();
+  await second.waitForFunction(() => window.backendHarness !== undefined);
+  const unreadableState = await open(second, 'searchIndex', {}, alice);
+  await until(
+    second,
+    unreadableState,
+    'the index told as unreadable',
+    (s) => s.value?.unavailable === 'unreadable'
+  );
+  // Longer than a worker may go without a word before the tab replaces it.
+  for (let waited = 0; waited < 14_000; waited += 500) {
+    await second.waitForTimeout(500);
+    assert.equal(
+      (await until(second, unreadableState, 'the index state', () => true)).value?.unavailable,
+      'unreadable',
+      `after ${waited + 500} ms`
+    );
+  }
+  await assert.rejects(
+    request(
+      second,
+      'search.messages',
+      { rooms: [sealedId], terms: 'gulls', order: 'newest', limit: 20 },
+      alice
+    ),
+    /cannot be read/
+  );
+  assert.deepEqual(await loginDirectories(second, holdSlot), [unreadableDirectory]);
+  await request(second, 'search.reset', { keepPicks: true }, alice);
+  await until(
+    second,
+    unreadableState,
+    'the unreadable index made again',
+    (s) => s.value && !s.value.unavailable
+  );
+  await request(second, 'search.pickRoom', { roomId: sealedId, picked: true }, alice);
+  await searchUntil(
+    second,
+    alice,
+    [sealedId],
+    'gulls',
+    'the unreadable index made again',
+    (found) => found.includes('gulls along the pier')
+  );
+
   // Both sessions are still available after the reload.
   let reloaded = await open(second, 'accounts', {});
   await until(

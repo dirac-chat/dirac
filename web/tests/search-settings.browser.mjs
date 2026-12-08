@@ -262,7 +262,56 @@ try {
       await context.close();
     }
 
-    console.log(JSON.stringify({ mobile, populated: true, empty: true, newer: true }));
+    // --- An index that could not be started: it is kept, and the words
+    // say to reload, never to reset or delete it.
+    {
+      const { context, page, errors } = await open('failed');
+      await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
+      const reason = page.getByText(/Dirac could not start the search index/);
+      await reason.waitFor();
+      assert.equal(
+        await reason.innerText(),
+        'Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. Reload Dirac to try again.'
+      );
+      assert.equal(await page.getByText(/reset the index/).count(), 0);
+      assert.equal(await pageOverflow(page), 0);
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    // --- An index that cannot be read: the words name the reset, and the
+    // reset makes it again.
+    {
+      const { context, page, errors } = await open('unreadable');
+      await page.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor();
+      const reason = page.getByText(/Dirac could not read the search index for encrypted rooms/);
+      await reason.waitFor();
+      assert.match(
+        await reason.innerText(),
+        /Reload Dirac to try again\. If this message stays, reset the index under Settings > Search;/
+      );
+      assert.equal(await page.getByText(/Your index is kept/).count(), 0);
+      await activate(page.getByRole('button', { name: 'Delete and Make Again', exact: true }));
+      await page
+        .getByText('The Search Index Cannot Be Opened', { exact: true })
+        .waitFor({ state: 'detached' });
+      assert.equal(await pageOverflow(page), 0);
+      assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
+      assert.deepEqual(errors, []);
+      await context.close();
+    }
+
+    console.log(
+      JSON.stringify({
+        mobile,
+        populated: true,
+        empty: true,
+        newer: true,
+        failed: true,
+        unreadable: true,
+      })
+    );
   }
 } finally {
   await browser.close();

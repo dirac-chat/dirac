@@ -13,6 +13,11 @@ pub mod text;
 /// this one cannot read.
 pub const NEWER: &str = "written by a newer version of the app";
 
+/// In the error of opening an index whose file SQLite cannot read: it is not
+/// a database, or not one the key given opens, or it is damaged. Any other
+/// failure to open says nothing about what is stored.
+pub const UNREADABLE: &str = "the search index's file cannot be read";
+
 /// The directory, in a browser's private file system, of the search index
 /// of the login whose stores are at `location` (a web host's
 /// `store_location`): `.dirac-search/<slot>` for a session from before each

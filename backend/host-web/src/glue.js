@@ -394,7 +394,9 @@ const INDEX_PATIENCE_MS = 20_000;
 // answered so (`indexFail`).
 
 let indexPort = null;
-// Why there is no index ('noStorage', 'failed'), once the worker said so.
+// Why there is no index, once the worker or its tab said so: 'noStorage',
+// 'newer' and 'unreadable' are what the worker found, 'failed' that no
+// worker could be started or open it, which says nothing about its files.
 let indexUnavailable = null;
 // The tab ended the index worker and is starting another: searches are
 // answered at once that the index is opening, instead of waiting for it;
@@ -435,7 +437,9 @@ export function indexAttach(port) {
     if (indexPort !== port) return;
     const message = event.data ?? {};
     if (message.t === 'unavailable') {
-      indexUnavailable = ['noStorage', 'newer'].includes(message.why) ? message.why : 'failed';
+      indexUnavailable = ['noStorage', 'newer', 'unreadable'].includes(message.why)
+        ? message.why
+        : 'failed';
       [...indexPending.keys()].forEach((id) =>
         indexSettle(id, (entry) => entry.reject(new Error(`unavailable:${indexUnavailable}`)))
       );
@@ -690,7 +694,7 @@ async function indexDestroy(dir, lock, reopen) {
   // An index that could not be opened is made again: a new index worker
   // opens the new one. With `reopen` false the login ends, and nothing
   // opens the location again.
-  const broken = indexUnavailable === 'failed' || indexUnavailable === 'newer';
+  const broken = ['failed', 'newer', 'unreadable'].includes(indexUnavailable);
   // The worker has a deadline to answer. One that does not, as when a call
   // to the private file system never settles, is let go: nothing more is
   // sent to it, what waited on it fails, and the tab ends it at once

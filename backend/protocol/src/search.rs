@@ -371,8 +371,15 @@ pub enum IndexUnavailable {
     /// system cannot be used (a private window, or no tab that can hold
     /// it).
     NoStorage,
-    /// Opening it failed: it is unreadable, or damaged.
+    /// It could not be started here: its worker or thread did not start,
+    /// or opening it failed for a reason that says nothing about what is
+    /// stored. The index is kept as it is, and the next start of the app,
+    /// or the web host's own next try, opens it.
     Failed,
+    /// What is stored cannot be read: its file is not a database, or not
+    /// one this login's key opens, or it is damaged, and a second try said
+    /// the same. It is kept until the user deletes it (`search.reset`).
+    Unreadable,
     /// It was written by a newer version of the app, which this one cannot
     /// read: it is kept until the user deletes it (`search.reset`).
     Newer,

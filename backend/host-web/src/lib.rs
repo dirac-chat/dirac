@@ -134,6 +134,7 @@ fn index_failure(message: String) -> IndexFailure {
     match message.strip_prefix("unavailable:") {
         Some("noStorage") => IndexFailure::Unavailable(IndexUnavailable::NoStorage),
         Some("opening") => IndexFailure::Unavailable(IndexUnavailable::Opening),
+        Some("unreadable") => IndexFailure::Unavailable(IndexUnavailable::Unreadable),
         Some("newer") => IndexFailure::Unavailable(IndexUnavailable::Newer),
         Some("busy") => IndexFailure::Unavailable(IndexUnavailable::Busy),
         Some(_) => IndexFailure::Unavailable(IndexUnavailable::Failed),

@@ -78,6 +78,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
 - In the browser, encrypted search starts on a slow connection instead of failing after it tried a few times, and downloads what it needs only once.
 - If the browser's search worker fails to start, encrypted search retries using the index you already have.
+- When encrypted search cannot start its index, it says that your index is kept and that reloading (or, in the app, restarting) Dirac tries again. Resetting the index is suggested only when the stored index itself cannot be read.
 - A reload or exit while Dirac fetches a room's messages no longer clears the room's search index or restarts its history download.
 - Messages in public rooms send promptly and rooms are marked read promptly in the browser when several accounts use the same homeserver.
 - A room you have read to the end opens at its end, without a "New Messages" line, also when its newest message is your own or another app marked it read: scrolling to the bottom now moves your read position there.

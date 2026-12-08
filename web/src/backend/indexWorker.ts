@@ -31,6 +31,10 @@ const noStorage = (error: unknown) =>
   String(error instanceof Error ? error.message : error).startsWith('noStorage');
 /** In the error of an index a newer version of the app wrote (`dirac_index::NEWER`). */
 const NEWER = 'written by a newer version of the app';
+/** In the error of an index whose file cannot be read (`dirac_index::UNREADABLE`). */
+const UNREADABLE = "the search index's file cannot be read";
+/** How long the worker waits before it reads again a file it could not read. */
+const UNREADABLE_PAUSE_MS = 500;
 
 let slot = '';
 let db: IndexDb | undefined;
@@ -286,15 +290,25 @@ async function bind(dir: string, location: string) {
       await removeDirectory(dir);
       await access(dir, location, () => undefined, 'upgrade');
     }
-    const pool = await prepareTrying(dir);
+    const open = async () => {
+      const pool = await prepareTrying(dir);
+      try {
+        await access(dir, location, (key) => {
+          if (!key) throw new Refused('the index key is gone');
+          db = pool.open(key);
+          boundLocation = location;
+        });
+      } finally {
+        pool.free();
+      }
+    };
     try {
-      await access(dir, location, (key) => {
-        if (!key) throw new Refused('the index key is gone');
-        db = pool.open(key);
-        boundLocation = location;
-      });
-    } finally {
-      pool.free();
+      await open();
+    } catch (error) {
+      // Only a file that cannot be read twice is told as unreadable.
+      if (!String(error).includes(UNREADABLE)) throw error;
+      await pause(UNREADABLE_PAUSE_MS);
+      await open();
     }
     openedHere.add(dir);
   } catch (error) {
@@ -418,9 +432,10 @@ const start = async (port: MessagePort) => {
       let why = 'failed';
       if (noStorage(error)) why = 'noStorage';
       else if (String(error).includes(NEWER)) why = 'newer';
+      else if (String(error).includes(UNREADABLE)) why = 'unreadable';
       // A new worker may open what this one could not, but not a file a
-      // newer version of the app wrote: this one keeps answering, and the
-      // reason stays what it is.
+      // newer version of the app wrote, nor one that cannot be read: this
+      // one keeps answering, and the reason stays what it is.
       if (why === 'failed') failed = true;
       port.postMessage({ t: 'unavailable', why, error: String(error) });
       throw error;

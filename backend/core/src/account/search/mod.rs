@@ -248,6 +248,10 @@ impl From<IndexError> for BackendError {
                 "the search index was made by a newer version of the app, which this one \
                  cannot read",
             ),
+            IndexError::Unavailable(IndexUnavailable::Unreadable) => BackendError::new(
+                ErrorCode::Storage,
+                "the search index on this device cannot be read",
+            ),
             IndexError::Unavailable(_) => {
                 BackendError::new(ErrorCode::Storage, "the search index could not be opened")
             }
@@ -350,12 +354,16 @@ fn index_thread(
     std::thread::Builder::new()
         .name("search-index".to_owned())
         .spawn(move || {
-            let opened = if fresh {
+            let mut opened = if fresh {
                 remove_index_files(&path).map_err(|e| e.to_string())
             } else {
                 Ok(())
             }
             .and_then(|()| open_owned(&path, &owner));
+            if matches!(&opened, Err(error) if error.contains(dirac_index::UNREADABLE)) {
+                std::thread::sleep(UNREADABLE_RETRY);
+                opened = open_owned(&path, &owner);
+            }
             match opened {
                 Ok(mut index) => {
                     for (op, reply) in received {
@@ -393,10 +401,17 @@ static FAIL_SPAWN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 fn unopenable(error: &str) -> IndexUnavailable {
     if error.contains(dirac_index::NEWER) {
         IndexUnavailable::Newer
+    } else if error.contains(dirac_index::UNREADABLE) {
+        IndexUnavailable::Unreadable
     } else {
         IndexUnavailable::Failed
     }
 }
+
+/// How long the index's thread waits before it reads a file again that it
+/// could not read: only one that cannot be read twice is told so.
+#[cfg(not(target_family = "wasm"))]
+const UNREADABLE_RETRY: Duration = Duration::from_millis(250);
 
 /// Opens the index at `path` for `owner`, made private to the user. One
 /// that is not `owner`'s is deleted unread and made again.
@@ -703,6 +718,7 @@ impl SearchIndex {
         if let Some(ended) = ended {
             let _ = ended.await;
         }
+        *failed.lock().unwrap() = None;
         match index_thread(path.clone(), owner.clone(), false, failed.clone()) {
             Ok((new_requests, new_closed)) => {
                 *requests.lock().unwrap() = Some(new_requests);
@@ -746,7 +762,14 @@ impl SearchIndex {
                 // The thread answers in order; one stuck on a request is not
                 // waited for without end.
                 match matrix_sdk::timeout::timeout(rx, INDEX_ANSWER).await {
-                    Ok(Ok(reply)) => reply.map_err(IndexError::Failed),
+                    // A request that waited for the index to open is told
+                    // why it did not, as every later one is.
+                    Ok(Ok(reply)) => {
+                        reply.map_err(|message| match failed.lock().unwrap().as_deref() {
+                            Some(error) => IndexError::Unavailable(unopenable(error)),
+                            None => IndexError::Failed(message),
+                        })
+                    }
                     Ok(Err(_)) => Err(IndexError::Failed("the index is closed".to_owned())),
                     // Behind a slow request, not broken: it answers again
                     // once that one is done.
@@ -1942,7 +1965,11 @@ impl Active {
     pub(crate) async fn search_reset(&self, params: ResetIndexParams) -> Result<()> {
         let reset = match self.search.run(Op::State).await {
             Err(
-                error @ IndexError::Unavailable(IndexUnavailable::Failed | IndexUnavailable::Newer),
+                error @ IndexError::Unavailable(
+                    IndexUnavailable::Failed
+                    | IndexUnavailable::Unreadable
+                    | IndexUnavailable::Newer,
+                ),
             ) => Err(error),
             _ => {
                 let reply = self
@@ -1966,7 +1993,9 @@ impl Active {
             // An index that cannot be opened is deleted and made again: the
             // account's choice, and the rooms picked with `keep_picks`, as
             // this run knows them, go into the new one.
-            Err(IndexError::Unavailable(IndexUnavailable::Failed | IndexUnavailable::Newer)) => {
+            Err(IndexError::Unavailable(
+                IndexUnavailable::Failed | IndexUnavailable::Unreadable | IndexUnavailable::Newer,
+            )) => {
                 let picks = self.search.picked_rooms();
                 self.search.recreate().await?;
                 // Whatever a page read before is not to be shown again.
@@ -4872,6 +4901,7 @@ mod tests {
             IndexUnavailable::Opening,
             IndexUnavailable::Busy,
             IndexUnavailable::Failed,
+            IndexUnavailable::Unreadable,
             IndexUnavailable::Newer,
         ] {
             assert_eq!(tombstones(Err(IndexError::Unavailable(why))), None);
@@ -6435,6 +6465,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The state tells an index that could not be started, which is kept
+    /// and opens at the next start, from one whose file cannot be read,
+    /// which stays so until it is reset.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_state_tells_an_index_not_started_from_one_that_cannot_be_read() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let Transport::Thread { path, .. } = &active.search.transport else {
+            panic!("not an index of its own");
+        };
+        let path = path.clone();
+        let stop = || async {
+            *FAIL_SPAWN.lock().unwrap() = Some(path.clone());
+            active.search.start_again_for_tests().await;
+            *FAIL_SPAWN.lock().unwrap() = None;
+        };
+
+        // Its thread does not start: nothing was read, and nothing changed.
+        stop().await;
+        let kept = std::fs::read(&path).expect("the index's file");
+        let state = active.search_index_state_for_tests().await;
+        assert_eq!(state.unavailable, Some(IndexUnavailable::Failed));
+        assert_eq!(std::fs::read(&path).expect("the index's file"), kept);
+        // The next start opens it as it was.
+        active.search.start_again_for_tests().await;
+        let state = active.search_index_state_for_tests().await;
+        assert_eq!(state.unavailable, None, "{state:?}");
+        assert!(state.enabled && state.settled, "{state:?}");
+
+        // Its file overwritten: it cannot be read, whenever it is asked,
+        // and is left as it is.
+        stop().await;
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut journal = path.as_os_str().to_owned();
+            journal.push(suffix);
+            let _ = std::fs::remove_file(journal);
+        }
+        let garbage = b"not an index at all ".repeat(400);
+        std::fs::write(&path, &garbage).unwrap();
+        active.search.start_again_for_tests().await;
+        for _ in 0..2 {
+            let state = active.search_index_state_for_tests().await;
+            assert_eq!(state.unavailable, Some(IndexUnavailable::Unreadable));
+        }
+        assert_eq!(std::fs::read(&path).expect("the index's file"), garbage);
+        let error = BackendError::from(IndexError::Unavailable(IndexUnavailable::Unreadable));
+        assert!(
+            error.message.contains("cannot be read"),
+            "{}",
+            error.message
+        );
+        // The user resets it: a new one opens, with the choice made before.
+        active
+            .search_reset(ResetIndexParams { keep_picks: true })
+            .await
+            .unwrap();
+        // Busy or opening for a moment after the reset, as the state says
+        // by itself; never unreadable or failed again.
+        let mut state = active.search_index_state_for_tests().await;
+        for _ in 0..50 {
+            if !matches!(
+                state.unavailable,
+                Some(IndexUnavailable::Busy | IndexUnavailable::Opening)
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            state = active.search_index_state_for_tests().await;
+        }
+        assert_eq!(state.unavailable, None, "{state:?}");
+        assert!(state.enabled && state.settled, "{state:?}");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The status list can be shown during a history page's redaction check.
     /// The count of withheld rooms still tells consumers about search reads.
     #[test]
@@ -7003,10 +7116,12 @@ mod tests {
                 let state = search.run(Op::State).await;
                 assert!(state.is_err(), "{slot}: an index that cannot open answered");
             }
+            // What is stored cannot be read: not the same as an index that
+            // could not be started, which a restart opens.
             let why = if slot == "newer" {
                 IndexUnavailable::Newer
             } else {
-                IndexUnavailable::Failed
+                IndexUnavailable::Unreadable
             };
             // The next request is told at once, without opening it again.
             match search.run(Op::NextJob { now: 0 }).await {

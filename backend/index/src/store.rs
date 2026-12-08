@@ -251,7 +251,7 @@ fn placeholders(n: usize) -> String {
 impl Index {
     /// Opens the index at `path`, creating it.
     pub fn open(path: &Path, journal: Journal) -> Result<Self> {
-        Self::setup(Connection::open(path)?, journal)
+        Self::setup(Connection::open(path).map_err(unreadable)?, journal)
     }
 
     /// An index that lives in memory only, for tests.
@@ -262,6 +262,10 @@ impl Index {
     /// Opens the index on a connection already made (the web host opens
     /// its own, in its own file system).
     pub fn setup(conn: Connection, journal: Journal) -> Result<Self> {
+        Self::set_up(conn, journal).map_err(unreadable)
+    }
+
+    fn set_up(conn: Connection, journal: Journal) -> Result<Self> {
         // Before anything is set that the file keeps, as its journal mode.
         refuse_newer(&conn)?;
         conn.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
@@ -2336,6 +2340,24 @@ fn refuse_newer(conn: &Connection) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+/// Names the failure to open a file that SQLite says it cannot read
+/// (`crate::UNREADABLE`): one that is not a database, or not one the key
+/// given opens, or a damaged one. Every other failure is left as it is.
+fn unreadable(error: Error) -> Error {
+    match error {
+        Error::SqliteFailure(failure, said)
+            if matches!(
+                failure.code,
+                rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt
+            ) =>
+        {
+            let said = said.unwrap_or_else(|| failure.to_string());
+            Error::SqliteFailure(failure, Some(format!("{}: {said}", crate::UNREADABLE)))
+        }
+        error => error,
+    }
 }
 
 /// Marks that deleted text waits to be written out of the files.

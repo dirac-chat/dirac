@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 41;
+export const PROTOCOL_VERSION = 42;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -874,7 +874,7 @@ stamp: SearchStamp,
  */
 withheld: number, };
 
-export type IndexUnavailable = "opening" | "noStorage" | "failed" | "newer" | "busy";
+export type IndexUnavailable = "opening" | "noStorage" | "failed" | "unreadable" | "newer" | "busy";
 
 export type IndexedRoom = { roomId: string,
 /**

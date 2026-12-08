@@ -22,10 +22,10 @@ import { useRooms, useRoomSummary } from '../../../hooks/useRooms';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { isTauriApp } from '../../../utils/desktop';
 import {
-  ENCRYPTED_SEARCH_FAILED_REASON,
-  ENCRYPTED_SEARCH_NEWER_REASON,
   ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON,
+  indexUnavailableReason,
   useSearchIndexState,
 } from '../../message-search/searchIndex';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
@@ -607,9 +607,11 @@ export function Search({ requestClose }: SearchProps) {
     setPage(Math.max(0, currentPage - 1));
   }, [currentPage]);
 
-  let unopenableReason: string | undefined;
-  if (indexState?.unavailable === 'failed') unopenableReason = ENCRYPTED_SEARCH_FAILED_REASON;
-  if (indexState?.unavailable === 'newer') unopenableReason = ENCRYPTED_SEARCH_NEWER_REASON;
+  // Not started, unreadable, or a newer version's: each with its own words.
+  const unopenableReason =
+    indexState?.unavailable === 'noStorage'
+      ? undefined
+      : indexUnavailableReason(indexState?.unavailable, isTauriApp());
 
   const description = storageUnavailable
     ? ENCRYPTED_SEARCH_STORAGE_UNAVAILABLE_REASON

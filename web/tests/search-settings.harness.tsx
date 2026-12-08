@@ -27,9 +27,13 @@ import { Settings, SettingsPages } from '../src/app/features/settings/Settings';
 const params = new URLSearchParams(window.location.search);
 const mobile = params.has('mobile');
 const empty = params.has('empty');
-/** The index was written by a newer version; its first reset fails. */
-let unopenable = params.has('newer');
-let resetFails = unopenable;
+/**
+ * Why the index cannot be used: written by a newer version (its first reset
+ * fails), not started, or unreadable.
+ */
+const unopenableWhy = (['newer', 'failed', 'unreadable'] as const).find((why) => params.has(why));
+let unopenable = unopenableWhy !== undefined;
+let resetFails = unopenableWhy === 'newer';
 const me = '@me:test';
 const LONG_NAME = `A very long room name ${'that keeps going and going '.repeat(6)}end`;
 
@@ -99,7 +103,7 @@ const indexState = (): IndexState => ({
   rooms: unopenable ? [] : [...index.values()],
   stamp: { revision: 1, session: 'harness' },
   withheld: 0,
-  ...(unopenable ? { unavailable: 'newer' as const } : {}),
+  ...(unopenable ? { unavailable: unopenableWhy } : {}),
 });
 const summary = (fixture: Fixture): RoomSummary =>
   roomSummary({
