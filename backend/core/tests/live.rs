@@ -23309,10 +23309,11 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
         terms: "logbook".to_owned(),
         ..Default::default()
     };
-    assert_eq!(
-        indexed_count(&mut ui, &me, &in_room).await,
-        before,
-        "searched before the stop"
+    // Pages may still come in after the count was read, never go.
+    let searched = indexed_count(&mut ui, &me, &in_room).await;
+    assert!(
+        searched >= before,
+        "searched {searched} before the stop, {before} indexed"
     );
 
     backend.shutdown().await;
