@@ -1004,14 +1004,13 @@ export const Message = as<'div', MessageProps>(
       [item, onReply, edit, canReply]
     );
 
-    // The profile the timeline carries is the sender's current one. Where it
-    // has not loaded, the member list may still know the sender.
     const member = useMember(roomId, senderId);
     const senderDisplayName = memberName(item.senderProfile ?? member, senderId);
-    const senderAvatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
+    // The member's picture can update before the profile on a timeline event.
+    const senderAvatarMxc = namePictureUrl(member, item.senderProfile);
 
     const pictureColor = usePictureNameColor(
-      namePictureUrl(member, item.senderProfile),
+      senderAvatarMxc,
       !!pictureNameColor && !collapse && (PICTURE_COLOR_OVERRIDES_ROLE_COLOR || !senderLook?.ranked)
     );
     const usernameColor = pictureColor ?? senderLook?.color;

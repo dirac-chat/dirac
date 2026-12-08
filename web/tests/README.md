@@ -9,7 +9,8 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `long-timeline`, `mark-read`, `media-filter`, `members`, `message-details`, `multi-account-send`, `name-colors`,
 `notifications`, `packs`, `people`, `private-storage`, `read-position`, `recovery`, `room`,
 `room-settings`, `search`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `session-ended`,
-`settings`, `spaces`, `switch-details`, `switch-no-flash`, `timeline-details`, `unread`, `uploads`,
+`settings`, `spaces`, `switch-details`, `switch-no-flash`, `timeline-details`, `timeline-portraits`,
+`unread`, `uploads`,
 and `verification`
 need a homeserver and test accounts. `register` needs a homeserver alone. The shared helpers are in
 `support/homeserver.mjs`. `BACKEND_TEST_BROWSER` selects the engine for suites that support multiple
@@ -139,6 +140,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | spaces | `node tests/spaces.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
 | sticker-animation | `npm run test:sticker-animation:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | timeline-details | `node tests/timeline-details.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ROOM_TEST_SCREENSHOT` |
+| timeline-portraits | `node tests/timeline-portraits.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (two), `ROOM_TEST_SCREENSHOT` |
 | message-details | `node tests/message-details.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | timeline-touch | `npm run test:timeline-touch:browser` | 8093 | `TOUCH_TEST_URL` | `TOUCH_TEST_BROWSER` |
 | uia-fallback | `node tests/uia-fallback.browser.mjs` | 8096 | `UIA_TEST_URL` | `UIA_TEST_BROWSER` |
