@@ -7,12 +7,17 @@
 //! other system theme, whenever it applies one (`set_appearance`). The app
 //! keeps that for the next start, when the page's own storage cannot be read
 //! yet: the main window is built hidden, takes the theme's colors, and only
-//! then shows.
+//! then shows. A start with nothing kept cannot know the theme, so its
+//! window stays hidden until the page has said it.
 
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, OnceLock,
+    },
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +32,11 @@ const DARK_BACKGROUND: Color = Color(0x1c, 0x1c, 0x1c, 0xff);
 const FILE: &str = "appearance.json";
 
 const MAIN_WINDOW_LABEL: &str = "main";
+
+/// How long a start with nothing kept waits for the page to say its theme
+/// before it shows the window in the system's: a page that never comes up
+/// must not leave the app without a window.
+const PAGE_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,21 +106,24 @@ struct Stored {
     shown: Option<Kind>,
 }
 
-fn read(path: &Path) -> Stored {
+/// What the app kept, if it kept anything it can read.
+fn read(path: &Path) -> Option<Stored> {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
 }
 
 /// Read before the app is built, for its main window's configuration.
-static AT_START: OnceLock<Stored> = OnceLock::new();
+static AT_START: OnceLock<Option<Stored>> = OnceLock::new();
 
 struct Appearance {
     stored: Mutex<Stored>,
     path: Option<PathBuf>,
     /// The theme the app set for its windows (None: the system's).
     theme: Mutex<Option<Kind>>,
+    /// Whether the main window is still hidden, waiting for the page to say
+    /// its theme.
+    waiting: AtomicBool,
 }
 
 /// Before the app is built (main.rs): the main window is built hidden, in
@@ -118,10 +131,9 @@ struct Appearance {
 /// Mirrors Tauri's `app_config_dir` (`config_dir()/{identifier}`), which
 /// needs an `AppHandle`.
 pub fn prepare(config: &mut tauri::Config) {
-    let stored = dirs::config_dir()
-        .map(|dir| read(&dir.join(&config.identifier).join(FILE)))
-        .unwrap_or_default();
-    AT_START.set(stored).ok();
+    let kept = dirs::config_dir().and_then(|dir| read(&dir.join(&config.identifier).join(FILE)));
+    AT_START.set(kept).ok();
+    let stored = kept.unwrap_or_default();
     let fixed = stored.preference.fixed();
     if let Some(window) = config.app.windows.first_mut() {
         window.visible = false;
@@ -131,14 +143,19 @@ pub fn prepare(config: &mut tauri::Config) {
 }
 
 /// First in the setup hook: the main window takes the colors of the theme the
-/// page is about to show, then shows.
+/// page is about to show, then shows. With nothing kept from an earlier
+/// start only the page knows that theme (its own storage holds the user's
+/// choice), so the window shows when the page has said it (`set_appearance`),
+/// or after `PAGE_WAIT` in the system's.
 pub fn setup<R: Runtime>(app: &tauri::App<R>) {
-    let stored = AT_START.get().copied().unwrap_or_default();
+    let kept = AT_START.get().copied().flatten();
+    let stored = kept.unwrap_or_default();
     let fixed = stored.preference.fixed();
     app.manage(Appearance {
         stored: Mutex::new(stored),
         path: app.path().app_config_dir().ok().map(|dir| dir.join(FILE)),
         theme: Mutex::new(fixed),
+        waiting: AtomicBool::new(kept.is_none()),
     });
     let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
         return;
@@ -147,6 +164,30 @@ pub fn setup<R: Runtime>(app: &tauri::App<R>) {
     if let Err(err) = window.set_background_color(Some(kind.background())) {
         eprintln!("failed to set the window's background: {err}");
     }
+    if kept.is_some() {
+        if let Err(err) = window.show() {
+            eprintln!("failed to show the window: {err}");
+        }
+        return;
+    }
+    let app = app.handle().clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(PAGE_WAIT);
+        show_waiting(&app);
+    });
+}
+
+/// Shows the main window if it still waits for the page's theme.
+fn show_waiting<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<Appearance>() else {
+        return;
+    };
+    if !state.waiting.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
     if let Err(err) = window.show() {
         eprintln!("failed to show the window: {err}");
     }
@@ -208,6 +249,8 @@ pub fn set_appearance<R: Runtime>(
             );
         }
     }
+    // The main window of a start with nothing kept waited for this.
+    show_waiting(&app);
     let next = Stored {
         preference,
         shown: Some(shown),
@@ -274,7 +317,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_reads_back_and_anything_else_is_the_default() {
+    fn what_is_kept_reads_back_and_anything_else_is_nothing_kept() {
         let dir = std::env::temp_dir().join(format!("dirac-appearance-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join(FILE);
@@ -286,16 +329,16 @@ mod tests {
             shown: Some(Kind::Light),
         };
         fs::write(&path, serde_json::to_vec(&kept).unwrap()).unwrap();
-        assert_eq!(read(&path), kept);
+        assert_eq!(read(&path), Some(kept));
         assert_eq!(
             String::from_utf8(fs::read(&path).unwrap()).unwrap(),
             r#"{"preference":{"whenLight":"light","whenDark":"light"},"shown":"light"}"#
         );
         for text in ["", "{", "[]", r#"{"preference":{"whenLight":"blue"}}"#] {
             fs::write(&path, text).unwrap();
-            assert_eq!(read(&path), Stored::default(), "{text}");
+            assert_eq!(read(&path), None, "{text}");
         }
-        assert_eq!(read(&dir.join("missing.json")), Stored::default());
+        assert_eq!(read(&dir.join("missing.json")), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -101,3 +101,41 @@ test('the deployed policies allow the first-paint script', () => {
   assert.ok(appPolicy?.includes(hash), `public/_headers lacks ${hash}`);
   assert.ok(check.includes(hash), `scripts/check-web-dist.mjs lacks ${hash}`);
 });
+
+test('first paint tells the desktop app the theme under each system theme', () => {
+  const reported: { command: string; args: unknown }[] = [];
+  const report = (settings: Parameters<typeof resolveTheme>[0], system: ThemeKind) => {
+    reported.length = 0;
+    runInNewContext(bootstrap, {
+      document: { documentElement: { classList: new Set<string>() } },
+      localStorage: { getItem: () => JSON.stringify(settings) },
+      window: {
+        matchMedia: () => ({ matches: system === Dark }),
+        __TAURI_INTERNALS__: {
+          invoke: (command: string, args: unknown) => {
+            reported.push({ command, args });
+            return Promise.resolve();
+          },
+        },
+      },
+    });
+    // Made in the script's own realm: compared as plain data.
+    return JSON.parse(JSON.stringify(reported));
+  };
+  cases.forEach(({ name, settings, system }) => {
+    assert.deepEqual(
+      report(settings, system),
+      [
+        {
+          command: 'set_appearance',
+          args: {
+            whenLight: resolveTheme(settings, Light),
+            whenDark: resolveTheme(settings, Dark),
+            dark: resolveTheme(settings, system) === Dark,
+          },
+        },
+      ],
+      name
+    );
+  });
+});

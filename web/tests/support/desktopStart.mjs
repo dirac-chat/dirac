@@ -17,6 +17,9 @@ export const START_CASES = [
   { name: 'system-dark', system: 'dark', chosen: undefined },
   { name: 'chosen-light-system-dark', system: 'dark', chosen: 'light' },
   { name: 'chosen-dark-system-light', system: 'light', chosen: 'dark' },
+  // With nothing kept by the app (`forget`), only the page knows the choice:
+  // the window may not show before the page has said it.
+  { name: 'chosen-dark-nothing-kept', system: 'light', chosen: 'dark', forget: true },
   { name: 'system-light', system: 'light', chosen: undefined },
 ];
 
@@ -69,6 +72,7 @@ export const checkStarts = async ({
   for (const [index, start] of START_CASES.entries()) {
     const expected = start.chosen ?? start.system;
     setSystemTheme(start.system);
+    if (start.forget) rmSync(kept, { force: true });
     // eslint-disable-next-line no-await-in-loop
     const recorder = await recordStart();
     try {

@@ -24,12 +24,23 @@
         // Without storage the OS decides.
       }
       const followsSystem = settings?.useSystemTheme !== false;
-      const id = followsSystem
-        ? settings?.[systemDark ? 'darkThemeId' : 'lightThemeId']
-        : settings.themeId;
-      const dark = id === 'dark-theme' || id === 'butter-theme' ||
-        (id !== 'light-theme' && id !== 'silver-theme' && followsSystem && systemDark);
+      const darkUnder = (system) => {
+        const id = followsSystem
+          ? settings?.[system ? 'darkThemeId' : 'lightThemeId']
+          : settings.themeId;
+        return id === 'dark-theme' || id === 'butter-theme' ||
+          (id !== 'light-theme' && id !== 'silver-theme' && followsSystem && system);
+      };
+      const dark = darkUnder(systemDark);
       document.documentElement.classList.add(dark ? 'dark-theme' : 'light-theme');
+      // The desktop app shows a start's window only once it knows this theme
+      // when it kept none from an earlier start (src-tauri/src/appearance.rs).
+      const kind = (system) => (darkUnder(system) ? 'dark' : 'light');
+      window.__TAURI_INTERNALS__?.invoke('set_appearance', {
+        whenLight: kind(false),
+        whenDark: kind(true),
+        dark,
+      }).catch(() => undefined);
     })();
   </script>
   <title>Dirac</title>
