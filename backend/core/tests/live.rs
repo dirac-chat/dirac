@@ -6390,7 +6390,11 @@ async fn an_invite_shares_the_keys_of_the_history() {
     // Accounts no other test signs in to: a new device of an account may set
     // up its identity at any moment, which leaves a device of this test
     // unable to share keys.
-    assert!(accounts.len() >= 12, "this test needs a twelfth account");
+    assert!(
+        accounts.len() >= 20,
+        "this test needs the two invite accounts"
+    );
+    let (inviter, invitee) = (&accounts[18], &accounts[19]);
     // Ivan's client goes through a proxy that can refuse the to-device
     // messages that carry keys.
     let refuse_keys = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6416,12 +6420,12 @@ async fn an_invite_shares_the_keys_of_the_history() {
     let dir = data_dir("keys-with-invite");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let ivan = login(&mut ui, &proxy.url, &accounts[10]).await;
-    let olga = login(&mut ui, &homeserver, &accounts[11]).await;
+    let ivan = login(&mut ui, &proxy.url, inviter).await;
+    let olga = login(&mut ui, &homeserver, invitee).await;
     // Keys are shared only by a device of a cross-signed identity, and only
     // with the devices the invitee's identity signed.
-    hold_the_identity(&mut ui, &ivan, &accounts[10].password).await;
-    hold_the_identity(&mut ui, &olga, &accounts[11].password).await;
+    hold_the_identity(&mut ui, &ivan, &inviter.password).await;
+    hold_the_identity(&mut ui, &olga, &invitee.password).await;
 
     let room_id = ui
         .request::<p::RoomCreate>(

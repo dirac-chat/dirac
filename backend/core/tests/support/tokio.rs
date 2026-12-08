@@ -76,12 +76,15 @@ pub mod runtime {
             let worker_stack = stack::worker_stack();
             let mut builder = if self.multi_thread {
                 let mut builder = dirac_core::runtime::builder(worker_stack);
-                if let Some(workers) = self.workers {
-                    builder.worker_threads(workers);
-                }
-                if stack::in_child() {
-                    builder.worker_threads(2);
-                }
+                // Many live tests run at once. Giving each runtime as many
+                // workers as the machine has cores multiplies the suite's
+                // concurrency without giving one test more useful work.
+                let workers = if stack::in_child() {
+                    2
+                } else {
+                    self.workers.unwrap_or(4)
+                };
+                builder.worker_threads(workers);
                 builder
             } else {
                 let mut builder = ::tokio::runtime::Builder::new_current_thread();
