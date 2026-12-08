@@ -562,6 +562,25 @@ try {
             (await listed(newer)).some((a) => a.account === account && a.phase === 'ready'),
           60_000
         );
+        // The account can take commands while its separate index worker opens.
+        const index = await newer.evaluate(
+          (a) => window.backendHarness.open('searchIndex', {}, a),
+          account
+        );
+        try {
+          await until('the newer build’s search index to open', () =>
+            newer.evaluate((handle) => {
+              const snapshot = window.backendHarness.read(handle);
+              const state =
+                /** @type {import('../src/backend/protocol.gen').IndexState | undefined} */ (
+                  snapshot && 'value' in snapshot ? snapshot.value : undefined
+                );
+              return state?.enabled && state.settled && !state.unavailable;
+            }, index)
+          );
+        } finally {
+          await newer.evaluate((handle) => window.backendHarness.close(handle), index);
+        }
         const count = await request(
           newer,
           'search.count',
