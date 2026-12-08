@@ -52,7 +52,10 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const spaceId = useSpaceIdOptionally();
   const space = useRoomSummary(spaceId ?? '');
   const open = params.get(SIDE_PARAM) === '1';
-  const [scope, setScope] = useState<'room' | 'all'>(open && !params.get('rooms') ? 'all' : 'room');
+  const [scope, setScope] = useState<'room' | 'all'>(
+    // A search sent without a room (the column opened empty is not one).
+    open && params.has('mode') && !params.get('rooms') ? 'all' : 'room'
+  );
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
   const [has, setHas] = useState<string[]>(
     open && params.get('has') ? decodeSearchParamValueArray(params.get('has') ?? '') : []
