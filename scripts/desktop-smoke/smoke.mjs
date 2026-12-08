@@ -533,6 +533,17 @@ async function currentMedia() {
   return sizes;
 }
 
+async function openMediaRoom(details) {
+  await openRoom(details);
+  checkpoint = 'wait for the selected room title';
+  await eventually(async () => mac
+    ? (await session.find(nativeTextContaining(`smoke-room-${details.roomName}`), 'xpath')).length
+    : session.execute(
+      'return document.querySelector(\'[data-testid="room-title"]\')?.textContent.trim() === arguments[0]',
+      details.roomName,
+    ), { what: 'the selected room title' });
+}
+
 async function readMediaCases(names) {
   const values = {};
   await eventually(async () => {
@@ -561,7 +572,7 @@ await runTier(tiers[3], async () => {
   await resetFixtureSession(details.roomName, textPresent, logout);
   const signIn = performance.now();
   await login(details);
-  await openRoom(details);
+  await openMediaRoom(details);
   results.sync.signInToRoomMs = Math.round(performance.now() - signIn);
   checkpoint = 'decode timeline images, avatars, emoji and link preview';
   await readMediaCases(['image', 'memberAvatar', 'roomAvatar', 'messageEmoji', 'preview']);
@@ -587,15 +598,21 @@ await runTier(tiers[3], async () => {
   results.sync.peerAcknowledgedToVisibleMs = Math.round(visible - sent);
   results.sync.peerSendToVisibleMs = Math.round(visible - peerStart);
 
-  await openRoom({ room: details.vault, roomName: details.vaultName });
+  await openMediaRoom({ room: details.vault, roomName: details.vaultName });
   checkpoint = 'decode an image in the encrypted room';
   await clickText('Keep off', 'button', 5_000).catch(() => undefined);
   await readMediaCases(['encryptedImage']);
-  await openRoom(details);
+  await openMediaRoom(details);
   checkpoint = 'decode the custom emoji from the emoji board';
   try {
-    await click(['button[aria-label="Emoji"]', nativeButton('Emoji')]);
-    // The fixture only has one custom pack, at the top of the emoji board.
+    const opener = ['button[aria-label="Emoji"]', nativeButton('Emoji')];
+    await eventually(async () => {
+      const [button] = await findControl(session, mac, opener);
+      if (!button) return false;
+      await session.click(button);
+      return true;
+    }, { timeout: 15_000, what: 'open the emoji board in the selected room' });
+    if (!mac) await type(['input[placeholder^="Search"]'], 'smoke_comet');
     await readMediaCases(['boardEmoji']);
   } catch (error) {
     results.media.boardEmoji = null;

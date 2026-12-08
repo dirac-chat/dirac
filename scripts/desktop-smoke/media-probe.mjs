@@ -28,6 +28,8 @@ export function exposeMediaDimensions() {
   function update() {
     const sizes = Object.entries(mediaDimensions())
       .map(([name, size]) => `smoke-${name}-${size?.join('x') ?? 'waiting'}`);
+    const room = document.querySelector('[data-testid="room-title"]')?.textContent.trim();
+    if (room) sizes.push(`smoke-room-${room}`);
     const timeline = document.querySelector('[data-testid="timeline"]');
     const pulse = timeline?.innerText.match(/\bSmoke sync ([0-9a-f]{12})\b/)?.[1];
     if (pulse) sizes.push(`smoke-peer-${pulse}`);
