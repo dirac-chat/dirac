@@ -262,7 +262,8 @@ function buildTranslationLabel(translation: TwitterTranslation): string {
 }
 
 /**
- * Hook to load an image via fetch with auth headers, returning a blob URL.
+ * Hook to load an image via fetch with auth headers, returning a blob URL
+ * (`null` while it loads, `false` once it could not be fetched).
  * For authenticated media endpoints, <img src> can't send Bearer tokens,
  * so we fetch manually and create a blob URL.
  */
@@ -270,7 +271,7 @@ function useAuthenticatedImgSrc(
   httpUrl: string | null,
   useAuthentication: boolean,
   accessToken: string | null
-): string | null {
+): string | null | false {
   const mx = useMediaClient();
   const owner = previewOwner(useAccount(), useSignIn());
   const baseUrl = mx.getHomeserverUrl();
@@ -286,6 +287,8 @@ function useAuthenticatedImgSrc(
     );
   };
   const [blobUrl, setBlobUrl] = useState<string | null>(ready);
+  // The address whose picture could not be fetched, tries again included.
+  const [failedFor, setFailedFor] = useState<string | null>(null);
 
   useEffect(() => {
     if (!httpUrl) {
@@ -312,28 +315,45 @@ function useAuthenticatedImgSrc(
     }
 
     let stopped = false;
-    downloadMedia(httpUrl, useAuthentication ? token : undefined)
-      .then((blob) => receivedImage(blob))
-      .then((blob) => {
-        if (blob.size === 0) return;
-        const objectUrl = cachedPreviewImage(key) ?? URL.createObjectURL(blob);
-        // Its sign-in ended meanwhile: the image is neither kept nor shown.
-        if (!keepPreviewImage(key, objectUrl)) {
-          URL.revokeObjectURL(objectUrl);
-          return;
-        }
-        if (!stopped) setBlobUrl(objectUrl);
-      })
-      .catch(() => {
-        if (!stopped) setBlobUrl(mustFetch ? null : httpUrl);
-      });
+    let retry: number | undefined;
+    // A fetch that fails is tried twice more, a while apart; then the
+    // picture is given up (`false`), and no place is kept for it.
+    const attempt = (left: number, delay: number) => {
+      downloadMedia(httpUrl, useAuthentication ? token : undefined)
+        .then((blob) => receivedImage(blob))
+        .then((blob) => {
+          if (blob.size === 0) return;
+          const objectUrl = cachedPreviewImage(key) ?? URL.createObjectURL(blob);
+          // Its sign-in ended meanwhile: the image is neither kept nor shown.
+          if (!keepPreviewImage(key, objectUrl)) {
+            URL.revokeObjectURL(objectUrl);
+            return;
+          }
+          if (!stopped) setBlobUrl(objectUrl);
+        })
+        .catch(() => {
+          if (stopped) return;
+          if (!mustFetch) {
+            setBlobUrl(httpUrl);
+            return;
+          }
+          if (left > 0) {
+            retry = window.setTimeout(() => attempt(left - 1, delay * 3), delay);
+            return;
+          }
+          setBlobUrl(null);
+          setFailedFor(httpUrl);
+        });
+    };
+    attempt(2, 1000);
 
     return () => {
       stopped = true;
+      window.clearTimeout(retry);
     };
   }, [httpUrl, useAuthentication, accessToken, baseUrl, owner]);
 
-  return blobUrl;
+  return failedFor !== null && failedFor === httpUrl ? false : blobUrl;
 }
 
 /**
@@ -371,7 +391,7 @@ function AuthImg({
 }) {
   const blobSrc = useAuthenticatedImgSrc(src || null, useAuth, accessToken);
   const [errored, setErrored] = useState(false);
-  if (errored) return null;
+  if (errored || blobSrc === false) return null;
   if (!blobSrc) {
     // An image shown before whose copy is being fetched again (its cached
     // copy made room for newer ones): its place is kept, so that nothing
@@ -918,7 +938,7 @@ function TwitterEmbed({
         />
       </button>
     );
-  } else if (fullImgUrl && !imgErrored && shownImageSize(fullImgUrl)) {
+  } else if (fullImgUrl && !imgErrored && imgSrc !== false && shownImageSize(fullImgUrl)) {
     // Shown before, its copy being fetched again: its place is kept.
     const shown = shownImageSize(fullImgUrl);
     mediaNode = (
