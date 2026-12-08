@@ -1,5 +1,10 @@
 import { onSignInsChanged } from '../../state/signIns';
-import { avatarGeneration, avatarSessionActive, subscribeAvatarSession } from './avatarSession';
+import {
+  avatarClientScope,
+  avatarGeneration,
+  avatarSessionActive,
+  subscribeAvatarSession,
+} from './avatarSession';
 import type { MediaClient } from './mediaClient';
 import { receivedImage } from './receivedMedia';
 
@@ -21,39 +26,49 @@ const listeners = new Map<string, Set<() => void>>();
 export const getAvatarImage = (key: string) => images.get(key);
 
 // Keys are `useAvatarMedia`'s: a JSON array whose first two members are the
-// picture's mxc and its thumbnail size.
+// picture's mxc and its thumbnail size, and whose last names the sign-in the
+// picture was loaded for (`avatarClientScope`).
 const keyPrefix = (mxc: string) => `${JSON.stringify([mxc]).slice(0, -1)},`;
-const keySize = (key: string): number => {
+const keyParts = (key: string): { size: number; scope: unknown } => {
   try {
-    const size: unknown = (JSON.parse(key) as unknown[])[1];
-    return typeof size === 'number' ? size : Infinity;
+    const parts = JSON.parse(key) as unknown[];
+    const size = parts[1];
+    return {
+      size: typeof size === 'number' ? size : Infinity,
+      scope: parts[parts.length - 1],
+    };
   } catch {
-    return Infinity;
+    return { size: Infinity, scope: undefined };
   }
 };
 
 /**
- * The smallest decoded thumbnail of the picture `mxc` the page holds, if
- * any; else the load of one already under way, to wait for.
+ * The smallest decoded thumbnail of the picture `mxc` the page holds for
+ * the sign-in of `client`, if any; else the load of one already under way
+ * for it, to wait for. A picture another signed-in account loaded is not
+ * this one's to read: its homeserver may not serve it to this account.
  */
 export const findAvatarImage = (
-  mxc: string
+  mxc: string,
+  client: MediaClient
 ): { image: HTMLImageElement } | { loading: Promise<void> } | undefined => {
   const prefix = keyPrefix(mxc);
+  const scope = avatarClientScope(client);
   let found: HTMLImageElement | undefined;
   let foundSize = Infinity;
   images.forEach((entry, key) => {
     if (!key.startsWith(prefix) || entry.revoked) return;
-    const size = keySize(key);
-    if (!found || size < foundSize) {
+    const parts = keyParts(key);
+    if (parts.scope !== scope) return;
+    if (!found || parts.size < foundSize) {
       found = entry.image;
-      foundSize = size;
+      foundSize = parts.size;
     }
   });
   if (found) return { image: found };
   let pending: Promise<void> | undefined;
   loading.forEach(({ promise }, key) => {
-    if (!pending && key.startsWith(prefix)) pending = promise;
+    if (!pending && key.startsWith(prefix) && keyParts(key).scope === scope) pending = promise;
   });
   return pending ? { loading: pending } : undefined;
 };

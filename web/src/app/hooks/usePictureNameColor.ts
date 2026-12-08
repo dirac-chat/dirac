@@ -56,12 +56,15 @@ const decodeSmall = async (source: ImageBitmapSource): Promise<ImageData | undef
   }
 };
 
-/** The picture's smallest thumbnail: one on the page, or one loaded for it. */
+/**
+ * The picture's smallest thumbnail: one the page holds for the job's own
+ * sign-in, or one loaded for it.
+ */
 const smallestPicture = async (job: Job): Promise<ImageBitmapSource> => {
-  let found = findAvatarImage(job.mxc);
+  let found = findAvatarImage(job.mxc, job.mx);
   if (found && 'loading' in found) {
     await found.loading.catch(() => undefined);
-    found = findAvatarImage(job.mxc);
+    found = findAvatarImage(job.mxc, job.mx);
   }
   if (found && 'image' in found) return found.image;
   return loadAvatarMedia(job.mx, job.mxc, {
