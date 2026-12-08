@@ -2684,6 +2684,11 @@ impl Inner {
         // session. What is done below goes through `active` itself.
         self.phase.send_replace(Phase::NoSession);
         self.stop_commands();
+        let lookups_drained = active
+            .client
+            .encryption()
+            .backups()
+            .stop_automatic_downloads();
         // The session is recorded to end before anything is undone, and
         // forgotten once the homeserver took its end: whatever stops this
         // part way, the device is signed out on the homeserver later, never
@@ -2706,6 +2711,7 @@ impl Inner {
                 .is_ok(),
             None => false,
         };
+        lookups_drained.await;
         // The call is left while the session still works: after the
         // logout, the others would see this device in it for hours on a
         // homeserver without delayed leaves.
