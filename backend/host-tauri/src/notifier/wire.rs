@@ -170,6 +170,7 @@ mod tests {
                 }),
                 ts: None,
                 shield: None,
+                seq: None,
             }),
             replaces: false,
         }

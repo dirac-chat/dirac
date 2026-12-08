@@ -94,6 +94,7 @@ fn notification(room_id: &str, event_id: &str) -> Notification {
         matched: None,
         ts: None,
         shield: None,
+        seq: None,
     }
 }
 
@@ -388,6 +389,122 @@ fn an_announcement_heard_after_the_read_of_its_event_is_old_news() {
         decide(&state, ANA, &other, false, 1),
         Decision::Show(_)
     ));
+}
+
+/// A room's state with what it took in of the room's notifications.
+fn room_told(id: &str, notifications: u32, told: u64) -> Value {
+    let mut room = room_at(id, "Alpha", notifications, Some(500));
+    room["unread"]["told"] = json!(told);
+    room
+}
+
+fn numbered(room_id: &str, event_id: &str, seq: u64) -> Notification {
+    Notification {
+        seq: Some(seq),
+        ..notification(room_id, event_id)
+    }
+}
+
+#[test]
+fn a_numbered_announcement_is_old_news_once_a_read_took_it_in_whatever_order() {
+    let state_after = |rooms: Vec<Value>| {
+        let mut known = rooms_known(vec![room_told("!a", 2, 4)]);
+        apply_rooms(
+            &mut known,
+            None,
+            rooms
+                .into_iter()
+                .map(|room| json!({"op": "upsert", "value": room}))
+                .collect(),
+        );
+        let mut state = State::default();
+        known.slot = slot(ANA);
+        state.accounts.insert(ANA.into(), known);
+        state
+    };
+    // Read, taking in notifications up to 7: an older event's announcement
+    // (not the room's newest), heard after the read, is old news.
+    let state = state_after(vec![room_told("!a", 0, 7)]);
+    assert_eq!(
+        decide(&state, ANA, &numbered("!a", "$older", 6), false, 1),
+        Decision::Skip
+    );
+    assert_eq!(
+        decide(&state, ANA, &numbered("!a", "$at", 7), false, 1),
+        Decision::Skip
+    );
+    // Told after the read: news.
+    assert!(matches!(
+        decide(&state, ANA, &numbered("!a", "$after", 8), false, 1),
+        Decision::Show(_)
+    ));
+    // Another room's numbers say nothing of this one.
+    assert!(matches!(
+        decide(&state, ANA, &numbered("!b", "$elsewhere", 3), false, 1),
+        Decision::Show(_)
+    ));
+    // A state that still has something unread reads nothing up to it.
+    let state = state_after(vec![room_told("!a", 1, 7)]);
+    assert!(matches!(
+        decide(&state, ANA, &numbered("!a", "$older", 6), false, 1),
+        Decision::Show(_)
+    ));
+    // Without a number (an older backend): as before.
+    let state = state_after(vec![room_told("!a", 0, 7)]);
+    assert!(matches!(
+        decide(&state, ANA, &notification("!a", "$plain"), false, 1),
+        Decision::Show(_)
+    ));
+}
+
+#[test]
+fn a_numbered_announcement_heard_before_the_read_shows_and_the_read_closes_it() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room_told("!a", 1, 4)]),
+        )
+        .await;
+        let notifications = sub_of(&notifier, "notifications", ANA);
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        // Announcement first, then the read that took it in.
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(numbered("!a", "$first", 5)).unwrap(),
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": room_told("!a", 0, 5)})],
+            ))
+            .await;
+        assert!(recorder.closed.lock().unwrap().iter().any(|close| matches!(
+            close,
+            Close::Rooms { room_ids, .. } if room_ids == &vec!["!a".to_owned()]
+        )));
+        // The read first, then an announcement it took in: nothing shows.
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(numbered("!a", "$second", 5)).unwrap(),
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+        // One told after the read shows.
+        notifier
+            .take_in(snap(
+                notifications,
+                serde_json::to_value(numbered("!a", "$third", 6)).unwrap(),
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 2);
+    });
 }
 
 /// An output that writes down what it is asked, and can hold shows.

@@ -124,6 +124,7 @@ mod tests {
             matched: None,
             ts: None,
             shield: None,
+            seq: None,
         }
     }
 

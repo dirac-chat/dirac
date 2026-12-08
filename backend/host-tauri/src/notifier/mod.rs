@@ -313,6 +313,9 @@ pub struct RoomKnown {
     pub latest: Option<u64>,
     /// The newest event the room holds.
     pub latest_id: Option<String>,
+    /// The highest `seq` of the room's notifications its unread state takes
+    /// in (`Unread::told`).
+    pub told: Option<u64>,
     /// The account's receipt is past every message: a read, where a count
     /// that only dropped for a moment (a homeserver's sample) is not.
     pub read_all: bool,
@@ -337,6 +340,7 @@ impl From<&RoomSummary> for RoomKnown {
                 .as_ref()
                 .filter(|latest| !latest.local)
                 .and_then(|latest| latest.event_id.clone()),
+            told: room.unread.told,
             read_all: room.unread.messages == 0,
         }
     }
@@ -376,6 +380,10 @@ struct AccountKnown {
     /// reach the notifier after the read's update of the room (two
     /// streams): it is old news then.
     read_events: HashMap<String, VecDeque<String>>,
+    /// Per room, the highest `seq` a state of it that reads everything
+    /// took in: a notification numbered up to it was read, whenever its
+    /// announcement arrives (the backend numbers what it tells in order).
+    read_through: HashMap<String, u64>,
 }
 
 /// How many events read `AccountKnown::read_events` keeps per room.
@@ -426,11 +434,20 @@ impl AccountKnown {
         }
     }
 
-    /// Whether the event was the newest of its room when the room was read.
+    /// Whether the room was read past the notification: numbered at or
+    /// below what a state of the room that reads everything took in, or the
+    /// event the room's newest when it was read.
     fn read_already(&self, notification: &Notification) -> bool {
-        self.read_events
-            .get(&notification.room_id)
-            .is_some_and(|read| read.contains(&notification.event_id))
+        let numbered = notification.seq.is_some_and(|seq| {
+            self.read_through
+                .get(&notification.room_id)
+                .is_some_and(|through| seq <= *through)
+        });
+        numbered
+            || self
+                .read_events
+                .get(&notification.room_id)
+                .is_some_and(|read| read.contains(&notification.event_id))
     }
 }
 
@@ -488,6 +505,14 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
         }
         if !now.as_ref().is_some_and(|room| room.invited) {
             known.seen_invites.remove(&room_id);
+        }
+        if let Some(room) = &now
+            && room.read_all
+            && !room.unread
+            && let Some(told) = room.told
+        {
+            let through = known.read_through.entry(room_id.clone()).or_default();
+            *through = (*through).max(told);
         }
         match now {
             Some(room) => known.rooms.insert(room_id, room),
