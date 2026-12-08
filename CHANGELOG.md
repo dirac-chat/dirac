@@ -37,6 +37,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Recent encrypted messages become readable without reloading when another device backs up the missing room key.
 - Deleted messages stay out of notifications when their encryption keys arrive late.
 - An account stays signed in across reloads and restarts on homeservers that renew sign-ins every few minutes: Dirac saves each renewed sign-in before using it, where a reload at the wrong moment, or a save that failed, could leave the account unable to continue and shown as signed out by its homeserver.
+- Deleted text stays deleted in pinned messages, threads, and timelines opened at a message.
 - Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
 - Account and space pictures stay visible on the rail when you switch accounts.
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
