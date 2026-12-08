@@ -4,9 +4,11 @@
 // closes; far more messages and a reply to it follow. The second reaches the
 // homeserver through a gate that holds the key backup's download and refuses
 // the keys of single rooms or messages: its reply line shows the message
-// undecryptable, the room is closed, the keys arrive, and the reply line of
-// the room opened again shows the message. It needs what the `app` suite
-// needs, and an account that has never used encryption; see the README.
+// undecryptable, the room is closed for a second one whose reply line's
+// message is still being fetched when the keys arrive: that line shows its
+// message once the fetch answers, and the reply line of the first room opened
+// again shows its message. It needs what the `app` suite needs, and an
+// account that has never used encryption; see the README.
 
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -34,6 +36,7 @@ const browser = await launchBackendBrowser(browserName);
 const PATIENCE = { timeout: 60_000 };
 const FILLERS = 120;
 const QUESTION = 'The lighthouse keeper asks for the tide table';
+const QUESTION2 = 'The pier master asks when the ferry leaves';
 const FAILED = 'Failed to load message';
 
 const errors = [];
@@ -42,9 +45,13 @@ const consoleLines = [];
 const pages = [];
 
 // The gate in front of the homeserver for the second device: the backup's
-// whole download is held, the keys of single rooms or messages refused.
+// whole download is held, the keys of single rooms or messages refused; and
+// the fetch of one message (`heldEvent`) held until `heldFetch` is released.
 const download = holdRequests();
 let downloads = 0;
+const heldFetch = holdRequests();
+let heldEvent;
+let heldFetches = 0;
 const upstreamAgent = new http.Agent();
 const gate = http.createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
@@ -66,6 +73,15 @@ const gate = http.createServer(async (request, response) => {
     }
     downloads += 1;
     await download.pending;
+  }
+  const path = decodeURIComponent(url.pathname);
+  if (
+    request.method === 'GET' &&
+    heldEvent &&
+    (path.endsWith(`/event/${heldEvent}`) || path.includes(`/context/${heldEvent}`))
+  ) {
+    heldFetches += 1;
+    await heldFetch.pending;
   }
   if (response.destroyed) return;
   const upstream = new URL(homeserver);
@@ -128,7 +144,13 @@ const run = async () => {
       { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
     ],
   });
-  const harbor = await outside.createRoom({ name: 'Harbor', preset: 'private_chat' });
+  const pier = await outside.createRoom({
+    name: 'Pier log',
+    preset: 'private_chat',
+    initial_state: [
+      { type: 'm.room.encryption', state_key: '', content: { algorithm: 'm.megolm.v1.aes-sha2' } },
+    ],
+  });
   const roomRow = (page) =>
     page.locator(`[data-room-id="${vault}"]:not([data-testid])`).getByText('Tide log', {
       exact: true,
@@ -152,9 +174,19 @@ const run = async () => {
   await first.getByTestId('timeline').getByText(QUESTION, { exact: true }).waitFor(PATIENCE);
   const sealed = (await outside.latest(vault)).find((event) => event.type === 'm.room.encrypted');
   assert.ok(sealed, 'the question has an encrypted server event');
+  // A second question in another room, under a key of its own.
+  await first
+    .locator(`[data-room-id="${pier}"]:not([data-testid])`)
+    .getByText('Pier log', { exact: true })
+    .click();
+  await first.getByTestId('room-title').getByText('Pier log', { exact: true }).waitFor(PATIENCE);
+  await say(first, QUESTION2);
+  await first.getByTestId('timeline').getByText(QUESTION2, { exact: true }).waitFor(PATIENCE);
+  const sealed2 = (await outside.latest(pier)).find((event) => event.type === 'm.room.encrypted');
+  assert.ok(sealed2, 'the second question has an encrypted server event');
   await eventually(async () => {
     const version = await outside.get('/room_keys/version').catch(() => undefined);
-    return version && version.count > 0;
+    return version && version.count > 1;
   }, PATIENCE);
   await first.context().close();
 
@@ -168,6 +200,16 @@ const run = async () => {
     body: 'High water at six',
     'm.relates_to': { 'm.in_reply_to': { event_id: sealed.event_id } },
   });
+  for (let index = 1; index <= FILLERS; index += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    await outside.send(pier, `berth ${index}`);
+  }
+  await outside.sendEvent(pier, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'At noon',
+    'm.relates_to': { 'm.in_reply_to': { event_id: sealed2.event_id } },
+  });
+  heldEvent = sealed2.event_id;
 
   // The second device verifies itself with the Recovery Key; the backup's
   // download stays held.
@@ -194,18 +236,31 @@ const run = async () => {
     return shown.length > 0 && !shown.includes(QUESTION);
   }, PATIENCE);
 
-  // The room is closed, and the keys arrive.
+  // The room is closed for another, whose reply line's message is being
+  // fetched when the keys arrive.
   await second
-    .locator(`[data-room-id="${harbor}"]:not([data-testid])`)
-    .getByText('Harbor', { exact: true })
+    .locator(`[data-room-id="${pier}"]:not([data-testid])`)
+    .getByText('Pier log', { exact: true })
     .click(PATIENCE);
-  await second.getByTestId('room-title').getByText('Harbor', { exact: true }).waitFor(PATIENCE);
+  await second.getByTestId('room-title').getByText('Pier log', { exact: true }).waitFor(PATIENCE);
+  await eventually(async () => heldFetches > 0, PATIENCE);
   download.release();
   await second
     .locator('[data-testid="recovery-tab"][data-need="keys"]')
     .waitFor({ state: 'detached', ...PATIENCE });
 
-  // Opened again, the reply line shows the question.
+  // The fetch answers after the keys came: its line shows the question,
+  // without the room being opened again.
+  heldFetch.release();
+  await second
+    .getByTestId('timeline')
+    .locator('[data-item-id]')
+    .filter({ has: second.getByText('At noon', { exact: true }) })
+    .locator(`button[data-event-id="${sealed2.event_id}"]`)
+    .getByText(QUESTION2)
+    .waitFor(PATIENCE);
+
+  // Opened again, the first room's reply line shows its question.
   await roomRow(second).click(PATIENCE);
   await line.getByText(QUESTION).waitFor(PATIENCE);
 };
@@ -227,7 +282,9 @@ try {
     console.error(['CONSOLE', ...lines].join(' | '));
     throw error;
   }
-  console.log(JSON.stringify({ browser: browserName, keysWhileClosed: true }));
+  console.log(
+    JSON.stringify({ browser: browserName, keysWhileClosed: true, keysWhileFetched: true })
+  );
 } finally {
   await browser.close();
   gate.close();

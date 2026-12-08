@@ -227,6 +227,9 @@ impl State {
         for (_, target) in idle.into_iter().take(unused - KEPT) {
             self.entries.remove(&target);
         }
+        // Key arrivals are counted only for rooms with an event kept.
+        let rooms: HashSet<&OwnedRoomId> = self.entries.keys().map(|(room, _)| room).collect();
+        self.keys.retain(|room, _| rooms.contains(room));
     }
 }
 
@@ -292,6 +295,9 @@ impl Drop for Interest {
             }
         }
         state.trim();
+        drop(state);
+        // An idle worker hears of it, and ends when nothing is shown.
+        inner.wake.notify_one();
     }
 }
 
@@ -312,6 +318,48 @@ impl Replies {
     /// The changes of what is shown of events, by room and event.
     pub(super) fn subscribe(&self) -> broadcast::Receiver<Target> {
         self.inner.changed.subscribe()
+    }
+
+    /// The timeline of `interest` shows replies to `shown` of `room_id` now
+    /// and to no other: the ones it no longer shows (removed rows, a reset,
+    /// a line the timeline itself filled since) are let go, as when the
+    /// stream closes.
+    pub(super) fn keep_only(
+        &self,
+        interest: &mut Interest,
+        room_id: &RoomId,
+        shown: &HashSet<OwnedEventId>,
+    ) {
+        let gone: Vec<Target> = interest
+            .targets
+            .iter()
+            .filter(|(room, event)| room == room_id && !shown.contains(event))
+            .cloned()
+            .collect();
+        if gone.is_empty() {
+            return;
+        }
+        let mut state = self.inner.state.lock().unwrap();
+        for target in gone {
+            interest.targets.remove(&target);
+            let Some(entry) = state.entries.get_mut(&target) else {
+                continue;
+            };
+            entry.waiters = entry.waiters.saturating_sub(1);
+            if entry.waiters > 0 {
+                continue;
+            }
+            if let Some(running) = entry.running.take() {
+                running.abort.abort();
+            }
+            if entry.shown == Shown::Loading {
+                state.entries.remove(&target);
+            }
+        }
+        // Queued ones are skipped when their turn comes.
+        state.trim();
+        drop(state);
+        self.inner.wake.notify_one();
     }
 
     /// What a reply line shows of `event_id` of `room_id` now.
@@ -480,7 +528,7 @@ async fn work(
             Some((target, outcome)) = running.next() => {
                 let Ok(outcome) = outcome else { continue };
                 let Some(inner) = inner.upgrade() else { break };
-                finish(&inner, &client, &me, target, outcome).await;
+                finish(&inner, &client, target, outcome).await;
             }
             Some(received) = keys.next() => {
                 let Some(inner) = inner.upgrade() else { break };
@@ -638,26 +686,10 @@ fn start(
 }
 
 /// Applies what a fetch came to.
-async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, outcome: Outcome) {
-    // A key that arrived during the fetch may decrypt what it brought.
-    let outcome = match outcome {
-        Outcome::Ready {
-            sealed: Some(sealed),
-            summary,
-            edit,
-        } if keys_since(inner, &target) => match client.get_room(&target.0) {
-            Some(room) => {
-                let search = inner.search.lock().unwrap().upgrade();
-                resolve(&room, me, &target.1, Some(sealed), search).await
-            }
-            None => Outcome::Ready {
-                summary,
-                edit,
-                sealed: None,
-            },
-        },
-        outcome => outcome,
-    };
+async fn finish(inner: &Inner, client: &Client, target: Target, outcome: Outcome) {
+    // A key that arrived during the fetch may decrypt what it brought: read
+    // again as ordinary, cancelable work (below), not here.
+    let keys_moved = keys_since(inner, &target);
     let left = client
         .get_room(&target.0)
         .is_some_and(|room| room.state() != RoomState::Joined);
@@ -691,6 +723,9 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
             }
             entry.shown = Shown::Ready(summary);
             entry.unchecked = false;
+            if sealed.is_some() && keys_moved && entry.redacted.is_none() {
+                again = true;
+            }
             entry.sealed = sealed.filter(|_| entry.redacted.is_none());
             entry.failures = 0;
             entry.not_before = None;
@@ -948,9 +983,9 @@ async fn resolve(
     let mut sealed = sealed;
     let mut fresh = false;
     let (event, raw, copies, deleted) = loop {
-        let (event, edits) = match sealed.take() {
-            Some(sealed) => (sealed, Vec::new()),
-            None => match load(room, event_id, fresh, Some(single_attempt())).await {
+        let (event, edits, cached) = match sealed.take() {
+            Some(sealed) => (sealed, Vec::new(), true),
+            None => match load_from(room, event_id, fresh, Some(single_attempt())).await {
                 Ok(loaded) => loaded,
                 Err(error) => return failure(&error),
             },
@@ -981,6 +1016,10 @@ async fn resolve(
             && let Some(bundled) = super::mentions::bundled_edit_of(room, &raw).await
         {
             copies.push(bundled);
+        } else if !cached && copies.is_empty() && !super::mentions::redacted(&raw) {
+            // A homeserver that bundles no edit with the event (Tuwunel) is
+            // asked for its newest edits, as for a fresh read.
+            copies.extend(newest_edits(room, event_id).await);
         }
         let Some(search) = &search else {
             break (event, raw, copies, false);
@@ -1049,6 +1088,27 @@ async fn resolve(
     }
 }
 
+/// The newest edits the homeserver has of `event_id`, as raw events; none
+/// when it cannot say now.
+async fn newest_edits(room: &Room, event_id: &EventId) -> Vec<Value> {
+    let options = matrix_sdk::room::RelationsOptions {
+        dir: matrix_sdk::ruma::api::Direction::Backward,
+        limit: Some(matrix_sdk::ruma::UInt::from(10u32)),
+        include_relations: matrix_sdk::room::IncludeRelations::RelationsOfType(
+            RelationType::Replacement,
+        ),
+        ..Default::default()
+    };
+    match room.relations(event_id.to_owned(), options).await {
+        Ok(page) => page
+            .chunk
+            .iter()
+            .filter_map(|edit| raw_value(edit.raw()))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
 /// One request, without retries of the HTTP client's own: the worker
 /// decides.
 fn single_attempt() -> RequestConfig {
@@ -1064,22 +1124,37 @@ pub(super) async fn load(
     fresh: bool,
     config: Option<RequestConfig>,
 ) -> matrix_sdk::Result<(TimelineEvent, Vec<TimelineEvent>)> {
+    load_from(room, event_id, fresh, config)
+        .await
+        .map(|(event, edits, _)| (event, edits))
+}
+
+/// [`load`], and whether the event came from the room's cache.
+async fn load_from(
+    room: &Room,
+    event_id: &EventId,
+    fresh: bool,
+    config: Option<RequestConfig>,
+) -> matrix_sdk::Result<(TimelineEvent, Vec<TimelineEvent>, bool)> {
     if !fresh
         && let Some((cache, _handles)) = crate::util::room_event_cache(room).await
         && let Ok(Some(found)) = cache
             .find_event_with_relations(event_id, Some(vec![RelationType::Replacement]))
             .await
     {
-        return Ok(found);
+        return Ok((found.0, found.1, true));
     }
     match room.event(event_id, config).await {
-        Ok(event) => Ok((event, Vec::new())),
+        Ok(event) => Ok((event, Vec::new(), false)),
         // Without the members of a large room: one event is wanted.
         Err(error) if refused(&error) && room.state() == RoomState::Joined => match room
             .event_with_context(event_id, true, uint!(0), config)
             .await
         {
-            Ok(context) => context.event.map(|event| (event, Vec::new())).ok_or(error),
+            Ok(context) => context
+                .event
+                .map(|event| (event, Vec::new(), false))
+                .ok_or(error),
             Err(context_error) => Err(context_error),
         },
         Err(error) => Err(error),
@@ -1234,11 +1309,9 @@ mod tests {
             },
         );
         // The answer still has the words.
-        let me = user_id!("@me:example.org");
         finish(
             &replies.inner,
             &offline_client().await,
-            me,
             target(),
             Outcome::Ready {
                 summary: summary("the words"),
@@ -1276,12 +1349,10 @@ mod tests {
     #[tokio::test]
     async fn a_refusal_withdraws_a_copy_shown_before() {
         let (replies, _interest, abort) = running();
-        let me = user_id!("@me:example.org");
         let client = offline_client().await;
         finish(
             &replies.inner,
             &client,
-            me,
             target(),
             Outcome::Ready {
                 summary: summary("the words"),
@@ -1304,21 +1375,19 @@ mod tests {
             keys: 0,
             outdated: false,
         });
-        finish(&replies.inner, &client, me, target(), Outcome::Gone).await;
+        finish(&replies.inner, &client, target(), Outcome::Gone).await;
         assert_eq!(shown(&replies), Embedded::Unavailable);
     }
 
     #[tokio::test]
     async fn a_refusal_keeps_a_quote_shown_deleted() {
         let (replies, _interest, abort) = running();
-        let me = user_id!("@me:example.org");
         let client = offline_client().await;
         let mut deleted = summary("the words");
         deleted.body = EventBody::Redacted { reason: None };
         finish(
             &replies.inner,
             &client,
-            me,
             target(),
             Outcome::Ready {
                 summary: deleted,
@@ -1341,7 +1410,7 @@ mod tests {
             outdated: false,
         });
         // Read again, and the homeserver no longer gives a deleted message.
-        finish(&replies.inner, &client, me, target(), Outcome::Gone).await;
+        finish(&replies.inner, &client, target(), Outcome::Gone).await;
         let Embedded::Ready { event } = shown(&replies) else {
             panic!("the quote is shown deleted");
         };
@@ -1351,11 +1420,9 @@ mod tests {
     #[tokio::test]
     async fn a_change_of_the_ignored_users_reads_every_event_again() {
         let (replies, _interest, _) = running();
-        let me = user_id!("@me:example.org");
         finish(
             &replies.inner,
             &offline_client().await,
-            me,
             target(),
             Outcome::Gone,
         )
@@ -1382,11 +1449,9 @@ mod tests {
     #[tokio::test]
     async fn a_redaction_heard_after_shows_the_shown_event_deleted() {
         let (replies, _interest, _) = running();
-        let me = user_id!("@me:example.org");
         finish(
             &replies.inner,
             &offline_client().await,
-            me,
             target(),
             Outcome::Ready {
                 summary: summary("the words"),
@@ -1415,11 +1480,9 @@ mod tests {
     #[tokio::test]
     async fn the_deletion_of_the_edit_a_quote_reads_after_reads_it_again() {
         let (replies, _interest, _) = running();
-        let me = user_id!("@me:example.org");
         finish(
             &replies.inner,
             &offline_client().await,
-            me,
             target(),
             Outcome::Ready {
                 summary: summary("the edited words"),
@@ -1483,11 +1546,9 @@ mod tests {
         let (replies, _interest, _) = running();
         let (room_id, event_id) = target();
         hear(&replies.inner, Heard::Edited { room_id, event_id });
-        let me = user_id!("@me:example.org");
         finish(
             &replies.inner,
             &offline_client().await,
-            me,
             target(),
             Outcome::Ready {
                 summary: summary("before the edit"),
@@ -1511,7 +1572,6 @@ mod tests {
         finish(
             &replies.inner,
             &client,
-            me,
             target(),
             Outcome::Retry {
                 after: Some(Duration::from_secs(7)),
@@ -1537,7 +1597,6 @@ mod tests {
     #[tokio::test]
     async fn keys_for_its_room_decrypt_an_event_shown_undecrypted_again() {
         let (replies, _interest, _) = running();
-        let me = user_id!("@me:example.org");
         let sealed = TimelineEvent::from_utd(
             matrix_sdk::ruma::serde::Raw::from_json_string(
                 serde_json::json!({
@@ -1558,7 +1617,6 @@ mod tests {
         finish(
             &replies.inner,
             &offline_client().await,
-            me,
             target(),
             Outcome::Ready {
                 summary: summary("sealed"),
@@ -1628,6 +1686,31 @@ mod tests {
             replies.inner.state.lock().unwrap().queue.front(),
             Some(&target())
         );
+    }
+
+    #[tokio::test]
+    async fn a_row_no_longer_shown_lets_its_fetch_go() {
+        let (replies, mut interest, abort) = running();
+        let kept = (
+            owned_room_id!("!room:example.org"),
+            event_id!("$kept").to_owned(),
+        );
+        {
+            let mut state = replies.inner.state.lock().unwrap();
+            let mut entry = Entry::new(2);
+            entry.waiters = 1;
+            state.entries.insert(kept.clone(), entry);
+        }
+        interest.targets.insert(kept.clone());
+        // The row replying to the target is removed; the other stays.
+        let shown: HashSet<OwnedEventId> = [kept.1.clone()].into();
+        replies.keep_only(&mut interest, &target().0, &shown);
+        assert!(abort.is_aborted(), "the fetch nobody shows ends");
+        let state = replies.inner.state.lock().unwrap();
+        assert!(!state.entries.contains_key(&target()));
+        assert_eq!(state.entries[&kept].waiters, 1);
+        drop(state);
+        assert_eq!(interest.targets, [kept].into());
     }
 
     #[tokio::test]

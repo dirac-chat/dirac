@@ -1626,6 +1626,21 @@ impl Active {
                         load_references(&mut diff_values(diff), LoadOn::Shown);
                         want_replies(&mut interest, &mut diff_values(diff));
                     }
+                    // Lines no longer shown (removed rows, a target the
+                    // timeline now holds) are let go; not while the timeline
+                    // is cleared or reset, which shows its rows again at once.
+                    let resets = batch
+                        .iter()
+                        .any(|diff| matches!(diff, VectorDiff::Clear | VectorDiff::Reset { .. }));
+                    if !resets {
+                        let shown: HashSet<OwnedEventId> = items
+                            .iter()
+                            .filter_map(|item| reply_target(item.as_event()?))
+                            .collect();
+                        self.timelines
+                            .replies
+                            .keep_only(&mut interest, room.room_id(), &shown);
+                    }
                     emitter.diff(
                         &batch
                             .into_iter()

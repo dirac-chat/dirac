@@ -58,6 +58,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button, and at a large Page Zoom they move to a row of their own so every button stays on the screen.
 - Message search leaves out messages from people you ignore, including when it counts results.
 - A thread's summary under the message it starts at (its number of replies and the latest one) stays after Dirac is reloaded or restarted.
+- The quote above a reply to an older edited message shows the latest edit also on homeservers that do not send edits along with the message.
 - Nothing shows the name or words of someone you ignore where a message is quoted or previewed: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results show nothing of them, also after a reload. All of it shows again once you stop ignoring them.
 - A message search result that answers another message shows the message it answers above it.
 - The quote above a reply never shows a message this device already knows was deleted, also when you come back to a room after a while.

@@ -29,7 +29,7 @@ const browser = engines[browserName]
   : await chromium.launch({ channel: browserName, headless: true });
 
 const PATIENCE = { timeout: 60_000 };
-// REPLY_FETCH_ONLY=limit,context,redaction,mismatch,competing,missing,pinned,pinned-old,reload
+// REPLY_FETCH_ONLY=limit,context,redaction,mismatch,competing,missing,pinned,pinned-old,reload,teardown
 // runs only those steps; so does the same list in `tmp/reply-fetch-only`.
 const onlyFile = new URL('../tmp/reply-fetch-only', import.meta.url);
 const only = (
@@ -407,6 +407,31 @@ const run = async () => {
       .waitFor(PATIENCE);
     if (runs('redaction')) await line(8).getByText(DELETED).waitFor(PATIENCE);
   }
+  if (runs('teardown')) {
+    // Signing out while a fetch is held: the account ends cleanly, and the
+    // answer that comes afterwards changes nothing.
+    // A new reply to an old message the room never loaded: its fetch is
+    // held.
+    const teardown = holdRequests();
+    const oldOne = fillers[4];
+    rules.set(oldOne, { held: () => teardown.pending });
+    await answer('A very late answer', oldOne);
+    await eventually(async () => requestsFor(oldOne).length >= 1, PATIENCE);
+    await page.getByTestId('account-tab').click();
+    await page.getByRole('button', { name: 'Logout', exact: true }).click();
+    await page
+      .getByTestId('logout-dialog')
+      .getByRole('button', { name: 'Logout', exact: true })
+      .click();
+    await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+    teardown.release();
+    await delay(2000);
+    assert.ok(
+      await page.locator('input[name="usernameInput"]').isVisible(),
+      'the sign-in page stays after the held answer'
+    );
+    assert.deepEqual(errors, [], 'no page error after signing out during a fetch');
+  }
   await context.close();
 };
 
@@ -434,6 +459,7 @@ try {
       pinnedDeletion: true,
       olderPinDeletedWhileRead: true,
       afterReload: true,
+      signedOutDuringAFetch: true,
       missingFails: true,
     })
   );
