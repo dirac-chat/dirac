@@ -37,12 +37,34 @@ impl Output for Android {
     ) -> BoxFuture<'a, Result<(), String>> {
         let request = wire::post(shown, settings).to_string();
         Box::pin(async move {
-            let posted = blocking(move || {
+            // Returns once Android lists the notification, which takes a
+            // moment: off the async runtime's workers.
+            let answer = blocking(move || {
                 call(|env, class, context| {
                     let json = env.new_string(&request)?;
                     env.call_static_method(
                         class,
                         jni_str!("post"),
+                        jni_sig!("(Landroid/content/Context;Ljava/lang/String;)I"),
+                        &[JValue::Object(context), JValue::Object(&json)],
+                    )?
+                    .i()
+                })
+            })
+            .await?;
+            posted(answer, shown)
+        })
+    }
+
+    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, Result<(), String>> {
+        let request = wire::cancel(close).to_string();
+        Box::pin(async move {
+            let gone = blocking(move || {
+                call(|env, class, context| {
+                    let json = env.new_string(&request)?;
+                    env.call_static_method(
+                        class,
+                        jni_str!("cancel"),
                         jni_sig!("(Landroid/content/Context;Ljava/lang/String;)Z"),
                         &[JValue::Object(context), JValue::Object(&json)],
                     )?
@@ -50,32 +72,32 @@ impl Output for Android {
                 })
             })
             .await?;
-            if posted {
+            if gone {
                 Ok(())
             } else {
-                Err("the app may not post notifications".to_owned())
+                Err("Android still shows what was to be closed".to_owned())
             }
         })
     }
 
-    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()> {
-        let request = wire::cancel(close).to_string();
+    fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
         Box::pin(async move {
             let done = blocking(move || {
                 call(|env, class, context| {
-                    let json = env.new_string(&request)?;
                     env.call_static_method(
                         class,
-                        jni_str!("cancel"),
-                        jni_sig!("(Landroid/content/Context;Ljava/lang/String;)V"),
-                        &[JValue::Object(context), JValue::Object(&json)],
-                    )?;
-                    Ok(())
+                        jni_str!("hideText"),
+                        jni_sig!("(Landroid/content/Context;)Z"),
+                        &[JValue::Object(context)],
+                    )?
+                    .z()
                 })
             })
-            .await;
-            if let Err(error) = done {
-                tracing::warn!("notifications could not be closed: {error}");
+            .await?;
+            if done {
+                Ok(())
+            } else {
+                Err("Android did not take every change".to_owned())
             }
         })
     }
@@ -86,6 +108,19 @@ impl Output for Android {
                 .z()
         })
         .unwrap_or(false)
+    }
+}
+
+/// What `DiracNotifications.post` answered, for `shown`: listed by Android
+/// (1), not taken (0), or not shown because the user turned the app's
+/// notifications or that kind off (2), which settles a message but fails
+/// the test Settings asks for.
+fn posted(answer: i32, shown: &Shown) -> Result<(), String> {
+    match answer {
+        1 => Ok(()),
+        2 if !matches!(shown, Shown::Test) => Ok(()),
+        2 => Err("the app may not post notifications".to_owned()),
+        _ => Err("Android did not take the notification".to_owned()),
     }
 }
 

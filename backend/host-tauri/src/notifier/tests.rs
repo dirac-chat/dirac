@@ -376,6 +376,10 @@ struct Recorder {
     in_front: std::sync::atomic::AtomicBool,
     /// When set, a show waits for a permit.
     gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// The system keeps showing what it is asked to close.
+    closes_fail: std::sync::atomic::AtomicBool,
+    /// How many times what messages say was taken out.
+    texts_hidden: std::sync::atomic::AtomicUsize,
 }
 
 impl Output for Recorder {
@@ -390,9 +394,22 @@ impl Output for Recorder {
         })
     }
 
-    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()> {
+    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, Result<(), String>> {
         self.closed.lock().unwrap().push(close.clone());
-        Box::pin(async {})
+        let fails = self.closes_fail.load(std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async move {
+            if fails {
+                Err("still shown".to_owned())
+            } else {
+                Ok(())
+            }
+        })
+    }
+
+    fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
+        self.texts_hidden
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(async { Ok(()) })
     }
 
     fn in_front(&self) -> bool {
@@ -1007,7 +1024,15 @@ fn a_room_read_elsewhere_closes_its_notification_and_wins_over_older_news() {
         let read = sub_of(&notifier, "readElsewhere", ANA);
         // The value a subscription starts with.
         notifier.take_in(snap(read, Value::Null)).await;
-        assert!(recorder.closed.lock().unwrap().is_empty());
+        // Nothing closed but what accounts no longer signed in left.
+        assert!(
+            recorder
+                .closed
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|close| matches!(close, Close::Except { .. }))
+        );
         notifier
             .take_in(snap(read, json!({"roomId": "!a", "seq": 1})))
             .await;
@@ -1223,8 +1248,8 @@ fn a_post_android_refused_is_neither_recorded_nor_acknowledged() {
         fn show<'a>(&'a self, _: &'a Shown, _: Settings) -> BoxFuture<'a, Result<(), String>> {
             Box::pin(async { Err("no permission".to_owned()) })
         }
-        fn close<'a>(&'a self, _: &'a Close) -> BoxFuture<'a, ()> {
-            Box::pin(async {})
+        fn close<'a>(&'a self, _: &'a Close) -> BoxFuture<'a, Result<(), String>> {
+            Box::pin(async { Ok(()) })
         }
     }
     let notifier = Notifier::new(Arc::new(Refusing), Trigger::Native, None);
@@ -1275,4 +1300,153 @@ fn the_linux_app_neither_asks_to_acknowledge_nor_acknowledges() {
         Up::Req { .. } => false,
         _ => true,
     }));
+}
+
+#[test]
+fn a_read_elsewhere_the_system_still_shows_is_not_acknowledged() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        following(
+            &notifier,
+            vec![account(ANA, "ready")],
+            json!([room("!a", "Alpha", 1)]),
+        )
+        .await;
+        let read = sub_of(&notifier, "readElsewhere", ANA);
+        recorder
+            .closes_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        notifier
+            .take_in(snap(read, json!({"roomId": "!a", "seq": 3})))
+            .await;
+        // Not applied: the push of the read is handed over again.
+        assert!(acked(&notifier).1.is_empty());
+        recorder
+            .closes_fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        notifier
+            .take_in(snap(read, json!({"roomId": "!a", "seq": 4})))
+            .await;
+        assert_eq!(acked(&notifier).1, vec![4]);
+    });
+}
+
+#[test]
+fn turning_message_content_off_takes_the_text_out_of_what_shows() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    let hidden = || {
+        recorder
+            .texts_hidden
+            .load(std::sync::atomic::Ordering::SeqCst)
+    };
+    tauri::async_runtime::block_on(async {
+        let on = Settings::default();
+        notifier.set_settings(on).await;
+        assert_eq!(hidden(), 0);
+        let off = Settings {
+            content: false,
+            ..on
+        };
+        notifier.set_settings(off).await;
+        assert_eq!(hidden(), 1);
+        // Already off, or the sound switch alone: nothing more to take out.
+        notifier
+            .set_settings(Settings {
+                sound: false,
+                ..off
+            })
+            .await;
+        notifier.set_settings(on).await;
+        assert_eq!(hidden(), 1);
+    });
+}
+
+#[test]
+fn switches_that_cannot_be_read_show_no_message_content() {
+    let dir = temp_dir("unreadable-switches");
+    let file = dir.join(SETTINGS_FILE);
+    let new = || {
+        Notifier::new(
+            Arc::new(Recorder::default()),
+            Trigger::Native,
+            Some(dir.clone()),
+        )
+    };
+    // None kept yet, or not readable: no content, the rest as by default.
+    assert_eq!(
+        new().settings(),
+        Settings {
+            enabled: true,
+            sound: true,
+            content: false
+        }
+    );
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(&file, b"{not json").unwrap();
+    assert!(!new().settings().content);
+    std::fs::write(&file, br#"{"enabled":true,"sound":false}"#).unwrap();
+    assert_eq!(
+        new().settings(),
+        Settings {
+            enabled: true,
+            sound: false,
+            content: false
+        }
+    );
+    std::fs::write(&file, br#"{"enabled":true,"sound":true,"content":true}"#).unwrap();
+    let notifier = new();
+    assert!(notifier.settings().content);
+    // Content off, and the switches cannot be written: the next run must
+    // not find content on.
+    let part = dir.join(format!("{SETTINGS_FILE}.part"));
+    std::fs::create_dir_all(part.join("blocked")).unwrap();
+    tauri::async_runtime::block_on(notifier.set_settings(Settings {
+        content: false,
+        ..notifier.settings()
+    }));
+    assert!(!new().settings().content);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn what_an_account_removed_while_the_app_did_not_run_showed_goes() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    let mut leaving = account(BO, "ready");
+    leaving["cleaning"] = json!({"removing": true, "running": true});
+    tauri::async_runtime::block_on(async {
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "restoring"), leaving])))
+            .await;
+    });
+    let closed = recorder.closed.lock().unwrap();
+    assert!(closed.contains(&Close::Except {
+        accounts: vec![ANA.to_owned()]
+    }));
+    let except = Close::Except {
+        accounts: vec![ANA.to_owned()],
+    };
+    assert!(!except.matches(&Key::Invites {
+        account: ANA.into()
+    }));
+    assert!(except.matches(&Key::Room {
+        account: "@gone:example.org".into(),
+        room_id: "!a".into()
+    }));
+}
+
+#[test]
+fn the_linux_app_closes_nothing_for_accounts_it_does_not_know() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Page, None);
+    tauri::async_runtime::block_on(async {
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "ready")])))
+            .await;
+    });
+    assert!(recorder.closed.lock().unwrap().is_empty());
 }

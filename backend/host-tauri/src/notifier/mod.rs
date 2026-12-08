@@ -123,6 +123,9 @@ pub enum Close {
     },
     /// Every one: notifications went off.
     All,
+    /// Every one of the accounts not among `accounts`: they were signed out
+    /// or removed, perhaps while the notifier did not run (Android).
+    Except { accounts: Vec<String> },
     /// The account's room notifications an earlier run left (posted before
     /// `before`, in milliseconds since the epoch) for rooms that have
     /// nothing unread now. Only where notifications outlive the app
@@ -139,6 +142,7 @@ impl Close {
     pub fn matches(&self, key: &Key) -> bool {
         match (self, key) {
             (Close::All, _) => true,
+            (Close::Except { accounts }, key) => !accounts.iter().any(|a| a == key.account()),
             (Close::Account { account }, key) => key.account() == account,
             (
                 Close::Rooms { account, room_ids },
@@ -218,6 +222,26 @@ pub struct Settings {
     pub content: bool,
 }
 
+impl Settings {
+    /// The switches as a run kept them. What cannot be read shows no
+    /// message content: the user may have turned it off.
+    fn kept(bytes: Option<&[u8]>) -> Settings {
+        let value: Option<Value> = bytes.and_then(|bytes| serde_json::from_slice(bytes).ok());
+        let switch = |name: &str, otherwise: bool| {
+            value
+                .as_ref()
+                .and_then(|value| value.get(name))
+                .and_then(Value::as_bool)
+                .unwrap_or(otherwise)
+        };
+        Settings {
+            enabled: switch("enabled", true),
+            sound: switch("sound", true),
+            content: switch("content", false),
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -255,8 +279,14 @@ pub trait Output: Send + Sync + 'static {
         shown: &'a Shown,
         settings: Settings,
     ) -> BoxFuture<'a, Result<(), String>>;
-    /// Takes away what `close` picks.
-    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()>;
+    /// Takes away what `close` picks: done once the system no longer shows
+    /// it.
+    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, Result<(), String>>;
+    /// Takes what messages say out of every notification shown, as the user
+    /// turned off showing message content.
+    fn hide_text(&self) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
     /// Whether the app is on the screen now.
     fn in_front(&self) -> bool {
         false
@@ -678,10 +708,7 @@ impl Notifier {
             _ => (None, None),
         };
         let settings = match (&settings_file, trigger) {
-            (Some(file), _) => std::fs::read(file)
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default(),
+            (Some(file), _) => Settings::kept(std::fs::read(file).ok().as_deref()),
             (None, Trigger::Page) => Settings {
                 enabled: false,
                 ..Settings::default()
@@ -720,7 +747,7 @@ impl Notifier {
             // What an earlier run left while notifications were off goes.
             if this.trigger == Trigger::Native && !this.settings().enabled {
                 let _turn = this.turn.lock().await;
-                this.output.close(&Close::All).await;
+                let _ = this.output.close(&Close::All).await;
             }
             let mut wait = RETRY_FIRST;
             loop {
@@ -792,12 +819,25 @@ impl Notifier {
                 .and_then(|bytes| ledger::write_private(file, &bytes));
             if let Err(error) = written {
                 tracing::warn!("the notification switches were not kept: {error}");
+                // A run that reads none shows no message content, where the
+                // last kept switches might.
+                if let Err(error) = std::fs::remove_file(file)
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("the old notification switches stay: {error}");
+                }
             }
         }
         let _turn = self.turn.lock().await;
-        // A later call may have turned them on again meanwhile.
-        if !self.settings().enabled {
-            self.output.close(&Close::All).await;
+        // A later call may have changed them again meanwhile.
+        let now = self.settings();
+        if !now.enabled {
+            let _ = self.output.close(&Close::All).await;
+        } else if before.content
+            && !now.content
+            && let Err(error) = self.output.hide_text().await
+        {
+            tracing::warn!("what notifications said was not all taken out: {error}");
         }
     }
 
@@ -928,6 +968,17 @@ impl Notifier {
             .keys()
             .cloned()
             .collect();
+        // On a snapshot: the accounts that stay signed in. Whatever else
+        // shows goes, also what an account removed while the notifier did
+        // not run left (Android).
+        let signed_in: Option<Vec<String>> = data.as_ref().map(|data| {
+            serde_json::from_value::<Vec<AccountSummary>>(data.clone())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|summary| summary.cleaning.is_none())
+                .map(|summary| summary.account)
+                .collect()
+        });
         let (seen, staying) = apply_accounts(followed.into_iter(), data, ops);
         // What is kept of an account that signed out goes first, also when it
         // went while the notifier did not run.
@@ -952,6 +1003,14 @@ impl Notifier {
             }
             if changed {
                 self.save_ledger(&state);
+            }
+        }
+        if self.trigger == Trigger::Native
+            && let Some(accounts) = signed_in
+        {
+            let _turn = self.turn.lock().await;
+            if let Err(error) = self.output.close(&Close::Except { accounts }).await {
+                tracing::warn!("what signed-out accounts left was not all closed: {error}");
             }
         }
         for (account, now) in seen {
@@ -980,7 +1039,8 @@ impl Notifier {
                     }
                 }
                 let _turn = self.turn.lock().await;
-                self.output
+                let _ = self
+                    .output
                     .close(&Close::Account {
                         account: account.clone(),
                     })
@@ -1061,7 +1121,8 @@ impl Notifier {
         self.announced.notify_waiters();
         if !change.settled.is_empty() {
             let _turn = self.turn.lock().await;
-            self.output
+            let _ = self
+                .output
                 .close(&Close::Rooms {
                     account: account.to_owned(),
                     room_ids: change.settled,
@@ -1070,7 +1131,8 @@ impl Notifier {
         }
         if change.invites_gone {
             let _turn = self.turn.lock().await;
-            self.output
+            let _ = self
+                .output
                 .close(&Close::Invites {
                     account: account.to_owned(),
                 })
@@ -1129,7 +1191,7 @@ impl Notifier {
                     before: this.began,
                 }
             };
-            this.output.close(&close).await;
+            let _ = this.output.close(&close).await;
         });
     }
 
@@ -1191,7 +1253,12 @@ impl Notifier {
             }
         };
         let _turn = self.turn.lock().await;
-        self.output.close(&close).await;
+        // Acknowledged only once the system no longer shows it: a push of
+        // the read is handed over again otherwise.
+        if let Err(error) = self.output.close(&close).await {
+            tracing::warn!("a read elsewhere was not applied: {error}");
+            return;
+        }
         self.ack(account, Vec::new(), vec![read.seq]);
     }
 

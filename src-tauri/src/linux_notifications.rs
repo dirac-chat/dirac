@@ -340,8 +340,11 @@ impl Output for LinuxNotifications {
         })
     }
 
-    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, ()> {
-        Box::pin(self.close_matching(move |key| close.matches(key)))
+    fn close<'a>(&'a self, close: &'a Close) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            self.close_matching(move |key| close.matches(key)).await;
+            Ok(())
+        })
     }
 
     // Only once this process holds the backend, which one app at a time

@@ -15,8 +15,6 @@ import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.annotation.SuppressLint
 import android.service.notification.StatusBarNotification
@@ -61,6 +59,15 @@ object DiracNotifications {
   const val EXTRA_OPENS = "chat.dirac.extra.OPENS"
   /** What a notification names on a lock screen that hides the rest. */
   private const val EXTRA_PUBLIC_NAME = "chat.dirac.extra.PUBLIC_NAME"
+  /** Which version of a notification this is (`PostGate`). */
+  private const val EXTRA_VERSION = "chat.dirac.extra.VERSION"
+
+  /** What [post] answers: Android lists the notification. */
+  const val POSTED = 1
+  /** What [post] answers: Android did not take it; try again. */
+  const val NOT_POSTED = 0
+  /** What [post] answers: the user turned Dirac's notifications, or this kind, off. */
+  const val TURNED_OFF = 2
 
   // Notifications are told apart by tag; the ID says the kind.
   private const val ID_ROOM = 1
@@ -74,25 +81,35 @@ object DiracNotifications {
   /** How many messages a room's notification keeps. */
   private const val KEEP_MESSAGES = 6
 
+  // Held for each post and removal: they go to Android one at a time, and
+  // each builds on what the one before left listed.
   private val lock = Any()
+  // Held for the taps, which the activity's thread hands over and takes.
+  private val tapLock = Any()
 
-  /** A notification as Dirac last left it: listed by Android, or about to be. */
+  /** A notification as Android lists it. */
   private class Posted(val tag: String, val id: Int, val notification: Notification, val postTime: Long)
 
-  // Android drops the updates of an app that posts more than five a second
-  // ("Shedding"), and lists a post only a moment after it is made. Every post
-  // goes out through this outbox, one each SEND_GAP_MS at most; a newer
-  // version of a notification still waiting there takes the older one's
-  // place, and the next post builds on the newest version.
-  private const val SEND_GAP_MS = 300L
-  /** How long a post that went out is preferred to Android's list. */
-  private const val SETTLE_MS = 2_000L
-  private val outbox = LinkedHashMap<String, Posted>()
-  private val sent = HashMap<String, Posted>()
-  private var lastSend = 0L
-  private var flushing = false
-  private var appContext: Context? = null
-  private val handler by lazy { Handler(Looper.getMainLooper()) }
+  private var gate: PostGate<Notification>? = null
+
+  // Every post and removal goes through the gate, which says whether Android
+  // has it: the backend takes a notification for shown, and retires the push
+  // that brought it, only then.
+  private fun gate(context: Context): PostGate<Notification> = gate ?: run {
+    val app = context.applicationContext
+    PostGate<Notification>(
+      notify = { tag, id, version, notification ->
+        notification.extras.putLong(EXTRA_VERSION, version)
+        NotificationManagerCompat.from(app).notify(tag, id, notification)
+      },
+      cancel = { tag, id -> NotificationManagerCompat.from(app).cancel(tag, id) },
+      listed = {
+        listedNow(app).map { PostGate.Listed(it.tag ?: "", it.id, it.notification.extras.getLong(EXTRA_VERSION, -1)) }
+      },
+      clock = { SystemClock.elapsedRealtime() },
+      sleep = { Thread.sleep(it) },
+    ).also { gate = it }
+  }
 
   /** Creates Dirac's notification channels; cheap once they exist. */
   @JvmStatic
@@ -137,13 +154,20 @@ object DiracNotifications {
   private fun sound(context: Context, raw: Int): Uri =
     Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/$raw")
 
-  /** Shows or replaces one notification, as the backend's notifier asks. */
+  /**
+   * Shows or replaces one notification, as the backend's notifier asks, and
+   * returns once Android lists it: [POSTED]. [NOT_POSTED] when Android did
+   * not take it, [TURNED_OFF] when the user turned Dirac's notifications, or
+   * the kind's channel, off. Blocks for up to a few seconds: never call it on
+   * the main thread.
+   */
   @JvmStatic
-  fun post(context: Context, json: String): Boolean {
-    if (!allowed(context)) return false
+  fun post(context: Context, json: String): Int {
+    if (!allowed(context)) return TURNED_OFF
     ensureChannels(context)
     val request = JSONObject(json)
-    return synchronized(lock) {
+    if (channelOff(context, request.optString("channel"))) return TURNED_OFF
+    val posted = synchronized(lock) {
       when (request.optString("kind")) {
         "message" -> postMessage(context, request)
         "invites" -> postInvites(context, request)
@@ -151,6 +175,13 @@ object DiracNotifications {
         else -> false
       }
     }
+    return if (posted) POSTED else NOT_POSTED
+  }
+
+  private fun channelOff(context: Context, channel: String): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || channel.isEmpty()) return false
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+    return manager.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE
   }
 
   /**
@@ -158,25 +189,29 @@ object DiracNotifications {
    * invitations (`invites`), every one of `account`, or every one of Dirac's
    * without an account. With `keep`, the account's room notifications for
    * rooms not in it that were posted before `before` (an earlier run's).
+   * Returns once Android no longer lists them: whether it does not.
    */
   @JvmStatic
-  fun cancel(context: Context, json: String) {
+  fun cancel(context: Context, json: String): Boolean {
     val request = JSONObject(json)
-    synchronized(lock) {
+    return synchronized(lock) {
       val account = request.optString("account").takeIf { request.has("account") }
       // One event's message, which is not to be told after all.
       val eventId = request.optString("eventId").takeIf { request.has("eventId") }
       val roomId = request.optString("roomId").takeIf { request.has("roomId") }
       if (account != null && eventId != null && roomId != null) {
-        if (withoutEvent(context, account, roomId, eventId)) return
+        when (withoutEvent(context, account, roomId, eventId)) {
+          true -> return@synchronized true
+          null -> return@synchronized false
+          false -> {}
+        }
       }
       val rooms = request.optJSONArray("roomIds")?.let { strings(it) }
         ?: if (eventId != null && roomId != null) setOf(roomId) else null
       val keep = request.optJSONArray("keep")?.let { strings(it) }
+      val except = request.optJSONArray("except")?.let { strings(it) }
       val before = request.optLong("before", 0)
-      // Android applies a cancel a moment later: what goes now is counted
-      // out of the groups by hand.
-      val gone = mutableSetOf<String>()
+      val gone = mutableListOf<Pair<String, Int>>()
       for (shown in standing(context)) {
         val extras = shown.notification.extras
         val ofAccount = extras.getString(EXTRA_ACCOUNT)
@@ -184,6 +219,8 @@ object DiracNotifications {
         if (account != null && ofAccount != account) continue
         val room = extras.getString(EXTRA_ROOM_ID)
         val goes = when {
+          // Accounts no longer signed in: everything of theirs goes.
+          except != null -> ofAccount !in except
           account == null -> true
           rooms != null -> shown.id == ID_ROOM && room in rooms
           // What an earlier run left: posted before this one began.
@@ -191,27 +228,25 @@ object DiracNotifications {
           request.optBoolean("invites") -> shown.id == ID_INVITES
           else -> true
         }
-        if (goes) {
-          withdraw(context, shown.tag, shown.id)
-          gone.add(shown.tag)
-        }
+        if (goes) gone.add(shown.tag to shown.id)
       }
-      for (shown in standing(context)) {
-        if (shown.id != ID_SUMMARY) continue
-        val of = shown.notification.extras.getString(EXTRA_ACCOUNT) ?: continue
-        if (account != null && of != account) continue
-        // A group goes with its last member.
-        if (members(context, of, gone).isEmpty()) withdraw(context, shown.tag, shown.id)
+      val withdrawn = gate(context).withdraw(gone)
+      // A group goes with its last member.
+      val summaries = standing(context).filter { shown ->
+        val of = shown.notification.extras.getString(EXTRA_ACCOUNT)
+        shown.id == ID_SUMMARY && of != null && (account == null || of == account) && members(context, of).isEmpty()
       }
+      gate(context).withdraw(summaries.map { it.tag to it.id }) && withdrawn
     }
   }
 
   /**
    * Takes one event's message out of its room's notification, silently.
-   * Whether messages are left; with none, the caller removes the
-   * notification.
+   * True when that is done or there was nothing to take out; false when no
+   * message would be left, and the caller removes the notification; null
+   * when Android did not take the update.
    */
-  private fun withoutEvent(context: Context, account: String, room: String, event: String): Boolean {
+  private fun withoutEvent(context: Context, account: String, room: String, event: String): Boolean? {
     val tag = roomTag(account, room)
     val shown = standing(context).firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return true
     val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification)
@@ -225,17 +260,53 @@ object DiracNotifications {
     val updated = NotificationCompat.Builder(context, shown.notification)
       .setStyle(style)
       .setContentText(last.text)
+      // A tap opens the newest message left, not the one taken out.
+      .setContentIntent(tap(context, tag, "room", account, room, last.extras.getString(EXTRA_EVENT_ID)))
       .setSilent(true)
       .build()
-    send(context, tag, ID_ROOM, updated)
-    return true
+    return if (send(context, tag, ID_ROOM, updated)) true else null
   }
 
-  /** The account's notifications besides its summary, less those in `gone`. */
-  private fun members(context: Context, account: String, gone: Set<String> = emptySet()) =
+  /**
+   * Puts "New message" in place of what every room's notification says, as
+   * the user turned off showing message content: no message said before
+   * stays to be read in the shade. Returns once Android lists the changes.
+   */
+  @JvmStatic
+  fun hideText(context: Context): Boolean = synchronized(lock) {
+    var done = true
+    for (shown in standing(context)) {
+      if (shown.id != ID_ROOM) continue
+      val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification) ?: continue
+      if (style.messages.all { it.text?.toString() == HIDDEN }) continue
+      withoutText(style)
+      val updated = NotificationCompat.Builder(context, shown.notification)
+        .setStyle(style)
+        .setContentText(HIDDEN)
+        .setSilent(true)
+        .build()
+      if (!send(context, shown.tag, shown.id, updated)) done = false
+    }
+    done
+  }
+
+  /** What a message says when its content is not shown. */
+  private const val HIDDEN = "New message"
+
+  private fun withoutText(style: NotificationCompat.MessagingStyle) {
+    val hidden = style.messages.map { before ->
+      NotificationCompat.MessagingStyle.Message(HIDDEN, before.timestamp, before.person).also {
+        it.extras.putAll(before.extras)
+      }
+    }
+    style.messages.clear()
+    style.messages.addAll(hidden)
+  }
+
+  /** The account's notifications besides its summary. */
+  private fun members(context: Context, account: String) =
     standing(context).filter {
-      it.id != ID_SUMMARY && it.id != ID_TEST && it.tag !in gone &&
-        it.notification.extras.getString(EXTRA_ACCOUNT) == account
+      it.id != ID_SUMMARY && it.id != ID_TEST && it.notification.extras.getString(EXTRA_ACCOUNT) == account
     }
 
   /**
@@ -276,7 +347,7 @@ object DiracNotifications {
   fun offerTap(intent: Intent?, launch: Boolean = false): Boolean {
     if (intent?.action != ACTION_OPEN || intent.getStringExtra(EXTRA_ACCOUNT) == null) return false
     if (launch && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
-    val listener = synchronized(lock) {
+    val listener = synchronized(tapLock) {
       pendingTap = Intent(intent)
       tapListener
     }
@@ -286,15 +357,15 @@ object DiracNotifications {
 
   /** The tap kept for the page, once. */
   @JvmStatic
-  fun takeTap(): Intent? = synchronized(lock) { pendingTap.also { pendingTap = null } }
+  fun takeTap(): Intent? = synchronized(tapLock) { pendingTap.also { pendingTap = null } }
 
   @JvmStatic
-  fun hasTap(): Boolean = synchronized(lock) { pendingTap != null }
+  fun hasTap(): Boolean = synchronized(tapLock) { pendingTap != null }
 
   /** Who is told when a tap is kept: the plugin, which tells the page. */
   @JvmStatic
   fun onTap(listener: (() -> Unit)?) {
-    synchronized(lock) { tapListener = listener }
+    synchronized(tapLock) { tapListener = listener }
   }
 
   /** Whether one of the app's activities is on screen now. */
@@ -332,77 +403,23 @@ object DiracNotifications {
   private fun allowed(context: Context): Boolean =
     granted(context) && NotificationManagerCompat.from(context).areNotificationsEnabled()
 
-  private fun active(context: Context): List<StatusBarNotification> {
+  private fun listedNow(context: Context): List<StatusBarNotification> {
     val manager = context.getSystemService(NotificationManager::class.java) ?: return emptyList()
-    return try {
-      manager.activeNotifications.filter { it.packageName == context.packageName }
+    return manager.activeNotifications.filter { it.packageName == context.packageName }
+  }
+
+  /** Posts `notification` once its turn comes; whether Android lists it. */
+  private fun send(context: Context, tag: String, id: Int, notification: Notification): Boolean =
+    gate(context).post(tag, id, notification)
+
+  /** Dirac's notifications as Android lists them. */
+  private fun standing(context: Context): List<Posted> {
+    val listed = try {
+      listedNow(context)
     } catch (error: RuntimeException) {
       emptyList()
     }
-  }
-
-  private fun key(tag: String, id: Int) = "$id|$tag"
-
-  /** Posts `notification` now, or once the gap since the last post has passed. */
-  private fun send(context: Context, tag: String, id: Int, notification: Notification) {
-    appContext = context.applicationContext
-    val posted = Posted(tag, id, notification, System.currentTimeMillis())
-    val now = SystemClock.elapsedRealtime()
-    if (outbox.isEmpty() && now - lastSend >= SEND_GAP_MS) {
-      deliver(context, posted, now)
-      return
-    }
-    // A newer version keeps the older one's place in line.
-    outbox[key(tag, id)] = posted
-    if (!flushing) {
-      flushing = true
-      handler.postDelayed({ flush() }, (lastSend + SEND_GAP_MS - now).coerceAtLeast(0))
-    }
-  }
-
-  private fun deliver(context: Context, posted: Posted, now: Long) {
-    lastSend = now
-    sent[key(posted.tag, posted.id)] = posted
-    try {
-      NotificationManagerCompat.from(context).notify(posted.tag, posted.id, posted.notification)
-    } catch (error: RuntimeException) {
-      sent.remove(key(posted.tag, posted.id))
-    }
-  }
-
-  private fun flush() {
-    synchronized(lock) {
-      val context = appContext
-      val next = outbox.entries.firstOrNull()
-      if (context == null || next == null) {
-        flushing = false
-        return
-      }
-      outbox.remove(next.key)
-      deliver(context, next.value, SystemClock.elapsedRealtime())
-      if (outbox.isEmpty()) flushing = false else handler.postDelayed({ flush() }, SEND_GAP_MS)
-    }
-  }
-
-  /** Removes a notification, also one still waiting to go out. */
-  private fun withdraw(context: Context, tag: String, id: Int) {
-    outbox.remove(key(tag, id))
-    sent.remove(key(tag, id))
-    NotificationManagerCompat.from(context).cancel(tag, id)
-  }
-
-  /**
-   * Dirac's notifications as they stand: Android's list, with what went out
-   * a moment ago or still waits to in place of what Android lists for them.
-   */
-  private fun standing(context: Context): List<Posted> {
-    val now = System.currentTimeMillis()
-    sent.values.removeAll { now - it.postTime > SETTLE_MS }
-    val mine = LinkedHashMap(sent).apply { putAll(outbox) }
-    val listed = active(context)
-      .map { Posted(it.tag ?: "", it.id, it.notification, it.postTime) }
-      .filter { key(it.tag, it.id) !in mine }
-    return listed + mine.values
+    return listed.map { Posted(it.tag ?: "", it.id, it.notification, it.postTime) }
   }
 
   private fun strings(array: JSONArray): Set<String> = (0 until array.length()).map { array.getString(it) }.toSet()
@@ -426,6 +443,9 @@ object DiracNotifications {
       component = launch?.component
       setPackage(context.packageName)
       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+      // Tells one notification's intent from every other's (the request
+      // code alone can be the same for two tags).
+      data = Uri.Builder().scheme("dirac-notification").opaquePart(tag).build()
       putExtra(EXTRA_OPENS, opens)
       putExtra(EXTRA_ACCOUNT, account)
       room?.let { putExtra(EXTRA_ROOM_ID, it) }
@@ -449,7 +469,10 @@ object DiracNotifications {
     val roomName = request.optString("roomName").takeIf { it.isNotBlank() }
     val direct = request.optBoolean("direct")
     val senderName = request.optString("senderName").ifBlank { request.optString("sender") }
-    val text = request.optString("text").ifBlank { "New message" }
+    val text = request.optString("text").ifBlank { HIDDEN }
+    // Whether messages show what they say: when not, neither does any
+    // message shown before.
+    val content = request.optBoolean("content", false)
     val channel = request.optString("channel", CHANNEL_ROOMS)
     val unread = request.optInt("unread", 1).coerceAtLeast(1)
     // Which account, when more than one is signed in.
@@ -465,6 +488,7 @@ object DiracNotifications {
     val previous = standing(context).firstOrNull { it.tag == tag && it.id == ID_ROOM }
     val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it.notification) }
       ?: NotificationCompat.MessagingStyle(me)
+    if (!content) withoutText(style)
     style.conversationTitle = if (direct) null else title
     style.isGroupConversation = !direct
     val message = NotificationCompat.MessagingStyle.Message(text, time, sender)
@@ -515,7 +539,8 @@ object DiracNotifications {
       .setSilent(replaces)
       .addExtras(extras(account, room, event, title))
       .build()
-    send(context, tag, ID_ROOM, notification)
+    if (!send(context, tag, ID_ROOM, notification)) return false
+    // The room's notification shows without its group's summary too.
     postSummary(context, account, accountName, channel, tag, title)
     return true
   }
@@ -555,7 +580,7 @@ object DiracNotifications {
       .setAutoCancel(true)
       .addExtras(extras(account, null, null, "Invitations"))
       .build()
-    send(context, tag, ID_INVITES, notification)
+    if (!send(context, tag, ID_INVITES, notification)) return false
     postSummary(context, account, accountName, channel, tag, "Invitations")
     return true
   }
@@ -610,8 +635,7 @@ object DiracNotifications {
       .setContentIntent(open)
       .setAutoCancel(true)
       .build()
-    send(context, "test", ID_TEST, notification)
-    return true
+    return send(context, "test", ID_TEST, notification)
   }
 
   // Android before 8 takes the priority from each notification, not its channel.

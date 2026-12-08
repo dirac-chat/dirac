@@ -78,6 +78,9 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
                 "sender": notification.sender,
                 "senderName": sender_name,
                 "text": text,
+                // Whether what messages say shows: when not, the messages
+                // shown before say nothing either.
+                "content": settings.content,
                 "unread": unread,
                 "channel": channel,
                 "replaces": replaces,
@@ -112,6 +115,11 @@ pub fn cancel(close: &Close) -> Value {
             event_id,
         } => json!({ "account": account, "roomId": room_id, "eventId": event_id }),
         Close::All => json!({}),
+        Close::Except { accounts } => {
+            let mut except: Vec<&String> = accounts.iter().collect();
+            except.sort();
+            json!({ "except": except })
+        }
         Close::LeftOver {
             account,
             unread,
@@ -226,6 +234,9 @@ mod tests {
             },
         );
         assert_eq!(without["text"], "New message");
+        // Messages shown before lose their text too.
+        assert_eq!(with["content"], true);
+        assert_eq!(without["content"], false);
         assert!(!without.to_string().contains("Trailhead"));
         // A sender the timeline would warn about: nothing of the message.
         let Shown::Message {
@@ -260,6 +271,12 @@ mod tests {
         // Only what was posted before this run began.
         assert_eq!(request["before"], 1_700);
         assert_eq!(cancel(&Close::All), json!({}));
+        assert_eq!(
+            cancel(&Close::Except {
+                accounts: vec!["@bo:example.org".into(), "@ana:example.org".into()]
+            }),
+            json!({"except": ["@ana:example.org", "@bo:example.org"]})
+        );
         assert_eq!(
             cancel(&Close::Event {
                 account: "@ana:example.org".into(),
