@@ -154,6 +154,8 @@ await me.send(suggested.roomId, 'Suggested mine');
 const offered = await room('Offered', 'marker not loaded');
 const overlap = await room('Overlap');
 await markers(overlap.roomId, overlap.latest, overlap.latest);
+const leftRoom = await room('Left');
+await markers(leftRoom.roomId, leftRoom.latest, leftRoom.latest);
 const threaded = await room('Threaded');
 await markers(threaded.roomId, threaded.latest, threaded.latest);
 const threadReply = await friend.sendEvent(threaded.roomId, 'm.room.message', {
@@ -637,6 +639,41 @@ try {
     } finally {
       await controls('releaseReads');
       await controls('setFocus', true);
+    }
+  });
+
+  // A read refused after the room was left is not tried again: the view
+  // that asked for it is gone.
+  await check('a read refused after leaving the room is not tried again', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    await open(leftRoom);
+    await toBottom();
+    // Every read refused, four seconds after it was asked for: the room is
+    // left before the answer comes.
+    await controls('failReads', 1000, 4000);
+    try {
+      const tries = async () =>
+        (await controls('reads')).filter(
+          ({ roomId, method }) => roomId === leftRoom.roomId && method === 'timeline.markRead'
+        ).length;
+      const earlier = await tries();
+      const text = `${leftRoom.name} just before leaving`;
+      await friend.send(leftRoom.roomId, text);
+      await timeline.locator('[data-item-id]').filter({ hasText: text }).first().waitFor(PATIENCE);
+      await eventually(async () => (await tries()) > earlier, PATIENCE).catch(() =>
+        assert.fail('the message was not read')
+      );
+      const before = await tries();
+      await open(origin);
+      // The refusal comes, and a try again would follow a second later.
+      await pause(6000);
+      assert.equal(await tries(), before, 'reads of the room left went on');
+    } finally {
+      await controls('failReads', 0);
     }
   });
 

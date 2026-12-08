@@ -1927,7 +1927,16 @@ export function RoomTimeline({
   const readingRef = useRef<string>(undefined);
   const failedDelayRef = useRef(FAILED_READ_MS);
   const failedTimerRef = useRef<number>(undefined);
-  useLayoutEffect(() => () => window.clearTimeout(failedTimerRef.current), []);
+  // Whether this view of the room is still up: a read refused after it went
+  // is not tried again.
+  const viewUpRef = useRef(true);
+  useLayoutEffect(() => {
+    viewUpRef.current = true;
+    return () => {
+      viewUpRef.current = false;
+      window.clearTimeout(failedTimerRef.current);
+    };
+  }, []);
 
   // A seen message read while another read was on its way, to read next.
   const queuedReadRef = useRef<{ eventId: string; offered: boolean }>(undefined);
@@ -1951,8 +1960,10 @@ export function RoomTimeline({
           const queued = queuedReadRef.current;
           queuedReadRef.current = undefined;
           if (queued && queued.eventId !== target) {
+            // Seen, so read, also once the view went (once: a refusal then
+            // is not tried again).
             sendReadRef.current(queued.eventId, queued.offered);
-          } else if (latestEventIdRef.current !== target) {
+          } else if (viewUpRef.current && latestEventIdRef.current !== target) {
             // A newer message came while this read was on its way.
             markReadCheckRef.current();
           }
@@ -1962,6 +1973,7 @@ export function RoomTimeline({
           console.error('[RoomTimeline] Failed to mark as read:', error);
           const next = queuedReadRef.current ?? { eventId: target, offered };
           queuedReadRef.current = undefined;
+          if (!viewUpRef.current) return;
           const delay = failedDelayRef.current;
           failedDelayRef.current = Math.min(delay * 2, FAILED_READ_MAX_MS);
           window.clearTimeout(failedTimerRef.current);
