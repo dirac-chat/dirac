@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
 import { createMacDiscovery, macDiscovery } from './desktop-smoke/mac-discovery.mjs';
+import { findControl, resetFixtureSession } from './desktop-smoke/controls.mjs';
 
 test('Mac smoke delegates native discovery to the HTTPS fixture', async (t) => {
   const fixture = 'https://test-smoke.trycloudflare.com';
@@ -20,4 +21,34 @@ test('Mac smoke delegates native discovery to the HTTPS fixture', async (t) => {
   assert.equal((await fetch(`${origin}/_matrix/client/versions`)).status, 404);
   assert.equal((await fetch(`${origin}/.well-known/matrix/client`, { method: 'POST' })).status, 404);
   assert.equal(requests, 1);
+});
+
+test('Desktop smoke tries each Mac2 locator separately', async () => {
+  const attempts = [];
+  const session = {
+    find: async (selector, strategy) => {
+      attempts.push([selector, strategy]);
+      return selector === '//Second' || selector === '#composer' ? ['editor'] : [];
+    },
+  };
+  const locator = ['#composer', '//First', '//Second', '//Third'];
+  assert.deepEqual(await findControl(session, true, locator), ['editor']);
+  assert.deepEqual(await findControl(session, false, locator), ['editor']);
+  assert.deepEqual(attempts, [
+    ['//First', 'xpath'],
+    ['//Second', 'xpath'],
+    ['#composer', undefined],
+  ]);
+});
+
+test('Desktop smoke signs out the preceding fixture session before a new sign-in', async () => {
+  const roomName = 'Smoke Room';
+  const screens = ['Homeserver', roomName];
+  const resets = [];
+  for (const shown of screens) {
+    await resetFixtureSession(roomName, async (text) => text === shown, async () => {
+      resets.push(shown);
+    });
+  }
+  assert.deepEqual(resets, [roomName]);
 });

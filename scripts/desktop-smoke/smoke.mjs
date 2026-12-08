@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
 import { createMacDiscovery, macDiscovery } from './mac-discovery.mjs';
+import { findControl, resetFixtureSession } from './controls.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
 const mac = platform === 'macos';
@@ -46,14 +47,18 @@ const locators = {
   server: ['input:not([name])', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[1]'],
   username: ['input[name="usernameInput"]', '(//XCUIElementTypeWebView//XCUIElementTypeTextField)[2]'],
   password: ['input[name="passwordInput"]', '//XCUIElementTypeWebView//XCUIElementTypeSecureTextField'],
-  composer: ['[data-editable-name="RoomInput"]', `//XCUIElementTypeWebView//XCUIElementTypeTextView | ${nativeText('Send a message...')}`],
+  composer: [
+    '[data-editable-name="RoomInput"]',
+    '//XCUIElementTypeWebView//XCUIElementTypeTextView',
+    nativeText('Send a message...'),
+  ],
   login: ['button[type="submit"]'],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
 };
 
-const find = ([css, xpath]) => (mac ? session.find(xpath, 'xpath') : session.find(css));
-const first = (locator) => eventually(async () => (await find(locator))[0], { what: 'requested control' });
+const first = (locator) => eventually(async () => (await findControl(session, mac, locator))[0],
+  { what: 'requested control' });
 const click = async (locator) => session.click(await first(locator));
 const type = async (locator, value) => session.type(await first(locator), value);
 const textPresent = async (text) => mac
@@ -355,6 +360,8 @@ await runTier(tiers[2], async () => {
   await startSfu(details);
   checkpoint = 'sign in, open the room and click Start Call';
   await start();
+  checkpoint = 'reset any session left by the preceding tier';
+  await resetFixtureSession(details.roomName, textPresent, logout);
   await login(details);
   await openRoom(details);
   checkpoint = 'detect WebRTC in the desktop webview';
@@ -364,7 +371,11 @@ await runTier(tiers[2], async () => {
   checkpoint = 'wait for the room call entry to become enabled';
   await click(locators.call);
   checkpoint = 'open the embedded call view';
-  await first(['iframe[title="Call Embed"]', `//XCUIElementTypeWebView//*[contains(@label,"Call Embed") or contains(@name,"Call Embed")] | ${nativeButton('End')}`]);
+  await first([
+    'iframe[title="Call Embed"]',
+    '//XCUIElementTypeWebView//*[contains(@label,"Call Embed") or contains(@name,"Call Embed")]',
+    nativeButton('End'),
+  ]);
   checkpoint = 'observe MatrixRTC membership on Synapse';
   try {
     await eventually(async () => (await progress()).inCall, { what: 'peer sees MatrixRTC membership' });
