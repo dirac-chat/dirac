@@ -169,7 +169,8 @@ const run = async () => {
     // The other card has read what it shows by then.
     await delay(2000);
     const shown = await text(menu);
-    await menu.getByRole('button', { name: 'Close', exact: true }).click();
+    // Escape closes the menu, with the focus still on the header's button.
+    await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached', ...PATIENCE });
     return shown;
   };
@@ -179,7 +180,8 @@ const run = async () => {
     await menu.waitFor(PATIENCE);
     await delay(3000);
     const shown = await text(menu);
-    await menu.getByRole('button', { name: 'Close', exact: true }).click();
+    // Escape closes the menu, with the focus still on the header's button.
+    await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached', ...PATIENCE });
     return shown;
   };
