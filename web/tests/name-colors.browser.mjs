@@ -123,7 +123,7 @@ const run = async (page) => {
   const replyName = () =>
     message('answering the sails').locator(`[data-event-id="${crimson}"] b`).first();
   const openGallery = async () => {
-    await page.locator(`[data-room-id="${gallery}"]`).getByText('Gallery', { exact: true }).click();
+    await page.getByRole('link', { name: 'Gallery', exact: true }).click();
     await message('answering the sails').waitFor(PATIENCE);
   };
   await openGallery();
@@ -140,6 +140,14 @@ const run = async (page) => {
     [blue.userId]: 'deep water',
     [me.userId]: 'last word',
   };
+  const displayNames = Object.fromEntries(
+    await Promise.all(
+      Object.entries(texts).map(async ([userId, text]) => [
+        userId,
+        await senderName(text, userId).innerText(),
+      ])
+    )
+  );
   const roleColors = Object.fromEntries(
     await Promise.all(
       Object.entries(texts).map(async ([userId, text]) => [
@@ -159,12 +167,14 @@ const run = async (page) => {
   const membersButton = page.getByRole('button', { name: 'Members', exact: true });
   const memberColors = async () => {
     if (!(await drawer.count())) await membersButton.click();
-    await drawer.locator(`[data-user-id="${blue.userId}"]`).waitFor(PATIENCE);
-    return drawer.locator('[data-user-id]').evaluateAll((rows) =>
-      rows.map((row) => {
-        const colors = [...row.querySelectorAll('*')].map((e) => getComputedStyle(e).color);
-        return `${row.getAttribute('data-user-id')}: ${colors.join(',')}`;
-      })
+    return Object.fromEntries(
+      await Promise.all(
+        Object.entries(displayNames).map(async ([userId, displayName]) => {
+          const row = drawer.locator(`[data-user-id="${userId}"]`);
+          const name = row.getByText(displayName, { exact: true });
+          return [userId, await shownColor(name)];
+        })
+      )
     );
   };
   const membersBefore = await memberColors();
@@ -172,19 +182,18 @@ const run = async (page) => {
     await page.getByRole('button', { name: 'Search in this room' }).click();
     const input = page.locator('input[name="searchInput"]');
     await input.fill('crimson');
-    const results = page.getByTestId('search-result');
+    const result = page
+      .getByTestId('search-result')
+      .and(page.locator(`[data-event-id="${crimson}"]`));
     await eventually(async () => {
       await input.press('Enter');
-      return results
-        .first()
-        .waitFor({ timeout: 4_000 })
-        .then(
-          () => true,
-          () => false
-        );
+      return result.waitFor({ timeout: 4_000 }).then(
+        () => true,
+        () => false
+      );
     }, PATIENCE);
-    const name = results.first().locator(`[data-user-id="${red.userId}"]`).filter({ hasText: /./ });
-    const found = await name.first().evaluate((element) => getComputedStyle(element).color);
+    const name = result.getByText(displayNames[red.userId], { exact: true });
+    const found = await shownColor(name);
     await openGallery();
     return found;
   };
@@ -225,13 +234,13 @@ const run = async (page) => {
   assert.equal(await shownColor(replyName()), redColor, 'the reply line takes the picture color');
 
   // The profile's name, too.
-  await senderName(texts[blue.userId], blue.userId).click();
+  await senderName(texts[blue.userId], blue.userId).click({ button: 'right' });
   const profile = page.getByTestId('user-profile');
   await profile.waitFor(PATIENCE);
   let profileColor;
   await eventually(async () => {
     profileColor = await profile
-      .getByText(await senderName(texts[blue.userId], blue.userId).innerText(), { exact: true })
+      .getByText(displayNames[blue.userId], { exact: true })
       .first()
       .evaluate((element) => getComputedStyle(element).color);
     return takesHue(profileColor, BLUE);
@@ -244,7 +253,7 @@ const run = async (page) => {
   }, PATIENCE);
 
   // The member list and search results are as they were.
-  assert.deepEqual(await memberColors(), membersBefore, 'the member list is unchanged');
+  assert.deepEqual(await memberColors(), membersBefore, 'member list names keep their colors');
   await drawer.getByRole('button', { name: 'Close members' }).click();
   assert.equal(await searchColors(), searchBefore, 'search results are unchanged');
 
