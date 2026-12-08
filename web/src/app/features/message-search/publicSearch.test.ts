@@ -133,3 +133,17 @@ test('shows only the current text and original identity for hits on both the ori
   assert.deepEqual(page.highlights, ['lighthouse']);
   assert.equal(page.count, 7);
 });
+
+test('omits a deleted event even if the homeserver still returns it as a hit', async () => {
+  const deleted = kept('deleted');
+  const { command } = backend(
+    { '': { count: 6, next_batch: 'last', results: [deleted] }, last: { results: [kept('tail')] } },
+    { $deleted: { ...current(deleted, ''), body: { t: 'redacted' } } }
+  );
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  assert.deepEqual(
+    page.results?.map(({ result }) => result.event_id),
+    ['$tail']
+  );
+  assert.equal(page.count, 6);
+});

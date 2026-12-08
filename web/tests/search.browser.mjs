@@ -38,6 +38,7 @@ const run = async () => {
   await me.send(harbor, 'The ferry leaves at seven');
   const mine = await me.send(harbor, 'Bring the lantern to the ferry');
   await friend.send(harbor, 'The lantern is in the shed');
+  const toDelete = await friend.send(harbor, 'Keelhaul the old line');
   // A thread there, whose reply was edited after it was sent.
   const tide = await friend.send(harbor, 'The tide turns at noon');
   const buoy = await friend.sendEvent(harbor, 'm.room.message', {
@@ -270,6 +271,20 @@ const run = async () => {
       );
   }, PATIENCE);
   await renamed.locator('img[alt="Marta North"][data-image-loaded]').waitFor(PATIENCE);
+
+  // A deletion arrives while the results are open. The row goes away
+  // without opening the room or submitting the search again.
+  await search('keelhaul', harbor);
+  const deletedHit = results.filter({ hasText: 'Keelhaul the old line' });
+  await deletedHit.waitFor(PATIENCE);
+  await friend.put(
+    `/rooms/${encodeURIComponent(harbor)}/redact/${encodeURIComponent(toDelete)}/delete-hit`,
+    {}
+  );
+  await deletedHit.waitFor({ state: 'detached', timeout: 15_000 });
+  await page.locator('input[name="searchInput"]').press('Enter');
+  await page.getByText(/No results found for/).waitFor(PATIENCE);
+  assert.equal(await deletedHit.count(), 0);
 
   assert.deepEqual(errors, []);
 };

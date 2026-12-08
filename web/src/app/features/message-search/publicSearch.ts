@@ -1,3 +1,4 @@
+import { BackendError } from '../../../backend/client';
 import type { RunCommand } from '../../../backend/hooks';
 import type { EventItem } from '../../../backend/protocol.gen';
 import type { MessageSearchParams, SearchContext } from './useMessageSearch';
@@ -22,12 +23,20 @@ const currentSearchHit = async (
   term: string
 ): Promise<{ hit: ServerHit; highlights?: string[] } | undefined> => {
   const { result } = hit;
-  if (result.type !== 'm.room.message') return { hit };
+  if (result.unsigned?.redacted_because) return undefined;
   const relation = result.content['m.relates_to'];
-  const replaces = relation?.rel_type === 'm.replace' && typeof relation.event_id === 'string';
+  const replaces =
+    result.type === 'm.room.message' &&
+    relation?.rel_type === 'm.replace' &&
+    typeof relation.event_id === 'string';
   const eventId: string = replaces ? relation.event_id : result.event_id;
-  const message = await readMessage(result.room_id, eventId);
-  if (message.sender !== result.sender) return undefined;
+  const message = await readMessage(result.room_id, eventId).catch((error: unknown) => {
+    if (error instanceof BackendError && error.matrix?.status === 404) return undefined;
+    throw error;
+  });
+  if (!message || message.body.t === 'redacted' || message.sender !== result.sender) {
+    return undefined;
+  }
   if (message.body.t !== 'message' || (!replaces && !message.edited)) return { hit };
 
   const content = { ...message.body.content };

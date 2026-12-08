@@ -23,7 +23,8 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import type { InfiniteData } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
@@ -55,6 +56,7 @@ import {
   indexFilter,
   SearchOrderBy,
   SearchOrderOldest,
+  SearchResult,
   useMessageSearch,
   useMessageSearchCount,
 } from './useMessageSearch';
@@ -71,6 +73,7 @@ import { SearchResultGroup } from './SearchResultGroup';
 import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
+import { unchangedSearchGroups, usePublicSearchChanges } from './usePublicSearchChanges';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
@@ -565,13 +568,14 @@ export function MessageSearch({
       : !!msgSearchParams.term || hasEncryptedFilters);
 
   const {
-    status,
+    status: searchStatus,
     data: found,
     error,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
     isRefetchError,
+    isFetchedAfterMount,
     refetch,
   } = useInfiniteQuery({
     enabled: searchEnabled,
@@ -598,6 +602,10 @@ export function MessageSearch({
     initialPageParam: '',
     getNextPageParam: (lastPage) => lastPage.nextToken,
   });
+  // Public cached rows may have been deleted while this search was closed.
+  const waitingForPublicSearch =
+    searchMode === 'unencrypted' && !isFetchedAfterMount && searchStatus === 'success';
+  const status = waitingForPublicSearch ? 'pending' : searchStatus;
   const countResults = searchMode === 'unencrypted' ? ignoredSenders.length > 0 : showResultCount;
   const {
     data: totalResultCount,
@@ -630,7 +638,7 @@ export function MessageSearch({
 
   // What a refresh that failed would have replaced is not shown either, nor
   // anything while the search cannot run.
-  const data = isRefetchError || !searchEnabled ? undefined : found;
+  const data = isRefetchError || !searchEnabled || waitingForPublicSearch ? undefined : found;
   const groups = useMemo(() => {
     const all = data?.pages.flatMap((result) => result.groups) ?? [];
     if (searchMode === 'encrypted') return all;
@@ -646,6 +654,23 @@ export function MessageSearch({
       }))
       .filter(({ items }) => items.length > 0);
   }, [data, searchMode]);
+  const queryClient = useQueryClient();
+  usePublicSearchChanges(account, slot, searchMode === 'unencrypted' ? groups : [], (changed) => {
+    queryClient.setQueriesData<InfiniteData<SearchResult, string>>(
+      { queryKey: searchKey(account, slot, '0', 'unencrypted') },
+      (cached) =>
+        cached && {
+          ...cached,
+          pages: cached.pages.map((page) => ({
+            ...page,
+            groups: unchangedSearchGroups(page.groups, changed),
+          })),
+        }
+    );
+    refetch().then((result) => {
+      if (result.isSuccess && countResults) refetchCount();
+    });
+  });
   const unencryptedTotalCount = data?.pages[0]?.totalCount;
   const displayedTotalCount =
     searchMode === 'unencrypted' && !countResults ? unencryptedTotalCount : totalResultCount;
