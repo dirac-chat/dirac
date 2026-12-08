@@ -41,11 +41,14 @@ let livekitFailed = false;
 
 // The native Mac2/XCTest driver only sees accessibility elements. Everything
 // after the UI adapter is the same scenario and uses the same Matrix peer.
-const names = (text) => `@label=${JSON.stringify(text)} or @name=${JSON.stringify(text)} or @value=${JSON.stringify(text)}`;
+const names = (text) => {
+  const quoted = JSON.stringify(text);
+  return `@label=${quoted} or @name=${quoted} or @title=${quoted} or @value=${quoted}`;
+};
 const nativeText = (text) => `//XCUIElementTypeWebView//*[${names(text)}]`;
 const nativeTextContaining = (text) => {
   const quoted = JSON.stringify(text);
-  return `//XCUIElementTypeWebView//*[contains(@label,${quoted}) or contains(@name,${quoted}) or contains(@value,${quoted})]`;
+  return `//XCUIElementTypeWebView//*[contains(@label,${quoted}) or contains(@name,${quoted}) or contains(@title,${quoted}) or contains(@value,${quoted})]`;
 };
 const nativeButton = (text) => `//XCUIElementTypeWebView//XCUIElementTypeButton[${names(text)} or .//*[${names(text)}]]`;
 const locators = {
@@ -64,8 +67,8 @@ const locators = {
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
 };
 
-const first = (locator, options) => eventually(async () => (await findControl(session, mac, locator))[0],
-  { what: 'requested control', ...options });
+const first = (locator) => eventually(async () => (await findControl(session, mac, locator))[0],
+  { what: 'requested control' });
 const click = async (locator) => session.click(await first(locator));
 const type = async (locator, value) => session.type(await first(locator), value);
 const textPresent = async (text) => mac
@@ -211,20 +214,11 @@ const logoutSteps = {
 
 async function logout() {
   checkpoint = logoutSteps.settings;
-  const settings = await first(locators.settings);
-  await session.click(settings);
+  await click(locators.settings);
   if (mac) {
     checkpoint = logoutSteps.control;
-    // The Settings menu can scroll independent of its footer. In a short
-    // window WebKit may omit menu items that are offscreen from its tree.
-    // Wait for the footer's Logout control, which is the one we need.
-    const target = await first(locators.logout, { timeout: 5000 }).catch(async () => {
-      // The AX button can be focused without activating on a mouse click.
-      // Space activates the actual Settings button in either case.
-      await session.execute('macos: keys', { elementId: settings, keys: [' '] });
-      return first(locators.logout);
-    });
-    await session.click(target);
+    // macOS exposes the footer's caption as an accessibility title.
+    await click(locators.logout);
     checkpoint = logoutSteps.dialog;
     await first(['', nativeTextContaining('about to log out')]);
   } else {
