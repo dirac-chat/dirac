@@ -858,11 +858,16 @@ export function MessageSearch({
   // The search's cursor: the result the address names (`at`), when the
   // search was not kept in memory, as after a reload. Its pages are read
   // until it is among them, at most `CURSOR_PAGES`, and the list opens
-  // there; until then the cursor is not written over.
-  const [cursor] = useState(() =>
-    restored ? undefined : searchParams.get(CURSOR_PARAM) ?? undefined
+  // there; until then the cursor is not written over. It is the cursor of
+  // the search it came with: a search changed meanwhile starts at its top.
+  // (Named by its address alone: the login may become known only later.)
+  const thisSearch = placeKey(account, undefined, location.pathname, searchParams);
+  const [cursorOf] = useState(() =>
+    restored ? undefined : { search: thisSearch, eventId: searchParams.get(CURSOR_PARAM) }
   );
+  const cursor = cursorOf?.search === thisSearch ? cursorOf.eventId ?? undefined : undefined;
   const cursorPending = useRef(!!cursor);
+  if (cursorPending.current && !cursor) cursorPending.current = false;
   const loadedPages = data?.pages.length ?? 0;
   useEffect(() => {
     if (!cursorPending.current || !cursor || status !== 'success') return;

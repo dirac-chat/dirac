@@ -418,6 +418,25 @@ const run = async () => {
         `${form} reload of the search: same place`,
         seen
       );
+      // Reloaded again at that place, the search is changed before it got
+      // there: the changed search starts at its top, not at the old place.
+      await p.reload();
+      const input = p.locator('input[name="searchInput"]');
+      await input.waitFor(PATIENCE);
+      await input.fill('mooring');
+      await input.press('Enter');
+      await p.getByTestId('search-result').first().waitFor(PATIENCE);
+      await p.waitForTimeout(3_000);
+      const changed = { ...(await shown(p)), scroll: await scrollerState(p) };
+      check(
+        !changed.url.includes('at=') &&
+          changed.scroll.top < 50 &&
+          !changed.inView.includes(topBefore),
+        `${form} changed while restoring: at its top`,
+        { url: changed.url, top: changed.scroll.top, count: changed.count }
+      );
+      await p.goBack();
+      await input.waitFor(PATIENCE);
     }
     if (form === 'phone-360') {
       // A result in a thread, opened from a search with a room filter.
@@ -429,6 +448,16 @@ const run = async () => {
         timeout: 60_000,
       }).catch(() => loadRows(CIPHERS));
       await loadRows(CIPHERS);
+      // The index takes the messages in as they arrive: asked again until it has a few.
+      await eventually(
+        async () => {
+          if ((await rowIds()).length >= 2) return true;
+          await p.locator('input[name="searchInput"]').press('Enter');
+          await p.waitForTimeout(2_000);
+          return false;
+        },
+        { timeout: 90_000 }
+      );
       await roundTrip('encrypted, far down', (await rowIds()).at(-2), { encrypted: true });
     }
     // eslint-disable-next-line no-await-in-loop
