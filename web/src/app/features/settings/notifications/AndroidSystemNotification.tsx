@@ -7,6 +7,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useStreamItems, useStreamStatus, useStreamValue } from '../../../../backend/hooks';
 import { AccountSummary } from '../../../../backend/protocol.gen';
+import { pushStateWords } from './pushStateWords';
 import {
   AndroidNotificationState,
   androidNotificationState,
@@ -62,26 +63,14 @@ function PushState({ summary }: { summary: AccountSummary }) {
   // Not known (yet, or on this build): nothing is said.
   if (!push || status === 'ended') return null;
   const name = summary.displayName || summary.userId || summary.account;
-  let description: React.ReactNode;
-  switch (push.pusher) {
-    case 'set':
-      description = 'Arrive also while Dirac is closed.';
-      break;
-    case 'setting':
-      description = 'Setting up notifications while Dirac is closed…';
-      break;
-    case 'noToken':
-      description = 'Arrive only while Dirac runs: this device has no push service.';
-      break;
-    default:
-      description = (
-        <Text as="span" style={{ color: color.Critical.Main }} size="T200">
-          {`Arrive only while Dirac runs: the homeserver did not take this device${
-            push.error?.message ? ` (${push.error.message})` : ''
-          }. Dirac tries again at its next start.`}
-        </Text>
-      );
-  }
+  const words = pushStateWords(push.pusher, push.error?.message);
+  const description = words.problem ? (
+    <Text as="span" style={{ color: color.Critical.Main }} size="T200">
+      {words.text}
+    </Text>
+  ) : (
+    words.text
+  );
   return <SettingTile title={name} description={description} />;
 }
 
