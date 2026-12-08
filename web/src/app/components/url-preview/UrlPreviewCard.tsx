@@ -291,6 +291,8 @@ function useAuthenticatedImgSrc(
   const [failedFor, setFailedFor] = useState<string | null>(null);
 
   useEffect(() => {
+    // A picture given up before is looked for afresh (revealed again, say).
+    setFailedFor(null);
     if (!httpUrl) {
       // Gated again (Re-hide): the stale URL must not survive to be handed
       // to an <img> later.
