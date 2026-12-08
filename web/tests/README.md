@@ -66,6 +66,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | --- | --- | --- | --- | --- |
 | android | `node tests/android.app.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_ORIGIN`, `ANDROID_TEST_SCREENSHOTS`, `ANDROID_TEST_LARGE`, `ANDROID_TEST_LARGE_ENCRYPTED`, `ANDROID_TEST_TLS`, `ANDROID_TEST_TLS_CA` |
 | android-lifecycle | `node tests/android.lifecycle.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS`, `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`, `ANDROID_TEST_SCREENSHOTS`, `ANDROID_TEST_PREVIOUS_APK`, `ANDROID_TEST_APK` |
+| android-push | `node tests/android.push.mjs` | (adb) | | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (three), `ANDROID_SERIAL`, `ANDROID_TEST_PACKAGE`; a test build with Firebase, Google Play services on the device, the gateway reachable from the homeserver |
 | animation-review | `npm run test:animation-review:browser` | 8082 | `PACK_TEST_URL` | `PACK_TEST_BROWSER` |
 | add-account | `node tests/add-account.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `DIRAC_TEST_OTHER_HOMESERVER`, `DIRAC_TEST_OTHER_ACCOUNTS`, `ADD_ACCOUNT_ONLY`, `ADD_ACCOUNT_SCREENSHOTS` |
 | add-account-reload | `node tests/add-account-reload.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (four), `RELOAD_ONLY`, `RELOAD_SHOTS` |
