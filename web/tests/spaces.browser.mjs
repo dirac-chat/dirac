@@ -98,6 +98,7 @@ const run = async (page) => {
   await page.waitForURL(/lobby/, PATIENCE);
   const lobby = page.getByTestId('space-lobby');
   const card = (roomId) => lobby.locator(`[data-lobby-id="${roomId}"]`);
+  const existingChoice = (roomId) => page.locator(`button[data-room-id="${roomId}"][aria-pressed]`);
 
   // A room the account is not in shows what its homeserver says about it,
   // and is joined from its card, which then opens it.
@@ -112,7 +113,7 @@ const run = async (page) => {
   const root = card(fleet);
   await button('Add Room', root).click(PATIENCE);
   await menuItem('Existing Room').click();
-  await page.getByRole('button', { name: 'Bridge' }).click();
+  await existingChoice(bridge).click(PATIENCE);
   await button('Apply Changes').click();
   await card(bridge).getByText('Command deck').waitFor(PATIENCE);
   const added = await eventually(async () => child(fleet, bridge), PATIENCE);
@@ -144,7 +145,7 @@ const run = async (page) => {
   // An existing space is added below it, as a category of its own.
   await button('Add Space', root).click();
   await menuItem('Existing Space').click();
-  await page.getByRole('button', { name: 'Engines' }).click();
+  await existingChoice(enginesSpace).click(PATIENCE);
   await button('Apply Changes').click();
   await lobby
     .locator(`[data-testid="lobby-space"][data-lobby-id="${enginesSpace}"]`)
