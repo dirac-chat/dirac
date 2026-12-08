@@ -2102,38 +2102,46 @@ mod tests {
         );
     }
 
-    /// Waits until `damaged` is `want`, or says it never was.
-    async fn becomes(active: &super::Active, want: bool) -> bool {
-        for _ in 0..100 {
-            if active.identity_damaged.get() == want {
-                return true;
+    const IDENTITY_TEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+    async fn wait_for_damage(active: &super::Active, damaged: bool, message: &str) {
+        let mut damage = active.identity_damaged.subscribe_reset();
+        tokio::time::timeout(IDENTITY_TEST_TIMEOUT, async {
+            while active.identity_damaged.get() != damaged {
+                damage.next().await.expect("the damage observer is open");
             }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        false
+        })
+        .await
+        .expect(message);
     }
 
-    /// Stays `false` while the homeserver is asked several more times.
-    async fn stays_healthy(active: &super::Active, log: &crate::account::fake::Log) {
-        let queries = || {
-            log.lock()
-                .unwrap()
-                .iter()
-                .filter(|r| r.contains("/keys/query"))
-                .count()
-        };
-        let before = queries();
-        for _ in 0..200 {
-            assert!(
-                !active.identity_damaged.get(),
-                "a healthy identity was said to be damaged"
-            );
-            if queries() >= before + 4 {
-                return;
+    /// Remains healthy through four more answers of the current kind.
+    async fn stays_healthy(
+        active: &super::Active,
+        mut replies: tokio::sync::watch::Receiver<usize>,
+    ) {
+        let mut damage = active.identity_damaged.subscribe_reset();
+        assert!(
+            !active.identity_damaged.get(),
+            "a healthy identity was said to be damaged"
+        );
+        let until = *replies.borrow_and_update() + 4;
+        tokio::time::timeout(IDENTITY_TEST_TIMEOUT, async {
+            while *replies.borrow_and_update() < until {
+                tokio::select! {
+                    reply = replies.changed() => reply.expect("the homeserver is running"),
+                    value = damage.next() => {
+                        assert_eq!(value, Some(false), "a healthy identity was said to be damaged");
+                    }
+                }
             }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        panic!("the homeserver was not asked again");
+        })
+        .await
+        .expect("the homeserver did not answer again");
+        assert!(
+            !active.identity_damaged.get(),
+            "a healthy identity was said to be damaged"
+        );
     }
 
     /// What a login is told as the homeserver's answers about its identity
@@ -2149,29 +2157,29 @@ mod tests {
             &["example.org"],
         )));
         let serving = served.clone();
+        let (answered, replies) = tokio::sync::watch::channel(0);
         let (account, active, dir, log) = crate::account::auth::tests::signed_in(move |received| {
-            (received.method == "POST" && received.path == "/_matrix/client/v3/keys/query")
-                .then(|| (200, serving.lock().unwrap().clone()))
+            (received.method == "POST" && received.path == "/_matrix/client/v3/keys/query").then(
+                || {
+                    let reply = serving.lock().unwrap();
+                    answered.send_modify(|count| *count += 1);
+                    (200, reply.clone())
+                },
+            )
         })
         .await;
         // Our homeserver failed, with keys in the answer.
-        stays_healthy(&active, &log).await;
+        stays_healthy(&active, replies.clone()).await;
         // Part of an identity.
         *served.lock().unwrap() = answer_json(&identity(true), &["master_keys"], &[]);
-        stays_healthy(&active, &log).await;
+        stays_healthy(&active, replies.clone()).await;
         // Damaged.
         *served.lock().unwrap() = answer_json(&identity(true), &ALL, &[]);
-        assert!(
-            becomes(&active, true).await,
-            "the identity was not said to be damaged"
-        );
+        wait_for_damage(&active, true, "the identity was not said to be damaged").await;
         // Repaired on the homeserver, as by a reset on another device.
         *served.lock().unwrap() = answer_json(&identity(false), &ALL, &[]);
-        assert!(
-            becomes(&active, false).await,
-            "the repaired identity stayed damaged"
-        );
-        stays_healthy(&active, &log).await;
+        wait_for_damage(&active, false, "the repaired identity stayed damaged").await;
+        stays_healthy(&active, replies).await;
         assert!(
             !log.lock()
                 .unwrap()
