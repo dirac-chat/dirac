@@ -14,6 +14,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Android app shows system notifications for messages and invitations, for every signed-in account: one conversation per room with its latest messages, grouped by account, with Dirac's own sounds in channels you can tune in Android's settings. The lock screen shows only the room's name. For now they arrive while Dirac runs, including briefly in the background.
 - On Android, tapping a notification opens its account at the room and the message, also when Dirac was not open. With more than one account signed in, each notification names its account.
 - On Android, Dirac asks once after you sign in whether it may show notifications. Settings > Notifications shows whether Android allows them, with Allow or Open Settings, a Show Message Content switch, a test notification, and whether each account is notified while Dirac is closed.
+- Settings > Messages has a Name Colors from Profile Pictures switch, off by default: with it on, each sender's name in the timeline and on their profile takes a color from their profile picture. Senders without a picture, or with a gray one, keep their role's color.
 
 ### Changed
 

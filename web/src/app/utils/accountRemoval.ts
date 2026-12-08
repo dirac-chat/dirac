@@ -17,6 +17,7 @@ import { announceSessionLeft } from './sessionLeft';
 import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
+import { forgetNameHues } from './nameHueStore';
 import { retireSignIn } from '../state/signIns';
 import { broadcastAvatarCacheClear } from './media/avatarSession';
 
@@ -76,6 +77,8 @@ export const removeAccount = async (
   forgetNotificationDeliveries(account);
   // What came of its invites' history keys.
   forgetHistoryShares(account);
+  // The hues it read from profile pictures.
+  forgetNameHues(account);
   if (!removed.sessionEnded || options.ended) {
     announceSessionLeft({
       account,

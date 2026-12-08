@@ -20,6 +20,44 @@ const listeners = new Map<string, Set<() => void>>();
 
 export const getAvatarImage = (key: string) => images.get(key);
 
+// Keys are `useAvatarMedia`'s: a JSON array whose first two members are the
+// picture's mxc and its thumbnail size.
+const keyPrefix = (mxc: string) => `${JSON.stringify([mxc]).slice(0, -1)},`;
+const keySize = (key: string): number => {
+  try {
+    const size: unknown = (JSON.parse(key) as unknown[])[1];
+    return typeof size === 'number' ? size : Infinity;
+  } catch {
+    return Infinity;
+  }
+};
+
+/**
+ * The smallest decoded thumbnail of the picture `mxc` the page holds, if
+ * any; else the load of one already under way, to wait for.
+ */
+export const findAvatarImage = (
+  mxc: string
+): { image: HTMLImageElement } | { loading: Promise<void> } | undefined => {
+  const prefix = keyPrefix(mxc);
+  let found: HTMLImageElement | undefined;
+  let foundSize = Infinity;
+  images.forEach((entry, key) => {
+    if (!key.startsWith(prefix) || entry.revoked) return;
+    const size = keySize(key);
+    if (!found || size < foundSize) {
+      found = entry.image;
+      foundSize = size;
+    }
+  });
+  if (found) return { image: found };
+  let pending: Promise<void> | undefined;
+  loading.forEach(({ promise }, key) => {
+    if (!pending && key.startsWith(prefix)) pending = promise;
+  });
+  return pending ? { loading: pending } : undefined;
+};
+
 export const subscribeAvatarImage = (key: string, listener: () => void) => {
   const set = listeners.get(key) ?? new Set();
   listeners.set(key, set);

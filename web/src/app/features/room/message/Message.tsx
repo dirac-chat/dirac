@@ -68,6 +68,10 @@ import {
   useSetMediaHidden,
 } from '../../../state/hooks/hiddenMedia';
 import { PowerIcon } from '../../../components/power';
+import {
+  PICTURE_COLOR_OVERRIDES_ROLE_COLOR,
+  usePictureNameColor,
+} from '../../../hooks/usePictureNameColor';
 import { SenderLook } from '../../../hooks/usePowerTags';
 import { PopOut } from '../../../components/popout';
 import {
@@ -864,6 +868,8 @@ export type MessageProps = {
   showDeveloperTools?: boolean;
   /** The color of the sender's name and the icon of their power tag. */
   senderLook?: SenderLook;
+  /** The sender's name may take its color from their profile picture (the timeline). */
+  pictureNameColor?: boolean;
   hour24Clock: boolean;
   dateFormatString: string;
   /** What it holds shows how far its sending is (a group of pictures). */
@@ -901,6 +907,7 @@ export const Message = as<'div', MessageProps>(
       hideReadReceipts,
       showDeveloperTools,
       senderLook,
+      pictureNameColor,
       hour24Clock,
       dateFormatString,
       hideSendState,
@@ -1002,7 +1009,11 @@ export const Message = as<'div', MessageProps>(
     const senderDisplayName = memberName(item.senderProfile ?? member, senderId);
     const senderAvatarMxc = item.senderProfile?.avatarUrl ?? member?.avatarUrl;
 
-    const usernameColor = senderLook?.color;
+    const pictureColor = usePictureNameColor(
+      senderAvatarMxc,
+      !!pictureNameColor && !collapse && (PICTURE_COLOR_OVERRIDES_ROLE_COLOR || !senderLook?.ranked)
+    );
+    const usernameColor = pictureColor ?? senderLook?.color;
     const tagIcon = senderLook?.tagIcon;
 
     const headerJSX = !collapse && (

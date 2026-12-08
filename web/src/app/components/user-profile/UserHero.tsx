@@ -10,6 +10,7 @@ import { UserPresence } from '../../hooks/useUserPresence';
 import { AvatarPresence, PresenceBadge } from '../presence';
 import { useAvatarMedia } from '../../hooks/useAvatarMedia';
 import { AvatarViewer } from '../avatar/AvatarViewer';
+import { usePictureNameColor } from '../../hooks/usePictureNameColor';
 
 type UserHeroProps = {
   userId: string;
@@ -77,9 +78,12 @@ export function UserHero({ userId, avatarUrl, presence }: UserHeroProps) {
 type UserHeroNameProps = {
   displayName?: string;
   userId: string;
+  /** The user's profile picture, which the name may take its color from. */
+  avatarUrl?: string;
 };
-export function UserHeroName({ displayName, userId }: UserHeroNameProps) {
+export function UserHeroName({ displayName, userId, avatarUrl }: UserHeroNameProps) {
   const username = getMxIdLocalPart(userId);
+  const pictureColor = usePictureNameColor(avatarUrl);
 
   return (
     <Box grow="Yes" direction="Column" gap="0">
@@ -88,6 +92,7 @@ export function UserHeroName({ displayName, userId }: UserHeroNameProps) {
           size="H4"
           className={classNames(BreakWord, LineClamp3)}
           title={displayName ?? username}
+          style={pictureColor ? { color: pictureColor } : undefined}
         >
           {displayName ?? username ?? userId}
         </Text>

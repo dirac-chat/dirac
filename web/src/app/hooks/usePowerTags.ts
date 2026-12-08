@@ -63,6 +63,8 @@ export type SenderLook = {
   tagIcon?: string;
   /** The name of the sender's power tag. */
   tagName: string;
+  /** Whether the sender's role is above the room's default level (or a creator's). */
+  ranked?: boolean;
 };
 
 const NO_POWER_LEVELS: IPowerLevels = {};
@@ -103,7 +105,10 @@ export const useSenderLook = (
         color,
         tagIcon: tag.icon ? powerTagIconSrc(mediaUrl, tag.icon) : undefined,
         tagName: tag.name,
+        ranked:
+          creators.has(userId) ||
+          readPowerLevel.user(powerLevels, userId) > readPowerLevel.user(powerLevels, undefined),
       };
     };
-  }, [getTag, ownColors, themeKind, mediaUrl]);
+  }, [getTag, ownColors, themeKind, mediaUrl, creators, powerLevels]);
 };

@@ -634,6 +634,7 @@ function TimelineRowInner({
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
         senderLook={ctx.senderLook(item.sender)}
+        pictureNameColor
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
         hideSendState
@@ -715,6 +716,7 @@ function TimelineRowInner({
               reply={item.inReplyTo}
               onClick={ctx.onOpenReply}
               senderColor={ctx.senderColor}
+              pictureNameColor
             />
           )
         }
@@ -732,6 +734,7 @@ function TimelineRowInner({
         hideReadReceipts={ctx.hideActivity}
         showDeveloperTools={ctx.showDeveloperTools}
         senderLook={ctx.senderLook(item.sender)}
+        pictureNameColor
         hour24Clock={ctx.hour24Clock}
         dateFormatString={ctx.dateFormatString}
       >

@@ -178,6 +178,7 @@ function SelectMessageSpacing() {
 }
 
 function Layout() {
+  const [pictureNameColors, setPictureNameColors] = useSetting(settingsAtom, 'pictureNameColors');
   return (
     <Box direction="Column" gap="100">
       <Text size="L400">Layout</Text>
@@ -186,6 +187,20 @@ function Layout() {
       </SequenceCard>
       <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
         <SettingTile title="Message Spacing" after={<SelectMessageSpacing />} />
+      </SequenceCard>
+      <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
+        <SettingTile
+          title="Name Colors from Profile Pictures"
+          description="Color each sender's name after their profile picture. Senders without a picture keep their role's color."
+          after={
+            <Switch
+              variant="Primary"
+              value={pictureNameColors}
+              onChange={setPictureNameColors}
+              data-testid="picture-name-colors"
+            />
+          }
+        />
       </SequenceCard>
     </Box>
   );

@@ -57,6 +57,9 @@ export interface Settings {
   enterForNewline: boolean;
   messageLayout: MessageLayout;
   messageSpacing: MessageSpacing;
+  // Senders' names in the timeline and on profiles colored after their
+  // profile pictures (`usePictureNameColor`).
+  pictureNameColors: boolean;
   hideMembershipEvents: boolean;
   hideNickAvatarEvents: boolean;
   mediaAutoLoad: MediaAutoLoadMode;
@@ -147,6 +150,7 @@ const defaultSettings: Settings = {
   enterForNewline: false,
   messageLayout: 0,
   messageSpacing: '400',
+  pictureNameColors: false,
   hideMembershipEvents: false,
   hideNickAvatarEvents: true,
   mediaAutoLoad: 'always',
