@@ -31,6 +31,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../components/drawer/focusTrap';
 import { SplashScreen } from '../../components/splash-screen';
+import { DiracMark } from '../../components/dirac-mark';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../utils/keyboard';
 import { SyncStatus } from './SyncStatus';
@@ -84,6 +85,7 @@ function ClientRootLoading() {
   return (
     <SplashScreen>
       <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
+        <DiracMark size={56} label="Dirac" />
         <Spinner variant="Secondary" size="600" />
         <Text>Loading</Text>
       </Box>

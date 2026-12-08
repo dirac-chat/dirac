@@ -21,11 +21,11 @@ import {
   useClientConfig,
 } from '../../hooks/useClientConfig';
 import { LOGIN_PATH, REGISTER_PATH, RESET_PASSWORD_PATH } from '../paths';
-import CinnySVG from '../../../../public/res/svg/cinny.svg';
 import { ServerPicker } from './ServerPicker';
 import { AuthServerProvider } from '../../hooks/useAuthServer';
 import { tryDecodeURIComponent } from '../../utils/dom';
 import { AuthProxySetting } from './AuthProxySetting';
+import { DiracMark } from '../../components/dirac-mark';
 import { leaveAuthFlow, markAuthEntry } from './authHistory';
 
 const currentAuthPath = (pathname: string): string => {
@@ -135,7 +135,7 @@ export function AuthLayout() {
         <Box direction="Column" className={css.AuthCard}>
           <Header className={css.AuthHeader} size="600" variant="Surface">
             <Box grow="Yes" direction="Row" gap="300" alignItems="Center">
-              <img className={css.AuthLogo} src={CinnySVG} alt={`${displayName} Logo`} />
+              <DiracMark size={26} label={`${displayName} Logo`} />
               <Text size="H3">{displayName}</Text>
             </Box>
           </Header>

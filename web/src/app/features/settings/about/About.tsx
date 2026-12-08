@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Box, Text, Icon, Icons, Scroll, Button, Spinner, color, config, toRem } from 'folds';
+import { Box, Text, Icon, Icons, Scroll, Button, Spinner, color, config } from 'folds';
 import { useSetAtom } from 'jotai';
 import { Page, PageContent, PageHeader } from '../../../components/page';
 import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { SequenceCard } from '../../../components/sequence-card';
 import { SequenceCardStyle, SettingsPageContent } from '../styles.css';
 import { SettingTile } from '../../../components/setting-tile';
-import CinnySVG from '../../../../../public/res/svg/cinny.svg';
+import { DiracMark } from '../../../components/dirac-mark';
 import { clientDisplayName, useClientConfig } from '../../../hooks/useClientConfig';
 import { usePWAInstallState } from '../../../hooks/usePWAInstall';
 import { pwaInstallAtom } from '../../../state/pwaInstall';
@@ -105,11 +105,7 @@ export function About({ requestClose, closeSettings }: AboutProps) {
             <Box direction="Column" gap="700">
               <Box gap="400">
                 <Box shrink="No">
-                  <img
-                    style={{ width: toRem(60), height: toRem(60) }}
-                    src={CinnySVG}
-                    alt={`${displayName} logo`}
-                  />
+                  <DiracMark size={60} label={`${displayName} logo`} />
                 </Box>
                 <Box direction="Column" gap="300">
                   <Box direction="Column" gap="100">

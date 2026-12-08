@@ -2,7 +2,7 @@ import React from 'react';
 import { Box, Button, Icon, Icons, Text, config, toRem } from 'folds';
 import { Page, PageHero, PageHeroSection } from '../../components/page';
 import { useClientConfig, clientDisplayName } from '../../hooks/useClientConfig';
-import CinnySVG from '../../../../public/res/svg/cinny.svg';
+import { DiracMark } from '../../components/dirac-mark';
 
 export function WelcomePage() {
   const displayName = clientDisplayName(useClientConfig());
@@ -17,7 +17,7 @@ export function WelcomePage() {
       >
         <PageHeroSection>
           <PageHero
-            icon={<img width="70" height="70" src={CinnySVG} alt={`${displayName} Logo`} />}
+            icon={<DiracMark size={70} label={`${displayName} Logo`} />}
             title={`Welcome to ${displayName}`}
             subTitle={
               <span>

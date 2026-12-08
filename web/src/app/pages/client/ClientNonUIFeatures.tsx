@@ -2,9 +2,10 @@ import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
-import LogoSVG from '../../../../public/res/svg/cinny.svg';
-import LogoUnreadSVG from '../../../../public/res/svg/cinny-unread.svg';
-import LogoHighlightSVG from '../../../../public/res/svg/cinny-highlight.svg';
+import LogoSVG from '../../../../public/res/svg/dirac.svg';
+import LogoUnreadSVG from '../../../../public/res/svg/dirac-unread.svg';
+import LogoHighlightSVG from '../../../../public/res/svg/dirac-highlight.svg';
+import AppIconSVG from '../../../../public/res/svg/dirac-icon.svg';
 import NotificationSound from '../../../../public/sound/notification.ogg';
 import InviteSound from '../../../../public/sound/invite.ogg';
 import { notificationPermission, setFavicon } from '../../utils/dom';
@@ -152,7 +153,7 @@ function InviteNotifications() {
       }
       const body = `You have ${count} new invitation request.`;
       const noti = new window.Notification('Invitation', {
-        icon: LogoSVG,
+        icon: AppIconSVG,
         badge: LogoSVG,
         body,
         silent: true,

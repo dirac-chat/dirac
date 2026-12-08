@@ -1,6 +1,7 @@
 import { Box, Button, Dialog, Spinner, Text, color, config } from 'folds';
 import React from 'react';
 import { SplashScreen } from '../components/splash-screen';
+import { DiracMark } from '../components/dirac-mark';
 import { BackendStartError, StartWait } from '../state/backend';
 
 const WAITING: Record<StartWait, string> = {
@@ -18,6 +19,7 @@ export function ConfigConfigLoading({ wait }: ConfigConfigLoadingProps) {
   return (
     <SplashScreen>
       <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
+        <DiracMark size={56} label="Dirac" />
         <Spinner variant="Secondary" size="600" />
         <Text>Loading</Text>
         {wait && (

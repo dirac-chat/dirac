@@ -17,6 +17,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Changed
 
+- Dirac has its own logo: on the sign-in page, the start screen, Welcome and About, and in the browser tab, with a gray dot for unread messages and a red one for mentions.
 - New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Dirac opens in your theme from the first moment, also on the sign-in page, and the theme choice is Light or Dark.
 - Menu entries, option buttons and selected choices are gray with plain text; blue is kept for main buttons.
 - An unread room shows its name in bold with a heavier icon instead of a dot; rooms with mentions still show their red count, now easier to read in dark.
