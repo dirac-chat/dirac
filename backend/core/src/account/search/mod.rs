@@ -5129,18 +5129,43 @@ mod tests {
     /// Readers of the homeserver's answers that learn a message was deleted
     /// write it down for the search index before they show anything: the
     /// list of notifications, which strips a deleted message's content
-    /// without the mark its own copy would carry, and a raw read of a room.
+    /// without the mark its own copy would carry, a raw read of a room,
+    /// and the notification client's verdict on a pushed event.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn what_other_readers_learn_was_deleted_leaves_the_index() {
         use dirac_protocol::{RawRequestParams, notifications::ListNotificationsParams};
-        use matrix_sdk::ruma::RoomId;
+        use matrix_sdk::ruma::{RoomId, time::Instant};
+        use matrix_sdk_base::store::redaction_targets::RedactionTargetKind;
         use serde_json::json;
 
+        use crate::{
+            account::auth::tests::signed_in,
+            push::{Push, PushOutcome},
+        };
+
         const HALL: &str = "!hall:example.org";
-        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+        let (account, active, dir, requests) = signed_in(move |received| {
             let path = received.path.as_str();
             if received.method == "POST" && path.contains("/join") {
                 Some((200, json!({ "room_id": HALL })))
+            } else if path.ends_with("/sync") && received.body["conn_id"] == "notifications" {
+                // This sync uses the notification client's own memory store.
+                Some((
+                    200,
+                    json!({
+                        "pos": "notification-position",
+                        "rooms": { HALL: { "timeline": [{
+                            "type": "m.room.message", "event_id": "$pushed",
+                            "sender": "@other:example.org", "origin_server_ts": 4,
+                            "content": {},
+                            "unsigned": { "redacted_because": {
+                                "type": "m.room.redaction", "event_id": "$push-redaction",
+                                "sender": "@other:example.org", "origin_server_ts": 5,
+                                "redacts": "$pushed", "content": { "redacts": "$pushed" },
+                            } },
+                        }] } },
+                    }),
+                ))
             } else if received.method == "GET" && path.ends_with("/notifications") {
                 Some((
                     200,
@@ -5190,6 +5215,7 @@ mod tests {
                     vec![
                         said("$listed", HALL, "zqxlisted"),
                         said("$raw", HALL, "zqxraw"),
+                        said("$pushed", HALL, "zqxpushed"),
                         said("$keep", HALL, "zqxkept"),
                     ],
                     Vec::new(),
@@ -5199,6 +5225,42 @@ mod tests {
                     None,
                 )
                 .await
+        );
+        assert_eq!(count_of(&active.search, &[HALL], "zqxpushed").await, 1);
+        let push = Push {
+            tag: "test".to_owned(),
+            room_id: Some(HALL.to_owned()),
+            event_id: Some("$pushed".to_owned()),
+            unread: None,
+            high_priority: false,
+        };
+        assert_eq!(
+            active
+                .handle_push(&push, Instant::now() + Duration::from_secs(10))
+                .await,
+            PushOutcome::Nothing
+        );
+        assert!(
+            !requests.lock().unwrap().iter().any(|request| {
+                request.contains("pushed")
+                    && (request.contains("/context/") || request.contains("/event/"))
+            }),
+            "the SDK verdict must come from the notification sync"
+        );
+        let kept = active
+            .client
+            .redaction_targets()
+            .read(1_000)
+            .await
+            .unwrap()
+            .iter()
+            .any(|target| {
+                target.room_id.as_deref().is_some_and(|room| room.as_str() == HALL)
+                    && matches!(&target.kind, RedactionTargetKind::Event(id) if id.as_str() == "$pushed")
+            });
+        assert!(
+            kept || count_of(&active.search, &[HALL], "zqxpushed").await == 0,
+            "the push returned before its deletion reached the search index"
         );
         active
             .list_notifications(ListNotificationsParams {
@@ -5218,7 +5280,7 @@ mod tests {
             .await
             .unwrap();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-        for gone in ["zqxlisted", "zqxraw"] {
+        for gone in ["zqxlisted", "zqxraw", "zqxpushed"] {
             while count_of(&active.search, &[HALL], gone).await != 0 {
                 assert!(
                     tokio::time::Instant::now() < deadline,
