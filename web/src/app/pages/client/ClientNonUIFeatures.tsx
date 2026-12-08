@@ -372,12 +372,16 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
             ? now
                 .notify(notification, room.name, roomAvatarMxc(room, room.isDirect))
                 .then((delivered) => {
-                  if (!delivered) return;
+                  if (!delivered) return false;
                   const at = Date.now();
                   if (alive()) deliveryLedger.markDesktopDelivered(eventId, at);
                   confirm('desktopDeliveredAt', at);
+                  return true;
                 })
-                .catch(notificationFailed)
+                .catch((error) => {
+                  notificationFailed(error);
+                  return false;
+                })
             : undefined;
         const sound =
           notification.sound &&
@@ -385,13 +389,17 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           !already.soundDeliveredAt &&
           !deliveryLedger.hasSoundDelivered(eventId)
             ? playSound().then((played) => {
-                if (!played) return;
+                if (!played) return false;
                 const at = Date.now();
                 if (alive()) deliveryLedger.markSoundDelivered(eventId, at);
                 confirm('soundDeliveredAt', at);
+                return true;
               })
             : undefined;
-        await Promise.all([desktop, sound]);
+        const [showed, played] = await Promise.all([desktop, sound]);
+        // Another tab can try an output this tab's browser refused. It
+        // already knows which outputs succeeded through the claim channel.
+        if (showed === false || played === false) return undefined;
         return true;
       }).catch(notificationFailed);
     };

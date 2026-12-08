@@ -302,9 +302,15 @@ const run = async (context, page) => {
     restrictNotificationApis(page, true),
     restrictNotificationApis(second, false),
   ]);
-  const checkOnce = async (label) => {
+  const checkOnce = async (label, retrySound = false) => {
     const countSounds = async (tab) => (await recorded(tab)).sounds.length;
     const before = await Promise.all([countSounds(page), countSounds(second)]);
+    if (retrySound) {
+      await second.evaluate(() => {
+        const test = /** @type {any} */ (window);
+        test.rejectNotificationSound = true;
+      });
+    }
     const event = await stranger.sendEvent(lounge, 'm.room.message', {
       msgtype: 'm.text',
       body: `Mention with ${label}`,
@@ -316,11 +322,14 @@ const run = async (context, page) => {
     assert.deepEqual(await Promise.all([banners(page), banners(second)]), [0, 1], label);
     assert.deepEqual(
       await Promise.all([countSounds(page), countSounds(second)]),
-      [before[0], before[1] + 1],
+      [before[0] + Number(retrySound), before[1] + 1],
       label
     );
   };
   await checkOnce('blocked storage and rejected locks');
+  // The recorder counts attempts. The visible tab rejects its one attempt,
+  // and the other plays the sound without showing a second banner.
+  await checkOnce('rejected locks and blocked autoplay in the visible tab', true);
   for (const tab of [page, second]) {
     await tab.evaluate(() => {
       Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
