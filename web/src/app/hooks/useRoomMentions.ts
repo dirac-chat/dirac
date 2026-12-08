@@ -70,6 +70,20 @@ export const liveCacheKey = (
   roomId: string,
   names: boolean
 ) => JSON.stringify([account, signIn ?? '', roomId, names]);
+/**
+ * Whether a scan kept from an earlier opening still looks for the user's
+ * name in the room, `displayName`: one made for a former name is not shown
+ * again. While the name is not known yet, nothing tells it is not.
+ */
+export const scanForName = (
+  scan: MentionScan | undefined,
+  includeNames: boolean,
+  displayName: string | undefined
+): MentionScan | undefined => {
+  if (!scan || !includeNames || displayName === undefined || scan.names === undefined) return scan;
+  return scan.names.includes(displayName) ? scan : undefined;
+};
+
 export const keepScan = (key: string, scan: MentionScan) => {
   // A scan that ends after its sign-in did keeps nothing.
   const [, signIn] = JSON.parse(key) as [string, string];
@@ -144,7 +158,8 @@ const noStep: ScanStep = { moved: false, found: false, hasMore: true };
 export function useRoomMentions(
   roomId: string,
   encrypted: boolean,
-  includeNames: boolean
+  includeNames: boolean,
+  displayName?: string
 ): RoomMentionsState & RoomMentionsControls {
   const account = useAccount();
   const signIn = useSignIn();
@@ -201,6 +216,14 @@ export function useRoomMentions(
   const [state, setState] = useState<RoomMentionsState>(() => initialState(false));
 
   const scanRef = useRef<MentionScan>(undefined);
+  // The user's name in the room: what was scanned for a former one is not
+  // taken up again.
+  const nameRef = useRef(displayName);
+  nameRef.current = displayName;
+  const kept = useCallback(
+    () => scanForName(liveScanCache.get(key), includeNames, nameRef.current),
+    [key, includeNames]
+  );
   // The mentions among the events this device held when the menu opened.
   const loadedRef = useRef<FoundMention[]>([]);
   // The scan in flight: a call while it runs waits for it.
@@ -292,7 +315,7 @@ export function useRoomMentions(
     async (count: number, extend: boolean): Promise<ScanStep> => {
       // Work on a copy and put it in the cache after every page, so that a
       // closed menu keeps what was scanned so far.
-      const scan: MentionScan = { ...(scanRef.current ?? liveScanCache.get(key) ?? emptyScan()) };
+      const scan: MentionScan = { ...(scanRef.current ?? kept() ?? emptyScan()) };
       const before = new Set(scan.found.map((found) => found.eventId));
       const persist = (current: MentionScan) => {
         scanRef.current = { ...current };
@@ -320,7 +343,7 @@ export function useRoomMentions(
         hasMore,
       };
     },
-    [command, includeNames, key, roomId, scanName, show]
+    [command, includeNames, key, kept, roomId, scanName, show]
   );
 
   const loadMore = useCallback(
@@ -483,7 +506,7 @@ export function useRoomMentions(
     useIndexRef.current = undefined;
     indexSearchRef.current = emptyIndexedMentions();
     indexNamesRef.current = undefined;
-    const cached = indexedRoomRef.current ? undefined : liveScanCache.get(key);
+    const cached = indexedRoomRef.current ? undefined : kept();
     if (cached) keepScan(key, cached);
     scanRef.current = cached ? { ...cached } : undefined;
     seenChangesRef.current = cached?.changes ?? 0;

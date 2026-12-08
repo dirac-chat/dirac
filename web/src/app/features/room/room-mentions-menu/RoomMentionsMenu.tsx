@@ -35,6 +35,8 @@ import {
   useRoomEventSummaryRenderer,
 } from '../room-event-summary/RoomEventSummary';
 import { EventItem, RoomSummary } from '../../../../backend/protocol.gen';
+import { useAccount } from '../../../../backend/hooks';
+import { useMember } from '../../../hooks/useMembers';
 
 type RoomMentionsMenuProps = {
   room: RoomSummary;
@@ -172,10 +174,12 @@ const RoomMentionsContent = forwardRef<
   HTMLDivElement,
   RoomMentionsMenuProps & {
     includeNames: boolean;
+    /** The user's name in the room, which a scan with names looks for. */
+    displayName?: string;
     setIncludeNames: (value: boolean) => void;
     focusTab: boolean;
   }
->(({ room, direct, requestClose, includeNames, setIncludeNames, focusTab }, ref) => {
+>(({ room, direct, requestClose, includeNames, displayName, setIncludeNames, focusTab }, ref) => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const selectedTabRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -200,7 +204,7 @@ const RoomMentionsContent = forwardRef<
     startAutoScan,
     stopAutoScan,
     readMention,
-  } = useRoomMentions(room.roomId, room.encrypted, includeNames);
+  } = useRoomMentions(room.roomId, room.encrypted, includeNames, displayName);
   const renderer = useRoomEventSummaryRenderer(room.roomId, direct);
 
   const handleOpenSearchSettings = useCallback(() => {
@@ -456,6 +460,18 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   const screenSize = useScreenSizeContext();
   const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
+  // The user's name in the room. Once it is known, a new one is looked for
+  // anew: what the menu shows starts over. The name arriving after the menu
+  // opened is not a new one: the scan under way goes on.
+  const displayName = useMember(props.room.roomId, useAccount())?.displayName;
+  const [namesSeen, setNamesSeen] = useState({ name: displayName, renames: 0 });
+  if (displayName !== namesSeen.name) {
+    setNamesSeen({
+      name: displayName,
+      renames:
+        namesSeen.renames + (namesSeen.name !== undefined && displayName !== undefined ? 1 : 0),
+    });
+  }
   const focusTab = useRef(false);
   const selectTab = (value: boolean) => {
     focusTab.current = true;
@@ -472,8 +488,9 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     >
       <RoomMentionsContent
         {...props}
-        key={JSON.stringify([props.room.roomId, includeNames])}
+        key={JSON.stringify([props.room.roomId, includeNames, includeNames && namesSeen.renames])}
         includeNames={includeNames}
+        displayName={displayName}
         setIncludeNames={selectTab}
         focusTab={focusTab.current}
       />

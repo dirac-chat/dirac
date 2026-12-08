@@ -19,6 +19,10 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../src/app/components/drawer/focusTrap';
 import { RoomMentionsMenu } from '../src/app/features/room/room-mentions-menu/RoomMentionsMenu';
+import { NotificationText, NotificationTextProvider } from '../src/app/components/NotificationText';
+import { RoomNotificationOverridesProvider } from '../src/app/state/hooks/roomNotificationOverrides';
+import { makeRoomNotificationOverridesAtom } from '../src/app/state/roomNotificationOverrides';
+import { settingsAtom } from '../src/app/state/settings';
 import { HiddenMediaProvider } from '../src/app/state/hooks/hiddenMedia';
 import { makeHiddenMediaAtom } from '../src/app/state/hiddenMedia';
 import { StateEvent } from '../src/types/matrix/room';
@@ -34,6 +38,9 @@ import { eventItem, member, roomDetails, roomSummary, textBody } from './support
 const params = new URLSearchParams(window.location.search);
 const mobile = params.has('mobile');
 const indexed = params.has('indexed');
+const roomName = params.has('roomname');
+let alias = 'ChannelAlias';
+const namesNow = () => [alias || 'GlobalAlias', 'me'];
 // With `?offline` the homeserver cannot be reached: the menu has only what
 // this device holds.
 const offline = params.has('offline');
@@ -41,19 +48,23 @@ const offline = params.has('offline');
 // a moment later.
 const opening = params.has('opening');
 const roomId = '!mentions:example.org';
-const backend = new MockBackend({ account: '@me:example.org', displayName: 'Me' });
+const backend = new MockBackend({
+  account: '@me:example.org',
+  displayName: roomName ? 'GlobalAlias' : 'Me',
+});
 const summary = roomSummary({ roomId, name: 'Mentions', encrypted: indexed });
 backend.keyed('rooms', {}, [summary]);
 backend.value('room', { roomId }, roomDetails(summary));
 // The room sets no power level tags: senders show without one.
 backend.keyed('roomState', { roomId, type: StateEvent.PowerLevelTags }, []);
-backend.keyed('members', { roomId }, [
-  member({ userId: backend.account, displayName: 'Me' }),
+const roster = backend.keyed('members', { roomId }, [
+  member({ userId: backend.account, displayName: roomName ? alias : 'Me' }),
   member({ userId: '@other:example.org', displayName: 'Other' }),
 ]);
 
 // Ten messages from another member, newest first; the even ones mention the
 // user by ID, the odd ones by name only.
+const fixtureAlias = roomName ? 'ChannelAlias' : 'Me';
 const history = Array.from({ length: 10 }, (_, index) => {
   const n = 9 - index;
   return eventItem({
@@ -61,13 +72,14 @@ const history = Array.from({ length: 10 }, (_, index) => {
     eventId: `$mention${n}`,
     sender: '@other:example.org',
     ts: 1_700_000_000_000 + n * 60_000,
-    body: textBody(n % 2 === 0 ? `@me:example.org mention ${n}` : `Me mention ${n}`),
+    body: textBody(n % 2 === 0 ? `@me:example.org mention ${n}` : `${fixtureAlias} mention ${n}`),
   }) as EventItem;
 });
 // Messages deleted while the menu is open.
 const deleted = new Set<string>();
 const mentionsUser = (n: number, names: boolean) =>
-  !deleted.has(`$mention${n}`) && (names || n % 2 === 0);
+  !deleted.has(`$mention${n}`) &&
+  (n % 2 === 0 || (names && (!roomName || namesNow().includes(fixtureAlias))));
 
 // What the index holds with `?indexed`: 1500 messages of another member, the
 // first 45 mentioning the user. None of them is in a page of `room.mentions`.
@@ -90,8 +102,8 @@ const indexedEvents: IndexedEvent[] = indexed
         i < 45
           ? {
               msgtype: 'm.text',
-              body: `me mention ${i}`,
-              'm.mentions': { user_ids: [backend.account] },
+              body: `${roomName ? fixtureAlias : 'me'} mention ${i}`,
+              ...(roomName ? {} : { 'm.mentions': { user_ids: [backend.account] } }),
             }
           : { msgtype: 'm.text', body: `unrelated ${i}` },
     }))
@@ -152,11 +164,14 @@ backend.handle('search.messages', async (args: SearchParams): Promise<SearchPage
     stamp,
   };
 });
-backend.handle('room.mentionNames', async () => ['Me', 'me']);
+backend.handle('room.mentionNames', async () => (roomName ? namesNow() : ['Me', 'me']));
 /** An indexed message as `room.mention` reads it: only while it mentions the user. */
 const indexedItem = (eventId: string): EventItem | undefined => {
   const event = indexedEvents.find((e) => e.event_id === eventId);
-  if (!event?.content['m.mentions']) return undefined;
+  if (!event) return undefined;
+  if (roomName) {
+    if (!namesNow().some((name) => event.content.body.startsWith(`${name} `))) return undefined;
+  } else if (!event.content['m.mentions']) return undefined;
   return eventItem({
     id: `item-${eventId}`,
     eventId,
@@ -177,7 +192,7 @@ backend.handle('room.mentions', async (params) => {
     oldestTs: history[history.length - 1].ts,
     reached: params.until !== undefined,
     changed: [],
-    names: params.names ? ['Me', 'me'] : [],
+    names: params.names ? (roomName ? namesNow() : ['Me', 'me']) : [],
   };
 });
 backend.handle('room.mention', async (params) => {
@@ -204,11 +219,17 @@ backend.handle('room.mentionsLoaded', async (params) => ({
   undecryptable: 0,
   reached: false,
   changed: [],
-  names: params.names ? ['Me', 'me'] : [],
+  names: params.names ? (roomName ? namesNow() : ['Me', 'me']) : [],
 }));
 const eventChanges = backend.value('eventChanges', { roomId }, { seq: 0, recent: [], missed: 0 });
 /** Deletes message `n` as sync would bring it: it no longer mentions anyone. */
 Object.assign(window, {
+  mentionHarness: {
+    rename: (name: string) => {
+      alias = name;
+      roster.upsert(member({ userId: backend.account, displayName: name }));
+    },
+  },
   deleteMention: (n: number) => {
     const eventId = `$mention${n}`;
     deleted.add(eventId);
@@ -225,6 +246,8 @@ backend.value('accountData', { type: 'm.ignored_user_list' }, null);
 exposeMockBackend(backend);
 
 const store = createStore();
+if (roomName)
+  store.set(settingsAtom, { ...store.get(settingsAtom), recentMentionsIncludeNames: true });
 document.body.classList.add(configClass, varsClass);
 document.documentElement.classList.add(LightTheme.id);
 
@@ -232,6 +255,16 @@ function Harness() {
   const [anchor, setAnchor] = useState<DOMRect>();
   return (
     <>
+      {roomName && (
+        <div data-testid="room-name-highlights">
+          <NotificationTextProvider roomId={roomId} senderId="@other:example.org">
+            <NotificationText
+              text="ChannelAlias GlobalAlias me RenamedAlias"
+              render={(text) => text}
+            />
+          </NotificationTextProvider>
+        </div>
+      )}
       <button
         type="button"
         onClick={(event) => setAnchor(event.currentTarget.getBoundingClientRect())}
@@ -276,7 +309,11 @@ createRoot(document.getElementById('root')!).render(
           <ScreenSizeProvider value={mobile ? ScreenSize.Mobile : ScreenSize.Desktop}>
             <OverlayContainerProvider value={document.getElementById('portalContainer')!}>
               <HiddenMediaProvider value={makeHiddenMediaAtom(backend.account)}>
-                <Harness />
+                <RoomNotificationOverridesProvider
+                  value={makeRoomNotificationOverridesAtom(backend.account)}
+                >
+                  <Harness />
+                </RoomNotificationOverridesProvider>
               </HiddenMediaProvider>
             </OverlayContainerProvider>
           </ScreenSizeProvider>
