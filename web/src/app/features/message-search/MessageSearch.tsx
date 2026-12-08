@@ -930,6 +930,14 @@ export function MessageSearch({
     refetch();
   }, [dataFilling, filling, isFetching, refetch, dataUpdatedAt]);
 
+  // Read before Dirac started to fetch the history of a room searched, as
+  // when the room was picked after the search: read again, so that the
+  // answer says it is not final and fills in as the history comes.
+  useEffect(() => {
+    if (!filling || dataFilling || isFetching || status !== 'success') return;
+    refetch();
+  }, [filling, dataFilling, isFetching, status, refetch, dataUpdatedAt]);
+
   // Nothing found yet while history comes in: asked again as the rooms
   // searched gain messages, a few seconds apart.
   const searchedMessages =

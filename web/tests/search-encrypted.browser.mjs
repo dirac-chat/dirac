@@ -390,6 +390,8 @@ const run = async () => {
   await second.locator('input[name="searchInput"]').press('Enter');
   await second.waitForTimeout(1000);
   assert.equal(await results(second).count(), 0);
+  // Nothing is fetched for the room: the answer is final.
+  await second.getByText('No results found for', { exact: false }).waitFor(PATIENCE);
 
   // The room is picked for indexing in the settings, and its history is
   // fetched, decrypted with the keys from the backup, and indexed. While its
@@ -408,12 +410,13 @@ const run = async () => {
   await second.getByText('Vault', { exact: true }).first().waitFor(PATIENCE);
   await second.keyboard.press('Escape');
   await eventually(() => backfetchRequested, PATIENCE);
+  // The search open since before the pick says so by itself, without being
+  // asked again.
   const noResults = second.getByTestId('search-no-results');
-  await eventually(async () => {
-    await second.locator('input[name="searchInput"]').press('Enter');
-    await second.waitForTimeout(1_000);
-    return (await noResults.textContent().catch(() => ''))?.startsWith('No results so far');
-  }, PATIENCE);
+  await eventually(
+    async () => (await noResults.textContent().catch(() => ''))?.startsWith('No results so far'),
+    PATIENCE
+  );
   assert.equal(
     await noResults.textContent(),
     'No results so far for "lantern". Dirac is still fetching older messages, and more results can appear.'
