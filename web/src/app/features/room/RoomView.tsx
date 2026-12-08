@@ -28,6 +28,7 @@ import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { useAccount, useRetainStream } from '../../../backend/hooks';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
+import { RoomVisit } from './timelineRows';
 import { StateEvent } from '../../../types/matrix/room';
 import { CallEndedNotice } from '../call/CallEndedNotice';
 import { CallChatHeader } from './CallChatHeader';
@@ -111,7 +112,8 @@ export function RoomView({
   const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
 
   // Keep history ready for menus that freeze their shortcuts as soon as they open.
-  useRetainStream('recentEmoji', {}, useAccount());
+  const account = useAccount();
+  useRetainStream('recentEmoji', {}, account);
 
   const { roomId } = room;
   const editor = useEditor(roomId);
@@ -204,6 +206,10 @@ export function RoomView({
   }, [threadRootId, navigateRoom, roomId, clearThread, setEditItem]);
 
   const timelineKey = JSON.stringify([roomId, threadRootId, aroundEventId, showHidden]);
+  // One visit of the room: its "New Messages" line holds while the room
+  // stays open, through threads, jumps and showing hidden events.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const visit = useMemo<RoomVisit>(() => ({}), [account, roomId]);
   const markAsRead = useMarkAsRead();
   const readViewRef = useRef<{ painted: boolean; markOnPaint: boolean }>(undefined);
   const showsChat = !callPanel;
@@ -305,6 +311,7 @@ export function RoomView({
                           direct={direct}
                           focus={focus}
                           showHidden={showHidden}
+                          visit={visit}
                           eventId={eventId}
                           onJump={handleJump}
                           onOpenThread={handleOpenThread}

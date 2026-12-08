@@ -105,10 +105,14 @@ import { useRooms } from '../../hooks/useRooms';
 import { useMessageParsing } from './useMessageParsing';
 import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import {
+  DividerBoundary,
   ImageRole,
+  RoomVisit,
   TimelineRow,
   buildRows,
+  dividerAtMarker,
   groupImages,
+  isShown,
   reachedStart,
   readMarkerIndex,
   rowForEvent,
@@ -852,6 +856,8 @@ type RoomTimelineProps = {
    */
   focus: Focus;
   showHidden: boolean;
+  /** The visit of the room this timeline is part of. */
+  visit: RoomVisit;
   /** The event the address of the page names. */
   eventId?: string;
   /**
@@ -880,6 +886,7 @@ export function RoomTimeline({
   direct,
   focus,
   showHidden,
+  visit,
   eventId,
   onJump,
   onOpenThread,
@@ -957,12 +964,63 @@ export function RoomTimeline({
   // How each picture was shown when the rows were last built: one shown on
   // its own does not join a group that loads above it.
   const imageRolesRef = useRef<ReadonlyMap<string, ImageRole>>(new Map());
+  // The "New Messages" line of the room's timeline is taken once in each
+  // visit, from where the read marker is when the room first shows (as
+  // v1.9.3 took it): the marker then moves with every message read, the
+  // line does not. A visit that opens read has no line, and messages that
+  // come while the user is looking get none.
+  const mainTimeline = focus.t === 'live';
+  const [visitDivider, setVisitDivider] = useState<DividerBoundary | null | undefined>(
+    () => visit.divider
+  );
+  const opensUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
+  const { fullyReadEventId: openingReadId } = details;
+  const openingDivider = useMemo((): DividerBoundary | null | undefined => {
+    if (!mainTimeline || visitDivider !== undefined || status !== 'ready') return undefined;
+    const events = items.filter((entry) => entry.kind === 'event');
+    // Nothing loaded yet to place the line among.
+    if (events.length === 0) return undefined;
+    const atMarker = dividerAtMarker(items);
+    if (atMarker) return atMarker;
+    // Unread, with the read marker further back than what is loaded or at
+    // its top: the line goes where the marker shows once older messages are
+    // loaded, above nothing newer than what there is now.
+    const markerLoaded = events.some((entry) => entry.eventId === openingReadId);
+    if (readMarkerIndex(items) >= 0 || (opensUnread && openingReadId && !markerLoaded)) {
+      return { untilId: events[events.length - 1].id };
+    }
+    return null;
+  }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId]);
+  // Once taken, the visit's line holds, `null` (no line) as well.
+  const visitOrOpening = visitDivider !== undefined ? visitDivider : openingDivider;
+  const rowDivider = mainTimeline ? visitOrOpening : undefined;
+  useLayoutEffect(() => {
+    if (visitDivider !== undefined || openingDivider === undefined) return;
+    // eslint-disable-next-line no-param-reassign
+    visit.divider = openingDivider;
+    setVisitDivider(openingDivider);
+  }, [visit, visitDivider, openingDivider]);
+  // The read marker further back comes with older messages: the line stays
+  // where it showed then.
+  useLayoutEffect(() => {
+    if (!visitDivider || visitDivider.beforeId !== undefined) return;
+    const atMarker = dividerAtMarker(items);
+    if (!atMarker) return;
+    const index = (id?: string) => items.findIndex((entry) => entry.id === id);
+    const until = index(visitDivider.untilId);
+    if (until < 0 || index(atMarker.beforeId) > until) return;
+    const next = { beforeId: atMarker.beforeId, untilId: visitDivider.untilId };
+    // eslint-disable-next-line no-param-reassign
+    visit.divider = next;
+    setVisitDivider(next);
+  }, [visit, visitDivider, items]);
   const grouped = useMemo(() => {
     const built = buildRows(items, {
       showHidden,
       hideMembershipEvents,
       hideNickAvatarEvents,
       keptDeleted: (deletedId) => getCachedMessage(account, deletedId) !== undefined,
+      divider: rowDivider,
     });
     if (!compactImages) return { rows: built, roles: new Map<string, ImageRole>() };
     return groupImages(built, {
@@ -981,6 +1039,7 @@ export function RoomTimeline({
     inThread,
     ignoredUsers,
     account,
+    rowDivider,
   ]);
   useEffect(() => {
     imageRolesRef.current = grouped.roles;
@@ -1776,6 +1835,54 @@ export function RoomTimeline({
 
   const latestEventIdRef = useRef(latestEventId);
   latestEventIdRef.current = latestEventId;
+
+  // Messages from others that come while the user is not looking (the window
+  // is in the background, or the view is away from the newest message) get
+  // the line above the first of them, as in v1.9.3: when the visit has none,
+  // or, in the background, when the room was read since it was taken.
+  // Messages that come while the user looks at the room get no line.
+  const newestItemRef = useRef<string>(undefined);
+  useEffect(() => {
+    if (!mainTimeline || visitDivider === undefined) return;
+    let newest: TimelineItem | undefined;
+    for (let index = items.length - 1; !newest && index >= 0; index -= 1) {
+      if (items[index].kind === 'event') newest = items[index];
+    }
+    const before = newestItemRef.current;
+    newestItemRef.current = newest?.id;
+    if (!newest || before === undefined || before === newest.id) return;
+    const inUse = document.visibilityState === 'visible' && document.hasFocus();
+    if (inUse && followingRef.current) return;
+    if (visitDivider !== null && (inUse || !visit.readSinceDivider)) return;
+    const from = items.findIndex((entry) => entry.kind === 'event' && entry.id === before);
+    // The newest item before is gone: the timeline was replaced, not added to.
+    if (from < 0) return;
+    const options = { showHidden, hideMembershipEvents, hideNickAvatarEvents };
+    const first = items
+      .slice(from + 1)
+      .find(
+        (entry) =>
+          entry.kind === 'event' &&
+          !entry.isOwn &&
+          entry.body.t !== 'pollEnd' &&
+          isShown(entry, options)
+      );
+    if (!first) return;
+    const next = { beforeId: first.id };
+    // eslint-disable-next-line no-param-reassign
+    visit.divider = next;
+    // eslint-disable-next-line no-param-reassign
+    visit.readSinceDivider = false;
+    setVisitDivider(next);
+  }, [
+    mainTimeline,
+    visitDivider,
+    visit,
+    items,
+    showHidden,
+    hideMembershipEvents,
+    hideNickAvatarEvents,
+  ]);
   /**
    * Whether the user sees the room's newest message now: the live timeline
    * is at its bottom, its newest row that shows anything is in view to its
@@ -1872,6 +1979,8 @@ export function RoomTimeline({
       .then(() => {
         readingRef.current = undefined;
         markedRef.current = reading;
+        // eslint-disable-next-line no-param-reassign
+        if (!inThread && reading === latestEventIdRef.current) visit.readSinceDivider = true;
         failedDelayRef.current = FAILED_READ_MS;
         if (offered && unreadTargetRef.current) setUnreadTarget(undefined);
         // A newer message came while this read was on its way.
@@ -1890,7 +1999,7 @@ export function RoomTimeline({
         window.clearTimeout(failedTimerRef.current);
         failedTimerRef.current = window.setTimeout(() => markReadCheckRef.current(), delay);
       });
-  }, [inThread, command, params, focus, hideActivity, latestEventId]);
+  }, [inThread, command, params, focus, hideActivity, latestEventId, visit]);
 
   // While something stays over the timeline, it is looked at again less and
   // less often (up to every few seconds), and at once when a dialog, menu or

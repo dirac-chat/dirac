@@ -162,6 +162,12 @@ const threadReply = await friend.sendEvent(threaded.roomId, 'm.room.message', {
   'm.relates_to': { rel_type: 'm.thread', event_id: threaded.latest },
 });
 const sliver = await room('Sliver');
+// Read to the end: the user sits in it while messages come.
+const typing = await me.createRoom({ name: 'Typing', preset: 'public_chat' });
+await friend.join(typing);
+const typingRead = await friend.send(typing, 'Typing read');
+await markers(typing, typingRead, typingRead);
+const sitting = { roomId: typing, name: 'Typing', latest: typingRead };
 await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
 const cases = [
@@ -652,6 +658,120 @@ try {
     ).catch(async () => assert.fail(`not tried again: ${JSON.stringify(await tries(later))}`));
     assert.equal((await tries(later))[0].answer, 'refused for the test');
     await page.keyboard.press('Escape');
+  });
+
+  // The "New Messages" line is where the room was left: messages that come
+  // while the user looks at the room (the composer focused, at the bottom)
+  // never get one, not even for a moment before they are read. Those that
+  // come while the window is in the background get one, above the first of
+  // them, which stays there; read and opened again, the room has none.
+  const lines = () =>
+    page.evaluate(() => {
+      const scroll = document.querySelector('[data-testid="timeline"]');
+      const items = [...(scroll?.querySelectorAll('[data-item-id]') ?? [])];
+      return [...(scroll?.querySelectorAll('[data-new-divider]') ?? [])].map((line) => {
+        const below = items.find(
+          // eslint-disable-next-line no-bitwise
+          (item) => line.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING
+        );
+        return (
+          (below?.innerText ?? '').match(
+            /(?:Typing|Holding) (?:live|away|unread|newest)(?: \d+)?/
+          )?.[0] ?? ''
+        );
+      });
+    });
+  /** Looks at the lines every frame and every 50 ms until `stop`. */
+  const watchLines = () =>
+    page.evaluate(() => {
+      const seen = new Set();
+      const look = () => {
+        const scroll = document.querySelector('[data-testid="timeline"]');
+        const items = [...(scroll?.querySelectorAll('[data-item-id]') ?? [])];
+        const found = [...(scroll?.querySelectorAll('[data-new-divider]') ?? [])].map((line) => {
+          const below = items.find(
+            // eslint-disable-next-line no-bitwise
+            (item) => line.compareDocumentPosition(item) & Node.DOCUMENT_POSITION_FOLLOWING
+          );
+          return (
+            (below?.innerText ?? '').match(
+              /(?:Typing|Holding) (?:live|away|unread|newest)(?: \d+)?/
+            )?.[0] ?? ''
+          );
+        });
+        seen.add(JSON.stringify(found));
+      };
+      const timer = setInterval(look, 50);
+      let frame = requestAnimationFrame(function each() {
+        look();
+        frame = requestAnimationFrame(each);
+      });
+      Reflect.set(window, 'stopLines', () => {
+        clearInterval(timer);
+        cancelAnimationFrame(frame);
+        look();
+        return [...seen];
+      });
+    });
+  const stopLines = () => page.evaluate(() => Reflect.get(window, 'stopLines')());
+  const showsLine = (text) =>
+    timeline.locator('[data-item-id]').filter({ hasText: text }).first().waitFor(PATIENCE);
+  const setFocus = (value) =>
+    page.evaluate((focused) => Reflect.get(window, 'readControls').setFocus(focused), value);
+
+  await check('no line for messages that come while the user types', async () => {
+    await open(sitting);
+    assert.deepEqual(await lines(), []);
+    await page.locator('[data-editable-name="RoomInput"]').click();
+    await watchLines();
+    for (let index = 1; index <= 5; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      sitting.latest = await friend.send(typing, `Typing live ${index}`);
+      // eslint-disable-next-line no-await-in-loop
+      await showsLine(`Typing live ${index}`);
+      // eslint-disable-next-line no-await-in-loop
+      await pause(1000);
+    }
+    await pause(SETTLE);
+    const typed = await stopLines();
+    assert.deepEqual(typed, ['[]'], `a line showed while the user typed: ${typed.join(' ')}`);
+    await readUpTo(sitting, sitting.latest);
+  });
+
+  await check('a line above the first message that came while away, and only there', async () => {
+    await setFocus(false);
+    await watchLines();
+    for (let index = 1; index <= 3; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      sitting.latest = await friend.send(typing, `Typing away ${index}`);
+      // eslint-disable-next-line no-await-in-loop
+      await showsLine(`Typing away ${index}`);
+      // eslint-disable-next-line no-await-in-loop
+      await pause(1000);
+    }
+    await pause(SETTLE);
+    const away = await stopLines();
+    assert.deepEqual(await lines(), ['Typing away 1']);
+    // Before the first came, no line; then the one above it, never another.
+    assert.ok(
+      away.every((seen) => seen === '[]' || seen === JSON.stringify(['Typing away 1'])),
+      `the line was elsewhere: ${away.join(' ')}`
+    );
+    await watchLines();
+    sitting.latest = await friend.send(typing, 'Typing away 4');
+    await showsLine('Typing away 4');
+    await pause(SETTLE);
+    const fourth = await stopLines();
+    assert.deepEqual(fourth, [JSON.stringify(['Typing away 1'])], `seen: ${fourth.join(' ')}`);
+    // Back, the room is read; the line stays for this visit, and is gone
+    // when the room is opened again.
+    await setFocus(true);
+    await toBottom();
+    await readUpTo(sitting, sitting.latest);
+    assert.deepEqual(await lines(), ['Typing away 1']);
+    await open(origin);
+    await open(sitting);
+    assert.deepEqual(await lines(), []);
   });
 
   // A read the homeserver refuses leaves the room unread and its offer up,

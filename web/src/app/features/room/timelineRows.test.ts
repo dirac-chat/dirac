@@ -4,6 +4,7 @@ import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.ge
 import {
   ImageRole,
   buildRows,
+  dividerAtMarker,
   groupImages,
   reachedStart,
   readMarkerIndex,
@@ -162,6 +163,67 @@ test('the start of the room and the read marker are found among the items', () =
   assert.equal(reachedStart(items.slice(1)), false);
   assert.equal(readMarkerIndex(items), 2);
   assert.equal(readMarkerIndex(items.slice(0, 2)), -1);
+});
+
+test('the line of a visit stays where it was taken while the read marker moves', () => {
+  const read = event('@a:test', NOON);
+  const first = event('@a:test', NOON + 1);
+  const second = event('@a:test', NOON + 2);
+  const opening = dividerAtMarker([read, marker, first, second]);
+  assert.deepEqual(opening, { beforeId: first.id, untilId: second.id });
+  const lineAbove = (items: TimelineItem[]) =>
+    buildRows(items, { ...SHOW_ALL, divider: opening })
+      .filter((row) => row.newDivider)
+      .map((row) => row.item.id);
+  // Read to the end, a message comes: the marker goes before it, the line
+  // stays above the first unread message of the visit.
+  const third = event('@b:test', NOON + 3);
+  assert.deepEqual(lineAbove([read, first, second, marker, third]), [first.id]);
+  // Without a line, no marker draws one.
+  assert.deepEqual(
+    buildRows([read, first, marker, third], { ...SHOW_ALL, divider: null }).filter(
+      (row) => row.newDivider
+    ),
+    []
+  );
+  // Left out, the line follows the marker.
+  assert.deepEqual(
+    buildRows([read, first, marker, third], SHOW_ALL)
+      .filter((row) => row.newDivider)
+      .map((row) => row.item.id),
+    [third.id]
+  );
+});
+
+test('a line taken before only own messages never lands on a later message', () => {
+  const read = event('@a:test', NOON);
+  const own = event('@me:test', NOON + 1);
+  const opening = dividerAtMarker([read, marker, own]);
+  const later = event('@a:test', NOON + 2);
+  assert.deepEqual(
+    buildRows([read, own, marker, later], { ...SHOW_ALL, divider: opening }).filter(
+      (row) => row.newDivider
+    ),
+    []
+  );
+  assert.equal(dividerAtMarker([read, own]), null);
+  assert.equal(dividerAtMarker([read, marker]), null);
+  // A marker at the top of what is loaded may still move.
+  assert.equal(dividerAtMarker([start, marker, own]), null);
+});
+
+test('a line waiting for a marker further back goes no lower than where it was taken', () => {
+  const older = event('@a:test', NOON);
+  const first = event('@a:test', NOON + 1);
+  const newest = event('@a:test', NOON + 2);
+  const later = event('@b:test', NOON + 3);
+  const waiting = { untilId: newest.id };
+  const lineAbove = (items: TimelineItem[]) =>
+    buildRows(items, { ...SHOW_ALL, divider: waiting })
+      .filter((row) => row.newDivider)
+      .map((row) => row.item.id);
+  assert.deepEqual(lineAbove([older, marker, first, newest]), [first.id]);
+  assert.deepEqual(lineAbove([older, first, newest, marker, later]), []);
 });
 
 test('an event that is not shown opens on the first row after it', () => {

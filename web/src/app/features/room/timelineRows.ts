@@ -24,6 +24,30 @@ export type TimelineRow = {
   afterRemoved?: true;
 };
 
+/**
+ * Where a visit of a room puts its "New Messages" line, fixed for the visit
+ * (as v1.9.3 kept it): the read marker moves as messages are read, the line
+ * stays where it showed.
+ */
+export type DividerBoundary = {
+  /**
+   * The item the read marker stood before. Left out while the marker is
+   * further back than what is loaded: the line goes where the marker shows
+   * once that is loaded.
+   */
+  beforeId?: string;
+  /** The newest item the line may go above: the newest when it was taken. */
+  untilId?: string;
+};
+
+/** What a visit of a room keeps across the timelines it shows. */
+export type RoomVisit = {
+  /** The visit's line, once taken; `null` when it has none. */
+  divider?: DividerBoundary | null;
+  /** The room was read, up to its newest message, since the line was taken. */
+  readSinceDivider?: boolean;
+};
+
 export type RowOptions = {
   /** Also show events that are normally left out. */
   showHidden: boolean;
@@ -34,6 +58,12 @@ export type RowOptions = {
    * keeps its row, from which the text can be shown again.
    */
   keptDeleted?: (eventId: string) => boolean;
+  /**
+   * Where the "New Messages" line goes: above the first shown event from
+   * someone else from `beforeId` on, and no lower than `untilId`. `null`
+   * for no line; left out, the line follows the timeline's read marker.
+   */
+  divider?: DividerBoundary | null;
 };
 
 /** State events that are shown without `showHidden`. */
@@ -118,7 +148,10 @@ export const buildRows = (
   const rows: TimelineRow[] = [];
   let previous: EventItem | undefined;
   let markerPassed = false;
+  // Past the newest item the line may go above.
+  let dividerClosed = false;
   let removedPassed = false;
+  const { divider } = options;
 
   // The end of a poll shows the poll's final results, once: only the end
   // that counts, after the poll and while it is loaded. Other ends (a second
@@ -150,14 +183,7 @@ export const buildRows = (
     return poll;
   };
 
-  items.forEach((entry) => {
-    if (entry.kind === 'virtual') {
-      // The read marker counts only when something was shown before it:
-      // a marker at the very top separates nothing.
-      if (entry.v.t === 'readMarker' && previous) markerPassed = true;
-      return;
-    }
-    const item = entry;
+  const addRow = (item: EventItem) => {
     if (item.body.t === 'poll' && item.eventId) polls.set(item.eventId, item);
     if (!isShown(item, options)) {
       if (item.body.t === 'redacted') removedPassed = true;
@@ -177,7 +203,7 @@ export const buildRows = (
 
     const dayDivider = previous !== undefined && !inSameDay(previous.ts, item.ts);
     // The user's own messages are not new to them.
-    const newDivider = markerPassed && !item.isOwn;
+    const newDivider = markerPassed && !dividerClosed && !item.isOwn;
     if (newDivider) markerPassed = false;
 
     const collapse =
@@ -197,6 +223,22 @@ export const buildRows = (
     removedPassed = false;
     rows.push(row);
     previous = item;
+  };
+
+  items.forEach((entry) => {
+    if (entry.kind === 'virtual') {
+      // The read marker counts only when something was shown before it:
+      // a marker at the very top separates nothing.
+      const followsMarker = divider === undefined || (!!divider && divider.beforeId === undefined);
+      if (followsMarker && entry.v.t === 'readMarker' && previous) markerPassed = true;
+      return;
+    }
+    if (divider && entry.id === divider.beforeId && previous) markerPassed = true;
+    addRow(entry);
+    if (divider && entry.id === divider.untilId) {
+      dividerClosed = true;
+      markerPassed = false;
+    }
   });
 
   return rows;
@@ -205,6 +247,22 @@ export const buildRows = (
 /** The position of the read marker among the items, or -1. */
 export const readMarkerIndex = (items: ReadonlyArray<TimelineItem>): number =>
   items.findIndex((entry) => entry.kind === 'virtual' && entry.v.t === 'readMarker');
+
+/**
+ * The "New Messages" line where the read marker is: above the first event
+ * after it, no lower than the newest event loaded now. `null` when the
+ * marker is not followed by an event, or not preceded by one: a marker at
+ * the top of what is loaded can still move once older events load.
+ */
+export const dividerAtMarker = (
+  items: ReadonlyArray<TimelineItem>
+): { beforeId: string; untilId: string } | null => {
+  const marker = readMarkerIndex(items);
+  if (marker < 0 || !items.slice(0, marker).some((entry) => entry.kind === 'event')) return null;
+  const after = items.slice(marker + 1).filter((entry) => entry.kind === 'event');
+  if (after.length === 0) return null;
+  return { beforeId: after[0].id, untilId: after[after.length - 1].id };
+};
 
 /**
  * The row to open on for an event: its own, or, when it is not shown (such
