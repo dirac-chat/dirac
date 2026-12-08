@@ -539,8 +539,6 @@ pub(crate) struct SearchIndex {
     /// Counts the user's choices to index or not: a read of the index's
     /// state begun before one is older than it, and is not taken (`load`).
     choices: std::sync::atomic::AtomicU64,
-    /// Moves to `true` once `lost_rooms` is known.
-    lost_known: watch::Sender<bool>,
     #[cfg(test)]
     drain_held: tokio::sync::RwLock<()>,
     /// For tests: a reader (`Active::as_known_here`) tells the first and
@@ -623,7 +621,6 @@ impl SearchIndex {
             #[cfg(test)]
             stop_fetch_at: Mutex::new(None),
             lost_rooms: Mutex::new(None),
-            lost_known: watch::channel(false).0,
             choices: std::sync::atomic::AtomicU64::new(0),
             #[cfg(test)]
             drain_held: tokio::sync::RwLock::new(()),
@@ -2517,7 +2514,6 @@ async fn recover(active: Arc<Active>) {
             *rooms.entry(page.room_id.clone()).or_insert(0) += 1;
         }
         *search.lost_rooms.lock().unwrap() = Some(rooms);
-        search.lost_known.send_replace(true);
     }
     futures_util::future::join_all(
         lost.into_iter()
@@ -2525,11 +2521,6 @@ async fn recover(active: Arc<Active>) {
     )
     .await;
 }
-
-/// How long a reader of a copy held here waits, at a start, for the pages
-/// and fetches a stop left to be known (`SearchIndex::lost_rooms`) before
-/// it takes the copy as not known undeleted.
-const LOST_KNOWN_WAIT: Duration = Duration::from_secs(5);
 
 /// How many refusals in a row of a lost page asked for again end the
 /// asking: the room's history is walked from its newest event instead
@@ -3539,10 +3530,10 @@ pub(crate) async fn known_redacted(
     {
         // A page or fetch a stop left may have been all that told of a
         // deletion here: until it was found again, nothing is known.
-        // At a start, they are known a moment after the targets are read.
-        let mut lost_known = search.lost_known.subscribe();
-        let _ = matrix_sdk::timeout::timeout(lost_known.wait_for(|known| *known), LOST_KNOWN_WAIT)
-            .await;
+        // At a start, read here if the recovery has not yet.
+        if search.lost_rooms.lock().unwrap().is_none() {
+            lost_rooms_now(search).await;
+        }
         if search
             .lost_rooms
             .lock()
@@ -3581,6 +3572,25 @@ pub(crate) async fn known_redacted(
         _ => return None,
     }
     Some(known)
+}
+
+/// Reads which rooms the pages and fetches a stop left hold
+/// (`SearchIndex::lost_rooms`), unless the recovery did meanwhile.
+async fn lost_rooms_now(search: &SearchIndex) {
+    if search.targets.load().await.is_err() {
+        return;
+    }
+    let Ok(lost) = search.targets.lost_pages().await else {
+        return;
+    };
+    let mut rooms = HashMap::new();
+    for page in &lost {
+        *rooms.entry(page.room_id.clone()).or_insert(0) += 1;
+    }
+    let mut known = search.lost_rooms.lock().unwrap();
+    if known.is_none() {
+        *known = Some(rooms);
+    }
 }
 
 /// The homeserver's copy of `id`, for a reader that cannot be told whether
