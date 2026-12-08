@@ -1342,6 +1342,13 @@ impl Index {
             ));
             bind.extend(filter.senders.iter().cloned().map(Value::Text));
         }
+        if !filter.excluded_senders.is_empty() {
+            sql.push(format!(
+                "m.sender NOT IN ({})",
+                placeholders(filter.excluded_senders.len())
+            ));
+            bind.extend(filter.excluded_senders.iter().cloned().map(Value::Text));
+        }
         if filter.mentions_me {
             sql.push("m.mentions_me = 1".to_owned());
         }

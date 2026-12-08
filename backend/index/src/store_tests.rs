@@ -86,6 +86,25 @@ fn ids(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| (*s).to_owned()).collect()
 }
 
+#[test]
+fn excluded_senders_do_not_use_a_place_in_results_or_the_count() {
+    let mut index = Index::in_memory().unwrap();
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$older", ROOM, ALICE, 1, "lighthouse")),
+            Change::Message(message("$ignored", ROOM, BOB, 2, "lighthouse")),
+            Change::Message(message("$newer", ROOM, ALICE, 3, "lighthouse")),
+        ],
+    );
+    let filter: SearchFilter = serde_json::from_value(json!({
+        "rooms": [ROOM], "terms": "lighthouse", "excludedSenders": [BOB],
+    }))
+    .unwrap();
+    assert_eq!(find(&index, filter.clone()), ids(&["$newer", "$older"]));
+    assert_eq!(index.count(&filter).unwrap(), 2);
+}
+
 fn text_of(index: &Index, id: &str) -> Option<String> {
     index
         .message(&MessageParams {

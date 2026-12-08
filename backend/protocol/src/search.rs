@@ -29,6 +29,10 @@ pub struct SearchFilter {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(optional, as = "Option<Vec<String>>")]
     pub senders: Vec<String>,
+    /// Omit messages from these users before applying the limit or counting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub excluded_senders: Vec<String>,
     /// Mentions this account.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]

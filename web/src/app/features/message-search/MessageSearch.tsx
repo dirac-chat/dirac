@@ -28,6 +28,7 @@ import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
 import { SettingsModal } from '../../components/SettingsModal';
 import { useRooms } from '../../hooks/useRooms';
+import type { IgnoredUserListContent } from '../../hooks/useIgnoredUsers';
 import {
   useAccount,
   useReplica,
@@ -332,6 +333,12 @@ export function MessageSearch({
   scrollRef,
 }: MessageSearchProps) {
   const account = useAccount();
+  const ignored = useStreamValue(
+    'accountData',
+    { type: 'm.ignored_user_list' },
+    account
+  ) as IgnoredUserListContent | null | undefined;
+  const ignoredSenders = useMemo(() => Object.keys(ignored?.ignored_users ?? {}).sort(), [ignored]);
   const roomStore = useRooms();
   const roomKinds = useRoomKinds();
   const mDirects = useAtomValue(mDirectAtom);
@@ -493,6 +500,7 @@ export function MessageSearch({
       order: normalizedOrder,
       rooms: effectiveRooms,
       senders: searchParamsSenders ?? senders,
+      ignoredSenders,
       mentionedUserIds: searchMode === 'encrypted' ? searchParamsMentions : undefined,
       domains: searchMode === 'encrypted' ? searchParamsDomains : undefined,
       reactions: searchMode === 'encrypted' ? searchParamsReactions : undefined,
@@ -519,6 +527,7 @@ export function MessageSearch({
       afterTs,
       beforeTs,
       senders,
+      ignoredSenders,
     ]
   );
 
@@ -546,6 +555,7 @@ export function MessageSearch({
       : stamp;
   const searchEnabled =
     slot !== undefined &&
+    ignored !== undefined &&
     stamp !== undefined &&
     !encryptedSearchDisabled &&
     !encryptedSearchUnavailable &&
@@ -574,6 +584,7 @@ export function MessageSearch({
       msgSearchParams.order,
       msgSearchParams.rooms,
       msgSearchParams.senders,
+      ignoredSenders,
       msgSearchParams.mentionedUserIds,
       msgSearchParams.domains,
       msgSearchParams.reactions,
@@ -587,21 +598,24 @@ export function MessageSearch({
     initialPageParam: '',
     getNextPageParam: (lastPage) => lastPage.nextToken,
   });
+  const countResults = searchMode === 'unencrypted' ? ignoredSenders.length > 0 : showResultCount;
   const {
     data: totalResultCount,
     status: totalCountStatus,
     error: totalCountError,
     refetch: refetchCount,
   } = useQuery({
-    enabled: showResultCount && searchEnabled && status === 'success',
+    enabled: countResults && searchEnabled && status === 'success',
     queryKey: searchCountKey(
       account,
       slot,
       searchStamp,
       msgSearchParams.kind,
       msgSearchParams.term,
+      msgSearchParams.order,
       msgSearchParams.rooms,
       msgSearchParams.senders,
+      ignoredSenders,
       msgSearchParams.mentionedUserIds,
       msgSearchParams.domains,
       msgSearchParams.reactions,
@@ -620,7 +634,7 @@ export function MessageSearch({
   const groups = useMemo(() => data?.pages.flatMap((result) => result.groups) ?? [], [data]);
   const unencryptedTotalCount = data?.pages[0]?.totalCount;
   const displayedTotalCount =
-    searchMode === 'unencrypted' ? unencryptedTotalCount : totalResultCount;
+    searchMode === 'unencrypted' && !countResults ? unencryptedTotalCount : totalResultCount;
   const highlights = useMemo(() => {
     const mixed = data?.pages.flatMap((result) => result.highlights);
     return Array.from(new Set(mixed));
@@ -658,12 +672,7 @@ export function MessageSearch({
   const handleSearch = (term: string) => {
     if (term === searchPathSearchParams.term) {
       refetch().then((result) => {
-        if (
-          result.isSuccess &&
-          latestSearch.current === msgSearchParams &&
-          showResultCount &&
-          searchMode === 'encrypted'
-        )
+        if (result.isSuccess && latestSearch.current === msgSearchParams && countResults)
           refetchCount();
       });
       return;

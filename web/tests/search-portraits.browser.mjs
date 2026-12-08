@@ -218,6 +218,17 @@ try {
     await openSearch(room.encrypted);
     await assertPortraits(room, 'one account');
   }
+  const coldEncryptedRoom = firstRooms.at(-1);
+  const coldIndexedRows = roomResults(coldEncryptedRoom);
+  const ignoredRow = coldIndexedRows.filter({ hasText: `${coldEncryptedRoom.term} two` });
+  await first.setAccountData('m.ignored_user_list', { ignored_users: { [second.userId]: {} } });
+  await eventually(async () => {
+    await page.locator('input[name="searchInput"]').press('Enter');
+    return (await coldIndexedRows.count()) === 3 && (await ignoredRow.count()) === 0;
+  }, PATIENCE);
+  await page.getByText('3 total results', { exact: true }).waitFor(PATIENCE);
+  await first.setAccountData('m.ignored_user_list', { ignored_users: {} });
+  await eventually(async () => (await coldIndexedRows.count()) === 4, PATIENCE);
   await page.reload();
   await accountIsOpen(first.userId);
   await assertPortraits(firstRooms.at(-1), 'after reload', { search: false });

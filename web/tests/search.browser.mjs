@@ -226,6 +226,23 @@ const run = async () => {
   assert.equal(await groups.count(), 1);
   await groupOf(quay).getByText('No lantern on the quay either').waitFor();
 
+  // The account changes its ignore list while a search is open. Both the
+  // rows and the total must reflect it, even on a server that counts ignored
+  // senders in its search response.
+  await page.getByTestId('home-tab').click();
+  await page.getByTestId('search-tab').click();
+  await search('lantern', harbor);
+  await eventually(async () => (await results.count()) === 2, PATIENCE);
+  await me.setAccountData('m.ignored_user_list', { ignored_users: { [friend.userId]: {} } });
+  await eventually(async () => {
+    await page.locator('input[name="searchInput"]').press('Enter');
+    return (await results.count()) === 1;
+  }, PATIENCE);
+  await page.getByText('1 total result', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await own.count(), 1);
+  await me.setAccountData('m.ignored_user_list', { ignored_users: {} });
+  await eventually(async () => (await results.count()) === 2, PATIENCE);
+
   assert.deepEqual(errors, []);
 };
 

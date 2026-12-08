@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 38;
+export const PROTOCOL_VERSION = 39;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -2129,6 +2129,10 @@ terms: string,
  */
 senders?: Array<string>,
 /**
+ * Omit messages from these users before applying the limit or counting.
+ */
+excludedSenders?: Array<string>,
+/**
  * Mentions this account.
  */
 mentionsMe?: boolean,
@@ -2235,6 +2239,10 @@ terms: string,
  * Sent by one of these users.
  */
 senders?: Array<string>,
+/**
+ * Omit messages from these users before applying the limit or counting.
+ */
+excludedSenders?: Array<string>,
 /**
  * Mentions this account.
  */

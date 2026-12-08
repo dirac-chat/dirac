@@ -1,7 +1,6 @@
 import { useCallback } from 'react';
 import { useCommand } from '../../../backend/hooks';
 import type {
-  JsonValue,
   ReactionCount,
   SearchFilter,
   SearchHit,
@@ -18,6 +17,8 @@ import {
   useSearchIndexStateRef,
 } from './searchIndex';
 import { withStoredProfiles } from './searchProfiles';
+import { countPublicSearch, readPublicSearchPage } from './publicSearch';
+import type { ServerHit, ServerSearchPage } from './publicSearch';
 
 /** The orders a search can be asked for. */
 export const SearchOrderBy = { Recent: 'recent', Rank: 'rank' } as const;
@@ -28,18 +29,6 @@ export type SearchContext = {
   events_after: SearchEvent[];
   /** The senders of the result and its context, as the homeserver knows them. */
   profile_info: Record<string, SearchProfile>;
-};
-
-type ServerResult = { rank: number; result: SearchEvent; context?: Partial<SearchContext> };
-type ServerResponse = {
-  search_categories?: {
-    room_events?: {
-      count?: number;
-      next_batch?: string;
-      highlights?: string[];
-      results?: ServerResult[];
-    };
-  };
 };
 
 export type ResultItem = {
@@ -62,12 +51,7 @@ export type SearchResult = {
   totalCount?: number;
 };
 
-const parseSearchCount = (result: ServerResponse): number | undefined => {
-  const roomEvents = result.search_categories?.room_events;
-  return typeof roomEvents?.count === 'number' ? roomEvents.count : undefined;
-};
-
-const groupSearchResult = (results: ServerResult[]): ResultGroup[] => {
+const groupSearchResult = (results: ServerHit[]): ResultGroup[] => {
   const groups: ResultGroup[] = [];
 
   results.forEach((item) => {
@@ -96,14 +80,12 @@ const groupSearchResult = (results: ServerResult[]): ResultGroup[] => {
   return groups;
 };
 
-export const parseSearchResult = (result: ServerResponse): SearchResult => {
-  const roomEvents = result.search_categories?.room_events;
-
+const parseSearchResult = (roomEvents: ServerSearchPage): SearchResult => {
   const searchResult: SearchResult = {
     nextToken: roomEvents?.next_batch,
     highlights: roomEvents?.highlights ?? [],
     groups: groupSearchResult(roomEvents?.results ?? []),
-    totalCount: parseSearchCount(result),
+    totalCount: typeof roomEvents.count === 'number' ? roomEvents.count : undefined,
   };
 
   return searchResult;
@@ -144,6 +126,7 @@ export type MessageSearchParams = {
   order?: string;
   rooms: string[];
   senders?: string[];
+  ignoredSenders?: string[];
   mentionedUserIds?: string[];
   domains?: string[];
   reactions?: ReactionSearchFilter;
@@ -161,6 +144,7 @@ export const indexFilter = (params: MessageSearchParams): SearchFilter => ({
   rooms: params.rooms,
   terms: params.term ?? '',
   ...(params.senders?.length ? { senders: params.senders } : {}),
+  ...(params.ignoredSenders?.length ? { excludedSenders: params.ignoredSenders } : {}),
   ...(params.mentionedUser ? { mentionsMe: true } : {}),
   ...(params.mentionedRoom ? { mentionsRoom: true } : {}),
   ...(params.mentionedUserIds?.length ? { mentioned: params.mentionedUserIds } : {}),
@@ -188,6 +172,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
     order,
     rooms,
     senders,
+    ignoredSenders,
     mentionedUserIds,
     domains,
     reactions,
@@ -223,34 +208,13 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       const limit = 20;
 
       if (kind === 'unencrypted') {
-        const requestBody = {
-          search_categories: {
-            room_events: {
-              event_context: {
-                before_limit: 0,
-                after_limit: 0,
-                // The names and avatars the results are shown with.
-                include_profile: true,
-              },
-              filter: {
-                limit,
-                rooms,
-                ...(senders ? { senders } : {}),
-              },
-              include_state: false,
-              order_by: order ?? SearchOrderBy.Recent,
-              search_term: term ?? '',
-            },
-          },
-        };
-
-        const response = await command('raw.request', {
-          method: 'POST',
-          path: '/_matrix/client/v3/search',
-          query: nextBatch ? [['next_batch', nextBatch]] : undefined,
-          body: requestBody as JsonValue,
-        });
-        const result = parseSearchResult((response ?? {}) as ServerResponse);
+        const page = await readPublicSearchPage(
+          command,
+          { rooms, senders, ignoredSenders, term, order },
+          nextBatch,
+          signal
+        );
+        const result = parseSearchResult(page);
         result.groups = await withStoredProfiles(command, result.groups);
         signal?.throwIfAborted();
         return result;
@@ -269,6 +233,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
           term,
           rooms,
           senders,
+          ignoredSenders,
           mentionedUserIds,
           domains,
           reactions,
@@ -303,6 +268,7 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       order,
       rooms,
       senders,
+      ignoredSenders,
       mentionedUserIds,
       domains,
       reactions,
@@ -325,8 +291,10 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
   const {
     kind,
     term,
+    order,
     rooms,
     senders,
+    ignoredSenders,
     mentionedUserIds,
     domains,
     reactions,
@@ -358,7 +326,11 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
         return null;
       }
 
-      if (kind === 'unencrypted') return null;
+      if (kind === 'unencrypted') {
+        return ignoredSenders?.length
+          ? countPublicSearch(command, { rooms, senders, ignoredSenders, term, order }, signal)
+          : null;
+      }
 
       if (!encryptedSearchIndex) {
         return null;
@@ -371,6 +343,7 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
           term,
           rooms,
           senders,
+          ignoredSenders,
           mentionedUserIds,
           domains,
           reactions,
@@ -391,8 +364,10 @@ export const useMessageSearchCount = (params: MessageSearchParams) => {
       indexState,
       kind,
       term,
+      order,
       hasEncryptedFilters,
       senders,
+      ignoredSenders,
       mentionedUserIds,
       domains,
       reactions,
