@@ -376,6 +376,36 @@ try {
     });
   });
 
+  await check(
+    'rows that grow just after a key pressed in the composer keep it at the bottom',
+    async () => {
+      await open(origin);
+      // A key that moves the caret in the composer does not scroll the
+      // timeline: it does not count as the user scrolling away.
+      await page.locator('[contenteditable="true"]').first().click();
+      await page.keyboard.press('End');
+      await timeline.evaluate((scroll) => {
+        const rows = scroll.querySelectorAll('[data-item-id]');
+        const above = /** @type {HTMLElement} */ (rows[rows.length - 2]);
+        const grown = /** @type {HTMLElement} */ (rows[rows.length - 1]);
+        // As the app puts a room at its bottom: the view moves down to the
+        // end, and before that scroll is reported a row below grows.
+        above.style.paddingBottom = '300px';
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = scroll.scrollHeight;
+        grown.style.paddingBottom = '600px';
+      });
+      await pause(1500);
+      const after = await view();
+      assert.ok(after.fromBottom < 40, `the room left its bottom: ${JSON.stringify(after)}`);
+      await timeline.evaluate((scroll) => {
+        const rows = scroll.querySelectorAll('[data-item-id]');
+        /** @type {HTMLElement} */ (rows[rows.length - 1]).style.paddingBottom = '';
+        /** @type {HTMLElement} */ (rows[rows.length - 2]).style.paddingBottom = '';
+      });
+    }
+  );
+
   // A message that comes in under a dialog is drawn behind it, not seen: the
   // room stays unread until the dialog closes.
   await check('a message under a dialog is read once the dialog closes', async () => {

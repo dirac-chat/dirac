@@ -1223,6 +1223,13 @@ export function RoomTimeline({
     [setRange]
   );
 
+  // Where the view was last put at, or found at, the bottom.
+  const pinnedRef = useRef<{ top: number; height: number }>(undefined);
+  const pinToBottom = useCallback((scroll: HTMLElement) => {
+    scrollToBottom(scroll, 'instant');
+    pinnedRef.current = { top: scroll.scrollTop, height: scroll.scrollHeight };
+  }, []);
+
   // The address that named an event names the room alone again (the room's
   // own link, Jump to Latest): the live timeline is at its newest message,
   // as v1.9.3 built it anew there.
@@ -1234,8 +1241,8 @@ export function RoomTimeline({
     eventAnchorRef.current = undefined;
     setFollowingState(true);
     const scroll = scrollRef.current;
-    if (scroll) scrollToBottom(scroll, 'instant');
-  }, [eventId, live, inThread, setFollowingState]);
+    if (scroll) pinToBottom(scroll);
+  }, [eventId, live, inThread, setFollowingState, pinToBottom]);
 
   const recordAnchor = useCallback(() => {
     const scroll = scrollRef.current;
@@ -1271,7 +1278,7 @@ export function RoomTimeline({
     const content = contentRef.current;
     if (!scroll || !content) return;
     if (followingRef.current) {
-      scrollToBottom(scroll, 'instant');
+      pinToBottom(scroll);
       return;
     }
     const eventAnchor = eventAnchorRef.current;
@@ -1287,7 +1294,7 @@ export function RoomTimeline({
     const shift = top - desiredTop;
     if (Math.abs(shift) >= 1) scroll.scrollTop += shift;
     if (eventAnchor) eventAnchor.scrollTop = scroll.scrollTop;
-  }, []);
+  }, [pinToBottom]);
 
   // Older events, once the window is within a page of the oldest loaded row:
   // a request for more, so that they are there before the view needs them.
@@ -1349,27 +1356,16 @@ export function RoomTimeline({
     if (below < LOAD_NEWER_DISTANCE) loadNewer();
   }, [loadOlder, loadNewer]);
 
-  // When the user last scrolled the timeline themselves, and where it was.
+  // When the user last scrolled the timeline themselves (wheel, touch, its
+  // scrollbar, keys pressed in it: what can move it), and where the view
+  // last was at the bottom.
   const scrollInputAtRef = useRef(-Infinity);
-  const lastScrollTopRef = useRef(0);
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
-    const noteInput = () => {
+    return watchTimelineScrollInput(scroll, () => {
       scrollInputAtRef.current = performance.now();
-    };
-    const stop = watchTimelineScrollInput(scroll, noteInput);
-    // Page keys pressed in the composer scroll the timeline too.
-    const onKey = (evt: KeyboardEvent) => {
-      if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown'].includes(evt.key)) {
-        noteInput();
-      }
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => {
-      stop();
-      window.removeEventListener('keydown', onKey, true);
-    };
+    });
   }, []);
 
   const handleScroll = useCallback(() => {
@@ -1380,34 +1376,35 @@ export function RoomTimeline({
       return;
     }
     eventAnchorRef.current = undefined;
-    const movedUp = scroll.scrollTop < lastScrollTopRef.current;
-    lastScrollTopRef.current = scroll.scrollTop;
     if (live) {
       const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
         distance < BOTTOM_SLACK && rangeRef.current.end === allRowsRef.current.length;
-      // Off the bottom without the user scrolling and without the view
-      // moving up: rows below grew (a preview, a decrypted message) after
-      // the view was put at the bottom, before this scroll's event came. The
-      // view stays at the bottom; it leaves it only when the user scrolls
-      // or a jump moves it up.
+      // Off the bottom only because rows below grew (a preview, a decrypted
+      // message) since the view was last at the bottom, before this scroll's
+      // event came: not moved up from there, and no scrolling by the user in
+      // the meantime. The view stays at the bottom; it leaves it only when
+      // the user scrolls or a jump moves it up.
+      const pinned = pinnedRef.current;
       const grew =
         !atBottom &&
         followingRef.current &&
-        !movedUp &&
+        !!pinned &&
+        scroll.scrollTop >= pinned.top &&
+        scroll.scrollHeight > pinned.height &&
         rangeRef.current.end === allRowsRef.current.length &&
         performance.now() - scrollInputAtRef.current > SCROLL_INPUT_MS;
       if (grew) {
-        scrollToBottom(scroll, 'instant');
-        lastScrollTopRef.current = scroll.scrollTop;
+        pinToBottom(scroll);
       } else if (atBottom !== followingRef.current) setFollowingState(atBottom);
+      if (atBottom) pinnedRef.current = { top: scroll.scrollTop, height: scroll.scrollHeight };
     }
     recordAnchor();
     checkLoadOlder();
     scheduleMarkRead();
-  }, [live, recordAnchor, checkLoadOlder, setFollowingState, scheduleMarkRead]);
+  }, [live, recordAnchor, checkLoadOlder, setFollowingState, scheduleMarkRead, pinToBottom]);
 
   // Keep the address pending until its row has a viewport to scroll in.
   const placeLinked = useCallback(() => {
@@ -1580,7 +1577,7 @@ export function RoomTimeline({
     if (!positionedRef.current) {
       positionedRef.current = true;
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
-      scrollToBottom(scroll, 'instant');
+      pinToBottom(scroll);
       if (divider) {
         // Open on the first unread message when it is above the view.
         const top = divider.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
@@ -1597,6 +1594,7 @@ export function RoomTimeline({
     exposePositionedTimeline();
   }, [
     items,
+    pinToBottom,
     rows,
     status,
     placeLinked,
@@ -1664,7 +1662,7 @@ export function RoomTimeline({
     eventAnchorRef.current = undefined;
     setFollowingState(true);
     setHighlight(undefined);
-    if (scroll) scrollToBottom(scroll, 'instant');
+    if (scroll) pinToBottom(scroll);
     // The event the address named has been left behind.
     if (eventId) onJump(undefined);
   };
@@ -1859,8 +1857,7 @@ export function RoomTimeline({
     // marker is not on its newest event (or there is none), also when the
     // marker's event is further back than what is loaded, or one the
     // timeline does not show.
-    const behind =
-      markerBehindRef.current || fullyReadEventIdRef.current !== latestEventId;
+    const behind = markerBehindRef.current || fullyReadEventIdRef.current !== latestEventId;
     // Once in each visit the room is read even when nothing says it is
     // behind (as v1.9.3 read it at the bottom): its read marker can be on an
     // event this device does not hold, which the page cannot compare. The
