@@ -14,6 +14,7 @@ on:
       - backend/**
       - scripts/build-backend-web.mjs
       - scripts/check-web-dist.mjs
+      - scripts/web-asset-history.mjs
       - .github/actions/backend-web/**
       - .github/workflows/web.yml
   workflow_call:
@@ -70,7 +71,9 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency:
       group: web-staging
-      cancel-in-progress: true
+      # Once a job reads the live asset inventory, finish its deploy and
+      # verification before another job can read and replace that inventory.
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
@@ -98,6 +101,8 @@ jobs:
         # Cloudflare refuses any file over 25 MiB. Fail here, naming the file, and list the
         # largest ones when all fit, so growth shows in the log before it fails.
         run: node scripts/check-web-dist.mjs
+      - name: Keep recently deployed assets
+        run: node scripts/web-asset-history.mjs merge staging web/dist "$RUNNER_TEMP/web-assets-to-verify.json"
       - name: Deploy to Cloudflare
         uses: cloudflare/wrangler-action@v4
         with:
@@ -106,6 +111,8 @@ jobs:
           wranglerVersion: 4.146.0
           workingDirectory: web
           command: deploy --env staging
+      - name: Check that the previous build still loads
+        run: node scripts/web-asset-history.mjs verify staging "$RUNNER_TEMP/web-assets-to-verify.json"
 
   production:
     name: Deploy production
@@ -139,6 +146,9 @@ jobs:
         # Wrangler Action installs Wrangler in its working directory. Keep that
         # install outside the web package and its dependency tree.
         run: cp web/wrangler.jsonc "$RUNNER_TEMP/dirac-web/wrangler.jsonc"
+      - name: Keep recently deployed assets
+        if: steps.publication.outputs.deploy == 'true'
+        run: node scripts/web-asset-history.mjs merge production "$RUNNER_TEMP/dirac-web/dist" "$RUNNER_TEMP/web-assets-to-verify.json"
       - name: Deploy to Cloudflare
         if: steps.publication.outputs.deploy == 'true'
         uses: cloudflare/wrangler-action@v4
@@ -148,3 +158,6 @@ jobs:
           wranglerVersion: 4.146.0
           workingDirectory: ${{ runner.temp }}/dirac-web
           command: deploy --env production
+      - name: Check that the previous build still loads
+        if: steps.publication.outputs.deploy == 'true'
+        run: node scripts/web-asset-history.mjs verify production "$RUNNER_TEMP/web-assets-to-verify.json"

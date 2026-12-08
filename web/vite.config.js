@@ -10,6 +10,7 @@ import path from 'path';
 import buildConfig from './build.config.ts';
 import { withLegacyJwt } from './element-call/inject.mjs';
 import { effectiveHeaders } from './deploymentHeaders.mjs';
+import { PROTOCOL_VERSION } from './src/backend/protocol.gen.ts';
 
 // Each target keeps its path below the matched base: `stripBase` drops the
 // leading directories so the files land where the app asks for them.
@@ -126,7 +127,28 @@ const buildCommit = getBuildCommit();
 // `src/backend/worker.ts`).
 // Read as `import.meta.env.VITE_BUILD_TIME`, which the dev server also
 // fills in for workers; a `define` reaches only pages there.
-process.env.VITE_BUILD_TIME = String(Date.now());
+const builtAt = Date.now();
+process.env.VITE_BUILD_TIME = String(builtAt);
+
+function webBuildMetadata() {
+  return {
+    name: 'dirac-web-build',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'web-build.json',
+        source: JSON.stringify({
+          commit: buildCommit,
+          version: appVersion,
+          protocol: PROTOCOL_VERSION,
+          builtAt,
+          retained: [],
+        }),
+      });
+    },
+  };
+}
 
 // Dev/preview only: accepts `__diracPerf.save(label)` uploads from the in-app perf
 // probe and writes them to perf/dumps/. The dump format carries no message content.
@@ -240,6 +262,7 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [
     deploymentHeaders(),
+    ...(!appBuild ? [webBuildMetadata()] : []),
     perfDumpEndpoint(),
     viteStaticCopy(copyFiles),
     vanillaExtractPlugin(),

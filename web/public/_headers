@@ -11,6 +11,12 @@
   X-Frame-Options: DENY
   X-Content-Type-Options: nosniff
 
+# These describe the currently deployed files and must be fetched fresh.
+/web-build.json
+  Cache-Control: no-store
+/web-asset-history.json
+  Cache-Control: no-store
+
 # Element Call, which the client shows in a frame of its own origin: a page
 # of that origin may frame it, and no other.
 /public/element-call

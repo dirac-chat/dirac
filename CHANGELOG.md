@@ -37,6 +37,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- An open browser tab can keep loading parts of Dirac after a new web build is deployed.
+
 - The "New Messages" line stays where it was when you opened the room, above the first message you had not read, and goes once you have read past it or marked the room as read: messages that arrive while you are looking at the room no longer bring it back above each of them, and messages that arrive while the window is in the background get one line, above the first of them. Showing hidden events no longer takes it away.
 - Screen readers say a space's or folder's name on the rail, also when it has no picture.
 - Escape closes a dialog or menu also while you type in one of its fields, such as Invite, Report, Join with Address, Add Account, the room and space settings and the emoji board's search; an open list of suggestions closes first, and an Escape that cancels an input method's suggestion leaves the dialog and what you typed.
