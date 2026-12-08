@@ -77,6 +77,9 @@ test('a sign-in that ended takes what it saw with it', () => {
   changed();
   stop();
   assert.equal(lastKnownPortrait(ended, ROOM, SENDER), undefined);
+  // Rows still mounted then write nothing back when they unmount.
+  rememberPortrait(ended, ROOM, SENDER, NEW, 3_000);
+  assert.equal(lastKnownPortrait(ended, ROOM, SENDER), undefined);
 });
 
 test('remembers a bounded number of senders, the least recently seen going first', () => {

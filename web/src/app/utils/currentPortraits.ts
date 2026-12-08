@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { useAccount, useSignIn } from '../../backend/hooks';
-import { onSignInsChanged } from '../state/signIns';
+import { isSignInRetired, onSignInsChanged } from '../state/signIns';
 
 /*
  * The picture each sender of a room had the last time the room's members
@@ -50,6 +50,9 @@ export const rememberPortrait = (
   avatarUrl: string | undefined,
   now = Date.now()
 ): void => {
+  // Rows still mounted when their sign-in ended keep nothing of it.
+  const [, signIn] = JSON.parse(owner) as [string, string];
+  if (isSignInRetired(signIn || undefined)) return;
   const key = portraitKey(owner, roomId, userId);
   portraits.delete(key);
   portraits.set(key, { avatarUrl: avatarUrl ?? null, seenAt: now });
