@@ -62,7 +62,7 @@ import { replyDraftOf } from './message/replyDraft';
 import { makeStateEventParser, humanizeEventType, StateEventLike } from './stateEventParser';
 import { parseMembership, parseProfileChange } from './memberEventParser';
 import * as css from './RoomTimeline.css';
-import { timeDayMonthYear, today, yesterday } from '../../utils/time';
+import { timeDayMonYear, today, yesterday } from '../../utils/time';
 import { createMentionElement, isEmptyEditor, moveCursor } from '../../components/editor';
 import { isEditorLocked } from '../../components/editor/lock';
 import { draftKey, roomIdToReplyDraftAtomFamily } from '../../state/room/roomInputDrafts';
@@ -2635,7 +2635,7 @@ export function RoomTimeline({
               {(() => {
                 if (today(item.ts)) return 'Today';
                 if (yesterday(item.ts)) return 'Yesterday';
-                return timeDayMonthYear(item.ts);
+                return timeDayMonYear(item.ts, dateFormatString);
               })()}
             </Text>
           </Badge>

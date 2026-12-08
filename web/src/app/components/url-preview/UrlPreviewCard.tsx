@@ -58,6 +58,9 @@ import { AttachmentViewerOverlay } from '../attachment-viewer';
 import * as mediaCss from '../media/media.css';
 import i18n from '../../i18n';
 import { loopsByRestart } from '../../utils/media/videoLoop';
+import { settingsAtom } from '../../state/settings';
+import { useSetting } from '../../state/hooks/settings';
+import { timeDateAndTime } from '../../utils/time';
 import { buildPreviewVideoDocument, PreviewVideoDocument } from './previewVideoDocument';
 import {
   getPreviewUrl,
@@ -700,17 +703,6 @@ function formatCompactCount(value: number): string {
   }).format(value);
 }
 
-// A tweet's post time as a compact, locale-aware "Mar 21, 2006, 8:50 PM" string.
-function formatTweetTimestamp(ms: number): string {
-  try {
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-    }).format(new Date(ms));
-  } catch {
-    return '';
-  }
-}
 
 // A referrer-free player with an opaque origin.
 function PreviewVideoFrame({
@@ -804,6 +796,8 @@ function TwitterEmbed({
   mediaGated: boolean;
   onRevealMedia: () => void;
 }) {
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const ogImage = typeof prev['og:image'] === 'string' ? prev['og:image'].trim() : '';
   const ogVideoUrl =
     (typeof prev['og:video'] === 'string' && prev['og:video'].trim()) ||
@@ -1141,7 +1135,10 @@ function TwitterEmbed({
   // Engagement counts and the post time share one compact "meta" row below the tweet.
   // The timestamp is dimmed and trails the stats so it stays unobtrusive.
   const tweetTimestamp = isProfileLink ? undefined : status?.createdAt;
-  const formattedTimestamp = tweetTimestamp ? formatTweetTimestamp(tweetTimestamp) : '';
+  // The post time in the date and time formats chosen in Settings > General.
+  const formattedTimestamp = tweetTimestamp
+    ? timeDateAndTime(tweetTimestamp, dateFormatString, hour24Clock)
+    : '';
   const statsNode =
     statusStatItems.length > 0 || formattedTimestamp ? (
       <Box alignItems="Center" gap="200" style={{ flexWrap: 'wrap' }}>

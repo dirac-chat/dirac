@@ -11,7 +11,7 @@ import { useMediaUrl } from '../../hooks/useMediaClient';
 import { roomAvatarMxc } from '../../state/rooms';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { StateEvent } from '../../../types/matrix/room';
-import { timeDayMonthYear, timeHourMinute } from '../../utils/time';
+import { timeDateAndTime } from '../../utils/time';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { InviteUserPrompt } from '../invite-user-prompt';
@@ -28,6 +28,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
   const { navigateRoom } = useRoomNavigate();
   const [invitePrompt, setInvitePrompt] = useState(false);
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   const createEvent = useStreamItem(
     'roomState',
     { roomId: room.roomId, type: StateEvent.RoomCreate },
@@ -75,7 +76,7 @@ export const RoomIntro = as<'div', RoomIntroProps>(({ room, details, direct, ...
               {'Created by '}
               <b>@{memberName(creator, creatorId)}</b>
               {created !== undefined &&
-                ` on ${timeDayMonthYear(created)} ${timeHourMinute(created, hour24Clock)}`}
+                ` on ${timeDateAndTime(created, dateFormatString, hour24Clock)}`}
             </Text>
           )}
         </Box>

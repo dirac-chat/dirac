@@ -24,7 +24,12 @@ export const timeHourMinute = (ts: number, hour24Clock: boolean): string =>
 export const timeDayMonYear = (ts: number, dateFormatString: string): string =>
   dayjs(ts).format(dateFormatString);
 
-export const timeDayMonthYear = (ts: number): string => dayjs(ts).format('D MMMM YYYY');
+/** A date and its time, in the formats chosen in Settings > General. */
+export const timeDateAndTime = (
+  ts: number,
+  dateFormatString: string,
+  hour24Clock: boolean
+): string => `${timeDayMonYear(ts, dateFormatString)} ${timeHourMinute(ts, hour24Clock)}`;
 
 export const daysInMonth = (month: number, year: number): number =>
   dayjs(`${year}-${month}-1`).daysInMonth();

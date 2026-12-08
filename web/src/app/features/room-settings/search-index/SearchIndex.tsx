@@ -17,6 +17,7 @@ import { SettingsHeaderClose } from '../../../components/SettingsHeaderClose';
 import { useSettingsRoom } from '../../common-settings/settingsRoom';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
+import { timeDateAndTime } from '../../../utils/time';
 import { copyToClipboard } from '../../../utils/dom';
 import { useCommand } from '../../../../backend/hooks';
 import type { HistoryState } from '../../../../backend/protocol.gen';
@@ -30,9 +31,15 @@ type SearchIndexProps = {
   requestClose: () => void;
 };
 
-function formatTimestamp(ts: number | null | undefined): string {
+// In the date and time formats chosen in Settings > General, with the raw
+// value beside it.
+function formatTimestamp(
+  ts: number | null | undefined,
+  dateFormatString: string,
+  hour24Clock: boolean
+): string {
   if (typeof ts !== 'number' || !Number.isFinite(ts)) return 'unknown';
-  return `${new Date(ts).toLocaleString()} (${ts})`;
+  return `${timeDateAndTime(ts, dateFormatString, hour24Clock)} (${ts})`;
 }
 
 const HISTORY_TEXT: Record<HistoryState, string> = {
@@ -45,6 +52,8 @@ const HISTORY_TEXT: Record<HistoryState, string> = {
 
 export function SearchIndex({ requestClose }: SearchIndexProps) {
   const { roomId, summary } = useSettingsRoom();
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
   const room = useMemo(() => ({ roomId, name: summary.name }), [roomId, summary.name]);
   const command = useCommand();
   const {
@@ -240,10 +249,10 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                       history: {status?.history ?? 'notPicked'}
                     </Text>
                     <Text size="T200" priority="300">
-                      oldest: {formatTimestamp(status?.oldest)}
+                      oldest: {formatTimestamp(status?.oldest, dateFormatString, hour24Clock)}
                     </Text>
                     <Text size="T200" priority="300">
-                      newest: {formatTimestamp(status?.newest)}
+                      newest: {formatTimestamp(status?.newest, dateFormatString, hour24Clock)}
                     </Text>
                     <Text size="T200" priority="300">
                       waiting for keys: {status?.waitingForKeys ?? 0}
@@ -252,7 +261,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                       <>
                         <Text size="T200" priority="300">
                           Sync head: {progress.headEvent ?? 'unknown'} (
-                          {formatTimestamp(progress.headTs)})
+                          {formatTimestamp(progress.headTs, dateFormatString, hour24Clock)})
                         </Text>
                         <Text size="T200" priority="300">
                           Backfetch resume position: {progress.backToken ?? 'none'}
@@ -262,7 +271,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                         </Text>
                         {gap && (
                           <Text size="T200" priority="300">
-                            Next gap ends at {gap.stopEvent} ({formatTimestamp(gap.stopTs)}). Resume
+                            Next gap ends at {gap.stopEvent} ({formatTimestamp(gap.stopTs, dateFormatString, hour24Clock)}). Resume
                             position: {gap.token ?? 'none'}
                           </Text>
                         )}
@@ -271,7 +280,7 @@ export function SearchIndex({ requestClose }: SearchIndexProps) {
                         </Text>
                         {progress.retryAt !== null && (
                           <Text size="T200" priority="300">
-                            Next retry: {formatTimestamp(progress.retryAt)}
+                            Next retry: {formatTimestamp(progress.retryAt, dateFormatString, hour24Clock)}
                           </Text>
                         )}
                       </>

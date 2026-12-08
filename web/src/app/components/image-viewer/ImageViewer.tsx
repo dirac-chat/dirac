@@ -24,6 +24,7 @@ import { StartDownloadParams, useMediaDownload } from '../../hooks/useMediaDownl
 import { bytesToSize } from '../../utils/common';
 import { copyToClipboard } from '../../utils/dom';
 import { useSetting } from '../../state/hooks/settings';
+import { timeDateAndTime } from '../../utils/time';
 import { ImageViewerMetadataPanelTab, settingsAtom } from '../../state/settings';
 import type { GenerationMetadataSummary } from './generationMetadata';
 import { useMediaQuery } from '../../hooks/useMediaQuery';
@@ -59,9 +60,14 @@ const formatDimensions = (width?: number, height?: number): string | undefined =
   return `${width} x ${height}`;
 };
 
-const formatTimestamp = (timestamp?: number): string | undefined => {
+// In the date and time formats chosen in Settings > General.
+const formatTimestamp = (
+  timestamp: number | undefined,
+  dateFormatString: string,
+  hour24Clock: boolean
+): string | undefined => {
   if (typeof timestamp !== 'number') return undefined;
-  return new Date(timestamp).toLocaleString();
+  return timeDateAndTime(timestamp, dateFormatString, hour24Clock);
 };
 
 const getCardText = (value: string | null | undefined): string | undefined => {
@@ -656,6 +662,8 @@ export const ImageViewer = as<'div', ImageViewerProps>(
 
       copyFeedbackTimeoutRef.current.set(rowId, timeoutId);
     }, []);
+    const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+    const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
     const metadataRows = useMemo(() => {
       if (!metadataPanelVisible) return [];
 
@@ -699,7 +707,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         rows.push({ key: 'eventId', label: 'Event ID', value: metadata.eventId });
       }
 
-      const sentAt = formatTimestamp(metadata?.sentAt);
+      const sentAt = formatTimestamp(metadata?.sentAt, dateFormatString, hour24Clock);
       if (sentAt) rows.push({ key: 'sentAt', label: 'Sent At', value: sentAt });
 
       const inferredThumbnail =
@@ -762,7 +770,7 @@ export const ImageViewer = as<'div', ImageViewerProps>(
       }
 
       return rows;
-    }, [metadataPanelVisible, alt, src, metadata]);
+    }, [metadataPanelVisible, alt, src, metadata, dateFormatString, hour24Clock]);
     const characterCardRows = useMemo(() => {
       if (characterCardState.status !== 'ready') return [];
 

@@ -58,6 +58,9 @@ import {
 } from './searchIndex';
 
 import { SearchOrderBy, SearchOrderOldest } from './useMessageSearch';
+import { timeDateAndTime } from '../../utils/time';
+import { useSetting } from '../../state/hooks/settings';
+import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 
 type OrderButtonProps = {
@@ -1480,17 +1483,15 @@ function HasButton({ selectedHasTypes, onChange }: HasButtonProps) {
   );
 }
 
-const formatDateTimeChipLabel = (value: string): string => {
+// In the date and time formats chosen in Settings > General.
+const formatDateTimeChipLabel = (
+  value: string,
+  dateFormatString: string,
+  hour24Clock: boolean
+): string => {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
-
-  return date.toLocaleString([], {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
+  return timeDateAndTime(date.getTime(), dateFormatString, hour24Clock);
 };
 
 type DateFilterButtonProps = {
@@ -1503,6 +1504,8 @@ type DateFilterButtonProps = {
 function DateFilterButton({ label, value, min, max, onChange }: DateFilterButtonProps) {
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const [draftValue, setDraftValue] = useState(value ?? '');
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
 
   useEffect(() => {
     if (menuAnchor) {
@@ -1519,7 +1522,7 @@ function DateFilterButton({ label, value, min, max, onChange }: DateFilterButton
         before={<Icon size="50" src={Icons.RecentClock} />}
         after={<Icon size="50" src={Icons.Cross} />}
       >
-        <Text size="T200">{`${label}: ${formatDateTimeChipLabel(value)}`}</Text>
+        <Text size="T200">{`${label}: ${formatDateTimeChipLabel(value, dateFormatString, hour24Clock)}`}</Text>
       </Chip>
     );
   }

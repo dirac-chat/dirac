@@ -20,6 +20,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Changed
 
 - On a phone, a room's top bar keeps call, search and the menu, with the room's whole name beside them; Members, Pinned Messages and Recent Mentions are the first entries of the menu.
+- Dates follow the date format chosen in Settings > General everywhere: the day dividers in the timeline, a room's intro, Jump to Time, the image viewer's details, link previews of posts, the date filters of message search and a room's search index page.
 - Dirac has its own logo: on the sign-in page, the start screen, Welcome and About, in the browser tab and in the system tray (with a gray dot for unread messages and a red one for mentions), as the app icon on the desktop and on Android (also as a themed icon and on the start screen), and in the status bar for Android notifications.
 - New colors in light and dark: plain gray surfaces, gray for the selected room, blue only for main buttons, links, switches and focus, yellow for messages that mention you, and red counts of mentions. Dirac opens in your theme from the first moment, also on the sign-in page, and the theme choice is Light or Dark.
 - Menu entries, option buttons and selected choices are gray with plain text; blue is kept for main buttons.
@@ -56,7 +57,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Home's Notifications lists a message its author edited to mention you, also when you had read it before the edit.
 - In Home, a renamed room moves to its place, a direct chat with new activity moves to the top of People, and a room's link follows a change of its address.
 - The menu of a space of another signed-in account on the rail has the same entries as for the open account: Invite and Space Settings open that account at the space first, and Unpin takes the space off that account's rail right away.
-- Jump to Time shows its date in the date format chosen in Settings, like the rest of the app.
 - The emoji board no longer offers the newest emoji that Dirac's emoji font cannot draw yet; they showed as a box with a code.
 - On a phone, Invite, Jump to Time and Leave Room from a room's menu close the menu as they open, instead of opening over it.
 - On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button, and at a large Page Zoom they move to a row of their own so every button stays on the screen.

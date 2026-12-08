@@ -1473,6 +1473,28 @@ const run = async (page) => {
   await page.setViewportSize({ width: normalSize.width, height: 12000 });
   await timeline.getByText('This is the beginning of conversation.').waitFor(PATIENCE);
   await timeline.getByText('entry 1', { exact: true }).waitFor(PATIENCE);
+  // The room's intro says when it was created in the date format chosen in
+  // Settings > General (D MMM YYYY by default), and follows a change of it.
+  const created = timeline.getByText(/^Created by .* on /);
+  const today = await page.evaluate(() => {
+    const now = new Date();
+    const two = (n) => String(n).padStart(2, '0');
+    return {
+      plain: `${now.getDate()} ${now.toLocaleDateString('en-US', { month: 'short' })} ${now.getFullYear()}`,
+      iso: `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`,
+    };
+  });
+  await eventually(async () => (await created.innerText()).includes(` on ${today.plain} `));
+  const dateFormat = (format) =>
+    page.evaluate((value) => {
+      const settings = JSON.parse(localStorage.getItem('settings') ?? '{}');
+      localStorage.setItem('settings', JSON.stringify({ ...settings, dateFormatString: value }));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'settings' }));
+    }, format);
+  await dateFormat('YYYY-MM-DD');
+  await eventually(async () => (await created.innerText()).includes(` on ${today.iso} `));
+  await dateFormat('D MMM YYYY');
+  await eventually(async () => (await created.innerText()).includes(` on ${today.plain} `));
   await page.setViewportSize(normalSize);
 
   // In an encrypted room nothing readable reaches the homeserver: neither the
