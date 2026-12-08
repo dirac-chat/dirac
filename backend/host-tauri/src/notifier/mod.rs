@@ -1480,6 +1480,14 @@ impl Notifier {
         let Some(slot) = slot else {
             return;
         };
+        // What decided it, without what was said or who said it: for the
+        // device's log.
+        tracing::info!(
+            kind = %notification.event_type,
+            shield = ?notification.shield,
+            show = matches!(decision, Decision::Show(_)),
+            "notifier: an announced event"
+        );
         match decision {
             Decision::Show(shown) => {
                 let settings = self.settings();
