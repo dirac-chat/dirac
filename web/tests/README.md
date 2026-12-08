@@ -8,7 +8,7 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `backend`, `backup-restore`, `backup-restore-large`, `call`, `call-legacy`, `composer`, `crypto`, `devtools`, `dialog-escape`,
 `encrypted-first-message`, `home-addresses`, `home-list`, `home-phone`, `inbox`, `join`,
 `long-timeline`, `mark-read`, `media-filter`, `members`, `message-details`, `multi-account-send`, `name-colors`,
-`notifications`, `packs`, `people`, `private-storage`, `read-position`, `recovery`, `room`,
+`notifications`, `packs`, `people`, `private-storage`, `read-guards`, `read-position`, `recovery`, `room`,
 `room-settings`, `search`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `session-ended`,
 `settings`, `spaces`, `switch-details`, `switch-no-flash`, `timeline-details`, `timeline-portraits`,
 `unread`, `uploads`,
@@ -128,6 +128,7 @@ The `call-legacy` suite needs a JWT service (`DIRAC_TEST_RTC_FOCUS`) and the Liv
 | indexed-mentions | `node tests/indexed-mentions.browser.mjs` | 8083 | `MENTIONS_TEST_URL` | `MENTIONS_TEST_BROWSER` |
 | preview-revisit | `node tests/preview-revisit.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | private-storage | `node tests/private-storage.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` (uses WebKit) |
+| read-guards | `node tests/read-guards.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | read-position | `node tests/read-position.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | recovery | `node tests/recovery.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER`, `DIRAC_TEST_ACCOUNTS` |
 | register | `node tests/register.browser.mjs` | 8096 | `BACKEND_TEST_URL` | `BACKEND_TEST_BROWSER`, `DIRAC_TEST_HOMESERVER` |
