@@ -65,8 +65,11 @@ use crate::{
 };
 
 /// How many events around an event the homeserver is asked for to place
-/// a read marker against it.
+/// a read marker against it, and how many pages of how many events after
+/// that are read at most.
 const READ_ORDER_CONTEXT: u32 = 20;
+const READ_ORDER_PAGES: usize = 5;
+const READ_ORDER_PAGE: u32 = 100;
 /// How many timelines stay built after their last stream closed. Reopening
 /// one of them is instant.
 const KEPT: usize = 16;
@@ -2594,11 +2597,10 @@ impl Active {
     }
 
     /// Whether `target` comes before `last` in the room, by the live
-    /// timeline, the room's cache, the homeserver's context of `target`, or
-    /// last the events' times, including receipts on hidden thread replies.
-    /// `None` where none of them could tell (the homeserver was not
-    /// reachable). An event the homeserver does not have as `last` is taken
-    /// as older: nothing of the account's can be on it after `target`.
+    /// timeline, the room's cache, or the homeserver's events after
+    /// `target`, including receipts on hidden thread replies. `None` where
+    /// none of them could tell (the homeserver not reachable, or more after
+    /// `target` than is read).
     pub(super) async fn read_order(
         &self,
         room: &matrix_sdk::Room,
@@ -2643,44 +2645,49 @@ impl Active {
                 return Some(precedes);
             }
         }
-        // The homeserver's own order around `target`: times alone can
-        // disagree between homeservers.
-        if let Ok(context) = room
+        // The homeserver's own order: `last` is after `target` exactly when
+        // it is among the events after `target`, read forward from it to
+        // the room's end (`target` is what the user has on screen, near that
+        // end). Times are not used: they can tie, or disagree between
+        // homeservers. Too far to read, or the homeserver not answering: not
+        // known.
+        let names_last = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+            event.event_id() == Some(last)
+        };
+        let context = room
             .event_with_context(target, false, READ_ORDER_CONTEXT.into(), None)
             .await
-        {
-            let names_last = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
-                event.event_id() == Some(last)
+            .ok()?;
+        if context.events_after.iter().any(names_last) {
+            return Some(true);
+        }
+        if context.events_before.iter().any(names_last) {
+            return Some(false);
+        }
+        // How many events after `target` the context holds is the
+        // homeserver's choice (Synapse gives half of them before): the rest
+        // is read until a page comes back empty.
+        let mut from = context.next_batch_token;
+        let mut end_reached = false;
+        for _ in 0..READ_ORDER_PAGES {
+            if end_reached {
+                break;
+            }
+            let Some(token) = from.take() else {
+                end_reached = true;
+                break;
             };
-            if context.events_after.iter().any(names_last) {
+            let mut options = matrix_sdk::room::MessagesOptions::forward().from(token.as_str());
+            options.limit = READ_ORDER_PAGE.into();
+            let page = room.messages(options).await.ok()?;
+            if page.chunk.iter().any(names_last) {
                 return Some(true);
             }
-            if context.events_before.iter().any(names_last) {
-                return Some(false);
-            }
+            end_reached = page.chunk.is_empty() || page.end.is_none();
+            from = page.end;
         }
-        let time = async |id: &EventId| -> std::result::Result<Option<u64>, ()> {
-            match room.load_or_fetch_event(id, None).await {
-                Ok(event) => Ok(event
-                    .raw()
-                    .get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts")
-                    .ok()
-                    .flatten()
-                    .map(|ts| ts.0.into())),
-                Err(error)
-                    if error.client_api_error_kind()
-                        == Some(&matrix_sdk::ruma::api::error::ErrorKind::NotFound) =>
-                {
-                    Ok(None)
-                }
-                Err(_) => Err(()),
-            }
-        };
-        match (time(target).await.ok()?, time(last).await.ok()?) {
-            (Some(target), Some(last)) => Some(target < last),
-            (_, None) => Some(false),
-            (None, Some(_)) => None,
-        }
+        // Not after `target`: before it, or not in the room at all.
+        end_reached.then_some(false)
     }
 
     /// Writes the read of what the user has seen, up to `target`: the

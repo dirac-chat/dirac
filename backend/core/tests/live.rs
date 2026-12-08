@@ -29160,3 +29160,202 @@ async fn a_read_never_writes_over_a_marker_it_cannot_place() {
         "a read over an unplaced marker went through"
     );
 }
+
+/// Another device's read marker on a message this device does not hold, far
+/// past the message seen here, is placed by the homeserver's order of
+/// events, not by the times the events carry (which can tie, or disagree
+/// between homeservers): a read of the message seen writes no marker over
+/// it, even when the newer message's time says it is older.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_places_a_marker_by_the_homeservers_order_not_by_times() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 10, "this test needs ten accounts");
+    // This device's syncs leave out the message read elsewhere, and the
+    // homeserver's copy of it, asked for alone, carries a time long past.
+    // The read marker requests of this device are noted.
+    let written = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let record = written.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        if request.path.ends_with("/read_markers") {
+            record.lock().unwrap().push(request.body.clone());
+        }
+        if request.path.ends_with("/sync") {
+            return Verdict::Edit(Box::new(|status, mut body| {
+                // `get_mut`: indexing would add the fields where they are
+                // missing, as nulls the client refuses.
+                if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+                    for room in rooms.values_mut() {
+                        if let Some(timeline) =
+                            room.get_mut("timeline").and_then(Value::as_array_mut)
+                        {
+                            timeline.retain(|event| event["content"]["body"] != "read elsewhere");
+                        }
+                    }
+                }
+                (status, body)
+            }));
+        }
+        if request.path.contains("/event/") {
+            return Verdict::Edit(Box::new(|status, mut body| {
+                if body["content"]["body"] == "read elsewhere" {
+                    body["origin_server_ts"] = json!(1);
+                }
+                (status, body)
+            }));
+        }
+        Verdict::Forward
+    })
+    .await;
+    let friend_backend = start(&data_dir("by-order-friend")).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[9]).await;
+    let backend = start(&data_dir("by-order")).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[8]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "By order", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    let send = async |there: &mut Ui, txn: String, body: &str| -> String {
+        let sent = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": body })),
+                },
+            )
+            .await;
+        sent["event_id"].as_str().unwrap().to_owned()
+    };
+    let seen = send(&mut there, "test-raw-by-order-seen".to_owned(), "seen here").await;
+    // More after it than the homeserver's context of it holds.
+    let mut last_shown = seen.clone();
+    for index in 0..25 {
+        last_shown = send(
+            &mut there,
+            format!("test-raw-by-order-more-{index}"),
+            &format!("more {index}"),
+        )
+        .await;
+    }
+    let newer = send(
+        &mut there,
+        "test-raw-by-order-newer".to_owned(),
+        "read elsewhere",
+    )
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    ui.request::<p::TimelinePaginate>(
+        Some(&me),
+        PaginateParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            dir: Direction::Back,
+            count: 50,
+        },
+    )
+    .await;
+    for wanted in [&seen, &last_shown] {
+        ui.wait(timeline, "the messages shown", |r| {
+            r.list
+                .iter()
+                .any(|item| item["eventId"] == wanted.as_str())
+                .then_some(())
+        })
+        .await;
+    }
+    let held_marker = ui
+        .subscribe::<p::AccountData>(
+            Some(&me),
+            AccountDataParams {
+                event_type: "m.fully_read".to_owned(),
+                room_id: Some(room_id.clone()),
+                after_sync: None,
+            },
+        )
+        .await;
+    let other_backend = start(&data_dir("by-order-other")).await;
+    let mut other = Ui::connect(&other_backend);
+    let other_me = login(&mut other, &homeserver, &accounts[8]).await;
+    other
+        .request::<p::RawRequest>(
+            Some(&other_me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/read_markers"),
+                query: None,
+                body: Some(json!({ "m.fully_read": newer })),
+            },
+        )
+        .await;
+    ui.wait(held_marker, "the other device's marker", |r| {
+        (r.value["event_id"] == newer.as_str()).then_some(())
+    })
+    .await;
+    assert!(
+        ui.replica(timeline)
+            .list
+            .iter()
+            .all(|item| item["eventId"] != newer.as_str()),
+        "the newer message reached this device"
+    );
+
+    written.lock().unwrap().clear();
+    ui.request::<p::TimelineMarkRead>(
+        Some(&me),
+        MarkReadParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            private: false,
+            up_to: Some(seen.clone()),
+        },
+    )
+    .await;
+    let writes = written.lock().unwrap().clone();
+    assert!(
+        writes.iter().all(|body| body.get("m.fully_read").is_none()),
+        "a marker went out over the newer one: {writes:?}"
+    );
+    let marker: Value = other
+        .request::<p::RawRequest>(
+            Some(&other_me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/user/{other_me}/rooms/{room_id}/account_data/m.fully_read"
+                ),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(marker["event_id"], newer.as_str(), "the marker went back");
+}
