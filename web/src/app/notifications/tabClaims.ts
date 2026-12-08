@@ -33,10 +33,10 @@ const pause = (ms: number) =>
     setTimeout(resolve, ms);
   });
 
-const recent = (at = 0) => Date.now() - at <= DELIVERY_RETENTION_MS;
+const recent = (at = 0) => at > 0 && Date.now() - at <= DELIVERY_RETENTION_MS;
 
 /** A claim is scoped to an event. Tabs that never received it cannot win. */
-class TabClaims {
+export class TabClaims {
   private readonly tab = Math.random().toString(36).slice(2);
 
   private readonly pending = new Map<
@@ -52,7 +52,7 @@ class TabClaims {
 
   private sweepAfter = 0;
 
-  constructor(private readonly channel: BroadcastChannel) {
+  constructor(private readonly channel: Pick<BroadcastChannel, 'onmessage' | 'postMessage'>) {
     channel.onmessage = ({ data }: MessageEvent<Signal>) => {
       const { event } = data;
       const claim = this.pending.get(event);
@@ -113,18 +113,20 @@ class TabClaims {
       previous?.outputs.soundDeliveredAt ?? 0,
       receipt.outputs.soundDeliveredAt ?? 0
     );
-    this.receipts.set(event, {
+    const merged = {
       finishedAt: Math.max(previous?.finishedAt ?? 0, receipt.finishedAt),
       outputs: {
         desktopDeliveredAt: recent(desktopDeliveredAt) ? desktopDeliveredAt : undefined,
         soundDeliveredAt: recent(soundDeliveredAt) ? soundDeliveredAt : undefined,
       },
-    });
+    };
+    this.receipts.set(event, merged);
+    return merged;
   }
 
   private publish(event: string, receipt: Receipt) {
-    this.remember(event, receipt);
-    this.send({ kind: 'receipt', event, receipt });
+    // A tab may have joined the channel since the first output finished.
+    this.send({ kind: 'receipt', event, receipt: this.remember(event, receipt) });
   }
 
   /** Returns false if this browser refused to send the claim. */
