@@ -150,6 +150,7 @@ const INDEX_LOCK = 'dirac-index-one';
 const START_MS = 120_000;
 const STUCK_MS = 10_000;
 const BUSY_MS = 120_000;
+const RETRY_MS = 10_000;
 
 const flush = () =>
   new Promise<void>((resolve) => {
@@ -175,11 +176,15 @@ function indexFixture(t: TestContext) {
   Object.defineProperty(navigator, 'locks', {
     configurable: true,
     value: {
-      request: (name: string, run: () => unknown) =>
+      request: (name: string, options: LockOptions | (() => unknown), callback?: () => unknown) =>
         new Promise<void>((resolve, reject) => {
+          const run = typeof options === 'function' ? options : callback;
+          const signal = typeof options === 'function' ? undefined : options.signal;
           const queue = pending.get(name) ?? [];
           pending.set(name, queue);
-          queue.push(() => {
+          let cancel: () => void;
+          const take = () => {
+            signal?.removeEventListener('abort', cancel);
             held.add(name);
             Promise.resolve()
               .then(run)
@@ -188,7 +193,15 @@ function indexFixture(t: TestContext) {
                 held.delete(name);
                 grant(name);
               });
-          });
+          };
+          cancel = () => {
+            const index = queue.indexOf(take);
+            if (index < 0) return;
+            queue.splice(index, 1);
+            reject(signal?.reason);
+          };
+          queue.push(take);
+          signal?.addEventListener('abort', cancel, { once: true });
           grant(name);
         }),
     },
@@ -292,7 +305,7 @@ test('after its first word, an index worker busy past the busy limit is replaced
   assert.equal(FakeIndexWorker.made.length, 2);
 });
 
-test('an index worker that never says a word is replaced at the start-up limit', async (t) => {
+test('silent index workers are replaced at the start-up limit, then with backoff', async (t) => {
   const { tab, held } = indexFixture(t);
   const one = tab();
   await flush();
@@ -306,7 +319,7 @@ test('an index worker that never says a word is replaced at the start-up limit',
     await wait(t, 3_000);
     assert.equal(FakeIndexWorker.made[made - 1].terminated, true);
   }
-  await wait(t, START_MS * 2);
+  await wait(t, RETRY_MS - 1_000);
   assert.equal(FakeIndexWorker.made.length, 4);
   assert.deepEqual(one.told(), [
     'index',
@@ -319,6 +332,13 @@ test('an index worker that never says a word is replaced at the start-up limit',
     'index-failed',
   ]);
   assert.equal(held.has(INDEX_LOCK), false);
+  await wait(t, 1_000);
+  assert.equal(FakeIndexWorker.made.length, 5);
+  FakeIndexWorker.made[4].onerror?.();
+  await wait(t, 2 * RETRY_MS - 1_000);
+  assert.equal(FakeIndexWorker.made.length, 5);
+  await wait(t, 1_000);
+  assert.equal(FakeIndexWorker.made.length, 6);
 });
 
 test('a broken index worker is replaced at once, also while it starts', async (t) => {
@@ -366,15 +386,9 @@ test('signing out while the index worker starts, in two tabs, ends it and starts
   await flush();
   assert.equal(FakeIndexWorker.made[0].terminated, true);
   assert.deepEqual(one.told(), ['index']);
-  // As before: the slot passes to the tab that waited for it, whose worker
-  // holds no index until the slot's worker asks it for one, and stays
-  // until that tab closes.
-  assert.equal(FakeIndexWorker.made.length, 2);
-  assert.deepEqual(two.told(), ['index']);
-  two.transport.close();
-  await flush();
+  assert.deepEqual(two.told(), []);
   await wait(t, START_MS * 2);
-  assert.equal(FakeIndexWorker.made.length, 2);
+  assert.equal(FakeIndexWorker.made.length, 1);
   assert.deepEqual(live(), []);
   assert.equal(held.has(INDEX_LOCK), false);
   assert.equal(pending(), 0);

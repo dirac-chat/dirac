@@ -400,9 +400,6 @@ let indexUnavailable = null;
 // answered at once that the index is opening, instead of waiting for it;
 // changes wait, and go to the next worker.
 let indexRestarting = false;
-// The tab gave the index up (`indexFail`): no worker is taken until it is
-// made again.
-let indexGivenUp = false;
 // The directory of the index whose worker the tab let go of because its
 // deletion could not wait for it (`indexDestroy`). A request for another
 // directory is a new sign-in of the account, which wants a worker again.
@@ -430,15 +427,12 @@ function indexSettle(id, settle) {
 }
 
 export function indexAttach(port) {
-  if (indexGivenUp) {
-    port.close();
-    return;
-  }
   if (indexPort) indexPort.close();
   indexPort = port;
   indexUnavailable = null;
   indexRestarting = false;
   port.onmessage = (event) => {
+    if (indexPort !== port) return;
     const message = event.data ?? {};
     if (message.t === 'unavailable') {
       indexUnavailable = ['noStorage', 'newer'].includes(message.why) ? message.why : 'failed';
@@ -502,14 +496,12 @@ export function indexDetach() {
   });
 }
 
-// The tab ended the third index worker in a row that never had the index
-// open: the index fails here, and says so, until it is deleted and made
-// again from the settings, or the app starts again.
+// The tab failed to start an index worker or ran out of immediate retries.
+// Report the failure until another worker takes over.
 export function indexFail() {
   if (indexPort) indexPort.close();
   indexPort = null;
   indexRestarting = false;
-  indexGivenUp = true;
   indexUnavailable = 'failed';
   [...indexPending.keys()].forEach((id) =>
     indexSettle(id, (entry) => entry.reject(new Error('unavailable:failed')))
@@ -696,7 +688,7 @@ async function indexDestroy(dir, lock, reopen) {
   // An index that could not be opened is made again: a new index worker
   // opens the new one. With `reopen` false the login ends, and nothing
   // opens the location again.
-  const broken = indexGivenUp || indexUnavailable === 'failed' || indexUnavailable === 'newer';
+  const broken = indexUnavailable === 'failed' || indexUnavailable === 'newer';
   // The worker has a deadline to answer. One that does not, as when a call
   // to the private file system never settles, is let go: nothing more is
   // sent to it, what waited on it fails, and the tab ends it at once
@@ -734,7 +726,6 @@ async function indexDestroy(dir, lock, reopen) {
     await kvRemove(DELETING + dir);
   });
   if (broken && reopen) {
-    indexGivenUp = false;
     indexUnavailable = null;
     globalThis.dispatchEvent(new CustomEvent('dirac-index-wanted'));
   }

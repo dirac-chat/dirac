@@ -791,18 +791,44 @@ try {
     found.includes('gulls along the pier')
   );
 
-  // An index worker that breaks again and again before it opens the index
-  // is replaced three times; then the index fails here, and the state and
-  // every search say so, and keep saying so, until the app starts again.
-  const indexState = await open(second, 'searchIndex', {}, alice);
-  const lastOpened = await second.evaluateHandle(
-    (slot) => globalThis.diracIndexWorkers.get(slot),
-    holdSlot
+  const searchParams = { rooms: [sealedId], terms: '', order: 'newest', limit: 20 };
+  const indexedRows = async () =>
+    (await request(second, 'search.messages', searchParams, alice)).results.map(({ event }) => [
+      event.event_id,
+      event.content?.body,
+    ]);
+  const beforeFailure = await indexedRows();
+  assert.ok(beforeFailure.length >= 3);
+  const breakIndex = () =>
+    second.evaluate((slot) => {
+      globalThis.diracIndexBreakOnStart = true;
+      globalThis.diracIndexWorkers.get(slot).postMessage({ t: 'crash' });
+    }, holdSlot);
+  const allowIndexStart = () =>
+    second.evaluate(() => {
+      globalThis.diracIndexBreakOnStart = false;
+    });
+
+  // Keep the account worker alive across the reload, with the index lock
+  // election left to the reloading tab.
+  const keeper = await openTab(context, errors);
+  await keeper.evaluate((slot) => {
+    const requestLock = navigator.locks.request.bind(navigator.locks);
+    navigator.locks.request = (name, ...args) =>
+      name === `dirac-index-${slot}` ? new Promise(() => {}) : requestLock(name, ...args);
+  }, holdSlot);
+  const keeperState = await open(keeper, 'searchIndex', {}, alice);
+  await until(
+    keeper,
+    keeperState,
+    'the index in the keeper tab',
+    (s) => s.value && !s.value.unavailable
   );
-  await second.evaluate((worker) => {
-    globalThis.diracIndexBreakOnStart = true;
-    worker.postMessage({ t: 'crash' });
-  }, lastOpened);
+
+  // An index worker that keeps breaking before opening the index exhausts
+  // its immediate retries and reports the failure to the account worker.
+  const indexState = await open(second, 'searchIndex', {}, alice);
+  await breakIndex();
   await until(second, indexState, 'the index given up', (s) => s.value?.unavailable === 'failed');
   for (const wait of [0, 5_000]) {
     await second.waitForTimeout(wait);
@@ -818,21 +844,65 @@ try {
     assert.match(failed, /could not be opened/, `after ${wait} ms`);
   }
 
-  // The settings' reset deletes the index that failed and makes it again:
-  // a new index worker opens it, and a room picked then is indexed again.
-  await second.evaluate(() => {
-    globalThis.diracIndexBreakOnStart = false;
-  });
+  await until(
+    keeper,
+    keeperState,
+    'the failure in the keeper tab',
+    (s) => s.value?.unavailable === 'failed'
+  );
+
+  // The same account worker admits the healthy index worker after reload.
+  await second.reload();
+  await second.waitForFunction(() => window.backendHarness !== undefined);
+  const recoveredState = await open(second, 'searchIndex', {}, alice);
+  await until(
+    keeper,
+    keeperState,
+    'the index recovered across the reload',
+    (s) => s.value && !s.value.unavailable
+  );
+  assert.deepEqual(await indexedRows(), beforeFailure);
+  await keeper.close();
+
+  // This tab also tries after a pause when the immediate retries run out.
+  await breakIndex();
+  await until(
+    second,
+    recoveredState,
+    'the index waiting to retry',
+    (s) => s.value?.unavailable === 'failed'
+  );
+  await allowIndexStart();
+  await until(
+    second,
+    recoveredState,
+    'the index recovered without a reload',
+    (s) => s.value && !s.value.unavailable
+  );
+  assert.deepEqual(await indexedRows(), beforeFailure);
+
+  // An explicit reset while the index has failed still opens a fresh index.
+  await breakIndex();
+  await until(
+    second,
+    recoveredState,
+    'the index failed before a reset',
+    (s) => s.value?.unavailable === 'failed'
+  );
+  await allowIndexStart();
   await request(second, 'search.reset', { keepPicks: true }, alice);
-  await until(second, indexState, 'the index made again', (s) => s.value && !s.value.unavailable);
+  await until(
+    second,
+    recoveredState,
+    'the index made again',
+    (s) => s.value && !s.value.unavailable
+  );
   await request(second, 'search.pickRoom', { roomId: sealedId, picked: true }, alice);
   await searchUntil(second, alice, [sealedId], 'gulls', 'the index made again', (found) =>
     found.includes('gulls along the pier')
   );
 
-  // A reload restores both sessions from storage.
-  await second.reload();
-  await second.waitForFunction(() => window.backendHarness !== undefined);
+  // Both sessions are still available after the reload.
   let reloaded = await open(second, 'accounts', {});
   await until(
     second,

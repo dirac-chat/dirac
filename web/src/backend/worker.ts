@@ -45,6 +45,8 @@ let loading: Promise<unknown> | undefined;
 const early: Array<() => void> = [];
 /** Every tab, to tell them when the worker stops. */
 const ports = new Set<TabPort>();
+/** The tab whose port to an index worker the account uses. */
+let indexTab: TabPort | undefined;
 
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
 
@@ -238,6 +240,10 @@ const attach = (port: TabPort) => {
         ports.delete(port);
         backend?.disconnect(id);
         release(port);
+        if (indexTab === port) {
+          indexTab = undefined;
+          detachIndex();
+        }
       });
       // A tab of a newer build than this worker: only in development, where
       // a worker outlives a restart of the server with the same script.
@@ -253,18 +259,40 @@ const attach = (port: TabPort) => {
       return;
     }
     if (message?.t === 'index-lost') {
-      loading?.then(() => detachIndex()).catch(() => undefined);
+      loading
+        ?.then(() => {
+          if (indexTab !== port) return;
+          indexTab = undefined;
+          detachIndex();
+        })
+        .catch(() => undefined);
       return;
     }
     if (message?.t === 'index-failed') {
-      loading?.then(() => failIndex()).catch(() => undefined);
+      loading
+        ?.then(() => {
+          if (indexTab && indexTab !== port) return;
+          indexTab = undefined;
+          failIndex();
+        })
+        .catch(() => undefined);
       return;
     }
     if (message?.t === 'index') {
       // The port to this account's search index, in a worker the tab
       // started (see `indexWorker.ts`).
       const [indexPort] = event.ports;
-      if (indexPort) loading?.then(() => attachIndex(indexPort)).catch(() => undefined);
+      if (indexPort)
+        loading
+          ?.then(() => {
+            if (!ports.has(port)) {
+              indexPort.close();
+              return;
+            }
+            indexTab = port;
+            attachIndex(indexPort);
+          })
+          .catch(() => undefined);
       return;
     }
     if (connected) handle(message);
@@ -312,7 +340,10 @@ scope.addEventListener('dirac-store-upgraded', () => supersede(true));
 // The search index was made again: the tabs start a new index worker.
 scope.addEventListener('dirac-index-wanted', () => tellTabs({ t: 'index-wanted' }));
 // An index worker that did not answer its account's end: the tabs end it.
-scope.addEventListener('dirac-index-let-go', () => tellTabs({ t: 'index-let-go' }));
+scope.addEventListener('dirac-index-let-go', () => {
+  indexTab = undefined;
+  tellTabs({ t: 'index-let-go' });
+});
 
 /**
  * Runs the backend. `alone` when no other worker can run the same account

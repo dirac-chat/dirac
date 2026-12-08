@@ -42,6 +42,9 @@ const INDEX_BUSY_MS = 120_000;
 const INDEX_START_MS = 120_000;
 // How many index workers in a row may be ended without one answering a request.
 const INDEX_RESTARTS = 3;
+// After immediate retries, wait before asking for the index lock again.
+const INDEX_RETRY_MS = 10_000;
+const INDEX_RETRY_MAX_MS = 60_000;
 
 type Port = {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -82,9 +85,8 @@ export class WebTransport implements Transport {
 
   /**
    * Index workers ended in a row, by slot, without any of them having
-   * answered a request to its end: past `INDEX_RESTARTS`, the index is taken
-   * to fail here (a damaged file, or a request that hangs every worker), and
-   * the last worker says so instead of being replaced again and again.
+   * answered a request to its end. Past `INDEX_RESTARTS`, the tab reports
+   * the failure and backs off before opening the index again.
    */
   private readonly indexRestarts = new Map<string, number>();
 
@@ -92,7 +94,9 @@ export class WebTransport implements Transport {
   private readonly indexRunning = new Map<string, (next?: 'again' | 'failed') => void>();
 
   /** Slots whose index lock this tab waits for. */
-  private readonly indexQueued = new Set<string>();
+  private readonly indexQueued = new Map<string, AbortController>();
+
+  private readonly indexRetries = new Map<string, ReturnType<typeof setTimeout>>();
 
   private accountsKnown = false;
 
@@ -340,6 +344,7 @@ export class WebTransport implements Transport {
    * anew. The account's worker gets a port to it.
    */
   private startIndex(slot: string, port: Port) {
+    if (this.closed || this.lost.has(ACCOUNT_PREFIX + slot)) return;
     if (
       !navigator.locks ||
       typeof Worker === 'undefined' ||
@@ -348,12 +353,12 @@ export class WebTransport implements Transport {
       port.postMessage({ t: 'index-failed' });
       return;
     }
-    let release: ((next?: 'again' | 'failed') => void) | undefined;
-    this.closers.push(() => release?.());
-    this.indexQueued.add(slot);
-    const starting = navigator.locks.request(`dirac-index-${slot}`, () => {
-      this.indexQueued.delete(slot);
-      if (this.closed) return undefined;
+    const queued = new AbortController();
+    this.indexQueued.set(slot, queued);
+    const lock = `dirac-index-${slot}`;
+    const starting = navigator.locks.request(lock, { signal: queued.signal }, () => {
+      if (this.indexQueued.get(slot) !== queued) return undefined;
+      const channel = new MessageChannel();
       const index = new Worker(
         new URL('./indexWorker.ts', import.meta.url),
         /* @vite-ignore */ { type: 'module', name: `dirac-index-${slot}` }
@@ -365,9 +370,14 @@ export class WebTransport implements Transport {
         globalThis.diracIndexWorkers.set(slot, index);
         if (globalThis.diracIndexBreakOnStart) index.postMessage({ t: 'crash' });
       }
-      const channel = new MessageChannel();
-      index.postMessage({ t: 'open', slot }, [channel.port1]);
-      port.postMessage({ t: 'index' }, [channel.port2]);
+      try {
+        index.postMessage({ t: 'open', slot }, [channel.port1]);
+        port.postMessage({ t: 'index' }, [channel.port2]);
+      } catch (error) {
+        index.terminate();
+        throw error;
+      }
+      this.indexQueued.delete(slot);
       // Held while this tab runs the backend, and while the account's
       // worker runs; let go when either stops. A worker that broke, or
       // stopped answering, is ended and the lock asked for again: this tab
@@ -375,18 +385,21 @@ export class WebTransport implements Transport {
       // what the old one left unanswered.
       return new Promise<void>((resolve) => {
         let heard = Date.now();
+        let release: (next?: 'again' | 'failed') => void;
         // Whether the worker said anything yet: its script runs.
         let started = false;
         // Since when the worker is at the phase of work under way, as it
         // says; `undefined` while it is idle.
         let workingSince: number | undefined;
-        // A worker that stopped is ended: the next one is asked what it
-        // left, or, after `INDEX_RESTARTS` in a row, the index fails here
-        // for good. This is the one deadline of a request of the index.
+        // A worker that stopped is ended. The next one is asked what it
+        // left, with a pause after the immediate retries run out.
         const replace = () => {
-          const restarts = (this.indexRestarts.get(slot) ?? 0) + 1;
-          this.indexRestarts.set(slot, restarts);
-          release?.(restarts <= INDEX_RESTARTS ? 'again' : 'failed');
+          if (this.indexRunning.get(slot) !== release) return;
+          const restarts = this.indexRestarts.get(slot) ?? 0;
+          if (restarts < INDEX_RESTARTS) {
+            this.indexRestarts.set(slot, restarts + 1);
+            release('again');
+          } else release('failed');
         };
         const beat = setInterval(() => {
           const now = Date.now();
@@ -399,16 +412,18 @@ export class WebTransport implements Transport {
           else index.postMessage({ t: 'ping' });
         }, INDEX_BEAT_MS);
         release = (next?: 'again' | 'failed') => {
-          release = undefined;
+          if (this.indexRunning.get(slot) !== release) return;
           this.indexRunning.delete(slot);
           clearInterval(beat);
           index.terminate();
           // The account's worker answers searches at once meanwhile, or
           // says the index failed.
-          if (next === 'again' && !this.closed) port.postMessage({ t: 'index-lost' });
-          if (next === 'failed' && !this.closed) port.postMessage({ t: 'index-failed' });
           resolve();
-          if (next === 'again' && !this.closed) this.startIndex(slot, port);
+          if (next === 'again') {
+            port.postMessage({ t: 'index-lost' });
+            this.startIndex(slot, port);
+          }
+          if (next === 'failed') this.retryIndex(slot, port);
         };
         this.indexRunning.set(slot, release);
         // Only a pong says the index answers: the worker sends one once a
@@ -422,6 +437,7 @@ export class WebTransport implements Transport {
             since?: number;
           }>
         ) => {
+          if (this.indexRunning.get(slot) !== release) return;
           started = true;
           // The worker's clock is this tab's: `since` compares with `now`.
           const since = (on?: boolean) =>
@@ -441,15 +457,47 @@ export class WebTransport implements Transport {
             heard = Date.now();
             this.indexRestarts.delete(slot);
           }
-          if (event.data?.t === 'ended') release?.();
+          if (event.data?.t === 'ended') release();
         };
         index.onerror = () => replace();
       });
     });
     starting.catch(() => {
+      if (this.indexQueued.get(slot) !== queued) return;
       this.indexQueued.delete(slot);
-      if (!this.closed) port.postMessage({ t: 'index-failed' });
+      this.retryIndex(slot, port);
     });
+  }
+
+  private retryIndex(slot: string, port: Port) {
+    if (this.closed || this.lost.has(ACCOUNT_PREFIX + slot)) return;
+    const restarts = Math.max(this.indexRestarts.get(slot) ?? 0, INDEX_RESTARTS) + 1;
+    this.indexRestarts.set(slot, restarts);
+    const delay = Math.min(
+      INDEX_RETRY_MAX_MS,
+      INDEX_RETRY_MS * 2 ** (restarts - INDEX_RESTARTS - 1)
+    );
+    this.indexRetries.set(
+      slot,
+      setTimeout(() => {
+        this.indexRetries.delete(slot);
+        this.startIndex(slot, port);
+      }, delay)
+    );
+    port.postMessage({ t: 'index-failed' });
+  }
+
+  private cancelIndexRetry(slot: string) {
+    clearTimeout(this.indexRetries.get(slot));
+    this.indexRetries.delete(slot);
+  }
+
+  private stopIndex(slot: string) {
+    this.cancelIndexRetry(slot);
+    const queued = this.indexQueued.get(slot);
+    this.indexQueued.delete(slot);
+    queued?.abort();
+    this.indexRunning.get(slot)?.();
   }
 
   /**
@@ -457,6 +505,7 @@ export class WebTransport implements Transport {
    * if it runs one, is replaced; if it gave the index up, it asks again.
    */
   private wantIndex(slot: string) {
+    this.cancelIndexRetry(slot);
     this.indexRestarts.delete(slot);
     const running = this.indexRunning.get(slot);
     if (running) {
@@ -543,7 +592,7 @@ export class WebTransport implements Transport {
         break;
       case 'index-let-go':
         if (worker.startsWith(ACCOUNT_PREFIX)) {
-          this.indexRunning.get(worker.slice(ACCOUNT_PREFIX.length))?.();
+          this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
         }
         break;
       default:
@@ -557,6 +606,7 @@ export class WebTransport implements Transport {
   private lose(worker: string, message: string) {
     if (this.lost.has(worker)) return;
     this.lost.set(worker, message);
+    if (worker.startsWith(ACCOUNT_PREFIX)) this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
     const error = { code: 'internal' as const, message };
     Array.from(this.requests)
       .filter(([, to]) => to === worker)
