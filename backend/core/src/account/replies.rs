@@ -699,8 +699,13 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
         Outcome::Gone => {
             // The homeserver's answer: a copy shown before is withdrawn, as
             // for a user the account ignores now, whose events it no longer
-            // gives.
-            entry.shown = Shown::Gone;
+            // gives; one shown deleted stays so (some homeservers give a
+            // deleted event no more), it has nothing left to show.
+            let deleted = entry.redacted.is_some()
+                || matches!(&entry.shown, Shown::Ready(summary) if matches!(summary.body, EventBody::Redacted { .. }));
+            if !deleted {
+                entry.shown = Shown::Gone;
+            }
             entry.sealed = None;
             entry.unchecked = false;
             entry.resolved_at = Some(now);
@@ -1278,6 +1283,46 @@ mod tests {
         });
         finish(&replies.inner, &client, me, target(), Outcome::Gone).await;
         assert_eq!(shown(&replies), Embedded::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_keeps_a_quote_shown_deleted() {
+        let (replies, _interest, abort) = running();
+        let me = user_id!("@me:example.org");
+        let client = offline_client().await;
+        let mut deleted = summary("the words");
+        deleted.body = EventBody::Redacted { reason: None };
+        finish(
+            &replies.inner,
+            &client,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: deleted,
+                edit: None,
+                sealed: None,
+            },
+        )
+        .await;
+        replies
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .get_mut(&target())
+            .unwrap()
+            .running = Some(Running {
+            abort,
+            keys: 0,
+            outdated: false,
+        });
+        // Read again, and the homeserver no longer gives a deleted message.
+        finish(&replies.inner, &client, me, target(), Outcome::Gone).await;
+        let Embedded::Ready { event } = shown(&replies) else {
+            panic!("the quote is shown deleted");
+        };
+        assert_eq!(event.body, EventBody::Redacted { reason: None });
     }
 
     #[tokio::test]
