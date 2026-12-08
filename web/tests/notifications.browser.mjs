@@ -4,7 +4,7 @@
 // an invitation is announced, a message written before an invitation was
 // accepted is not announced after it, two tabs announce an event once, and
 // the tab's icon follows the unread state. It needs what the `app` suite
-// needs, and three accounts.
+// needs, and four accounts.
 //
 // The browser's notifications and sounds are replaced by recorders, so the
 // suite sees what the app asks for without a notification service.
@@ -16,8 +16,8 @@ import { device, eventually } from './support/homeserver.mjs';
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
-if (!homeserver || accounts.length < 3) {
-  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
+if (!homeserver || accounts.length < 4) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and four DIRAC_TEST_ACCOUNTS are not set');
   process.exit(0);
 }
 
@@ -45,7 +45,10 @@ const run = async (context, page) => {
   const friend = await device(homeserver, accounts[1]);
   const stranger = await device(homeserver, accounts[2]);
   const localpart = (userId) => userId.slice(1).split(':')[0];
-  const hasTag = (eventId) => ({ tag }) => tag === `${me.userId}:${eventId}`;
+  const hasTag =
+    (eventId) =>
+    ({ tag }) =>
+      tag === `${me.userId}:${eventId}`;
 
   // A direct chat, and an ordinary room with three people in it.
   const chat = await friend.createRoom({
@@ -81,7 +84,10 @@ const run = async (context, page) => {
     const { notifications } = await recorded(page);
     return notifications.find(hasTag(hello));
   }, PATIENCE);
-  assert.match(first.body, new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`));
+  assert.match(
+    first.body,
+    new RegExp(`^New inbox notification from .*${localpart(friend.userId)}`)
+  );
   assert.ok(!JSON.stringify(first).includes('are you there'));
   await eventually(async () =>
     (await recorded(page)).sounds.some((src) => /notification/.test(src))
@@ -153,8 +159,7 @@ const run = async (context, page) => {
     return (
       notifications.some(
         ({ title, body }) => title === 'Invitation' && body === 'You have 1 new invitation request.'
-      ) &&
-      sounds.some((src) => /invite/.test(src))
+      ) && sounds.some((src) => /invite/.test(src))
     );
   }, PATIENCE);
 
@@ -224,6 +229,97 @@ const run = async (context, page) => {
   await page.getByTestId('timeline').getByText('and this').waitFor(PATIENCE);
   await eventually(async () => !/unread|highlight/.test(await icon()), PATIENCE);
 
+  // Deliver every notification for the first account while a different
+  // account's Notifications are visible, and open the owning account on click.
+  const other = await device(homeserver, accounts[3]);
+  const otherRoom = await other.createRoom({ name: 'Other account room' });
+  await page.getByTestId('add-account-tab').click(PATIENCE);
+  const dialog = page.getByTestId('add-account');
+  await dialog.locator('input[name="usernameInput"]').fill(accounts[3].user);
+  await dialog.locator('input[name="passwordInput"]').fill(accounts[3].password);
+  await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+  await dialog.waitFor({ state: 'detached', ...PATIENCE });
+  await page.locator(`[data-room-id="${otherRoom}"]`).waitFor(PATIENCE);
+  await page.getByTestId('home-notifications').click(PATIENCE);
+  await page.getByTestId('inbox-notifications').waitFor(PATIENCE);
+  const priorSounds = (await recorded(page)).sounds.length;
+  const background = await Promise.all(
+    ['one', 'two'].map((suffix) =>
+      stranger.sendEvent(lounge, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `Background mention ${suffix}`,
+        'm.mentions': { user_ids: [me.userId] },
+      })
+    )
+  );
+  await eventually(async () => {
+    const { notifications, sounds } = await recorded(page);
+    return (
+      background.every((id) => notifications.some(hasTag(id))) && sounds.length >= priorSounds + 2
+    );
+  }, PATIENCE);
+  const delivered = await recorded(page);
+  assert.equal(delivered.sounds.length, priorSounds + 2);
+  for (const id of background) assert.equal(delivered.notifications.filter(hasTag(id)).length, 1);
+  await page.evaluate((tag) => {
+    window.testNotifications.find((notification) => notification.tag === tag).onclick();
+  }, `${me.userId}:${background[1]}`);
+  await page.waitForFunction(
+    (id) => document.documentElement.dataset.account === id,
+    me.userId,
+    PATIENCE
+  );
+  await page.getByTestId('inbox-notifications').waitFor(PATIENCE);
+
+  // Keep the tab claim in flight while switching away from its account.
+  await page.goto(`${base}/#/home/`);
+  await page.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
+  await page.evaluate(() => {
+    const test = /** @type {any} */ (window);
+    const locks = /** @type {any} */ (navigator.locks);
+    const request = locks.request.bind(locks);
+    test.testHoldClaim = {
+      restore: () => {
+        locks.request = request;
+      },
+    };
+    locks.request = (name, ...args) => {
+      if (!name.startsWith('dirac-notification:')) return request(name, ...args);
+      return new Promise((resolve) => {
+        test.testHoldClaim.release = () => resolve(request(name, ...args));
+      });
+    };
+  });
+  const beforeSwitch = (await recorded(page)).sounds.length;
+  const pending = await stranger.sendEvent(lounge, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Mention before switching accounts',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  await page.waitForFunction(
+    () => !!(/** @type {any} */ (window).testHoldClaim.release),
+    undefined,
+    PATIENCE
+  );
+  await page
+    .locator(`[data-account="${other.userId}"] [data-testid="account-home"]`)
+    .click(PATIENCE);
+  await page.waitForFunction(
+    (id) => document.documentElement.dataset.account === id,
+    other.userId,
+    PATIENCE
+  );
+  await page.evaluate(() => {
+    const { testHoldClaim } = /** @type {any} */ (window);
+    testHoldClaim.restore();
+    testHoldClaim.release();
+  });
+  await eventually(
+    async () => (await recorded(page)).notifications.some(hasTag(pending)),
+    PATIENCE
+  );
+  assert.equal((await recorded(page)).sounds.length, beforeSwitch + 1);
+
   // The settings have the notification page back, with its levels.
   await page.getByTestId('account-tab').click();
   await page.getByRole('button', { name: 'Notifications', exact: true }).click();
@@ -256,7 +352,8 @@ try {
       static requestPermission = async () => 'granted';
 
       constructor(title, options) {
-        window.testNotifications.push({ title, ...options });
+        Object.assign(this, { title, ...options });
+        window.testNotifications.push(this);
       }
 
       close() {

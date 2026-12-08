@@ -1,5 +1,6 @@
 import { useAtomValue } from 'jotai';
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useMatches } from 'react-router-dom';
 import { avatarNotificationIcon } from '../../utils/media/avatarNotification';
 import { roomToUnreadAtom } from '../../state/room/roomToUnread';
 import LogoSVG from '../../../../public/res/svg/dirac.svg';
@@ -19,17 +20,23 @@ import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useAlive } from '../../hooks/useAlive';
-import { allInvitesAtom } from '../../state/room-list/inviteList';
-
-import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
-import { mDirectAtom } from '../../state/mDirectList';
 import { accountDeliveryLedger } from '../../notifications/delivery';
 import { claimNotification } from '../../notifications/backend';
-import { useAccount, useStreamValue } from '../../../backend/hooks';
-import { Notification as BackendNotification } from '../../../backend/protocol.gen';
-import { useRooms } from '../../hooks/useRooms';
+import {
+  AccountProvider,
+  useAccount,
+  useReplica,
+  useSignIn,
+  useStreamItems,
+  useStreamStatus,
+  useStreamValue,
+} from '../../../backend/hooks';
+import { AccountSummary, Notification as BackendNotification } from '../../../backend/protocol.gen';
+import { useRoomIdForAlias, useRooms } from '../../hooks/useRooms';
 import { useInboxNotificationsSelected } from '../../hooks/router/useInbox';
-import { useMediaClient } from '../../hooks/useMediaClient';
+import { makeMediaClient } from '../../utils/media/mediaClient';
+import { showableAccount } from '../../state/backend';
+import { isRoomAlias } from '../../utils/matrix';
 import { isSpaceRoom, roomAvatarMxc } from '../../state/rooms';
 import { userIdName } from '../../hooks/useMembers';
 import { androidNotifications } from '../../utils/androidNotifications';
@@ -134,10 +141,13 @@ const notificationFailed = (error: unknown) => {
 function InviteNotifications() {
   const audioRef = useRef<HTMLAudioElement>(null);
   const account = useAccount();
-  const invites = useAtomValue(allInvitesAtom);
+  const count = useStreamItems('rooms', {}, account).filter(
+    (room) => room.membership === 'invited'
+  ).length;
   const session = useStreamValue('session', {}, account);
   // The invitations that were there when the account came up are not news.
-  const live = session?.roomListLoaded === true;
+  const roomsStatus = useStreamStatus('rooms', {}, account);
+  const live = session?.roomListLoaded === true && roomsStatus === 'ready';
   const knownCountRef = useRef<number>(undefined);
 
   const switchTo = useSwitchAccount();
@@ -146,12 +156,12 @@ function InviteNotifications() {
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
 
   const notify = useCallback(
-    (count: number) => {
+    (newInvites: number) => {
       if (shellNotifications()) {
         showShellInviteNotification(account).catch(notificationFailed);
         return;
       }
-      const body = `You have ${count} new invitation request.`;
+      const body = `You have ${newInvites} new invitation request.`;
       const noti = new window.Notification('Invitation', {
         icon: AppIconSVG,
         badge: LogoSVG,
@@ -187,19 +197,15 @@ function InviteNotifications() {
       return;
     }
     const known = knownCountRef.current;
-    knownCountRef.current = invites.length;
-    if (known === undefined || invites.length <= known) return;
+    knownCountRef.current = count;
+    if (known === undefined || count <= known) return;
 
-    const count = invites.length - known;
-    // The Android app notifies, with its sound, natively.
-    if (androidNotifications()) return;
-    claimNotification(`invites:${account}:${invites.length}`).then((mine) => {
-      // A client that is gone (another account is on the screen) tells nothing.
+    claimNotification(`invites:${account}:${count}`).then((mine) => {
       if (!mine || !alive()) return;
-      if (showNotifications && mayNotify()) notify(count);
+      if (showNotifications && mayNotify()) notify(count - known);
       if (notificationSound) playSound();
     });
-  }, [account, live, invites, showNotifications, notificationSound, notify, playSound, alive]);
+  }, [account, live, count, showNotifications, notificationSound, notify, playSound, alive]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
@@ -209,7 +215,7 @@ function InviteNotifications() {
   );
 }
 
-function MessageNotifications() {
+function MessageNotifications({ shown, slot }: { shown: boolean; slot: string }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const notifRef = useRef<Notification>(undefined);
   const releaseIconRef = useRef<() => void>(undefined);
@@ -221,40 +227,30 @@ function MessageNotifications() {
     []
   );
   const account = useAccount();
+  const signIn = useSignIn();
+  const replica = useReplica();
   // Kept on the device: an event told before a reload, or before another
   // account was on the screen, is not told again.
   const deliveryLedger = useMemo(() => accountDeliveryLedger(account), [account]);
-  const mediaClient = useMediaClient();
-  const rooms = useRooms();
-  const latest = useStreamValue('notifications', {}, account);
+  const homeserver = useStreamValue('session', {}, account)?.homeserver;
+  const mediaClient = useMemo(
+    () => homeserver && makeMediaClient(homeserver, account, slot, signIn),
+    [homeserver, account, slot, signIn]
+  );
+  const rooms = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
   const [showNotifications] = useSetting(settingsAtom, 'showNotifications');
   const [notificationSound] = useSetting(settingsAtom, 'isNotificationSounds');
-  const directRooms = useAtomValue(mDirectAtom);
-  const selectedRoomId = useSelectedRoom();
+  const matches = useMatches();
+  const roomIdOrAlias = matches[matches.length - 1]?.params.roomIdOrAlias;
+  const alias = shown && roomIdOrAlias && isRoomAlias(roomIdOrAlias) ? roomIdOrAlias : undefined;
+  const aliasRoomId = useRoomIdForAlias(alias);
+  const selectedRoomId = alias ? aliasRoomId : roomIdOrAlias;
   const notificationsSelected = useInboxNotificationsSelected();
   const switchTo = useSwitchAccount();
   const alive = useAlive();
-
-  // The effect below runs once per notification; everything else it reads
-  // is whatever is current when the notification arrives.
-  const stateRef = useRef({
-    rooms,
-    showNotifications,
-    notificationSound,
-    directRooms,
-    selectedRoomId,
-    notificationsSelected,
-    switchTo,
-  });
-  stateRef.current = {
-    rooms,
-    showNotifications,
-    notificationSound,
-    directRooms,
-    selectedRoomId,
-    notificationsSelected,
-    switchTo,
-  };
 
   const notify = useCallback(
     (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
@@ -264,7 +260,7 @@ function MessageNotifications() {
         return;
       }
       const body = `New inbox notification from ${senderName || userIdName(sender)}`;
-      const icon = avatarNotificationIcon(mediaClient, roomAvatar, true);
+      const icon = mediaClient ? avatarNotificationIcon(mediaClient, roomAvatar, true) : undefined;
       const noti = new window.Notification(roomName, {
         icon: icon?.src,
         badge: icon?.src,
@@ -282,7 +278,7 @@ function MessageNotifications() {
       noti.onclick = () => {
         if (!window.closed) {
           window.focus();
-          stateRef.current.switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
+          switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
         }
         noti.close();
         notifRef.current = undefined;
@@ -293,7 +289,7 @@ function MessageNotifications() {
       releaseIconRef.current = icon?.release;
       notifRef.current = noti;
     },
-    [mediaClient, account]
+    [mediaClient, account, switchTo]
   );
 
   const playSound = useCallback(() => {
@@ -303,37 +299,95 @@ function MessageNotifications() {
     audioElement.play().catch(() => undefined);
   }, []);
 
-  useEffect(() => {
-    if (!latest) return;
-    const { roomId, eventId } = latest;
-    const state = stateRef.current;
-    const room = state.rooms.get(roomId);
-    if (!room || isSpaceRoom(room)) return;
-    // The Android app notifies, with its sound, natively.
-    if (androidNotifications()) return;
+  const current = {
+    shown,
+    selectedRoomId,
+    notificationsSelected,
+    showNotifications,
+    notificationSound,
+    notify,
+  };
+  const stateRef = useRef(current);
+  stateRef.current = current;
 
-    // The backend sends only what this device's rules make a notification,
-    // and says whether it rings.
-    // Of the tabs the app is open in, one deals with the event: the one in
-    // front, if there is one. It stays quiet when it already shows the room
-    // or the notifications.
-    claimNotification(`${account}:${eventId}`).then((mine) => {
-      // A client that is gone (another account is on the screen) tells nothing.
-      if (!mine || !alive()) return;
-      const now = stateRef.current;
-      if (document.hasFocus() && (now.selectedRoomId === roomId || now.notificationsSelected)) {
+  useEffect(() => {
+    // A snapshot on this stream is one notification. Read every snapshot
+    // before React or the replica batches a frame of updates.
+    const waiting = new Map<string, BackendNotification>();
+    let close: (() => void) | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const deliver = (notification: BackendNotification) => {
+      const { roomId, eventId } = notification;
+      const room = rooms.get(roomId);
+      if (!room) {
+        waiting.set(eventId, notification);
         return;
       }
-
-      if (now.showNotifications && mayNotify() && deliveryLedger.markDesktopDelivered(eventId)) {
-        notify(latest, room.name, roomAvatarMxc(room, now.directRooms.has(roomId)));
-      }
-
-      if (latest.sound && now.notificationSound && deliveryLedger.markSoundDelivered(eventId)) {
-        playSound();
-      }
+      waiting.delete(eventId);
+      if (isSpaceRoom(room)) return;
+      claimNotification(`${account}:${eventId}`)
+        .then((mine) => {
+          if (!mine || !alive()) return;
+          const now = stateRef.current;
+          if (
+            now.shown &&
+            document.hasFocus() &&
+            (now.selectedRoomId === roomId || now.notificationsSelected)
+          ) {
+            return;
+          }
+          if (
+            now.showNotifications &&
+            mayNotify() &&
+            deliveryLedger.markDesktopDelivered(eventId)
+          ) {
+            now.notify(notification, room.name, roomAvatarMxc(room, room.isDirect));
+          }
+          if (
+            notification.sound &&
+            now.notificationSound &&
+            deliveryLedger.markSoundDelivered(eventId)
+          ) {
+            playSound();
+          }
+        })
+        .catch(notificationFailed);
+    };
+    const open = () => {
+      close = replica.client.subscribe(
+        'notifications',
+        {},
+        account,
+        {
+          snapshot: (notification) => {
+            if (notification) deliver(notification);
+          },
+          diff: () => undefined,
+          end: (error) => {
+            if (error.code !== 'cancelled' && error.code !== 'bad_request') {
+              retry = setTimeout(open, 1000);
+            }
+          },
+        },
+        signIn
+      );
+    };
+    // A room and its first notification can travel on different streams.
+    // Try the notification once its room is present in this account's store.
+    const stop = rooms.subscribe(() => {
+      waiting.forEach((notification) => {
+        if (rooms.get(notification.roomId)) deliver(notification);
+      });
     });
-  }, [latest, notify, playSound, account, alive, deliveryLedger]);
+    replica.retain(rooms);
+    open();
+    return () => {
+      close?.();
+      clearTimeout(retry);
+      stop();
+      replica.release(rooms);
+    };
+  }, [account, signIn, replica, rooms, playSound, alive, deliveryLedger]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption
@@ -343,10 +397,27 @@ function MessageNotifications() {
   );
 }
 
+/** Keeps delivery attached to each sign-in while the page switches accounts. */
+export function AccountNotifications({
+  accounts,
+  shown,
+}: {
+  accounts: readonly AccountSummary[];
+  shown?: string;
+}) {
+  if (androidNotifications()) return null;
+  return accounts.filter(showableAccount).map(({ account, signIn, slot }) => (
+    <AccountProvider key={signIn ?? slot} account={account} signIn={signIn}>
+      <InviteNotifications />
+      <MessageNotifications slot={slot} shown={shown === account} />
+    </AccountProvider>
+  ));
+}
+
 /**
  * What the client does besides showing pages: the settings that reach the
- * whole document, the unread mark on the tab and the taskbar, and telling
- * the user about invitations and messages.
+ * whole document, the unread mark on the tab and the taskbar, and Android
+ * notification settings.
  */
 export function ClientNonUIFeatures() {
   return (
@@ -354,8 +425,6 @@ export function ClientNonUIFeatures() {
       <PageZoomFeature />
       <ImageHoverFitFeature />
       <FaviconUpdater />
-      <InviteNotifications />
-      <MessageNotifications />
       <AndroidNotifier />
     </>
   );

@@ -80,6 +80,8 @@ import { AccountSummary } from '../../../backend/protocol.gen';
 import { ReadFailureToasts } from '../../features/room/NoticeToasts';
 import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider';
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
+import { AccountNotifications } from './ClientNonUIFeatures';
+import { FeatureErrorBoundary } from '../../components/error-boundary';
 
 function ClientRootLoading() {
   return (
@@ -694,6 +696,15 @@ export function ClientRoot({ children }: ClientRootProps) {
     account,
   });
 
+  const withNotifications = (page: ReactNode) => (
+    <>
+      <FeatureErrorBoundary label="Notifications">
+        <AccountNotifications accounts={accounts} shown={account} />
+      </FeatureErrorBoundary>
+      {page}
+    </>
+  );
+
   // On an account change that came with no address of its own (the open
   // account was removed, or chosen by a login), wait for the router to
   // replace the old address before the new account's section can save it.
@@ -705,31 +716,35 @@ export function ClientRoot({ children }: ClientRootProps) {
     });
   } else if (account && accountRoute.previousKey !== undefined) {
     if (accountRoute.previousKey === locationKey) {
-      return <Navigate to={getLastActivePath(account) ?? getHomePath()} replace />;
+      return withNotifications(
+        <Navigate to={getLastActivePath(account) ?? getHomePath()} replace />
+      );
     }
     setAccountRoute({ account });
   }
 
-  if (!active) return <LeaveForLogin />;
+  if (!active) return withNotifications(<LeaveForLogin />);
   // A sign-out recorded (running, or stopped part way) shows in every view
   // before anything of the account does.
   if (active.cleaning || active.attention === 'teardownUnfinished') {
-    return <SigningOut summary={active} />;
+    return withNotifications(<SigningOut summary={active} />);
   }
   if (active.attention === 'clearUnfinished') {
-    return <ClearUnfinished summary={active} />;
+    return withNotifications(<ClearUnfinished summary={active} />);
   }
   if (
     active.phase === 'failed' ||
     active.attention === 'loggedOut' ||
     active.attention === 'softLogout'
   ) {
-    return <SessionEnded summary={active} />;
+    return withNotifications(<SessionEnded summary={active} />);
   }
-  if (stale) return <Navigate replace to={getHomePath()} />;
+  if (stale) return withNotifications(<Navigate replace to={getHomePath()} />);
   if (ownerGone)
-    return <Navigate replace to={getLastActivePath(active.account) ?? getHomePath()} />;
-  return (
+    return withNotifications(
+      <Navigate replace to={getLastActivePath(active.account) ?? getHomePath()} />
+    );
+  return withNotifications(
     // Mounted afresh for each sign-in, also one of the same user.
     <AccountProvider
       key={active.signIn ?? `${active.slot} ${active.account}`}
