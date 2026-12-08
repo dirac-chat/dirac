@@ -239,13 +239,15 @@ export function VerifyWithRecovery({
   // While this device's verification is being checked, a recovery can still
   // be tried: it answers itself whether it could check the device.
   const loading = recovering || waitingForVerification;
-  // Success is the recovery's own, once this device is verified: a recovery
-  // under way or one that failed never shows it, whatever the session says
-  // meanwhile. Before any was tried, a device verified otherwise (another
-  // device verified it) is shown as such.
+  // This device verified, as the session proves it now, is shown as such,
+  // also while the recovery goes on: it verifies the device first and reads
+  // the key backup's key after, which can take long (Message Keys shows
+  // that). A recovery that failed is never covered by it: its failure shows.
+  // Recovering message keys on a verified device succeeds on its own answer.
   const succeeded =
     verified === true &&
-    (state.status === AsyncStatus.Success || (state.status === AsyncStatus.Idle && !recoverKeys));
+    (state.status === AsyncStatus.Success ||
+      (!recoverKeys && (state.status === AsyncStatus.Idle || recovering)));
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();

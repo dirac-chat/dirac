@@ -886,17 +886,11 @@ try {
   await completedRecovery.locator('input[name="keyInput"]').fill('a throwaway recovery key');
   await completedRecovery.getByRole('button', { name: 'Verify', exact: true }).click(PATIENCE);
   await waitingFor(completedRecovery, 'crypto.recover');
-  // The device turns verified while the recovery runs: the dialog says so
-  // only once the recovery itself has answered.
+  // The device turns verified while the recovery runs on (it reads the key
+  // backup's key after verifying the device): the dialog says so at once,
+  // and the recovery's own answer keeps it.
   await completedRecovery.evaluate(() => window.cryptoDialogs.session({ verified: true }));
-  await completedRecovery.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
-  );
-  assert.equal(
-    await completedRecovery.getByText('This device is verified.', { exact: true }).count(),
-    0,
-    'no success before the recovery answers'
-  );
+  await completedRecovery.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
   await answer(completedRecovery, 'crypto.recover', null);
   await completedRecovery.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
   await completedRecovery.evaluate(() => {
@@ -904,7 +898,7 @@ try {
   });
   await completedRecovery.getByText(identityReplaced).waitFor(PATIENCE);
 
-  // A recovery that fails shows its failure, also when the device turns
+  // A recovery that fails shows its failure, also when the device turned
   // verified meanwhile.
   const failedRecovery = await open('verify-with-recovery');
   await failedRecovery.evaluate(() => {
