@@ -155,3 +155,28 @@ test('every tab drops the hues of a sign-in it hears ended', async () => {
   assert.equal(getNameHue(SIGN_IN, mxc(3)), undefined);
   assert.equal(storage.has(`dirac.nameHues.v2:${SIGN_IN}`), false);
 });
+
+test('the hues of a sign-in that ended while no page was open go at the first look at the list', async () => {
+  const { watchSignIns } = await import('../state/signIns');
+  await load();
+  storage.set('dirac.nameHues.v2:sign-in-closed', JSON.stringify([[mxc(1), 10]]));
+  storage.set('dirac.nameHues.v2:sign-in-still', JSON.stringify([[mxc(1), 20]]));
+  const listOf = (accounts: AccountSummary[]) =>
+    watchSignIns(
+      () => accounts,
+      () => () => undefined
+    )();
+  // A listed account whose sign-in is not known yet: nothing is swept.
+  listOf([{ account: '@still:example.org', slot: 'slot-s', phase: 'restoring' } as AccountSummary]);
+  assert.ok(storage.has('dirac.nameHues.v2:sign-in-closed'));
+  listOf([
+    {
+      account: '@still:example.org',
+      slot: 'slot-s',
+      signIn: 'sign-in-still',
+      phase: 'ready',
+    } as AccountSummary,
+  ]);
+  assert.equal(storage.has('dirac.nameHues.v2:sign-in-closed'), false);
+  assert.ok(storage.has('dirac.nameHues.v2:sign-in-still'));
+});

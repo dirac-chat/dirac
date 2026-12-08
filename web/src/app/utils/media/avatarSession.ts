@@ -18,6 +18,23 @@ export const subscribeAvatarSession = (listener: () => void) => {
 };
 export const avatarAccountScope = (mx: MediaClient) =>
   JSON.stringify([mx.getHomeserverUrl(), mx.getUserId()]);
+/**
+ * Whose pictures saved on the device a key names: the account and its
+ * sign-in (`AccountSummary.signIn`), so that a later sign-in of the same user
+ * never reads what an earlier one saved (`avatarDiskSignIn` reads it back).
+ */
+export const avatarDiskScope = (mx: MediaClient) =>
+  JSON.stringify([mx.getHomeserverUrl(), mx.getUserId(), mx.owner?.signIn ?? '']);
+/** The sign-in a key saved on the device names (`avatarDiskScope`); '' for none. */
+export const avatarDiskSignIn = (key: string): string => {
+  try {
+    const parts = JSON.parse(key) as unknown[];
+    const scope = typeof parts[0] === 'string' ? (JSON.parse(parts[0]) as unknown[]) : [];
+    return typeof scope[2] === 'string' ? scope[2] : '';
+  } catch {
+    return '';
+  }
+};
 export const avatarClientScope = (mx: MediaClient) => {
   if (mx.owner) {
     return JSON.stringify([

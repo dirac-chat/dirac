@@ -1,6 +1,8 @@
-import { onSignInsChanged } from '../../state/signIns';
+import { onListedSignIns, onSignInsChanged } from '../../state/signIns';
+import { sweepAvatarMedia } from '../avatar-media-store';
 import {
   avatarClientScope,
+  avatarDiskSignIn,
   avatarGeneration,
   avatarSessionActive,
   subscribeAvatarSession,
@@ -190,4 +192,11 @@ onSignInsChanged(({ ended }) => {
         (client.owner.signIn === undefined || client.owner.signIn === signIn)
     )
   );
+});
+
+// Pictures saved on the device for a sign-in the account list no longer
+// holds go, also those of one that ended while no page was open to see it
+// end (a removal cut off before the page cleared them).
+onListedSignIns((listed) => {
+  sweepAvatarMedia((key) => listed.has(avatarDiskSignIn(key))).catch(() => undefined);
 });

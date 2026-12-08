@@ -40,6 +40,8 @@ export const createHueQueue = <J extends HueJob>(
   const reading = new Set<string>();
   /** Read and failed: when to try again, and how often it failed. */
   const failed = new Map<string, Failed>();
+  /** Being read when they were dropped: their outcome is not kept. */
+  const dropped = new Set<string>();
   let scheduled = false;
 
   const schedule = () => {
@@ -56,6 +58,7 @@ export const createHueQueue = <J extends HueJob>(
 
   const settle = (job: J, ok: boolean) => {
     reading.delete(job.key);
+    if (dropped.delete(job.key)) return;
     if (ok) {
       failed.delete(job.key);
       return;
@@ -94,7 +97,7 @@ export const createHueQueue = <J extends HueJob>(
 
   return {
     request: (job) => {
-      if (queue.has(job.key) || reading.has(job.key)) return;
+      if (queue.has(job.key) || (reading.has(job.key) && !dropped.has(job.key))) return;
       const entry = failed.get(job.key);
       if (entry) {
         // Waiting for its retry, which is scheduled.
@@ -109,6 +112,7 @@ export const createHueQueue = <J extends HueJob>(
     drop: (drop) => {
       [...queue.keys()].filter(drop).forEach((key) => queue.delete(key));
       [...failed.keys()].filter(drop).forEach((key) => failed.delete(key));
+      [...reading].filter(drop).forEach((key) => dropped.add(key));
     },
   };
 };

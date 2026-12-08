@@ -144,6 +144,39 @@ export const removeAvatarMedia = async (key: string): Promise<void> => {
   }
 };
 
+/**
+ * Deletes every saved picture whose key `keep` refuses (those of sign-ins no
+ * longer on the device). Answers how many went.
+ */
+export const sweepAvatarMedia = async (keep: (key: string) => boolean): Promise<number> => {
+  try {
+    const db = await open();
+    return await new Promise<number>((resolve, reject) => {
+      const tx = db.transaction(['media', 'used'], 'readwrite');
+      const media = tx.objectStore('media');
+      const used = tx.objectStore('used');
+      let removed = 0;
+      const request = media.openKeyCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const key = String(cursor.key);
+        if (!keep(key)) {
+          media.delete(cursor.key);
+          used.delete(cursor.key);
+          removed += 1;
+        }
+        cursor.continue();
+      };
+      tx.oncomplete = () => resolve(removed);
+      tx.onabort = () => reject(tx.error);
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    return 0;
+  }
+};
+
 export const clearAvatarMediaStore = async (): Promise<void> => {
   try {
     const db = await open();

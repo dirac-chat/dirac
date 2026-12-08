@@ -8,8 +8,8 @@ import {
 } from '../media-cache';
 import { readAvatarMedia, removeAvatarMedia, writeAvatarMedia } from '../avatar-media-store';
 import {
-  avatarAccountScope,
   avatarClientScope,
+  avatarDiskScope,
   avatarGeneration,
   avatarSessionActive,
 } from './avatarSession';
@@ -119,7 +119,7 @@ export const avatarKeys = (
   );
   const representationSize = local ? 512 : options.size;
   const disk = JSON.stringify([
-    avatarAccountScope(mx),
+    avatarDiskScope(mx),
     mxc,
     options.original ? 'original' : ['thumbnail', 'local-preview'][Number(local)],
     options.original ? null : representationSize,

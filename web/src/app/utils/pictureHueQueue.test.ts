@@ -116,3 +116,29 @@ test('a dropped picture is not tried again', async () => {
   await settle();
   assert.equal(reads.length, 1);
 });
+
+test('a picture being read when its sign-in ended is not tried again', async () => {
+  const clock = fakeClock();
+  const reads: string[] = [];
+  let fail: (error: Error) => void = () => undefined;
+  const queue = createHueQueue<{ key: string }>(
+    (job) => {
+      reads.push(job.key);
+      return new Promise<boolean>((_, reject) => {
+        fail = reject;
+      });
+    },
+    (run) => run(),
+    6,
+    clock
+  );
+  queue.request({ key: 'ended\na' });
+  await settle();
+  queue.drop((key) => key.startsWith('ended\n'));
+  // The session shuts down under the read.
+  fail(new Error('Avatar session ended'));
+  await settle();
+  clock.advance(60 * 60_000);
+  await settle();
+  assert.equal(reads.length, 1);
+});

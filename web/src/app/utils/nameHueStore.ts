@@ -1,4 +1,9 @@
-import { onSignInsChanged, isSignInRetired, signInEndedOnDevice } from '../state/signIns';
+import {
+  isSignInRetired,
+  onListedSignIns,
+  onSignInsChanged,
+  signInEndedOnDevice,
+} from '../state/signIns';
 
 /*
  * The hues of profile pictures, per sign-in (`AccountSummary.signIn`): in
@@ -159,6 +164,22 @@ onSignInsChanged(({ ended }) =>
     if (signIn !== undefined) forgetNameHues(signIn);
   })
 );
+
+// Hues of a sign-in the account list no longer holds go, also those of one
+// that ended while no page was open to see it end.
+onListedSignIns((listed) => {
+  try {
+    const gone: string[] = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key?.startsWith(STORE_PREFIX) && !listed.has(key.slice(STORE_PREFIX.length)))
+        gone.push(key.slice(STORE_PREFIX.length));
+    }
+    gone.forEach(forgetNameHues);
+  } catch {
+    // Nothing to remove.
+  }
+});
 
 // Hues kept per user, before they were kept per sign-in, belong to no
 // sign-in they can be told apart for.

@@ -136,6 +136,21 @@ export const onSignInsChanged = (listener: (change: SignInsChange) => void): (()
 };
 
 /**
+ * Calls `listener` with every sign-in the account list holds, whenever that
+ * is known for each listed account (at the first look, and when a sign-in
+ * ends or becomes known): what the page stored for any other sign-in is
+ * left over, as from one that ended while no page was open to see it.
+ */
+export const onListedSignIns = (
+  listener: (signIns: ReadonlySet<string>) => void
+): (() => void) =>
+  onSignInsChanged(({ signInOf }) => {
+    const signIns = [...signInOf.values()];
+    if (signIns.some((signIn) => signIn === undefined)) return;
+    listener(new Set(signIns as string[]));
+  });
+
+/**
  * Watches the account list for sign-ins that end (see `onSignInsChanged`).
  * `accounts` is read again each time `subscribe` calls back.
  */
