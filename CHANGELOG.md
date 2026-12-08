@@ -86,7 +86,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Email Notification switch stays visible while Dirac saves and reloads your setting.
 - The timeline stays anchored when a slow send appears in the outbox tray.
 - The startup screen says “Loading.”
-- After you verify a new sign-in, messages in the rooms you open are readable as soon as their keys come from your key backup, also with a large backup, instead of showing "no key on this device" until you reload or open the room again.
+- After you verify a new sign-in, messages in the rooms you open are readable as soon as their keys come from your key backup, also with a large backup, while the homeserver asks Dirac to slow down, or after your key backup was replaced, instead of showing "no key on this device" until you reload or open the room again.
 - Right after you delete your key backup, changing your Recovery Key works, where it could fail until Dirac was restarted.
 - Restoring your key backup goes on when the homeserver briefly fails to answer, instead of starting over from the beginning, so a finished restore is not run again when you reload and the message keys status in the sidebar ends by itself.
 - Settings > About lists Cinny and its license in Credits.
