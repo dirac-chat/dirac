@@ -295,6 +295,16 @@ fn failed(code: ErrorCode, what: &str) -> PushOutcome {
     PushOutcome::Failed(BackendError::new(code, what))
 }
 
+/// What judging a retry again came to (`replay`).
+enum Replayed {
+    /// Told again: done once a notifier acknowledges it.
+    Told,
+    /// Nothing is owed, and nothing told must come down.
+    Nothing,
+    /// Nothing is owed once what was told of it is down.
+    Withdraw,
+}
+
 /// What fetching a pushed event came to.
 enum Fetched {
     /// A notification went out for it.
@@ -432,8 +442,11 @@ impl Active {
         };
         let remaining = deadline.saturating_duration_since(Instant::now());
         match matrix_sdk::timeout::timeout(self.replay(id, &room_id), remaining).await {
-            Ok(Ok(true)) => Some(self.acknowledged(id, deadline).await),
-            Ok(Ok(false)) => Some(PushOutcome::Nothing),
+            Ok(Ok(Replayed::Told)) => Some(self.acknowledged(id, deadline).await),
+            Ok(Ok(Replayed::Nothing)) => Some(PushOutcome::Nothing),
+            Ok(Ok(Replayed::Withdraw)) => {
+                Some(self.withdraw_confirmed(&room_id, id, deadline).await)
+            }
             Ok(Err(outcome)) => Some(outcome),
             Err(_) => Some(failed(
                 ErrorCode::Timeout,
@@ -448,7 +461,11 @@ impl Active {
     /// ignored sender, a mute or rules by which it no longer notifies take
     /// what was told down instead. What it is told again is what it says
     /// now. A deletion the cache already knows wins immediately.
-    async fn replay(&self, id: &OwnedEventId, room_id: &OwnedRoomId) -> Result<bool, PushOutcome> {
+    async fn replay(
+        &self,
+        id: &OwnedEventId,
+        room_id: &OwnedRoomId,
+    ) -> Result<Replayed, PushOutcome> {
         let known = self.client.get_room(room_id);
         let cache = match &known {
             Some(room) => crate::util::room_event_cache(room).await,
@@ -457,8 +474,7 @@ impl Active {
         if let Some((cache, _handles)) = &cache
             && matches!(cache.find_event(id).await, Ok(Some(event)) if is_redacted(&event))
         {
-            self.withdraw_retry(room_id, id);
-            return Ok(false);
+            return Ok(Replayed::Withdraw);
         }
         // One at a time with the fetches and clears.
         let mut turn = self.pushes.turn.lock().await;
@@ -470,16 +486,14 @@ impl Active {
                 fresh,
             } => (raw, info, room, fresh),
             Fresh::Redacted | Fresh::FilteredOut | Fresh::Refused => {
-                self.withdraw_retry(room_id, id);
-                return Ok(false);
+                return Ok(Replayed::Withdraw);
             }
-            Fresh::Invite => return Ok(false),
+            Fresh::Invite => return Ok(Replayed::Nothing),
             Fresh::Failed(outcome) => return Err(outcome),
         };
         let event = TimelineEvent::from_plaintext(raw);
         if notification_was_read(&room, &event, fresh.as_ref()).await {
-            self.withdraw_retry(room_id, id);
-            return Ok(false);
+            return Ok(Replayed::Withdraw);
         }
         // What the room and the rules say of it now. Still unreadable, it
         // is told again as it was, if a message of the room still notifies.
@@ -498,8 +512,7 @@ impl Active {
                 .map(Some)
         };
         let Some(now) = now else {
-            self.withdraw_retry(room_id, id);
-            return Ok(false);
+            return Ok(Replayed::Withdraw);
         };
         // As with the late-key live path, hold the applied view and the
         // cache copy through publication. A clear can also retire the row
@@ -513,12 +526,11 @@ impl Active {
         }
         let publish = |current: Option<&TimelineEvent>| {
             if current.is_some_and(is_redacted) {
-                self.withdraw_retry(room_id, id);
-                return Ok(false);
+                return Ok(Replayed::Withdraw);
             }
             let mut told = self.told.lock().unwrap();
             if told.sent(id.as_str()).is_none() || self.pushes.acked_event(id.as_str()) {
-                return Ok(false);
+                return Ok(Replayed::Nothing);
             }
             if let Some(now) = &now {
                 told.resend(now.clone());
@@ -530,7 +542,7 @@ impl Active {
                     "nothing listens for the account's notifications",
                 )
             })?;
-            Ok(true)
+            Ok(Replayed::Told)
         };
         let published = match &cache {
             Some((cache, _handles)) => cache
@@ -543,9 +555,36 @@ impl Active {
         published
     }
 
-    fn withdraw_retry(&self, room_id: &OwnedRoomId, id: &OwnedEventId) {
-        settle(self, id);
-        self.take_down(Some(room_id.to_string()), Some(id.to_string()));
+    /// Takes down what was told of an event that is owed nothing any more,
+    /// and settles it only once a notifier acknowledged that: until then the
+    /// push stays owed, and handed over again, takes it down again.
+    async fn withdraw_confirmed(
+        &self,
+        room_id: &OwnedRoomId,
+        id: &OwnedEventId,
+        deadline: Instant,
+    ) -> PushOutcome {
+        let seq = self.take_down(Some(room_id.to_string()), Some(id.to_string()));
+        let acked = self
+            .pushes
+            .until(deadline, || {
+                self.pushes.acknowledged_by_anyone() && self.pushes.acked_clear(seq)
+            })
+            .await;
+        if acked {
+            settle(self, id);
+            PushOutcome::Nothing
+        } else if !self.pushes.acknowledged_by_anyone() {
+            failed(
+                ErrorCode::Cancelled,
+                "nothing acknowledges the account's notifications",
+            )
+        } else {
+            failed(
+                ErrorCode::Timeout,
+                "the withdrawal was not acknowledged in time",
+            )
+        }
     }
 
     /// Waits until a notifier acknowledged the notification of `id`.
@@ -1056,6 +1095,35 @@ mod tests {
 
     use super::*;
 
+    /// A retry of `id` while a notifier listens: the take-down it sends is
+    /// acknowledged, and only then may the retry end. Returns its outcome
+    /// and the take-down.
+    async fn retried_with_notifier(
+        active: &Arc<Active>,
+        clears: &mut tokio::sync::broadcast::Receiver<ReadElsewhere>,
+        id: &OwnedEventId,
+    ) -> (Option<PushOutcome>, ReadElsewhere) {
+        let retry = {
+            let active = active.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                active
+                    .told_already(&id, Instant::now() + Duration::from_secs(10))
+                    .await
+            })
+        };
+        let clear = clears.recv().await.expect("the take-down went out");
+        assert!(
+            !retry.is_finished(),
+            "done before the take-down was confirmed"
+        );
+        active.pushes.ack(AckParams {
+            event_ids: Vec::new(),
+            read_elsewhere: vec![clear.seq],
+        });
+        (retry.await.unwrap(), clear)
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn an_event_the_homeserver_refuses_is_owed_nothing() {
         let room_id = room_id!("!refused:example.org");
@@ -1108,13 +1176,26 @@ mod tests {
         }
 
         // Handed over again: the homeserver says the event is gone or not
-        // to be seen. Nothing is owed, and what was told of it goes.
+        // to be seen. What was told of it goes, and only once a notifier
+        // confirmed that is nothing owed: a take-down nobody heard leaves
+        // the push owed, and the next retry takes it down again.
+        let outcome = active
+            .told_already(&ids[0], Instant::now() + Duration::from_secs(2))
+            .await;
+        assert!(
+            matches!(outcome, Some(PushOutcome::Failed(_))),
+            "settled with nobody to confirm the take-down: {outcome:?}"
+        );
+        let clear = clears.try_recv().expect("the take-down went out");
+        assert_eq!(clear.event_id.as_deref(), Some("$gone"));
+        assert!(
+            active.told.lock().unwrap().sent("$gone").is_some(),
+            "still owed"
+        );
+        let _notifier = active.pushes.acknowledger();
         for id in &ids[..2] {
-            let outcome = active
-                .told_already(id, Instant::now() + Duration::from_secs(10))
-                .await;
+            let (outcome, clear) = retried_with_notifier(&active, &mut clears, id).await;
             assert_eq!(outcome, Some(PushOutcome::Nothing), "{id}");
-            let clear = clears.try_recv().expect("the notification was withdrawn");
             assert_eq!(clear.event_id.as_deref(), Some(id.as_str()));
         }
         // A homeserver that fails for now leaves the push owed.
@@ -1191,18 +1272,14 @@ mod tests {
             .await
             .unwrap();
 
+        let _notifier = active.pushes.acknowledger();
         for id in [&cached_id, &remote_id] {
-            let outcome = active
-                .told_already(id, Instant::now() + Duration::from_secs(3))
-                .await;
+            let (outcome, clear) = retried_with_notifier(&active, &mut clears, id).await;
             assert!(
                 feed.try_recv().is_err(),
                 "the retry repeated the deleted text: {outcome:?}"
             );
             assert_eq!(outcome, Some(PushOutcome::Nothing));
-            let clear = clears
-                .try_recv()
-                .expect("the old notification was withdrawn");
             assert_eq!(clear.event_id.as_deref(), Some(id.as_str()));
             assert_eq!(clear.room_id.as_deref(), Some(room_id.as_str()));
         }
