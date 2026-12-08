@@ -9,11 +9,21 @@ import { ThemeKind } from '../hooks/themePreference';
  * theme kind, so names differ by hue alone and always read on the timeline.
  */
 
-/** The live member can change its picture before a timeline event's sender profile refreshes. */
+/**
+ * The live member can change its picture before a timeline event's sender
+ * profile refreshes. Until the member list is there, the picture the member
+ * had when it last was (`lastKnown`, `null` for none) comes before the
+ * event's, which can be older.
+ */
 export const namePictureUrl = (
   member: Pick<UserRef, 'avatarUrl'> | undefined,
-  eventProfile: Pick<UserRef, 'avatarUrl'> | undefined
-): string | undefined => (member ?? eventProfile)?.avatarUrl;
+  eventProfile: Pick<UserRef, 'avatarUrl'> | undefined,
+  lastKnown?: string | null
+): string | undefined => {
+  if (member) return member.avatarUrl;
+  if (lastKnown !== undefined) return lastKnown ?? undefined;
+  return eventProfile?.avatarUrl;
+};
 
 /** Side of the square the picture is scaled down to before it is read. */
 export const NAME_HUE_SAMPLE_SIZE = 16;

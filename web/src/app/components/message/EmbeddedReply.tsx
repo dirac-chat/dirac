@@ -13,6 +13,7 @@ import { EventBody, InReplyTo } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
 import { usePictureNameColor } from '../../hooks/usePictureNameColor';
 import { namePictureUrl } from '../../utils/nameHue';
+import { useLastKnownPortrait } from '../../utils/currentPortraits';
 
 /** One line that stands for an event inside another. */
 const previewOf = (body: EventBody): ReactNode => {
@@ -84,9 +85,10 @@ export const EmbeddedReply = as<'div', EmbeddedReplyProps>(
     const event = reply.event.t === 'ready' ? reply.event.event : undefined;
     const sender = event?.sender;
     const member = useMember(roomId, sender ?? '');
+    const lastPortrait = useLastKnownPortrait(roomId, sender, member, event?.ts);
 
     const pictureColor = usePictureNameColor(
-      namePictureUrl(member, event?.senderProfile),
+      namePictureUrl(member, event?.senderProfile, lastPortrait),
       !!pictureNameColor && !!sender
     );
     const usernameColor = pictureColor ?? (sender ? senderColor?.(sender) : undefined);

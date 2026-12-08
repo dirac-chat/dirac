@@ -73,6 +73,7 @@ import {
   usePictureNameColor,
 } from '../../../hooks/usePictureNameColor';
 import { namePictureUrl } from '../../../utils/nameHue';
+import { useLastKnownPortrait } from '../../../utils/currentPortraits';
 import { SenderLook } from '../../../hooks/usePowerTags';
 import { PopOut } from '../../../components/popout';
 import {
@@ -1006,8 +1007,10 @@ export const Message = as<'div', MessageProps>(
 
     const member = useMember(roomId, senderId);
     const senderDisplayName = memberName(item.senderProfile ?? member, senderId);
-    // The member's picture can update before the profile on a timeline event.
-    const senderAvatarMxc = namePictureUrl(member, item.senderProfile);
+    // The member's picture can update before the profile on a timeline event;
+    // until the member list is there, the picture it had when it last was.
+    const lastPortrait = useLastKnownPortrait(roomId, senderId, member, item.ts);
+    const senderAvatarMxc = namePictureUrl(member, item.senderProfile, lastPortrait);
 
     const pictureColor = usePictureNameColor(
       senderAvatarMxc,
