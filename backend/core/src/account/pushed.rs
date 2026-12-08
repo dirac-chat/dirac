@@ -67,7 +67,10 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     ledger::{Judged, held_notification_was_read, notification_judged},
-    notifications::{Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell},
+    notifications::{
+        Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell,
+        tell_unless_deleted,
+    },
 };
 use crate::{
     conn::Emitter,
@@ -569,7 +572,7 @@ impl Active {
         let Some(Ok(room_id)) = push.room_id.as_deref().map(OwnedRoomId::try_from) else {
             return failed(ErrorCode::BadRequest, "a push for an event names its room");
         };
-        if let Some(outcome) = self.told_already(&event_id, deadline).await {
+        if let Some(outcome) = self.told_already(&event_id, &room_id, deadline).await {
             return outcome;
         }
         // Kept unread: a key may have come since.
@@ -579,7 +582,7 @@ impl Active {
                     .forget_unread(std::slice::from_ref(&event_id))
                     .await;
             }
-            if let Some(outcome) = self.told_already(&event_id, deadline).await {
+            if let Some(outcome) = self.told_already(&event_id, &room_id, deadline).await {
                 return outcome;
             }
             return PushOutcome::Nothing;
@@ -602,7 +605,7 @@ impl Active {
                     told.was_told(&event_id) || told.judged.contains(&event_id)
                 })
                 .await;
-            if let Some(outcome) = self.told_already(&event_id, deadline).await {
+            if let Some(outcome) = self.told_already(&event_id, &room_id, deadline).await {
                 return outcome;
             }
             if self.told.lock().unwrap().judged.contains(&event_id) {
@@ -636,23 +639,33 @@ impl Active {
     }
 
     /// What a push of an event told already comes to: nothing more where a
-    /// notifier acknowledged it, or the read decided it; otherwise the same
-    /// notification again, until a notifier acknowledges it.
-    async fn told_already(&self, id: &OwnedEventId, deadline: Instant) -> Option<PushOutcome> {
+    /// notifier acknowledged it, or the read decided it; otherwise judged
+    /// again and told again as it is now, until a notifier acknowledges it,
+    /// however many went out since; what is redacted comes down. `None` for
+    /// an event not told.
+    async fn told_already(
+        &self,
+        id: &OwnedEventId,
+        room_id: &OwnedRoomId,
+        deadline: Instant,
+    ) -> Option<PushOutcome> {
         if self.pushes.acked_event(id.as_str()) {
             return Some(PushOutcome::Nothing);
         }
-        let room_id = {
+        let redacted = {
             let told = self.told.lock().unwrap();
+            if !told.redacted.contains(id) && told.settled.contains(id) {
+                return Some(PushOutcome::Nothing);
+            }
             if !told.was_told(id) {
                 return None;
             }
-            told.sent(id.as_str())
-                .and_then(|sent| OwnedRoomId::try_from(sent.room_id.as_str()).ok())
+            told.redacted.contains(id)
         };
-        let Some(room_id) = room_id else {
-            return Some(PushOutcome::Nothing);
-        };
+        if redacted {
+            return Some(self.withdraw_confirmed(room_id, id, deadline).await);
+        }
+        let room_id = room_id.clone();
         let remaining = deadline.saturating_duration_since(Instant::now());
         match matrix_sdk::timeout::timeout(self.replay(id, &room_id), remaining).await {
             Ok(Ok(Replayed::Told)) => Some(self.acknowledged(id, deadline).await),
@@ -746,17 +759,18 @@ impl Active {
         let now = if sealed {
             notice_unreadable_by(self, &room, &event, &rules_from)
                 .await
-                .map(|_| None)
+                .map(|now| (now, false))
         } else {
             notice_by(self, &room, &event, info.as_deref(), &rules_from)
                 .await
-                .map(Some)
+                .map(|now| (now, true))
         };
-        let Some(now) = now else {
+        let Some((now, readable)) = now else {
             return Ok(Replayed::Withdraw);
         };
         // On the device's list before it goes out again.
         self.pushes.record_posted(room_id.clone(), id.clone()).await;
+        let target = super::unread::edited(&now.content);
         // As with the late-key live path, hold the applied view and the
         // cache copy through publication. A clear can also retire the row
         // while the request is in flight, so read it under Told's lock.
@@ -766,6 +780,12 @@ impl Active {
                 ErrorCode::Cancelled,
                 "the room's sync is still being applied",
             ));
+        }
+        // An edit of a message deleted since tells nothing.
+        if let (Some((cache, _handles)), Some(target)) = (&cache, &target)
+            && super::unread::removed_here(cache, target).await
+        {
+            return Ok(Replayed::Withdraw);
         }
         // Read by what the syncs brought meanwhile.
         if let Some(main) = self.client.get_room(room_id)
@@ -778,10 +798,17 @@ impl Active {
                 return Ok(Replayed::Withdraw);
             }
             let mut told = self.told.lock().unwrap();
-            if told.sent(id.as_str()).is_none() || self.pushes.acked_event(id.as_str()) {
+            if told.redacted.contains(id)
+                || target.as_ref().is_some_and(|t| told.redacted.contains(t))
+            {
+                return Ok(Replayed::Withdraw);
+            }
+            if told.settled.contains(id) || self.pushes.acked_event(id.as_str()) {
                 return Ok(Replayed::Nothing);
             }
-            if let Some(now) = &now {
+            // What it says now; still unreadable, as it was told, unless it
+            // is no longer kept (many went out since).
+            if readable || told.sent(id.as_str()).is_none() {
                 told.resend(now.clone());
             }
             let mut notification = told.sent(id.as_str()).cloned().expect("kept above");
@@ -1074,7 +1101,14 @@ impl Active {
                 fresh,
             } => (raw, info, room, fresh),
             Fresh::Redacted => {
-                return self.pushed_event_redacted(room_id, event_id).await;
+                self.told.lock().unwrap().redacted.insert(event_id.clone());
+                if let Fetched::Failed(outcome) =
+                    self.pushed_event_redacted(room_id, event_id).await
+                {
+                    return Fetched::Failed(outcome);
+                }
+                // An earlier run may have told it.
+                return Fetched::Withdraw;
             }
             // From someone ignored, or refused (kept, the push would hold
             // its account's later ones): what an earlier run of the process
@@ -1242,7 +1276,7 @@ impl Active {
 
     /// Takes down notifications: of an event, of a room, or with neither,
     /// all of the account's. Returns the value's `seq`.
-    fn take_down(&self, room_id: Option<String>, event_id: Option<String>) -> u64 {
+    pub(super) fn take_down(&self, room_id: Option<String>, event_id: Option<String>) -> u64 {
         if let Some(id) = event_id
             .as_deref()
             .and_then(|id| OwnedEventId::try_from(id).ok())
@@ -1296,6 +1330,7 @@ fn fetched_of(telling: Option<Telling>, told: bool) -> Fetched {
             ErrorCode::Cancelled,
             "nothing listens for the account's notifications",
         )),
+        Some(Telling::Removed) => Fetched::Withdraw,
         _ if told => Fetched::Told,
         _ => Fetched::Nothing,
     }
@@ -1419,6 +1454,8 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
     match notice_by(active, &room, &event, info.as_deref(), &rules_from).await {
         Some(notification) => {
             match tell_recorded(active, &kept.room_id, &event, notification, true).await {
+                // Deleted meanwhile.
+                Some(Telling::Removed) => take_down(),
                 Some(telling) => !matches!(telling, Telling::Nobody),
                 // Read by what the syncs brought meanwhile.
                 None => take_down(),
@@ -1429,8 +1466,9 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
 }
 
 /// Tells a notification a push or a late key produced: on the device's list
-/// first, then under the syncs applied, unless they read the event by now.
-/// None where they did.
+/// first, then under the syncs applied, unless they read the event by now
+/// (None), or the event or the message an edit edits was deleted
+/// (`Telling::Removed`).
 async fn tell_recorded(
     active: &Active,
     room_id: &OwnedRoomId,
@@ -1453,15 +1491,16 @@ async fn tell_recorded(
         .record_posted(room_id.clone(), id.clone())
         .await;
     let _applied = active.client.hold_applied_sync().await;
-    if let Some(main) = active.client.get_room(room_id)
-        && held_notification_was_read(&main, event).await
+    let main = active.client.get_room(room_id);
+    if let Some(main) = &main
+        && held_notification_was_read(main, event).await
     {
         if !listed {
             active.pushes.forget_posted(&HashSet::from([id]));
         }
         return None;
     }
-    Some(tell(active, notification, readable))
+    Some(tell_unless_deleted(active, main.as_ref(), notification, readable).await)
 }
 
 /// Keeps the list of notifications told on the device: takes in what an
@@ -1530,14 +1569,16 @@ mod tests {
     async fn retried_with_notifier(
         active: &Arc<Active>,
         clears: &mut tokio::sync::broadcast::Receiver<ReadElsewhere>,
+        room_id: &matrix_sdk::ruma::RoomId,
         id: &OwnedEventId,
     ) -> (Option<PushOutcome>, ReadElsewhere) {
         let retry = {
             let active = active.clone();
             let id = id.clone();
+            let room_id = room_id.to_owned();
             tokio::spawn(async move {
                 active
-                    .told_already(&id, Instant::now() + Duration::from_secs(10))
+                    .told_already(&id, &room_id, Instant::now() + Duration::from_secs(10))
                     .await
             })
         };
@@ -1754,7 +1795,11 @@ mod tests {
         // confirmed that is nothing owed: a take-down nobody heard leaves
         // the push owed, and the next retry takes it down again.
         let outcome = active
-            .told_already(&ids[0], Instant::now() + Duration::from_secs(2))
+            .told_already(
+                &ids[0],
+                &room_id.to_owned(),
+                Instant::now() + Duration::from_secs(2),
+            )
             .await;
         assert!(
             matches!(outcome, Some(PushOutcome::Failed(_))),
@@ -1768,13 +1813,17 @@ mod tests {
         );
         let _notifier = active.pushes.acknowledger();
         for id in &ids[..2] {
-            let (outcome, clear) = retried_with_notifier(&active, &mut clears, id).await;
+            let (outcome, clear) = retried_with_notifier(&active, &mut clears, room_id, id).await;
             assert_eq!(outcome, Some(PushOutcome::Nothing), "{id}");
             assert_eq!(clear.event_id.as_deref(), Some(id.as_str()));
         }
         // A homeserver that fails for now leaves the push owed.
         let outcome = active
-            .told_already(&ids[2], Instant::now() + Duration::from_secs(10))
+            .told_already(
+                &ids[2],
+                &room_id.to_owned(),
+                Instant::now() + Duration::from_secs(10),
+            )
             .await;
         assert!(
             matches!(outcome, Some(PushOutcome::Failed(_))),
@@ -1783,6 +1832,253 @@ mod tests {
 
         account.shutdown().await;
         drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const ROOM: &str = "!push:example.org";
+    const WRITER: &str = "@writer:example.org";
+
+    fn message(id: &str, body: &str) -> serde_json::Value {
+        json!({
+            "room_id": ROOM, "event_id": id, "type": "m.room.message", "sender": WRITER,
+            "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": body },
+        })
+    }
+
+    fn batch(events: Vec<serde_json::Value>) -> RoomUpdates {
+        let mut joined = JoinedRoomUpdate::default();
+        joined.timeline.events = events
+            .into_iter()
+            .map(|event| {
+                TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+            })
+            .collect();
+        let mut updates = RoomUpdates::default();
+        updates
+            .joined
+            .insert(room_id!("!push:example.org").to_owned(), joined);
+        updates
+    }
+
+    /// An account in `ROOM`, every message of which notifies; the
+    /// homeserver answers `/event/` with what `event` gives for the ID.
+    async fn in_room(
+        event: impl Fn(&str) -> Option<serde_json::Value> + Send + Sync + 'static,
+    ) -> (
+        crate::account::AccountBackend,
+        Arc<Active>,
+        std::path::PathBuf,
+        matrix_sdk::event_cache::RoomEventCache,
+        Arc<matrix_sdk::event_cache::EventCacheDropHandles>,
+    ) {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
+            if request.method == "POST" && request.path.contains("/join") {
+                return Some((200, json!({ "room_id": ROOM })));
+            }
+            let id = request.path.split("/event/").nth(1)?;
+            let id = id.replace("%24", "$");
+            event(&id).map(|body| (200, body))
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(room_id!("!push:example.org"))
+            .await
+            .unwrap();
+        let mut rules = UnreadRules::default();
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let (cache, handles) = active
+            .client
+            .event_cache()
+            .unwrap()
+            .room(room_id!("!push:example.org"))
+            .await
+            .unwrap();
+        (account, active, dir, cache, handles)
+    }
+
+    /// A notification nobody acknowledged is told again for its push,
+    /// however many went out after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unacknowledged_notification_is_told_again_after_many_others() {
+        let (account, active, dir, cache, handles) = in_room(|id| {
+            let n = id.strip_prefix("$msg-")?;
+            Some(message(id, &format!("message {n}")))
+        })
+        .await;
+        let mut feed = active.notifications.subscribe();
+        for n in 0..100 {
+            let updates = batch(vec![message(&format!("$msg-{n}"), &format!("message {n}"))]);
+            active
+                .client
+                .event_cache()
+                .unwrap()
+                .handle_room_updates(updates.clone())
+                .await
+                .unwrap();
+            super::super::notifications::announce(&active, &updates).await;
+            assert_eq!(feed.try_recv().unwrap().event_id, format!("$msg-{n}"));
+        }
+        let first = event_id!("$msg-0").to_owned();
+        let outcome = active
+            .told_already(
+                &first,
+                &room_id!("!push:example.org").to_owned(),
+                Instant::now() + Duration::from_secs(2),
+            )
+            .await;
+        let again = feed.try_recv().expect("told again");
+        assert_eq!(again.event_id, "$msg-0");
+        assert_eq!(again.content["body"], "message 0");
+        // Nobody acknowledges here: not done with.
+        assert!(
+            matches!(&outcome, Some(PushOutcome::Failed(e)) if e.code == ErrorCode::Cancelled),
+            "{outcome:?}"
+        );
+        account.shutdown().await;
+        drop((account, active, cache, handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A retry of an edit nobody acknowledged checks the message it edits:
+    /// deleted since, the edit is taken down, never told again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_never_tells_an_edit_of_a_deleted_message() {
+        fn edit() -> serde_json::Value {
+            json!({
+                "room_id": ROOM, "event_id": "$edit", "type": "m.room.message", "sender": WRITER,
+                "origin_server_ts": 3, "content": {
+                    "msgtype": "m.text", "body": "* see you at the dock",
+                    "m.new_content": { "msgtype": "m.text", "body": "see you at the dock" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": "$original" },
+                },
+            })
+        }
+        let (account, active, dir, cache, handles) = in_room(|id| (id == "$edit").then(edit)).await;
+        let mut feed = active.notifications.subscribe();
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let updates = batch(vec![message("$original", "see you"), edit()]);
+        active
+            .client
+            .event_cache()
+            .unwrap()
+            .handle_room_updates(updates.clone())
+            .await
+            .unwrap();
+        super::super::notifications::announce(&active, &updates).await;
+        assert_eq!(feed.try_recv().unwrap().event_id, "$original");
+        // An ordinary edit tells nothing new; told here as one that does,
+        // as an edit adding a mention would be.
+        if feed.try_recv().is_err() {
+            let told = super::super::notifications::tell(
+                &active,
+                dirac_protocol::notifications::Notification {
+                    room_id: ROOM.to_owned(),
+                    event_id: "$edit".to_owned(),
+                    sender: WRITER.to_owned(),
+                    sender_name: None,
+                    event_type: "m.room.message".to_owned(),
+                    content: edit()["content"].clone(),
+                    sound: true,
+                    highlight: true,
+                    matched: None,
+                    ts: Some(3),
+                    shield: None,
+                    seq: None,
+                },
+                true,
+            );
+            assert_eq!(told, Telling::Sent);
+            feed.try_recv().unwrap();
+        }
+        active
+            .client
+            .event_cache()
+            .unwrap()
+            .handle_room_updates(batch(vec![json!({
+                "event_id": "$redaction", "type": "m.room.redaction", "sender": WRITER,
+                "origin_server_ts": 4, "redacts": "$original", "content": { "redacts": "$original" },
+            })]))
+            .await
+            .unwrap();
+        let outcome = active
+            .told_already(
+                &event_id!("$edit").to_owned(),
+                &room_id!("!push:example.org").to_owned(),
+                Instant::now() + Duration::from_secs(3),
+            )
+            .await;
+        assert!(
+            feed.try_recv().is_err(),
+            "the edit of a deleted message was told again"
+        );
+        // Nobody acknowledges the take-down here: the push stays owed.
+        assert!(
+            matches!(&outcome, Some(PushOutcome::Failed(e)) if e.code == ErrorCode::Cancelled),
+            "{outcome:?}"
+        );
+        let clear = clears
+            .try_recv()
+            .expect("the edit's notification was taken down");
+        assert_eq!(clear.event_id.as_deref(), Some("$edit"));
+        account.shutdown().await;
+        drop((account, active, cache, handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A sync that brings a message and its deletion together tells nothing
+    /// of it; a deletion handed on takes down what was told of the event.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_message_deleted_in_its_own_sync_is_never_told_and_a_deletion_takes_it_down() {
+        let (account, active, dir, cache, handles) = in_room(|_| None).await;
+        let mut feed = active.notifications.subscribe();
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let updates = batch(vec![
+            message("$regret", "this was a mistake"),
+            json!({
+                "event_id": "$redaction", "type": "m.room.redaction", "sender": WRITER,
+                "origin_server_ts": 3, "redacts": "$regret", "content": { "redacts": "$regret" },
+            }),
+        ]);
+        active
+            .client
+            .event_cache()
+            .unwrap()
+            .handle_room_updates(updates.clone())
+            .await
+            .unwrap();
+        super::super::notifications::announce(&active, &updates).await;
+        assert!(feed.try_recv().is_err(), "a deleted message was told");
+
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let handle = active
+            .client
+            .add_event_handler(|_: Raw<matrix_sdk::ruma::events::AnySyncTimelineEvent>| async {});
+        let task = tokio::spawn(super::super::notifications::announce_task(
+            active.clone(),
+            receiver,
+            handle,
+        ));
+        sender
+            .send(super::super::notifications::Live {
+                rooms: RoomUpdates::default(),
+                removed: vec![(
+                    room_id!("!push:example.org").to_owned(),
+                    event_id!("$told-earlier").to_owned(),
+                )],
+            })
+            .unwrap();
+        let clear = tokio::time::timeout(Duration::from_secs(5), clears.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(clear.event_id.as_deref(), Some("$told-earlier"));
+        assert_eq!(clear.room_id.as_deref(), Some(ROOM));
+        drop(sender);
+        let _ = task.await;
+        account.shutdown().await;
+        drop((account, active, cache, handles));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1855,7 +2151,11 @@ mod tests {
             .failing_record
             .store(true, std::sync::atomic::Ordering::SeqCst);
         let outcome = active
-            .told_already(&remote_id, Instant::now() + Duration::from_secs(3))
+            .told_already(
+                &remote_id,
+                &room_id.to_owned(),
+                Instant::now() + Duration::from_secs(3),
+            )
             .await;
         assert!(
             matches!(outcome, Some(PushOutcome::Failed(_))),
@@ -1871,7 +2171,7 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::SeqCst);
 
         for id in [&cached_id, &remote_id] {
-            let (outcome, clear) = retried_with_notifier(&active, &mut clears, id).await;
+            let (outcome, clear) = retried_with_notifier(&active, &mut clears, room_id, id).await;
             assert!(
                 feed.try_recv().is_err(),
                 "the retry repeated the deleted text: {outcome:?}"

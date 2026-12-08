@@ -137,7 +137,7 @@ pub(super) fn live_updates(
     newest: Arc<std::sync::Mutex<Newest>>,
     told: Arc<std::sync::Mutex<Told>>,
 ) -> (
-    tokio::sync::mpsc::UnboundedReceiver<RoomUpdates>,
+    tokio::sync::mpsc::UnboundedReceiver<Live>,
     matrix_sdk::event_handler::EventHandlerHandle,
 ) {
     let updates = Arc::new(std::sync::Mutex::new(
@@ -159,6 +159,14 @@ pub(super) fn live_updates(
     (receiver, handle)
 }
 
+/// What the syncs hand on to announce: the rooms with what is news in them,
+/// and the events whose redaction a sync brought (any sync of the run, the
+/// first included), seen for the first time in this run.
+pub(crate) struct Live {
+    pub(crate) rooms: RoomUpdates,
+    pub(crate) removed: Vec<(OwnedRoomId, OwnedEventId)>,
+}
+
 /// The newest event of each room that a sync of this run brought. The read
 /// after a join (`Active::read_after_join`) puts the join there when no sync
 /// brought it (Continuwuity's answer that crosses the join leaves it out), as
@@ -172,6 +180,10 @@ pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 /// in silently, and hands on only those a push named meanwhile, which the
 /// push left for the sync to tell (`Told`).
 ///
+/// The redactions every sync brings are noted (`Told::redacted`) before
+/// anything of the same sync is announced, and handed on: what was told of
+/// the events they remove is taken down, whichever run told it.
+///
 /// Sliding Sync can bring history and live events in the same response, even
 /// for a room not yet seen by this run. The server counts the live suffix
 /// from the previous sync position. For a server that omits the count, keep
@@ -181,11 +193,24 @@ fn take_sent(
     live: bool,
     newest: &mut Newest,
     told: &mut Told,
-    sender: &tokio::sync::mpsc::UnboundedSender<RoomUpdates>,
+    sender: &tokio::sync::mpsc::UnboundedSender<Live>,
 ) {
     loop {
         match updates.try_recv() {
             Ok(mut rooms) => {
+                let mut removed = Vec::new();
+                for (room_id, update) in &rooms.joined {
+                    for event in &update.timeline.events {
+                        let target = super::unread::peek(event)
+                            .as_ref()
+                            .and_then(super::unread::redaction_target);
+                        if let Some(target) = target
+                            && told.redacted.insert(target.clone())
+                        {
+                            removed.push((room_id.clone(), target));
+                        }
+                    }
+                }
                 for (room_id, update) in &mut rooms.joined {
                     let events = &mut update.timeline.events;
                     let last = events.iter().rev().find_map(TimelineEvent::event_id);
@@ -220,8 +245,10 @@ fn take_sent(
                         !history || awaited
                     });
                 }
-                if rooms.joined.values().any(|u| !u.timeline.events.is_empty()) {
-                    let _ = sender.send(rooms);
+                if !removed.is_empty()
+                    || rooms.joined.values().any(|u| !u.timeline.events.is_empty())
+                {
+                    let _ = sender.send(Live { rooms, removed });
                 }
             }
             Err(broadcast::error::TryRecvError::Lagged(_)) => {}
@@ -234,15 +261,20 @@ fn take_sent(
 /// long as the account runs.
 pub(super) async fn announce_task(
     active: Arc<Active>,
-    mut live: tokio::sync::mpsc::UnboundedReceiver<RoomUpdates>,
+    mut live: tokio::sync::mpsc::UnboundedReceiver<Live>,
     handle: matrix_sdk::event_handler::EventHandlerHandle,
 ) {
     let _guard = active.client.event_handler_drop_guard(handle);
-    while let Some(updates) = live.recv().await {
+    while let Some(Live { rooms, removed }) = live.recv().await {
+        // Deleted: whatever was told of it goes, in this run or an earlier
+        // one, before anything else of the sync is told.
+        for (room_id, event_id) in removed {
+            active.take_down(Some(room_id.to_string()), Some(event_id.to_string()));
+        }
         // The names the rules read may have changed with these rooms: the
         // sync task forgets them too, but this may come first.
-        super::unread::forget_renamed(&active, &updates);
-        announce(&active, &updates).await;
+        super::unread::forget_renamed(&active, &rooms);
+        announce(&active, &rooms).await;
     }
 }
 
@@ -374,7 +406,47 @@ async fn tell_unread(
         }
         return None;
     }
-    Some(tell(active, notification, true))
+    Some(tell_unless_deleted(active, Some(room), notification, true).await)
+}
+
+/// `tell`, unless the room's event cache holds the event, or the message
+/// an edit edits, redacted: called under the syncs' applied view, so that
+/// a sync applying the redaction meanwhile, or in the same response, is
+/// applied whole first. A redaction any sync or fetch of this run saw is
+/// checked by `tell` itself.
+pub(crate) async fn tell_unless_deleted(
+    active: &Active,
+    room: Option<&Room>,
+    notification: Notification,
+    readable: bool,
+) -> Telling {
+    let Ok(id) = OwnedEventId::try_from(notification.event_id.as_str()) else {
+        return Telling::Already;
+    };
+    let cache = match room {
+        Some(room) => crate::util::room_event_cache(room).await,
+        None => None,
+    };
+    let Some((cache, _handles)) = &cache else {
+        return tell(active, notification, readable);
+    };
+    if let Some(target) = super::unread::edited(&notification.content)
+        && super::unread::removed_here(cache, &target).await
+    {
+        return Telling::Removed;
+    }
+    cache
+        .with_current_event(&id, |current| {
+            if current.is_some_and(is_redacted) {
+                Telling::Removed
+            } else {
+                tell(active, notification, readable)
+            }
+        })
+        .await
+        // Not checked: not told, and left to be tried again, as if nothing
+        // had heard it.
+        .unwrap_or(Telling::Nobody)
 }
 
 pub(super) fn is_redacted(event: &TimelineEvent) -> bool {
@@ -595,15 +667,18 @@ impl<T> Default for Recent<T> {
 }
 
 impl<T: Clone + Eq + std::hash::Hash> Recent<T> {
-    pub(crate) fn insert(&mut self, value: T) {
-        if self.set.insert(value.clone()) {
-            self.order.push_back(value);
-            if self.order.len() > TOLD_KEPT
-                && let Some(old) = self.order.pop_front()
-            {
-                self.set.remove(&old);
-            }
+    /// Puts `value` in; says whether it was new.
+    pub(crate) fn insert(&mut self, value: T) -> bool {
+        if !self.set.insert(value.clone()) {
+            return false;
         }
+        self.order.push_back(value);
+        if self.order.len() > TOLD_KEPT
+            && let Some(old) = self.order.pop_front()
+        {
+            self.set.remove(&old);
+        }
+        true
     }
 
     pub(crate) fn contains(&self, value: &T) -> bool {
@@ -643,6 +718,12 @@ pub(crate) struct Told {
     /// The latest notifications that went out, to send again for a push of
     /// their event that a notifier did not acknowledge yet.
     sent: std::collections::VecDeque<Notification>,
+    /// Events found read, or settled otherwise: told no more, whatever
+    /// brings them again.
+    pub(crate) settled: Recent<OwnedEventId>,
+    /// Events whose redaction a sync or a fetch of this run saw: never told,
+    /// and what was told of them is taken down.
+    pub(crate) redacted: Recent<OwnedEventId>,
 }
 
 /// How many notifications `Told` keeps to send again.
@@ -662,6 +743,11 @@ impl Told {
     /// Puts `notification` in place of the one kept for its event: what
     /// its event says now, to send again.
     pub(crate) fn resend(&mut self, notification: Notification) {
+        if self.sent(&notification.event_id).is_none() {
+            // No longer kept (many went out since): kept again.
+            self.keep(notification);
+            return;
+        }
         if let Some(kept) = self
             .sent
             .iter_mut()
@@ -694,6 +780,15 @@ impl Told {
         // Told unread and closed: what it says, once readable, is no news.
         for id in read {
             self.unread.remove(id);
+            self.settled.insert(id.clone());
+        }
+    }
+
+    /// Keeps a notification that went out, to send again.
+    fn keep(&mut self, notification: Notification) {
+        self.sent.push_back(notification);
+        if self.sent.len() > SENT_KEPT {
+            self.sent.pop_front();
         }
     }
 }
@@ -708,6 +803,8 @@ pub(crate) enum Telling {
     /// Nothing listens for the account's notifications: it went nowhere,
     /// and is not counted as told, so that the event is told again.
     Nobody,
+    /// The event, or the message it edits, was redacted: nothing is told.
+    Removed,
 }
 
 /// Sends a notification on to the UIs that listen, unless one went out for
@@ -717,8 +814,14 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     let Ok(id) = OwnedEventId::try_from(notification.event_id.as_str()) else {
         return Telling::Already;
     };
+    let target = super::unread::edited(&notification.content);
     let mut told = active.told.lock().unwrap();
-    if told.told.contains(&id) && (!readable || !told.unread.contains(&id)) {
+    if told.redacted.contains(&id) || target.is_some_and(|t| told.redacted.contains(&t)) {
+        return Telling::Removed;
+    }
+    if told.settled.contains(&id)
+        || told.told.contains(&id) && (!readable || !told.unread.contains(&id))
+    {
         return Telling::Already;
     }
     let notification_room = notification.room_id.clone();
@@ -730,10 +833,7 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     if active.notifications.send(notification.clone()).is_err() {
         return Telling::Nobody;
     }
-    told.sent.push_back(notification);
-    if told.sent.len() > SENT_KEPT {
-        told.sent.pop_front();
-    }
+    told.keep(notification);
     told.told.insert(id.clone());
     if readable {
         told.unread.remove(&id);
@@ -753,6 +853,7 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
 pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
     let mut told = active.told.lock().unwrap();
     told.told.insert(id.clone());
+    told.settled.insert(id.clone());
     told.sent
         .retain(|notification| notification.event_id != id.as_str());
     told.unread.remove(id)
@@ -1799,7 +1900,7 @@ mod tests {
         live.try_recv()
             .ok()
             .into_iter()
-            .flat_map(|rooms| rooms.joined.into_values())
+            .flat_map(|live| live.rooms.joined.into_values())
             .flat_map(|update| update.timeline.events)
             .map(|event| event.event_id().unwrap().to_string())
             .collect()
@@ -1855,7 +1956,7 @@ mod tests {
         updates.send(batch).unwrap();
         take_sent(&mut receiver, true, &mut newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
-        let events = &handed.joined.values().next().unwrap().timeline.events;
+        let events = &handed.rooms.joined.values().next().unwrap().timeline.events;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].event_id(), Some(&*push));
         assert!(!told.awaited.contains(&push));
@@ -1876,13 +1977,88 @@ mod tests {
         updates.send(rooms("news")).unwrap();
         take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
-        let event = &handed.joined.values().next().unwrap().timeline.events[0];
+        let event = &handed.rooms.joined.values().next().unwrap().timeline.events[0];
         assert_eq!(event.event_id().unwrap().as_str(), "$news:example.org");
         assert!(live.try_recv().is_err());
         // Rooms without timeline events have nothing to announce.
         updates.send(RoomUpdates::default()).unwrap();
         take_sent(&mut receiver, true, newest, &mut told, &sender);
         assert!(live.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_redactions_of_every_sync_are_noted_before_anything_is_told() {
+        let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
+        let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let newest = &mut Newest::new();
+        let mut told = Told::default();
+        let redaction = |id: &str, target: &str| {
+            let event = json!({
+                "type": "m.room.redaction", "event_id": id, "redacts": target,
+                "sender": "@writer:example.org", "origin_server_ts": 2,
+                "content": { "redacts": target },
+            });
+            TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+        };
+        // The first sync of a run brings a deletion of something an earlier
+        // run told: handed on to be taken down, though nothing is news.
+        let mut first = timeline(&["while away"]);
+        first
+            .joined
+            .values_mut()
+            .next()
+            .unwrap()
+            .timeline
+            .events
+            .push(redaction("$gone-1:example.org", "$told-before:example.org"));
+        updates.send(first).unwrap();
+        take_sent(&mut receiver, false, newest, &mut told, &sender);
+        let handed = live.try_recv().unwrap();
+        assert_eq!(
+            handed.removed,
+            [(
+                owned_room_id!("!room:example.org"),
+                owned_event_id!("$told-before:example.org")
+            )]
+        );
+        assert!(
+            handed
+                .rooms
+                .joined
+                .values()
+                .all(|u| u.timeline.events.is_empty())
+        );
+        // A live sync brings a message and its deletion together: the message
+        // is noted removed before it is announced, and the deletion once.
+        let mut both = timeline(&["regret"]);
+        both.joined
+            .values_mut()
+            .next()
+            .unwrap()
+            .timeline
+            .events
+            .push(redaction("$gone-2:example.org", "$regret:example.org"));
+        updates.send(both).unwrap();
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
+        let handed = live.try_recv().unwrap();
+        assert_eq!(handed.removed.len(), 1);
+        assert!(
+            told.redacted
+                .contains(&owned_event_id!("$regret:example.org"))
+        );
+        // Brought again, the deletion is no news: nothing is taken down again.
+        let mut again = RoomUpdates::default();
+        let mut update = JoinedRoomUpdate::default();
+        update
+            .timeline
+            .events
+            .push(redaction("$gone-2:example.org", "$regret:example.org"));
+        again
+            .joined
+            .insert(owned_room_id!("!other:example.org"), update);
+        updates.send(again).unwrap();
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
+        assert!(live.try_recv().is_ok_and(|live| live.removed.is_empty()));
     }
 
     #[test]
@@ -1902,6 +2078,7 @@ mod tests {
         take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         let ids: Vec<_> = handed
+            .rooms
             .joined
             .values()
             .next()
@@ -1923,7 +2100,15 @@ mod tests {
         take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         assert_eq!(
-            handed.joined.values().next().unwrap().timeline.events.len(),
+            handed
+                .rooms
+                .joined
+                .values()
+                .next()
+                .unwrap()
+                .timeline
+                .events
+                .len(),
             2
         );
     }
@@ -1941,7 +2126,7 @@ mod tests {
         updates.send(timeline(&["before", "pushed"])).unwrap();
         take_sent(&mut receiver, false, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
-        let events = &handed.joined.values().next().unwrap().timeline.events;
+        let events = &handed.rooms.joined.values().next().unwrap().timeline.events;
         assert_eq!(events.len(), 1);
         assert_eq!(
             events[0].event_id().unwrap().as_str(),
