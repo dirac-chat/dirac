@@ -1608,11 +1608,11 @@ async fn a_push_is_judged_by_what_was_read_since() {
             "{what}, read by a receipt alone"
         );
     }
-    // Read through a message twenty later: the pushed one is not among
-    // the newest the push brings.
+    // Read through a message 120 later: the pushed one is not among the
+    // newest the push brings, nor on the first page after it.
     let flooded = send(&mut sender_ui, &kim, &room, text("before the flood")).await;
     let mut last = String::new();
-    for i in 0..20 {
+    for i in 0..120 {
         last = send(&mut sender_ui, &kim, &room, text(&format!("flood {i}"))).await;
     }
     read_at(&mut ui, &rae, &room, &last).await;

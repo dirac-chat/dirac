@@ -3893,3 +3893,93 @@ async fn a_room_receipt_reads_what_is_not_held() {
     lab.sync(vec![main], (0, 0)).await;
     assert!(!super::room_receipt_reads_nothing_new(&lab.room(), &id("$main")).await);
 }
+
+/// A cache the stopped sync left behind holds the pushed event, but the
+/// receipt names a later event it does not hold: the homeserver places it,
+/// page by page past the first, up to the room's newest.
+#[tokio::test]
+async fn a_receipt_past_what_the_device_holds_is_placed_page_by_page() {
+    use matrix_sdk::test_utils::wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex, query_param},
+    };
+    let mut lab = Lab::new().await;
+    let held = lab.message("$held");
+    let lonely = lab.message("$lonely");
+    lab.sync(vec![held.clone(), lonely.clone()], (2, 0)).await;
+    // Read elsewhere far past what the device holds.
+    let far = lab.message("$far");
+    let receipt = lab.receipt("$far", None);
+    lab.sync_with(vec![], (2, 0), None, Some(receipt)).await;
+    let filler: Vec<Value> = (0..3)
+        .map(|i| lab.message(&format!("$filler{i}")))
+        .collect();
+    let context = |event: &Value, after: Vec<Value>| {
+        json!({
+            "event": event,
+            "events_before": [],
+            "events_after": after,
+            "state": [],
+            "start": "s",
+            "end": "page1",
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)held"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(context(&held, filler.clone())))
+        .mount(lab.server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)lonely"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(context(&lonely, vec![])))
+        .mount(lab.server.server())
+        .await;
+    // Past the first page: the read message, then the room's end.
+    Mock::given(method("GET"))
+        .and(path_regex(r"/messages$"))
+        .and(query_param("from", "page1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "page1", "end": "page2", "chunk": [far],
+        })))
+        .mount(lab.server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/messages$"))
+        .and(query_param("from", "page2"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "page2", "chunk": [],
+        })))
+        .mount(lab.server.server())
+        .await;
+    let room = lab.room();
+    assert!(super::notification_was_read(&room, &timeline_event(held), None).await);
+    // The live path asks nothing: it cannot tell, and tells.
+    assert!(!super::held_notification_was_read(&room, &timeline_event(lonely.clone())).await);
+    // Its context runs out at the same page: the read is there too.
+    assert!(super::notification_was_read(&room, &timeline_event(lonely), None).await);
+}
+
+/// What the device holds says nothing of a pushed event it does not hold:
+/// all of it may be older, the account's own join included.
+#[tokio::test]
+async fn what_the_device_holds_never_reads_an_event_it_does_not_hold() {
+    use matrix_sdk::test_utils::wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+    let mut lab = Lab::new().await;
+    let unseen = lab.message("$unseen");
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)unseen"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "event": unseen,
+            "events_before": [],
+            "events_after": [],
+            "state": [],
+            "start": "s",
+        })))
+        .mount(lab.server.server())
+        .await;
+    let room = lab.room();
+    assert!(!super::notification_was_read(&room, &timeline_event(unseen), None).await);
+}

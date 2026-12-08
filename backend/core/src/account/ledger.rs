@@ -340,6 +340,33 @@ struct ReadBy<'a> {
 }
 
 impl ReadBy<'_> {
+    /// The events the receipts and the marker in the notification's scope
+    /// name.
+    fn targets(&self) -> HashSet<&EventId> {
+        let mut targets: HashSet<&EventId> = self
+            .reads
+            .unthreaded
+            .iter()
+            .map(|id| -> &EventId { id })
+            .collect();
+        if !self.scope_known {
+            return targets;
+        }
+        match &self.root {
+            Some(root) => {
+                if let Some(ids) = self.reads.threads.get(root) {
+                    targets.extend(ids.iter().map(|id| -> &EventId { id }));
+                }
+            }
+            None => {
+                targets.extend(self.reads.main.iter().map(|id| -> &EventId { id }));
+                targets.extend(self.reads.fully_read.as_deref());
+                targets.extend(self.fresh_marker.as_deref());
+            }
+        }
+        targets
+    }
+
     /// Whether `event`, later than the notification's, reads it.
     fn later(&self, event: &TimelineEvent) -> bool {
         let Some(id) = event.event_id() else {
@@ -467,8 +494,10 @@ async fn read_by<'a>(
 }
 
 /// Whether what the device holds after the event reads it, in memory and
-/// in `stored_chunks` of the stored timeline; None where it does not hold
-/// the event there.
+/// in `stored_chunks` of the stored timeline. None where it does not hold
+/// the event, or where it cannot tell: a receipt or the marker names an
+/// event it does not hold, which may come after everything it holds (a
+/// cache the stopped sync left behind).
 async fn read_in_cache(
     room: &Room,
     event_id: &EventId,
@@ -476,40 +505,100 @@ async fn read_in_cache(
     stored_chunks: usize,
 ) -> Option<bool> {
     let (cache, _handles) = crate::util::room_event_cache(room).await?;
+    let targets = by.targets();
+    let mut held_targets: HashSet<OwnedEventId> = HashSet::new();
+    let mut found = false;
     let mut read = false;
-    cache
+    let _ = cache
         .rfind_map_event_in_cache_by(stored_chunks, |event| {
-            if event.event_id() == Some(event_id) {
-                return Some(read);
+            let id = event.event_id()?;
+            if targets.contains(id) {
+                held_targets.insert(id.to_owned());
             }
-            read |= by.later(event);
+            if found {
+                return None::<()>;
+            }
+            if id == event_id {
+                found = true;
+            } else {
+                read |= by.later(event);
+            }
             None
         })
-        .await
-        .ok()
-        .flatten()
+        .await;
+    // Only what comes after the event places it: where the device does not
+    // hold it, what it holds may all be older.
+    if !found {
+        return None;
+    }
+    if read {
+        return Some(true);
+    }
+    targets
+        .iter()
+        .all(|target| held_targets.contains(*target))
+        .then_some(false)
 }
 
-/// Whether the events the homeserver has after the event read it. What it
-/// cannot place (the events after it are more than are asked for, or the
-/// homeserver does not answer) is taken unread.
+/// How many pages of the events after a pushed event the homeserver is
+/// asked for at most, and how long it may take in all.
+const PLACED_PAGES: usize = 30;
+const PLACED_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Whether the events the homeserver has after the event read it: the
+/// events after it, page by page, up to the room's newest. What it cannot
+/// place (the homeserver does not answer, or the pages run out first) is
+/// taken unread.
 async fn read_on_server(room: &Room, event_id: &EventId, by: &ReadBy<'_>) -> bool {
-    let asked = room.event_with_context(
-        event_id,
-        // The members of the events alone, not the room's whole state.
-        true,
-        // Before and after it, about half each.
-        (2 * PLACED_AFTER).into(),
-        Some(matrix_sdk::config::RequestConfig::short_retry()),
-    );
-    match matrix_sdk::timeout::timeout(asked, std::time::Duration::from_secs(10)).await {
-        Ok(Ok(context)) => context.events_after.iter().any(|event| by.later(event)),
-        Ok(Err(error)) => {
-            tracing::debug!(%error, "could not place a notification against the receipts");
-            false
+    let placing = async {
+        let context = match room
+            .event_with_context(
+                event_id,
+                // The members of the events alone, not the room's whole state.
+                true,
+                // Before and after it, about half each.
+                (2 * PLACED_AFTER).into(),
+                Some(matrix_sdk::config::RequestConfig::short_retry()),
+            )
+            .await
+        {
+            Ok(context) => context,
+            Err(error) => {
+                tracing::debug!(%error, "could not place a notification against the receipts");
+                return false;
+            }
+        };
+        if context.events_after.iter().any(|event| by.later(event)) {
+            return true;
         }
-        Err(_) => false,
-    }
+        let mut from = context.next_batch_token;
+        for _ in 0..PLACED_PAGES {
+            let Some(token) = from.take() else {
+                return false;
+            };
+            let mut options = matrix_sdk::room::MessagesOptions::forward().from(token.as_str());
+            options.limit = 100u32.into();
+            let page = match room.messages(options).await {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::debug!(%error, "could not page after a notification");
+                    return false;
+                }
+            };
+            // The room's newest event passed: nothing after it read it.
+            if page.chunk.is_empty() {
+                return false;
+            }
+            if page.chunk.iter().any(|event| by.later(event)) {
+                return true;
+            }
+            from = page.end;
+        }
+        false
+    };
+    matrix_sdk::timeout::timeout(placing, PLACED_PATIENCE)
+        .await
+        .unwrap_or(false)
 }
 
 /// A pending edit belongs to its original message's timeline, even though
