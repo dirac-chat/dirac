@@ -901,7 +901,8 @@ impl Index {
             [room_id],
         )?;
         tx.execute("UPDATE rooms SET picked = 0 WHERE room_id = ?1", [room_id])?;
-        tx.execute("DELETE FROM gaps WHERE room_id = ?1", [room_id])?;
+        // Its gaps stay, handed out to no one while it is not picked: joined
+        // and picked again, what an earlier sync skipped is still fetched.
         // The sealed events let go count as missing: the room's history is
         // not shown as complete without them, if it is joined again.
         tx.execute(

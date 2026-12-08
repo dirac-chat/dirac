@@ -1593,6 +1593,71 @@ fn a_room_left_and_joined_again_takes_text_in_the_syncs_order() {
     assert_eq!(find(&index, filter("again")), Vec::<String>::new());
 }
 
+/// A gap a limited sync left in a picked room outlasts a leave: joined and
+/// picked again, the room's next job is still that gap, not only the
+/// stretch from its newest event.
+#[test]
+fn a_gap_outlasts_a_leave_and_is_fetched_once_picked_again() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    index
+        .handle(Op::Apply {
+            changes: vec![Change::Message(message("$1", ROOM, BOB, 1, "before"))],
+            heads: vec![Head {
+                room_id: ROOM.to_owned(),
+                event_id: "$1".to_owned(),
+                ts: 1,
+            }],
+            progress: None,
+            joined: Vec::new(),
+            seen: u64::MAX,
+            choice: None,
+        })
+        .unwrap();
+    assert_eq!(
+        index_room(&index).progress.head_event.as_deref(),
+        Some("$1")
+    );
+    index
+        .handle(Op::AddGap {
+            room_id: ROOM.to_owned(),
+            token: Some("skipped".to_owned()),
+        })
+        .unwrap();
+    assert_eq!(index_room(&index).progress.pending_gaps, 1);
+    index
+        .handle(Op::Leave {
+            room_id: ROOM.to_owned(),
+            forget: false,
+        })
+        .unwrap();
+    assert!(matches!(
+        index.handle(Op::NextJob { now: 0 }).unwrap(),
+        Reply::Job(None)
+    ));
+    index
+        .handle(Op::Reopen {
+            room_id: ROOM.to_owned(),
+        })
+        .unwrap();
+    index.pick(ROOM, true).unwrap();
+    let mut tokens = Vec::new();
+    for _ in 0..3 {
+        if let Reply::Job(Some(Job::Gap { id, token, .. })) =
+            index.handle(Op::NextJob { now: 0 }).unwrap()
+        {
+            tokens.push(token);
+            let tx = index.conn.transaction().unwrap();
+            tx.execute("DELETE FROM gaps WHERE id = ?1", [id]).unwrap();
+            tx.commit().unwrap();
+        }
+    }
+    assert!(
+        tokens.contains(&Some("skipped".to_owned())),
+        "the gap was lost with the leave: {tokens:?}"
+    );
+}
+
 #[test]
 fn a_head_moves_only_where_its_changes_could_go() {
     let mut index = Index::in_memory().unwrap();
