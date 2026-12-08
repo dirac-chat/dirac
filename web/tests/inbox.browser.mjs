@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
-import { device, eventually } from './support/homeserver.mjs';
+import { device, eventually, goOnUnverified } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
 import { installSwitchControls } from './support/switchControls.mjs';
 
@@ -817,6 +817,116 @@ const checkEditedMention = async (me, friend) => {
   assert.ok((await shown.count()) > 0, 'the edit that mentions the account left the list');
 };
 
+// Runs in the page: answers chosen commands of the backend with a given
+// answer instead of the backend's own (`answerCommand(method, answer)`).
+function installCommandAnswers() {
+  const answers = new Map();
+  const asked = new Map();
+  Reflect.set(window, 'answerCommand', (method, answer) => answers.set(method, answer));
+  [Worker, MessagePort].forEach((transport) => {
+    const handler = Object.getOwnPropertyDescriptor(transport.prototype, 'onmessage');
+    Object.defineProperty(transport.prototype, 'onmessage', {
+      ...handler,
+      set(listener) {
+        handler.set.call(
+          this,
+          listener &&
+            ((event) => {
+              const down = event.data;
+              const answer = down?.t === 'res' ? asked.get(down.id) : undefined;
+              if (!answer) {
+                listener.call(this, event);
+                return;
+              }
+              asked.delete(down.id);
+              const data = { t: 'res', id: down.id, ...answer };
+              listener.call(this, new MessageEvent('message', { data }));
+            }),
+        );
+      },
+    });
+    const { prototype } = transport;
+    const send = prototype.postMessage;
+    prototype.postMessage = function postMessage(message, ...rest) {
+      if (message?.t === 'req' && answers.has(message.method)) {
+        asked.set(message.id, answers.get(message.method));
+      }
+      return send.call(this, message, ...rest);
+    };
+  });
+}
+
+// A check that fails is not an answer: with the homeserver's unread row
+// unchecked and nothing of this device's own, the page says the check
+// failed, never that everything was read.
+const checkFailedCheck = async (me, other) => {
+  const room = await other.createRoom({ name: 'Ferry Dock', preset: 'public_chat' });
+  await me.join(room);
+  const localpart = other.userId.slice(1).split(':')[0];
+  const said = await me.sendEvent(room, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `${localpart}: the dock opens at six`,
+    'm.mentions': { user_ids: [other.userId] },
+  });
+  listNotifications = async (from) => {
+    if (from) return { body: { notifications: [] } };
+    const events = (await me.latest(room, 10)).filter((event) => event.event_id === said);
+    return {
+      body: {
+        notifications: events.map((event) => ({
+          room_id: room,
+          ts: event.origin_server_ts,
+          event,
+          read: false,
+        })),
+      },
+    };
+  };
+  const context = await browser.newContext();
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [proxy.url],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    }),
+  );
+  await context.addInitScript(installCommandAnswers);
+  const tab = await context.newPage();
+  tab.on('pageerror', (error) => errors.push(error.message));
+  await goOnUnverified(tab);
+  await tab.goto(`${base}/#/login/${encodeURIComponent(proxy.url)}/`);
+  await tab.locator('input[name="usernameInput"]').fill(accounts[3].user);
+  await tab.locator('input[name="passwordInput"]').fill(accounts[3].password);
+  await tab.getByRole('button', { name: 'Login', exact: true }).click();
+  await navRow(tab, room).waitFor(PATIENCE);
+  await tab.evaluate(() => {
+    const answer = Reflect.get(window, 'answerCommand');
+    answer('notifications.local', { ok: true, result: [] });
+    answer('notifications.stillUnread', {
+      ok: false,
+      error: { code: 'internal', message: 'The unread check failed' },
+    });
+    const frames = [];
+    Reflect.set(window, 'failedCheckFrames', frames);
+    const tick = () => {
+      const list = document.querySelector('[data-testid="inbox-notifications"]');
+      if (list) frames.push(list.textContent.includes('No Notifications'));
+      if (frames.length < 2000) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+  await openHomeNotifications(tab);
+  const list = tab.getByTestId('inbox-notifications');
+  await list.getByText('The unread check failed').waitFor(PATIENCE);
+  await delay(1000);
+  const frames = await tab.evaluate(() => Reflect.get(window, 'failedCheckFrames'));
+  assert.ok(frames.length > 0 && !frames.includes(true), 'the page said everything was read');
+  await context.close();
+};
+
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -927,6 +1037,7 @@ const run = async () => {
   await checkNoEmptyFlash(me, friend);
   await checkEditedMention(me, friend);
   if (accounts.length > 3) await checkIgnoredSender(me, await device(homeserver, accounts[3]));
+  if (accounts.length > 3) await checkFailedCheck(me, await device(homeserver, accounts[3]));
   assert.deepEqual(errors, []);
 };
 
@@ -957,6 +1068,7 @@ try {
       noEmptyFlash: true,
       editedMention: true,
       ignoredSender: accounts.length > 3,
+      failedCheck: accounts.length > 3,
     }),
   );
 } finally {

@@ -186,7 +186,7 @@ export function Notifications() {
     data: local,
     refetch: refetchLocal,
     isPlaceholderData: localIsPrevious,
-    isError: localFailed,
+    error: localError,
   } = useQuery({
     queryKey: ['inbox-local-notifications', account, listed],
     queryFn: async () => {
@@ -222,7 +222,7 @@ export function Notifications() {
   const {
     data: stillUnread,
     refetch: refetchStillUnread,
-    isError: stillUnreadFailed,
+    error: stillUnreadError,
   } = useQuery({
     queryKey: ['inbox-still-unread', account, listed, askedKey],
     queryFn: async (): Promise<StillUnreadAnswer> => {
@@ -283,25 +283,35 @@ export function Notifications() {
   // Whether what the list shows is the answer for the rooms as they are now:
   // the homeserver's first page is not being asked again, this device's own
   // rows were listed with the counts the rooms have now, and every
-  // homeserver row has been checked. Until then an empty list says nothing.
+  // homeserver row has been checked. Until then an empty list says nothing;
+  // a check that failed says so, and never that everything was read.
+  const checkError = localError ?? stillUnreadError ?? undefined;
+  const hasError = status === 'error' || !!checkError;
+  const failure = status === 'error' ? error : checkError;
   const known =
-    (status === 'error' || (status === 'success' && !(isFetching && !isFetchingNextPage))) &&
-    (localFailed ||
-      (local !== undefined && !localIsPrevious && sameListed(local.listedAt, listedNow))) &&
-    (stillUnreadFailed || unchecked.size === 0);
-  const emptyKnown =
-    known && status === 'success' && !unsupported && !hasNextPage && groups.length === 0;
+    !hasError &&
+    status === 'success' &&
+    !(isFetching && !isFetchingNextPage) &&
+    local !== undefined &&
+    !localIsPrevious &&
+    sameListed(local.listedAt, listedNow) &&
+    unchecked.size === 0;
+  const emptyKnown = known && !unsupported && !hasNextPage && groups.length === 0;
   // The list keeps what it last showed for this filter while it checks
   // again: "No Notifications" stays up while a new count is looked at, and
   // otherwise the loading cards stand in until the answer is there.
   const viewKey = `${account} ${onlyHighlights}`;
   const lastShown = useRef<{ key: string; empty: boolean }>(undefined);
   const keepEmpty =
-    !known && groups.length === 0 && lastShown.current?.key === viewKey && lastShown.current.empty;
+    !known &&
+    !hasError &&
+    groups.length === 0 &&
+    lastShown.current?.key === viewKey &&
+    lastShown.current.empty;
   const showEmpty = emptyKnown || keepEmpty;
   const showLoading =
     status === 'pending' ||
-    (!known && groups.length === 0 && !showEmpty && !unsupported && status !== 'error');
+    (!known && !hasError && groups.length === 0 && !showEmpty && !unsupported);
   useEffect(() => {
     if (groups.length > 0) lastShown.current = { key: viewKey, empty: false };
     else if (emptyKnown) lastShown.current = { key: viewKey, empty: true };
@@ -400,7 +410,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {(status === 'error' || unsupported) && (
+                {(hasError || unsupported) && (
                   <Box
                     className={ContainerColor({ variant: unsupported ? 'Warning' : 'Critical' })}
                     style={{ padding: config.space.S300, borderRadius: config.radii.R400 }}
@@ -410,7 +420,7 @@ export function Notifications() {
                     <Text size="T300">
                       {unsupported
                         ? 'Your homeserver does not keep a list of notifications.'
-                        : (error instanceof Error && error.message) || 'Unexpected Error!'}
+                        : (failure instanceof Error && failure.message) || 'Unexpected Error!'}
                     </Text>
                   </Box>
                 )}

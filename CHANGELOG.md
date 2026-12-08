@@ -42,7 +42,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a phone, the room list beside the rail no longer shifts sideways out of place, and a room slid aside lets go of the keyboard.
 - The desktop app's window appears in your theme also on a start where the app has no record of it yet, such as a dark theme chosen on a light system, instead of opening light first.
 - On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button.
-- Home's Notifications shows its loading cards until it has its answer, instead of briefly saying you have read everything, and keeps what it shows while it checks again.
+- Home's Notifications shows its loading cards until it has its answer, instead of briefly saying you have read everything, keeps what it shows while it checks again, and says so when it cannot check.
 - Home's Notifications drops a message as soon as you ignore its sender, also on another device.
 - Home's Notifications lists a message its author edited to mention you, also when you had read it before the edit.
 - In Home, a renamed room moves to its place, a direct chat with new activity moves to the top of People, and a room's link follows a change of its address.
