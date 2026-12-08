@@ -64,6 +64,9 @@ use crate::{
     util::{clamp_u32, raw_value},
 };
 
+/// How many events around an event the homeserver is asked for to place
+/// a read marker against it.
+const READ_ORDER_CONTEXT: u32 = 20;
 /// How many timelines stay built after their last stream closed. Reopening
 /// one of them is instant.
 const KEPT: usize = 16;
@@ -2579,16 +2582,31 @@ impl Active {
         self.read_precedes(room, target, last).await
     }
 
-    /// Compare positions in the live timeline or room cache before falling
-    /// back to timestamps, including receipts on hidden thread replies.
+    /// Whether `target` comes before `last` in the room: false where the
+    /// order is not known (`read_order`).
     pub(super) async fn read_precedes(
         &self,
         room: &matrix_sdk::Room,
         target: &EventId,
         last: &EventId,
     ) -> bool {
+        self.read_order(room, target, last).await.unwrap_or(false)
+    }
+
+    /// Whether `target` comes before `last` in the room, by the live
+    /// timeline, the room's cache, the homeserver's context of `target`, or
+    /// last the events' times, including receipts on hidden thread replies.
+    /// `None` where none of them could tell (the homeserver was not
+    /// reachable). An event the homeserver does not have as `last` is taken
+    /// as older: nothing of the account's can be on it after `target`.
+    pub(super) async fn read_order(
+        &self,
+        room: &matrix_sdk::Room,
+        target: &EventId,
+        last: &EventId,
+    ) -> Option<bool> {
         if last == target {
-            return false;
+            return Some(false);
         }
         if let Some(timeline) = self
             .timelines
@@ -2604,7 +2622,7 @@ impl Active {
                     .or_else(|| (latest.as_deref() == Some(id)).then_some(shown.len()))
             };
             if let (Some(target), Some(last)) = (place(target), place(last)) {
-                return target < last;
+                return Some(target < last);
             }
         }
         if let Some((cache, _handles)) = crate::util::room_event_cache(room).await {
@@ -2622,20 +2640,46 @@ impl Active {
                 })
                 .await;
             if let Ok(Some(precedes)) = ordered {
-                return precedes;
+                return Some(precedes);
             }
         }
-        let time = async |id: &EventId| {
-            let event = room.load_or_fetch_event(id, None).await.ok()?;
-            event
-                .raw()
-                .get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts")
-                .ok()
-                .flatten()
+        // The homeserver's own order around `target`: times alone can
+        // disagree between homeservers.
+        if let Ok(context) = room
+            .event_with_context(target, false, READ_ORDER_CONTEXT.into(), None)
+            .await
+        {
+            let names_last = |event: &matrix_sdk::deserialized_responses::TimelineEvent| {
+                event.event_id() == Some(last)
+            };
+            if context.events_after.iter().any(names_last) {
+                return Some(true);
+            }
+            if context.events_before.iter().any(names_last) {
+                return Some(false);
+            }
+        }
+        let time = async |id: &EventId| -> std::result::Result<Option<u64>, ()> {
+            match room.load_or_fetch_event(id, None).await {
+                Ok(event) => Ok(event
+                    .raw()
+                    .get_field::<matrix_sdk::ruma::MilliSecondsSinceUnixEpoch>("origin_server_ts")
+                    .ok()
+                    .flatten()
+                    .map(|ts| ts.0.into())),
+                Err(error)
+                    if error.client_api_error_kind()
+                        == Some(&matrix_sdk::ruma::api::error::ErrorKind::NotFound) =>
+                {
+                    Ok(None)
+                }
+                Err(_) => Err(()),
+            }
         };
-        match (time(target).await, time(last).await) {
-            (Some(target), Some(last)) => target < last,
-            _ => false,
+        match (time(target).await.ok()?, time(last).await.ok()?) {
+            (Some(target), Some(last)) => Some(target < last),
+            (_, None) => Some(false),
+            (None, Some(_)) => None,
         }
     }
 
@@ -2657,25 +2701,37 @@ impl Active {
         private: bool,
     ) -> Result<()> {
         use matrix_sdk::ruma::events::receipt::{ReceiptThread, ReceiptType as Kind};
-        let ahead = async |stored: Option<OwnedEventId>| match stored {
-            Some(stored) => stored == target || self.read_precedes(room, target, &stored).await,
-            None => false,
-        };
-        let marker = !ahead(super::ledger::fully_read(room).await).await;
-        let mut receipt = true;
+        // The account's marker and receipts as they are, each placed once
+        // against `target`. One that cannot be placed (the homeserver not
+        // reachable) is not written over: the page tries again.
+        let stored_marker = super::ledger::fully_read(room).await;
+        let mut stored_receipts = Vec::new();
         for thread in [ReceiptThread::Unthreaded, ReceiptThread::Main] {
             for kind in [Kind::Read, Kind::ReadPrivate] {
-                let stored = room
+                if let Ok(Some((event_id, _))) = room
                     .load_user_receipt(kind, &thread, room.own_user_id())
                     .await
-                    .ok()
-                    .flatten()
-                    .map(|(event_id, _)| event_id);
-                if ahead(stored).await {
-                    receipt = false;
+                {
+                    stored_receipts.push(event_id);
                 }
             }
         }
+        let mut ahead: HashMap<OwnedEventId, bool> = HashMap::new();
+        for stored in stored_marker.iter().chain(&stored_receipts) {
+            if ahead.contains_key(stored) {
+                continue;
+            }
+            let at_or_after = stored.as_str() == target.as_str()
+                || self.read_order(room, target, stored).await.ok_or_else(|| {
+                    BackendError::new(
+                        ErrorCode::Network,
+                        "the account's read position could not be placed",
+                    )
+                })?;
+            ahead.insert(stored.clone(), at_or_after);
+        }
+        let marker = !stored_marker.as_ref().is_some_and(|stored| ahead[stored]);
+        let receipt = !stored_receipts.iter().any(|stored| ahead[stored]);
         let whole_room =
             receipt && super::ledger::room_receipt_reads_nothing_new(room, target).await;
         let mut receipts = Receipts::new();

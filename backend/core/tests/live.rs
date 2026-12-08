@@ -28715,3 +28715,182 @@ async fn rooms_marked_read_together_stop_at_what_was_there() {
         "the mark set meanwhile was cleared"
     );
 }
+
+/// A read marker another device put on a message this device does not hold
+/// yet, and cannot place against the message seen here (the homeserver not
+/// reachable for it), is not written over: the read is refused, to be tried
+/// again, and the marker stays where the other device put it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_never_writes_over_a_marker_it_cannot_place() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 8, "this test needs eight accounts");
+    // This device's syncs leave out the message read elsewhere; once `cut`,
+    // the homeserver does not answer it about single events or their
+    // context.
+    let cut = Arc::new(AtomicBool::new(false));
+    let proxy = {
+        let cut = cut.clone();
+        Proxy::start(&homeserver, move |request| {
+            if cut.load(Ordering::SeqCst)
+                && (request.path.contains("/context/") || request.path.contains("/event/"))
+            {
+                // Refused outright, so that nothing waits on retries.
+                return Verdict::Answer(
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "test refusal" }),
+                );
+            }
+            if request.path.ends_with("/sync") {
+                return Verdict::Edit(Box::new(move |status, mut body| {
+                    // `get_mut`: indexing would add the fields where they are
+                    // missing, as nulls the client refuses.
+                    if let Some(rooms) = body.get_mut("rooms").and_then(Value::as_object_mut) {
+                        for room in rooms.values_mut() {
+                            if let Some(timeline) =
+                                room.get_mut("timeline").and_then(Value::as_array_mut)
+                            {
+                                timeline
+                                    .retain(|event| event["content"]["body"] != "read elsewhere");
+                            }
+                        }
+                    }
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        })
+        .await
+    };
+    let friend_backend = start(&data_dir("unplaced-friend")).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[7]).await;
+    let backend = start(&data_dir("unplaced")).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[6]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let room_id = there
+        .request::<p::RoomCreate>(
+            Some(&friend),
+            CreateRoomParams {
+                request: json!({ "name": "Unplaced", "invite": [me], "preset": "private_chat" }),
+            },
+        )
+        .await
+        .room_id;
+    ui.wait(rooms, "the invitation", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    ui.request::<p::RoomJoin>(
+        Some(&me),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: Vec::new(),
+        },
+    )
+    .await;
+    let send = async |there: &mut Ui, txn: &str, body: &str| -> String {
+        let sent = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}"),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": body })),
+                },
+            )
+            .await;
+        sent["event_id"].as_str().unwrap().to_owned()
+    };
+    let seen = send(&mut there, "test-raw-unplaced-seen", "seen here").await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    ui.wait(timeline, "the message seen", |r| {
+        r.list
+            .iter()
+            .any(|item| item["eventId"] == seen.as_str())
+            .then_some(())
+    })
+    .await;
+    // The marker as this device holds it.
+    let held_marker = ui
+        .subscribe::<p::AccountData>(
+            Some(&me),
+            AccountDataParams {
+                event_type: "m.fully_read".to_owned(),
+                room_id: Some(room_id.clone()),
+                after_sync: None,
+            },
+        )
+        .await;
+
+    // A newer message this device does not get, read by another device of
+    // the account up to it.
+    let newer = send(&mut there, "test-raw-unplaced-newer", "read elsewhere").await;
+    let other_backend = start(&data_dir("unplaced-other")).await;
+    let mut other = Ui::connect(&other_backend);
+    let other_me = login(&mut other, &homeserver, &accounts[6]).await;
+    other
+        .request::<p::RawRequest>(
+            Some(&other_me),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{room_id}/read_markers"),
+                query: None,
+                body: Some(json!({ "m.fully_read": newer })),
+            },
+        )
+        .await;
+    ui.wait(held_marker, "the other device's marker", |r| {
+        (r.value["event_id"] == newer.as_str()).then_some(())
+    })
+    .await;
+    assert!(
+        ui.replica(timeline)
+            .list
+            .iter()
+            .all(|item| item["eventId"] != newer.as_str()),
+        "the newer message reached this device"
+    );
+
+    // The homeserver cannot be asked about the newer message: the read of
+    // the message seen is refused, and the marker stays.
+    cut.store(true, Ordering::SeqCst);
+    let refused = ui
+        .try_request::<p::TimelineMarkRead>(
+            Some(&me),
+            MarkReadParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                private: false,
+                up_to: Some(seen.clone()),
+            },
+        )
+        .await;
+    let marker: Value = other
+        .request::<p::RawRequest>(
+            Some(&other_me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/user/{other_me}/rooms/{room_id}/account_data/m.fully_read"
+                ),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(marker["event_id"], newer.as_str(), "the marker went back");
+    assert!(
+        refused.is_err(),
+        "a read over an unplaced marker went through"
+    );
+}
