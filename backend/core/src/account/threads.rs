@@ -404,21 +404,23 @@ async fn fetch(room: Room, gone: HashSet<OwnedEventId>, job: Job) -> Fetched {
 
 /// The edits of an event the list shows: those the event cache holds, the
 /// one the homeserver bundled, and those it gave when asked. Where the
-/// event cache does not hold the event and there is no edit to go on, the
-/// homeserver is asked, once.
+/// event cache does not hold the event in the room's timeline and there is
+/// no edit to go on, the homeserver is asked, once: an event held on its own
+/// (a root's bundled latest reply) came without the edits made before, and
+/// some homeservers bundle none.
 #[allow(clippy::too_many_arguments)]
 async fn edits_for(
     cache: &RoomEventCache,
     root_id: &EventId,
     event: &Value,
     id: &EventId,
-    held_event: bool,
+    in_timeline: bool,
     known: &mut Known,
     gone: &HashSet<OwnedEventId>,
     jobs: &mut Vec<Job>,
 ) -> Vec<Value> {
     let held = edits_of(cache, id).await;
-    if !held_event
+    if !in_timeline
         && held.is_empty()
         && event.pointer("/unsigned/m.relations/m.replace").is_none()
         && known.edits_asked.insert(id.to_owned())
@@ -509,8 +511,8 @@ async fn refresh(
     });
     let latest_edits = match &latest_id {
         Some(id) => {
-            let held_latest = cache.find_event(id).await.ok().flatten().is_some();
-            edits_for(cache, root_id, &latest, id, held_latest, known, gone, jobs).await
+            let in_timeline = cache.holds_in_timeline(id).await.unwrap_or(false);
+            edits_for(cache, root_id, &latest, id, in_timeline, known, gone, jobs).await
         }
         None => Vec::new(),
     };
@@ -527,7 +529,20 @@ async fn refresh(
             }
         });
     let root_edits = match &root {
-        Some(json) => edits_for(cache, root_id, json, root_id, held_root, known, gone, jobs).await,
+        Some(json) => {
+            let in_timeline = held_root && cache.holds_in_timeline(root_id).await.unwrap_or(false);
+            edits_for(
+                cache,
+                root_id,
+                json,
+                root_id,
+                in_timeline,
+                known,
+                gone,
+                jobs,
+            )
+            .await
+        }
         None => Vec::new(),
     };
     known.edits = latest_edits
@@ -1140,6 +1155,173 @@ mod tests {
                 "{batch}: the removed edit is not shown: {:?}",
                 shown.body
             );
+        }
+    }
+
+    /// A deletion learned elsewhere than the sync replaces copies in every
+    /// cache, a thread's made a moment ago too: that thread's first chunk
+    /// stays written, so the replies that come next are kept in its store
+    /// (the store's chunks hold their events by a foreign key).
+    #[tokio::test]
+    async fn a_deletion_learned_elsewhere_keeps_a_new_threads_chunk() {
+        use matrix_sdk::ruma::{OwnedEventId, event_id};
+        use matrix_sdk_base::{
+            event_cache::store::EventCacheStoreLockState,
+            linked_chunk::{ChunkContent, LinkedChunkId},
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "dirac-thread-chunk-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let server = MatrixMockServer::new().await;
+        let store = dir.clone();
+        let client = server
+            .client_builder()
+            .on_builder(move |builder| builder.sqlite_store(store, None))
+            .build()
+            .await;
+        let room_id = room_id!("!room:example.org");
+        let sync = async |batch: &str, events: Value| {
+            server
+                .mock_sync()
+                .ok_json(json!({
+                    "next_batch": batch,
+                    "rooms": { "join": { room_id: { "timeline": { "events": events } } } }
+                }))
+                .mock_once()
+                .mount()
+                .await;
+            client.sync_once(SyncSettings::default()).await.unwrap();
+        };
+        sync(
+            "first",
+            json!([
+                message(
+                    "$root",
+                    1,
+                    json!({ "msgtype": "m.text", "body": "a question" })
+                ),
+                message(
+                    "$gone",
+                    2,
+                    json!({ "msgtype": "m.text", "body": "deleted elsewhere" })
+                ),
+            ]),
+        )
+        .await;
+        let cache = client.event_cache().unwrap();
+        let root = EventId::parse("$root").unwrap();
+        let (_thread, _handles) = cache.thread(room_id, &root).await.unwrap();
+        cache
+            .apply_known_redactions(room_id, &[OwnedEventId::try_from("$gone").unwrap()])
+            .await
+            .unwrap();
+        sync(
+            "reply",
+            json!([message(
+                "$reply",
+                3,
+                json!({
+                    "msgtype": "m.text", "body": "an answer",
+                    "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                }),
+            )]),
+        )
+        .await;
+
+        let Ok(EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store)) =
+            client.event_cache_store().lock().await
+        else {
+            panic!("the event cache store");
+        };
+        let chunks = store
+            .load_all_chunks(LinkedChunkId::Thread(room_id, &root))
+            .await
+            .unwrap();
+        let stored = chunks.iter().any(|chunk| {
+            matches!(&chunk.content, ChunkContent::Items(events)
+                if events.iter().any(|event| event.event_id() == Some(event_id!("$reply"))))
+        });
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stored, "the reply was not kept in the new thread's store");
+    }
+    /// A reply the device holds only as a root's bundled latest reply came
+    /// without the edits made before it (some homeservers bundle none): the
+    /// list asks the homeserver for them, once. A reply held in the room's
+    /// timeline came with what followed it, and nothing is asked.
+    #[tokio::test]
+    async fn a_reply_held_only_from_a_roots_summary_has_its_edits_asked_for() {
+        use matrix_sdk::deserialized_responses::TimelineEvent;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let reply = |id: &str, ts: u64| {
+            message(
+                id,
+                ts,
+                json!({
+                    "msgtype": "m.text", "body": "an answer",
+                    "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                }),
+            )
+        };
+        let mut root = message(
+            "$root",
+            1,
+            json!({ "msgtype": "m.text", "body": "a question" }),
+        );
+        root["unsigned"]["m.relations"]["m.thread"] = json!({
+            "latest_event": reply("$bundled", 2), "count": 1, "current_user_participated": false,
+        });
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "roots",
+                "rooms": { "join": { room_id: { "timeline": { "events": [
+                    root, reply("$synced", 3),
+                ] } } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+        let root_id = EventId::parse("$root").unwrap();
+
+        for (id, asked) in [("$bundled", true), ("$synced", false)] {
+            let id = EventId::parse(id).unwrap();
+            let held = cache
+                .find_event(&id)
+                .await
+                .unwrap()
+                .expect("the reply is held");
+            let mut known = Known {
+                latest: Some(TimelineEvent::from_plaintext(held.raw().clone())),
+                emptied: true,
+                ..Known::default()
+            };
+            let mut jobs = Vec::new();
+            super::refresh(
+                &room,
+                &cache,
+                &root_id,
+                &mut known,
+                &HashSet::new(),
+                &mut jobs,
+            )
+            .await;
+            let edits_asked = jobs.iter().any(
+                |job| matches!(job, super::Job::Edits(root, event) if *root == root_id && *event == id),
+            );
+            assert_eq!(edits_asked, asked, "{id}: the edits asked for");
         }
     }
 }
