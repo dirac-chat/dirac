@@ -259,10 +259,10 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             };
             if event_type != ENCRYPTED {
                 super::rings::observe(active, room_id, event.raw());
-                if let Some(notification) = notice(active, &room, event).await {
-                    let _ = tell(active, notification, true);
-                }
-                judged(active, event);
+                let telling = notice(active, &room, event)
+                    .await
+                    .map(|notification| tell(active, notification, true));
+                judged_unless_unheard(active, event, telling);
                 continue;
             }
             let Some(event_id) = event.event_id().map(ToOwned::to_owned) else {
@@ -314,13 +314,14 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                     let judged_current = cache
                         .with_current_event(&event_id, |current| {
                             let Some(current) = current else { return false };
+                            let mut telling = None;
                             if !is_redacted(current) {
                                 super::rings::observe(&active, room.room_id(), event.raw());
                                 if let Some(notification) = notification {
-                                    let _ = tell(&active, notification, true);
+                                    telling = Some(tell(&active, notification, true));
                                 }
                             }
-                            judged(&active, &event);
+                            judged_unless_unheard(&active, &event, telling);
                             true
                         })
                         .await;
@@ -340,6 +341,18 @@ pub(super) fn is_redacted(event: &TimelineEvent) -> bool {
         .ok()
         .flatten()
         .is_some_and(|unsigned| unsigned.get("redacted_because").is_some())
+}
+
+/// Notes that the sync judged an event, unless it was owed a notification
+/// that nothing heard (`Telling::Nobody`): a push of that event must then
+/// tell it itself, or fail and come again, instead of finding it settled.
+/// Wakes the pushes that wait on it either way.
+fn judged_unless_unheard(active: &Active, event: &TimelineEvent, telling: Option<Telling>) {
+    if telling == Some(Telling::Nobody) {
+        active.pushes.wake();
+        return;
+    }
+    judged(active, event);
 }
 
 /// Notes that the sync judged an event, and wakes the pushes that wait on
@@ -1408,6 +1421,65 @@ mod tests {
 
         account.shutdown().await;
         drop((account, active, room, cache_handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_notification_nothing_heard_leaves_its_event_to_the_push() {
+        use dirac_protocol::notifications::{MessageLevel, UnreadRules};
+
+        const ROOM: &str = "!unheard:example.org";
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "POST" && request.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": ROOM })))
+        })
+        .await;
+        let room_id = owned_room_id!("!unheard:example.org");
+        active.client.join_room_by_id(&room_id).await.unwrap();
+        let mut rules = UnreadRules::default();
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let message = |id: &str| {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events.push(TimelineEvent::from_plaintext(
+                Raw::from_json_string(
+                    json!({
+                        "event_id": id, "type": "m.room.message", "sender": "@writer:example.org",
+                        "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": id },
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            ));
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(room_id.clone(), joined);
+            updates
+        };
+        let judged = |id| active.told.lock().unwrap().judged.contains(&id);
+
+        // No notifier listens (an Android notifier between subscriptions):
+        // the sync's judgment must not settle the event for its push.
+        super::announce(&active, &message("$unheard")).await;
+        assert!(
+            !judged(owned_event_id!("$unheard")),
+            "a push of an event nobody was told about would be retired as Nothing"
+        );
+        assert!(
+            !active
+                .told
+                .lock()
+                .unwrap()
+                .was_told(&owned_event_id!("$unheard"))
+        );
+
+        // Heard: judged as before.
+        let mut feed = active.notifications.subscribe();
+        super::announce(&active, &message("$heard")).await;
+        assert_eq!(feed.try_recv().unwrap().event_id, "$heard");
+        assert!(judged(owned_event_id!("$heard")));
+
+        account.shutdown().await;
+        drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
