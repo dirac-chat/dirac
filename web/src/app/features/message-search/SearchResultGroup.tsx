@@ -56,6 +56,7 @@ import { useRooms } from '../../hooks/useRooms';
 import { roomAvatarMxc, roomIdForAlias } from '../../state/rooms';
 import { useSenderLook } from '../../hooks/usePowerTags';
 import { useRoomDetails } from '../../hooks/useRoomDetails';
+import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { PowerIcon } from '../../components/power';
 import { copyToClipboard } from '../../utils/dom';
 import { stopPropagation } from '../../utils/keyboard';
@@ -187,8 +188,11 @@ function ResultReply({
 }) {
   const account = useAccount();
   const command = useCommand();
+  // Read again when the users the account ignores change: nothing of theirs
+  // is quoted, all of it again once they are no longer ignored.
+  const ignoredKey = useIgnoredUsers().join('\n');
   const { data: parent, isPending } = useQuery({
-    queryKey: ['result-reply', account, roomId, eventId],
+    queryKey: ['result-reply', account, roomId, eventId, ignoredKey],
     // As the homeserver has it now: a copy held here may predate an edit or
     // a deletion, as v1.9.3 fetched the quoted message.
     queryFn: () => command('event.item', { roomId, eventId, fresh: true }),

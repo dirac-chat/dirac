@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { useAccount, useStreamItems, useStreamStatus } from '../../backend/hooks';
 import { getThreadPreview, getThreadTitle } from '../utils/threadPreview';
 import { threadUnread } from '../state/rooms';
+import { useIgnoredUsers } from './useIgnoredUsers';
 
 export type RoomThreadListItem = {
   roomId: string;
@@ -23,21 +24,30 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
   const threads = useStreamItems('threads', { roomId }, account);
   const status = useStreamStatus('threads', { roomId }, account);
 
-  const items = useMemo(
-    () =>
-      threads
-        .map<RoomThreadListItem>((thread) => ({
-          roomId,
-          threadRootId: thread.rootId,
-          title: getThreadTitle(thread),
-          preview: getThreadPreview(thread),
-          latestTs: thread.ts,
-          latestSenderId: thread.latest.sender,
-          unread: threadUnread(thread.unread),
-        }))
-        .sort((a, b) => b.latestTs - a.latestTs),
-    [threads, roomId]
-  );
+  const ignoredUsers = useIgnoredUsers();
+
+  const items = useMemo(() => {
+    const ignored = new Set(ignoredUsers);
+    return threads
+      .flatMap((thread) => {
+        // Nothing of a user the account ignores, as v1.9.3 never had their
+        // messages: no thread they started, and for one they answered last,
+        // the message it starts at.
+        if (thread.root && ignored.has(thread.root.sender)) return [];
+        if (!ignored.has(thread.latest.sender)) return [thread];
+        return thread.root ? [{ ...thread, latest: thread.root }] : [];
+      })
+      .map<RoomThreadListItem>((thread) => ({
+        roomId,
+        threadRootId: thread.rootId,
+        title: getThreadTitle(thread),
+        preview: getThreadPreview(thread),
+        latestTs: thread.ts,
+        latestSenderId: thread.latest.sender,
+        unread: threadUnread(thread.unread),
+      }))
+      .sort((a, b) => b.latestTs - a.latestTs);
+  }, [threads, roomId, ignoredUsers]);
 
   return [items, status === 'loading'];
 };

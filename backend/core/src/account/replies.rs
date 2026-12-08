@@ -88,6 +88,24 @@ const KEPT: usize = 512;
 /// After how long an event kept is read again when it is shown again.
 const RECHECK_AFTER: Duration = Duration::from_secs(60);
 
+/// The users the account ignores now, as its last sync said.
+pub(super) fn ignored_now(client: &Client) -> Vec<OwnedUserId> {
+    client.subscribe_to_ignore_user_list_changes().get()
+}
+
+/// What a quote shows of an event: nothing of a user the account ignores,
+/// neither name nor words, as v1.9.3 showed a reply to such a user's
+/// message: one that could not be loaded. It shows again once the user is
+/// no longer ignored.
+pub(super) fn unless_ignored(embedded: Embedded, ignored: &[OwnedUserId]) -> Embedded {
+    match &embedded {
+        Embedded::Ready { event } if ignored.iter().any(|user| user.as_str() == event.sender) => {
+            Embedded::Unavailable
+        }
+        _ => embedded,
+    }
+}
+
 /// What a reply line shows of an event.
 #[derive(Clone, Debug, PartialEq)]
 enum Shown {
@@ -403,6 +421,7 @@ async fn work(
     let keys = client.encryption().room_keys_received_stream().await;
     let mut keys = std::pin::pin!(futures_util::stream::iter(keys).flatten());
     let mut running: FuturesUnordered<Fetch> = FuturesUnordered::new();
+    let mut ignored = client.subscribe_to_ignore_user_list_changes();
     loop {
         let next = {
             let Some(inner) = inner.upgrade() else {
@@ -443,6 +462,10 @@ async fn work(
             Some(event) = heard.recv() => {
                 let Some(inner) = inner.upgrade() else { break };
                 hear(&inner, event);
+            }
+            Some(_) = ignored.next() => {
+                let Some(inner) = inner.upgrade() else { break };
+                ignore_list_changed(&inner);
             }
         }
     }
@@ -610,11 +633,11 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
             entry.resolved_at = Some(now);
         }
         Outcome::Gone => {
-            // A copy already shown stays; it is kept right by what the
-            // account hears of it.
-            if !matches!(entry.shown, Shown::Ready(_)) {
-                entry.shown = Shown::Gone;
-            }
+            // The homeserver's answer: a copy shown before is withdrawn, as
+            // for a user the account ignores now, whose events it no longer
+            // gives.
+            entry.shown = Shown::Gone;
+            entry.sealed = None;
             entry.resolved_at = Some(now);
         }
         Outcome::Retry { after, local } => {
@@ -649,6 +672,31 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
     drop(state);
     if changed {
         let _ = inner.changed.send(target);
+    }
+}
+
+/// The users the account ignores changed, and with them what the homeserver
+/// gives: none of an ignored user's events, all of them again once no longer
+/// ignored. Every event resolved is read again: now when a timeline shows a
+/// reply to it, else when one does again.
+fn ignore_list_changed(inner: &Inner) {
+    let mut state = inner.state.lock().unwrap();
+    let shown: Vec<Target> = state
+        .entries
+        .iter_mut()
+        .filter(|(_, entry)| entry.shown != Shown::Loading)
+        .filter_map(|(target, entry)| {
+            entry.resolved_at = None;
+            entry.not_before = None;
+            (entry.waiters > 0).then(|| target.clone())
+        })
+        .collect();
+    for target in &shown {
+        state.push_back(target);
+    }
+    drop(state);
+    if !shown.is_empty() {
+        inner.wake.notify_one();
     }
 }
 
@@ -999,6 +1047,86 @@ mod tests {
                 reason: Some("spam".to_owned())
             }
         );
+    }
+
+    #[test]
+    fn a_quote_shows_nothing_of_an_ignored_user() {
+        let quote = Embedded::Ready {
+            event: summary("the words"),
+        };
+        let friend = user_id!("@friend:example.org").to_owned();
+        let other = user_id!("@other:example.org").to_owned();
+        assert_eq!(
+            unless_ignored(quote.clone(), &[other.clone(), friend]),
+            Embedded::Unavailable
+        );
+        assert_eq!(unless_ignored(quote.clone(), &[other]), quote);
+        assert_eq!(unless_ignored(Embedded::Loading, &[]), Embedded::Loading);
+    }
+
+    #[tokio::test]
+    async fn a_refusal_withdraws_a_copy_shown_before() {
+        let (replies, _interest, abort) = running();
+        let me = user_id!("@me:example.org");
+        let client = offline_client().await;
+        finish(
+            &replies.inner,
+            &client,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: summary("the words"),
+                sealed: None,
+            },
+        )
+        .await;
+        // Read again (its sender ignored now), and refused.
+        replies
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .entries
+            .get_mut(&target())
+            .unwrap()
+            .running = Some(Running {
+            abort,
+            keys: 0,
+            outdated: false,
+        });
+        finish(&replies.inner, &client, me, target(), Outcome::Gone).await;
+        assert_eq!(shown(&replies), Embedded::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_change_of_the_ignored_users_reads_every_event_again() {
+        let (replies, _interest, _) = running();
+        let me = user_id!("@me:example.org");
+        finish(
+            &replies.inner,
+            &offline_client().await,
+            me,
+            target(),
+            Outcome::Gone,
+        )
+        .await;
+        let kept = (
+            owned_room_id!("!room:example.org"),
+            event_id!("$kept").to_owned(),
+        );
+        {
+            let mut state = replies.inner.state.lock().unwrap();
+            let mut entry = Entry::new(2);
+            entry.shown = Shown::Gone;
+            entry.resolved_at = Some(Instant::now());
+            state.entries.insert(kept.clone(), entry);
+        }
+        ignore_list_changed(&replies.inner);
+        let state = replies.inner.state.lock().unwrap();
+        // The one shown is fetched again now, the one kept when shown again.
+        assert_eq!(state.queue, VecDeque::from([target()]));
+        assert!(state.entries[&kept].resolved_at.is_none());
+        assert!(!state.entries[&kept].queued);
     }
 
     #[tokio::test]

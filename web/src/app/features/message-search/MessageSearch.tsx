@@ -1283,6 +1283,7 @@ export function MessageSearch({
                     onOpen={(roomId, eventId, threadRootId) =>
                       navigateRoom(roomId, eventId, undefined, threadRootId)
                     }
+                    showReplyContext
                     legacyUsernameColor={mDirects.has(groupRoom.roomId)}
                     hour24Clock={hour24Clock}
                     dateFormatString={dateFormatString}

@@ -1077,6 +1077,13 @@ impl Active {
         });
         let content = item.content();
         let msg_like = content.as_msglike();
+        // Read once, and only for an item that quotes another.
+        let ignored_users = std::cell::OnceCell::new();
+        let ignored = || {
+            ignored_users
+                .get_or_init(|| super::replies::ignored_now(&self.client))
+                .as_slice()
+        };
 
         let send_state = item.send_state().map(|state| match state {
             EventSendState::NotSentYet { progress } => SendState::Pending {
@@ -1170,15 +1177,18 @@ impl Active {
                 .filter(|_| !falls_back(item))
                 .map(|reply| InReplyTo {
                     event_id: reply.event_id.to_string(),
-                    event: match &reply.event {
-                        // The timeline's own copy of the event.
-                        details @ TimelineDetails::Ready(_) => embedded(details, &self.user_id),
-                        // Else the account's (see `replies`).
-                        _ => self
-                            .timelines
-                            .replies
-                            .shown(&marks.room_id, &reply.event_id),
-                    },
+                    event: super::replies::unless_ignored(
+                        match &reply.event {
+                            // The timeline's own copy of the event.
+                            details @ TimelineDetails::Ready(_) => embedded(details, &self.user_id),
+                            // Else the account's (see `replies`).
+                            _ => self
+                                .timelines
+                                .replies
+                                .shown(&marks.room_id, &reply.event_id),
+                        },
+                        ignored(),
+                    ),
                 }),
             thread_root: msg_like
                 .and_then(|m| m.thread_root.as_ref())
@@ -1190,7 +1200,10 @@ impl Active {
                 .filter(|summary| summary.num_replies > 0)
                 .map(|summary| ThreadSummary {
                     count: summary.num_replies,
-                    latest: embedded(&summary.latest_event, &self.user_id),
+                    latest: super::replies::unless_ignored(
+                        embedded(&summary.latest_event, &self.user_id),
+                        ignored(),
+                    ),
                 }),
             shield: shield(item),
         }
@@ -1473,6 +1486,7 @@ impl Active {
             };
         let keys = self.client.encryption().room_keys_received_stream().await;
         let mut keys = std::pin::pin!(futures_util::stream::iter(keys).flatten());
+        let mut ignore_changes = self.client.subscribe_to_ignore_user_list_changes();
         load_references(&mut items.iter(), LoadOn::Subscribed);
         want_replies(&mut interest, &mut items.iter());
         // What edited messages said before is looked up in the event cache
@@ -1619,6 +1633,27 @@ impl Active {
                             item.as_event()
                                 .and_then(reply_target)
                                 .is_some_and(|target| all || targets.contains(&target))
+                        })
+                        .map(|(index, item)| ListOp::Set {
+                            index: index as u32,
+                            value: self.item(item, &marks, &earlier),
+                        })
+                        .collect();
+                    if !changed.is_empty() {
+                        emitter.diff(&changed);
+                    }
+                    false
+                }
+                Some(_) = ignore_changes.next() => {
+                    // The users the account ignores changed: what the items
+                    // quote of theirs is hidden, or shown again.
+                    let changed: Vec<ListOp<TimelineItem>> = items
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, item)| {
+                            item.as_event()
+                                .and_then(|event| event.content().as_msglike())
+                                .is_some_and(|m| m.in_reply_to.is_some() || m.thread_summary.is_some())
                         })
                         .map(|(index, item)| ListOp::Set {
                             index: index as u32,
@@ -2778,6 +2813,14 @@ impl Active {
         let room = self.room(&params.room_id)?;
         let id = event_id(&params.event_id)?;
         let (event, raw, shown, _) = self.with_latest_edit(&room, &id, params.fresh).await?;
+        // Nothing of a user the account ignores: their message cannot be
+        // loaded, as the homeserver no longer gives it (a pinned message, a
+        // quote in a search result).
+        if let Some(sender) = event.sender()
+            && self.client.is_user_ignored(&sender).await
+        {
+            return Err(BackendError::not_found("no such event"));
+        }
         // A copy held here may not know yet what the search index does.
         let known = self.as_known_here(&room, raw.clone()).await;
         let (event, shown) = match known_copy(&raw, known) {
@@ -2917,6 +2960,12 @@ impl Active {
         let Ok(event) = room.load_or_fetch_event(event_id, None).await else {
             return Embedded::Unavailable;
         };
+        // Nothing of a user the account ignores (see `replies::unless_ignored`).
+        if let Some(sender) = event.sender()
+            && self.client.is_user_ignored(&sender).await
+        {
+            return Embedded::Unavailable;
+        }
         // A copy held here may not know yet what the search index does.
         let event = match raw_value(event.raw()) {
             Some(raw) => {

@@ -1089,6 +1089,15 @@ impl Active {
             else {
                 continue;
             };
+            // Nothing of a user the account ignores: the homeserver's record
+            // still lists what they sent before, which no other view shows.
+            if let Some(sender) = item["event"]["sender"]
+                .as_str()
+                .and_then(|sender| matrix_sdk::ruma::UserId::parse(sender).ok())
+                && self.client.is_user_ignored(&sender).await
+            {
+                continue;
+            }
             let verdict = verdict_of.get(&index).map(|&at| verdicts[at]);
             let ts = item["ts"].as_u64().unwrap_or(0);
             let event_id = item["event"]["event_id"].as_str().unwrap_or_default();
