@@ -311,6 +311,8 @@ pub struct RoomKnown {
     pub count: u32,
     /// When the newest event the room holds was sent.
     pub latest: Option<u64>,
+    /// The newest event the room holds.
+    pub latest_id: Option<String>,
     /// The account's receipt is past every message: a read, where a count
     /// that only dropped for a moment (a homeserver's sample) is not.
     pub read_all: bool,
@@ -330,6 +332,11 @@ impl From<&RoomSummary> for RoomKnown {
                 .as_ref()
                 .filter(|latest| !latest.local)
                 .map(|latest| latest.ts),
+            latest_id: room
+                .latest
+                .as_ref()
+                .filter(|latest| !latest.local)
+                .and_then(|latest| latest.event_id.clone()),
             read_all: room.unread.messages == 0,
         }
     }
@@ -364,7 +371,15 @@ struct AccountKnown {
     recent: VecDeque<Notification>,
     /// The first sync of this run was applied.
     loaded: bool,
+    /// Per room, the newest event it held each time it was read, the
+    /// latest few: read, by the account's receipts. Its announcement can
+    /// reach the notifier after the read's update of the room (two
+    /// streams): it is old news then.
+    read_events: HashMap<String, VecDeque<String>>,
 }
+
+/// How many events read `AccountKnown::read_events` keeps per room.
+const READ_EVENTS_KEPT: usize = 8;
 
 impl AccountKnown {
     fn invites(&self) -> usize {
@@ -397,9 +412,25 @@ impl AccountKnown {
     /// news: the backend announces only what is unread when it announces
     /// it, by the account's receipts, never by the time an event carries
     /// (the clocks of homeservers differ).
-    fn settle(&mut self, room_id: &str) {
+    fn settle(&mut self, room_id: &str, newest: Option<String>) {
         tracing::debug!(room = %room_id, "notifier: room read or left");
         self.recent.retain(|n| n.room_id != room_id);
+        if let Some(newest) = newest {
+            let read = self.read_events.entry(room_id.to_owned()).or_default();
+            if !read.contains(&newest) {
+                read.push_back(newest);
+                if read.len() > READ_EVENTS_KEPT {
+                    read.pop_front();
+                }
+            }
+        }
+    }
+
+    /// Whether the event was the newest of its room when the room was read.
+    fn read_already(&self, notification: &Notification) -> bool {
+        self.read_events
+            .get(&notification.room_id)
+            .is_some_and(|read| read.contains(&notification.event_id))
     }
 }
 
@@ -447,7 +478,11 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
                 tracing::debug!(room = %room_id, "notifier: count dropped, messages still unread");
             }
             if now.as_ref().is_none_or(|room| room.read_all) {
-                known.settle(&room_id);
+                let newest = now
+                    .as_ref()
+                    .and_then(|room| room.latest_id.clone())
+                    .or_else(|| before.and_then(|room| room.latest_id.clone()));
+                known.settle(&room_id, newest);
             }
             settled.push(room_id.clone());
         }
@@ -572,6 +607,10 @@ fn decide(
         Some(_) => return Decision::Skip,
         None => false,
     };
+    // Announced before the read, heard after it.
+    if known.read_already(notification) {
+        return Decision::Skip;
+    }
     let room = known.rooms.get(&notification.room_id);
     if room.is_some_and(|room| room.space) {
         return Decision::Skip;
@@ -1215,7 +1254,10 @@ impl Notifier {
                 room = %notification.room_id,
                 "notifier: announced"
             );
-            known.recent.push_back(notification.clone());
+            // An event of a room read since is no request the page can make.
+            if !known.read_already(&notification) {
+                known.recent.push_back(notification.clone());
+            }
             while known.recent.len() > RECENT {
                 known.recent.pop_front();
             }
@@ -1243,7 +1285,11 @@ impl Notifier {
                     event_id,
                 },
                 (Some(room_id), None) => {
-                    known.settle(&room_id);
+                    let newest = known
+                        .rooms
+                        .get(&room_id)
+                        .and_then(|room| room.latest_id.clone());
+                    known.settle(&room_id, newest);
                     Close::Rooms {
                         account: account.to_owned(),
                         room_ids: vec![room_id],

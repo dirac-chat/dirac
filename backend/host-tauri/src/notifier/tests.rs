@@ -367,6 +367,29 @@ fn the_time_an_event_carries_never_hides_it_after_a_read() {
     ));
 }
 
+#[test]
+fn an_announcement_heard_after_the_read_of_its_event_is_old_news() {
+    // The room is read at its newest event, `$latest`; that event's
+    // announcement, sent before the read, reaches the notifier after it.
+    let mut known = rooms_known(vec![room_at("!a", "Alpha", 1, Some(500))]);
+    apply_rooms(
+        &mut known,
+        None,
+        vec![json!({"op": "upsert", "value": room_at("!a", "Alpha", 0, Some(500))})],
+    );
+    let mut state = State::default();
+    known.slot = slot(ANA);
+    state.accounts.insert(ANA.into(), known);
+    let late = notification("!a", "$latest");
+    assert_eq!(decide(&state, ANA, &late, false, 1), Decision::Skip);
+    // Another event of the room is news, whatever its time.
+    let other = sent_at(notification("!a", "$other"), 400);
+    assert!(matches!(
+        decide(&state, ANA, &other, false, 1),
+        Decision::Show(_)
+    ));
+}
+
 /// An output that writes down what it is asked, and can hold shows.
 #[derive(Default)]
 struct Recorder {
