@@ -86,6 +86,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room preview stops showing an erased message, including while its deletion is waiting to send.
 - A room preview stops showing the edited text of a message that is deleted, including while its deletion is waiting to send.
 - A room's thread list never shows the text of a deleted edit, also when the list is opened again or after a restart, and a reply you delete leaves it at once, before the deletion is sent.
+- A message decrypted with a room key that was later replaced by a different one no longer takes on the new key's verified shield, shields stay current in timelines opened at a message, and a room preview ignores an unencrypted edit of an encrypted message.
 - Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
 - Account and space pictures stay visible on the rail when you switch accounts.
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
