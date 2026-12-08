@@ -1275,6 +1275,15 @@ const run = async (page) => {
   const jumpDialog = page
     .getByRole('button', { name: 'Open Timeline', exact: true })
     .locator('xpath=ancestor::*[.//*[text()="Jump to Time"]][1]');
+  // Its date is in the format chosen in Settings > General, as every date
+  // in the app (by default D MMM YYYY), not one fixed in the dialog.
+  const todayInFormat = await page.evaluate(() =>
+    new Date().toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric' })
+  );
+  const [monthShort, dayNumber, yearNumber] = todayInFormat.replace(',', '').split(' ');
+  await jumpDialog
+    .getByRole('button', { name: `${dayNumber} ${monthShort} ${yearNumber}`, exact: true })
+    .waitFor(PATIENCE);
   await jumpDialog.getByRole('button', { name: /^\d{1,2}:\d{2}( [AP]M)?$/ }).click();
   const picker = page
     .getByText('Minutes', { exact: true })

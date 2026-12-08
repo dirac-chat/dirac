@@ -27,7 +27,7 @@ import { stopPropagation } from '../../../utils/keyboard';
 import { useAlive } from '../../../hooks/useAlive';
 import { useCommand } from '../../../../backend/hooks';
 import { BackendError } from '../../../../backend/client';
-import { getToday, getYesterday, timeDayMonthYear, timeHourMinute } from '../../../utils/time';
+import { getToday, getYesterday, timeDayMonYear, timeHourMinute } from '../../../utils/time';
 import { DatePicker, TimePicker } from '../../../components/time-date';
 import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
@@ -60,6 +60,8 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
   const [ts, setTs] = useState(() => Date.now());
 
   const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  // In the date format chosen in Settings > General, as every date in the app.
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
   // The event found is one the timeline shows a row for, by these settings.
   const [showHidden] = useSetting(settingsAtom, 'showHiddenEvents');
   const [hideMembership] = useSetting(settingsAtom, 'hideMembershipEvents');
@@ -188,7 +190,7 @@ export function JumpToTime({ roomId, onCancel, onSubmit }: JumpToTimeProps) {
                 after={<Icon size="50" src={Icons.ChevronBottom} />}
                 onClick={handleDatePicker}
               >
-                <Text size="B300">{timeDayMonthYear(ts)}</Text>
+                <Text size="B300">{timeDayMonYear(ts, dateFormatString)}</Text>
               </Chip>
               <PopOut
                 anchor={datePickerCords}
