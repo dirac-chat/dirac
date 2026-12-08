@@ -942,71 +942,94 @@ async fn resolve(
     sealed: Option<TimelineEvent>,
     search: Option<Arc<super::search::SearchIndex>>,
 ) -> Outcome {
-    let (event, edits) = match sealed {
-        Some(sealed) => (sealed, Vec::new()),
-        None => match load(room, event_id, false, Some(single_attempt())).await {
-            Ok(loaded) => loaded,
-            Err(error) => return failure(&error),
-        },
-    };
-    // An event the cache or the homeserver gave undecrypted is decrypted
-    // with the keys there are now.
-    let event = if event.kind.is_utd() {
-        match room
-            .decrypt_event(
-                event
-                    .raw()
-                    .cast_ref_unchecked::<OriginalSyncRoomEncryptedEvent>(),
-                None,
-            )
-            .await
-        {
-            Ok(decrypted) => decrypted,
-            Err(_) => event,
-        }
-    } else {
-        event
-    };
-    let sealed = event.kind.is_utd().then(|| event.clone());
-    let Some(raw) = raw_value(event.raw()) else {
-        return Outcome::Gone;
-    };
-    // What this device knows deleted that the copy read here may not say
-    // yet: the event deleted, or without an edit deleted since.
-    let (event, raw, deleted) = match &search {
-        Some(search) => {
-            let known = super::search::known_here(search, room, raw.clone()).await;
-            if super::mentions::redacted(&known) && !super::mentions::redacted(&raw) {
-                (event, raw, true)
-            } else {
-                match super::timeline::known_copy(&raw, known.clone()) {
-                    Some(copy) => (copy, known, false),
-                    None => (event, raw, false),
-                }
+    // From the room's cache first. What this device knows deleted is applied
+    // to what the cache holds; when the search index cannot say now, the
+    // event is read from the homeserver instead, which knows.
+    let mut sealed = sealed;
+    let mut fresh = false;
+    let (event, raw, copies, deleted) = loop {
+        let (event, edits) = match sealed.take() {
+            Some(sealed) => (sealed, Vec::new()),
+            None => match load(room, event_id, fresh, Some(single_attempt())).await {
+                Ok(loaded) => loaded,
+                Err(error) => return failure(&error),
+            },
+        };
+        // An event the cache or the homeserver gave undecrypted is decrypted
+        // with the keys there are now.
+        let event = if event.kind.is_utd() {
+            match room
+                .decrypt_event(
+                    event
+                        .raw()
+                        .cast_ref_unchecked::<OriginalSyncRoomEncryptedEvent>(),
+                    None,
+                )
+                .await
+            {
+                Ok(decrypted) => decrypted,
+                Err(_) => event,
             }
+        } else {
+            event
+        };
+        let Some(raw) = raw_value(event.raw()) else {
+            return Outcome::Gone;
+        };
+        let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
+        if !super::mentions::redacted(&raw)
+            && let Some(bundled) = super::mentions::bundled_edit_of(room, &raw).await
+        {
+            copies.push(bundled);
         }
-        None => (event, raw, false),
-    };
-    let mut copies: Vec<Value> = edits.iter().filter_map(|e| raw_value(e.raw())).collect();
-    if !super::mentions::redacted(&raw)
-        && let Some(bundled) = super::mentions::bundled_edit_of(room, &raw).await
-    {
-        copies.push(bundled);
-    }
-    // Nor an edit it knows deleted.
-    if let Some(search) = &search {
-        let ids: Vec<String> = copies
+        let Some(search) = &search else {
+            break (event, raw, copies, false);
+        };
+        // The event deleted, or without an edit deleted since.
+        let mut ids: Vec<String> = copies
             .iter()
             .filter_map(|copy| copy["event_id"].as_str().map(str::to_owned))
             .collect();
-        if let Some(deleted) = super::search::known_redacted(search, room, ids).await {
-            copies.retain(|copy| {
-                copy["event_id"]
-                    .as_str()
-                    .is_none_or(|id| !deleted.contains(id))
-            });
-        }
-    }
+        ids.extend(raw["event_id"].as_str().map(str::to_owned));
+        let Some(known) = super::search::known_redacted(search, room, ids).await else {
+            if fresh {
+                // The homeserver's own copy: it knows.
+                break (event, raw, copies, false);
+            }
+            fresh = true;
+            continue;
+        };
+        copies.retain(|copy| {
+            copy["event_id"]
+                .as_str()
+                .is_none_or(|id| !known.contains(id))
+        });
+        let deleted = !super::mentions::redacted(&raw)
+            && raw["event_id"]
+                .as_str()
+                .is_some_and(|id| known.contains(id));
+        let raw = match raw
+            .pointer("/unsigned/m.relations/m.replace/event_id")
+            .and_then(Value::as_str)
+        {
+            Some(edit) if known.contains(edit) => {
+                let mut raw = raw.clone();
+                if let Some(relations) = raw
+                    .pointer_mut("/unsigned/m.relations")
+                    .and_then(Value::as_object_mut)
+                {
+                    relations.remove("m.replace");
+                }
+                raw
+            }
+            _ => raw,
+        };
+        let event =
+            super::timeline::known_copy(&raw_value(event.raw()).unwrap_or_default(), raw.clone())
+                .unwrap_or(event);
+        break (event, raw, copies, deleted);
+    };
+    let sealed = event.kind.is_utd().then(|| event.clone());
     let (edit, shown) = match super::mentions::latest_edit(&raw, &copies) {
         Some((edit, content)) if !deleted => (EventId::parse(edit).ok(), Some(content)),
         _ => (None, None),
