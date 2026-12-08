@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { useSetAtom } from 'jotai';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
 import { useSelectedRoom } from '../../hooks/router/useSelectedRoom';
@@ -11,6 +12,7 @@ import {
   setNotifierFocus,
   setNotifierSettings,
 } from '../../utils/androidNotifications';
+import { notifierSettingsKeptAtom, switchesNotKept } from '../../state/notifierSettingsKept';
 
 /** Set once Android was asked for the permission at sign-in: Settings asks again. */
 const ASKED_KEY = 'diracNotificationPermissionAsked';
@@ -54,11 +56,18 @@ export function AndroidNotifier() {
   const [enabled] = useSetting(settingsAtom, 'showNotifications');
   const [sound] = useSetting(settingsAtom, 'isNotificationSounds');
   const [content] = useSetting(settingsAtom, 'showNotificationContent');
+  const setKept = useSetAtom(notifierSettingsKeptAtom);
 
   useEffect(() => {
     if (!androidNotifications()) return;
-    setNotifierSettings({ enabled, sound, content }).catch(failed);
-  }, [enabled, sound, content]);
+    setNotifierSettings({ enabled, sound, content }).then(
+      () => setKept(true),
+      (error) => {
+        if (switchesNotKept(error)) setKept(false);
+        failed(error);
+      }
+    );
+  }, [enabled, sound, content, setKept]);
 
   useEffect(() => {
     if (!androidNotifications()) return;

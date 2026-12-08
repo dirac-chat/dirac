@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { useAtomValue } from 'jotai';
 import { Box, Button, Switch, Text, color } from 'folds';
 import { SettingTile } from '../../../components/setting-tile';
 import { SequenceCard } from '../../../components/sequence-card';
@@ -8,6 +9,7 @@ import { settingsAtom } from '../../../state/settings';
 import { useStreamItems, useStreamStatus, useStreamValue } from '../../../../backend/hooks';
 import { AccountSummary } from '../../../../backend/protocol.gen';
 import { pushStateWords } from './pushStateWords';
+import { NOT_KEPT_WORDS, notifierSettingsKeptAtom } from '../../../state/notifierSettingsKept';
 import {
   AndroidNotificationState,
   androidNotificationState,
@@ -102,6 +104,7 @@ export function AndroidSystemNotification() {
     'isNotificationSounds'
   );
   const [tested, setTested] = useState<'sent' | 'failed'>();
+  const kept = useAtomValue(notifierSettingsKeptAtom);
 
   const allowed = state?.permission === 'granted' && state.enabled;
   const askable = state?.permission === 'prompt' || state?.permission === 'prompt-with-rationale';
@@ -172,7 +175,15 @@ export function AndroidSystemNotification() {
         <SettingTile title="Notifications" description={description} after={after} />
         <SettingTile
           title="Show Message Content"
-          description="Show what a message says. The lock screen shows only the room's name."
+          description={
+            kept ? (
+              "Show what a message says. The lock screen shows only the room's name."
+            ) : (
+              <Text as="span" style={{ color: color.Critical.Main }} size="T200">
+                {NOT_KEPT_WORDS}
+              </Text>
+            )
+          }
           after={
             <Switch disabled={!showNotifications} value={showContent} onChange={setShowContent} />
           }
