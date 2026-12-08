@@ -33,6 +33,9 @@ const holding = await room('Holding');
 const escaping = await room('Escaping');
 // Unread, but shown to the page as not counted yet (a provisional nothing).
 const counting = await room('Counting');
+// Offline, one room on a provisional count and one on a settled count.
+const uncounted = await room('Uncounted');
+const counted = await room('Counted');
 await markers(origin.roomId, origin.latest, origin.latest);
 const cases = [
   { name: 'plain', target: await room('Plain') },
@@ -67,7 +70,10 @@ try {
   // From the first the page hears of the room, its count is not made yet.
   await page
     .context()
-    .addInitScript((id) => Reflect.get(window, 'readControls').unsettleUnread(id), counting.roomId);
+    .addInitScript(
+      (ids) => ids.forEach((id) => Reflect.get(window, 'readControls').unsettleUnread(id)),
+      [counting.roomId, uncounted.roomId]
+    );
   await signIn(origin);
 
   // eslint-disable-next-line no-restricted-syntax
@@ -479,6 +485,65 @@ try {
       async () => JSON.stringify(await lines()) === JSON.stringify(['Counting unread 1']),
       PATIENCE
     ).catch(async () => assert.fail(`the line: ${JSON.stringify(await lines())}`));
+  });
+
+  // Offline, a room on a provisional count opens as fast as any other: no
+  // sync is on its way to count it, so nothing is waited for.
+  await check('offline, a room on a provisional count opens at once', async () => {
+    // From asking for the room to one of its messages on screen, uncovered.
+    const openTime = (target) =>
+      page.evaluate(
+        ([roomId, text]) =>
+          new Promise((resolve) => {
+            const started = performance.now();
+            window.location.hash = `#/home/${roomId}`;
+            const shown = (element) => {
+              const box = element.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                box.left + box.width / 2,
+                box.top + box.height / 2
+              );
+              return box.height > 0 && !!hit && element.contains(hit);
+            };
+            const look = () => {
+              const scroll = document.querySelector('[data-testid="timeline"]');
+              const rows = [...(scroll?.querySelectorAll('[data-item-id]') ?? [])];
+              if (
+                rows.some(
+                  (row) => /** @type {HTMLElement} */ (row).innerText.includes(text) && shown(row)
+                )
+              ) {
+                resolve(performance.now() - started);
+              } else if (performance.now() - started > 15000) resolve(15000);
+              else requestAnimationFrame(look);
+            };
+            requestAnimationFrame(look);
+          }),
+        [target.roomId, `${target.name} unread`]
+      );
+    await page.context().setOffline(true);
+    await pause(1500);
+    const times = { uncounted: [], counted: [] };
+    try {
+      for (let round = 0; round < 3; round += 1) {
+        // eslint-disable-next-line no-await-in-loop
+        times.uncounted.push(Math.round(await openTime(uncounted)));
+        // eslint-disable-next-line no-await-in-loop
+        await pause(300);
+        // eslint-disable-next-line no-await-in-loop
+        times.counted.push(Math.round(await openTime(counted)));
+        // eslint-disable-next-line no-await-in-loop
+        await pause(300);
+      }
+    } finally {
+      await page.context().setOffline(false);
+    }
+    const median = (list) => [...list].sort((a, b) => a - b)[1];
+    console.log(`offline opens: ${JSON.stringify(times)}`);
+    assert.ok(
+      median(times.uncounted) <= median(times.counted) + 150,
+      `a room on a provisional count waited offline: ${JSON.stringify(times)}`
+    );
   });
 } finally {
   await finish('read position');

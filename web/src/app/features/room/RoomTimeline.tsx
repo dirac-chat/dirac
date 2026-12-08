@@ -54,6 +54,8 @@ import {
 } from '../../components/message';
 import { getEventDisplayBody } from '../../utils/room';
 import { useSetting } from '../../state/hooks/settings';
+import { useConnectionState } from '../../state/hooks/connectionState';
+import { isConnected } from '../../state/connectionState';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
@@ -178,11 +180,12 @@ const LOAD_MORE_DISTANCE = 600;
 // Let opening history settle before allowing the automatic read receipt.
 const UNREAD_LOOK_DELAY = 800;
 /**
- * How long a room that opens waits, at most, for this run to have counted
- * its unread messages before it shows: the "New Messages" line is decided
- * on that count. Past it the room shows, with its line decided once counted.
+ * How long a room that opens waits, at most, for a sync on its way to count
+ * its unread messages, when the count it has is only provisional: opening a
+ * room stays immediate. Past it the room shows, and its "New Messages" line
+ * is added once counted, without moving what is on screen.
  */
-const OPENING_COUNT_WAIT_MS = 4000;
+const OPENING_COUNT_WAIT_MS = 300;
 const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
@@ -986,24 +989,32 @@ export function RoomTimeline({
   );
   const opensUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
   const { fullyReadEventId: openingReadId } = details;
-  // The line is decided on this run's count of the room: a count still
-  // provisional (the room's record from the last run, or what the SDK
-  // counted before) can say nothing where there is something.
+  // The line is decided on the room's count. A count still provisional (the
+  // room's record from the last run, or what the SDK counted before) can say
+  // nothing where there is something: while a sync is on its way to count
+  // it, the line waits for that. Offline, or with the sync failing, the
+  // count this device has is the one there is.
   const countSettled = !room.unread.provisional;
+  const syncCounting = isConnected(useConnectionState());
+  const countKnown = countSettled || !syncCounting;
   const opening = useMemo((): DividerBoundary | null | undefined => {
     if (!mainTimeline || visitDivider !== undefined || status !== 'ready') return undefined;
-    if (!countSettled) return undefined;
+    if (!countKnown) return undefined;
     return openingDivider(items, opensUnread, openingReadId);
-  }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId, countSettled]);
+  }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId, countKnown]);
   // Once taken, the visit's line holds, `null` (no line) as well. Until then
   // there is none.
   const visitOrOpening = visitDivider !== undefined ? visitDivider : opening;
   const rowDivider = mainTimeline ? visitOrOpening ?? null : undefined;
-  // While the line is undecided, the room is not placed or shown (the
-  // previous view stays), up to `OPENING_COUNT_WAIT_MS`; it is not read
-  // either, as nothing reads a room before it shows.
+  // While a sync is about to count the room, the room is not placed or shown
+  // (the previous view stays), for `OPENING_COUNT_WAIT_MS` at most; nothing
+  // reads a room on a provisional count either.
   const deciding =
-    mainTimeline && status === 'ready' && visitDivider === undefined && opening === undefined;
+    mainTimeline &&
+    status === 'ready' &&
+    visitDivider === undefined &&
+    opening === undefined &&
+    !countKnown;
   const [waitedOut, setWaitedOut] = useState(false);
   useEffect(() => {
     if (!deciding || waitedOut) return undefined;
