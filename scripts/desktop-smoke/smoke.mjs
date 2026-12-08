@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { elementId, eventually, webdriver } from '../../web/tests/support/webdriver.mjs';
 import { createMacDiscovery, macDiscovery } from './mac-discovery.mjs';
+import { mediaDimensions } from './media-probe.mjs';
 import { findControl, resetFixtureSession } from './controls.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
@@ -21,9 +22,10 @@ const tiers = [
   '1 offline launch and discovery',
   '2 password, peer, session restore and logout',
   '3 open call and publish MatrixRTC membership',
+  '4 decoded media and sync',
 ];
 const selected = process.argv[2];
-assert.ok(selected === undefined || /^[123]$/.test(selected), 'choose a tier number from 1 through 3');
+assert.ok(selected === undefined || /^[1234]$/.test(selected), 'choose a tier number from 1 through 4');
 const chosen = (name) => !selected || name.startsWith(selected);
 const results = {
   platform,
@@ -38,6 +40,7 @@ let checkpoint;
 let livekit;
 let discovery;
 let livekitFailed = false;
+let mediaSocket;
 
 // The native Mac2/XCTest driver only sees accessibility elements. Everything
 // after the UI adapter is the same scenario and uses the same Matrix peer.
@@ -75,12 +78,12 @@ const textPresent = async (text) => mac
   ? (await session.find(nativeText(text), 'xpath')).length > 0
   : session.execute('return document.body.innerText.includes(arguments[0])', text);
 const waitText = (text) => eventually(() => textPresent(text), { what: 'expected text' });
-const clickText = async (text, scope = 'button') => {
+const clickText = async (text, scope = 'button', timeout) => {
   const target = await eventually(async () => mac
     ? (await session.find(nativeButton(text), 'xpath'))[0]
     : elementId(await session.execute(`return [...document.querySelectorAll(arguments[0])]
         .find((el) => el.innerText.trim() === arguments[1]) ?? null`, scope, text)),
-  { what: 'button with expected label' });
+  { timeout, what: 'button with expected label' });
   await session.click(target);
 };
 
@@ -95,7 +98,22 @@ async function start() {
   }, { timeout: 20_000, what: 'driver readiness' });
   if (windowsDebug) {
     checkpoint = 'launch the installed Windows app and detect its WebView2 endpoint';
-    const child = spawn(app, [], { cwd: dirname(app), stdio: 'ignore' });
+    const captureLogs = chosen(tiers[3]);
+    const child = spawn(app, [], {
+      cwd: dirname(app), stdio: captureLogs ? ['ignore', 'pipe', 'pipe'] : 'ignore',
+      env: captureLogs ? { ...process.env, RUST_LOG: 'warn,dirac_host_tauri=debug' } : process.env,
+    });
+    if (captureLogs) {
+      results.nativeMediaLog ??= {};
+      const count = (chunk) => {
+        for (const match of chunk.toString().matchAll(/refused media[^\n]*?status[=: ]+(\d+)|media goes to the app's page at[^\n]*?origins=\[\]/g)) {
+          const key = match[1] ? `refused-${match[1]}` : 'empty-allowlist';
+          results.nativeMediaLog[key] = (results.nativeMediaLog[key] ?? 0) + 1;
+        }
+      };
+      child.stderr.on('data', count);
+      child.stdout.on('data', count);
+    }
     installedProcess = child;
     child.on('error', () => { results.startupEvidence = 'Windows could not start the installed process'; });
     await eventually(async () => {
@@ -122,13 +140,15 @@ async function start() {
   } else {
     // WebView2 opens on about:blank before the shell finishes installing its
     // capture guards and sends the window to the app.
-    await eventually(async () => /^tauri:\/\/localhost$|^https?:\/\/tauri\.localhost$/.test(
-      await session.execute('return location.origin')), { what: 'Dirac main webview origin' });
+    await eventually(async () => /^(?:tauri:\/\/localhost|https?:\/\/tauri\.localhost)(?:[\/#?]|$)/.test(
+      await session.url()), { what: 'Dirac main webview address' });
   }
   checkpoint = task;
 }
 
 async function quit() {
+  mediaSocket?.close();
+  mediaSocket = undefined;
   const current = session;
   session = undefined;
   const child = installedProcess;
@@ -182,13 +202,16 @@ async function login(details) {
   }
 }
 
-async function openRoom(details) {
-  checkpoint = 'wait for the fixture room in the sidebar';
-  const room = await eventually(async () => mac
+function roomInSidebar(details) {
+  return eventually(async () => mac
     ? (await session.find(nativeText(details.roomName), 'xpath'))[0]
     : (await session.find(`[data-room-id=${JSON.stringify(details.room)}]`))[0],
   { what: 'fixture room in the sidebar' });
-  await session.click(room);
+}
+
+async function openRoom(details) {
+  checkpoint = 'wait for the fixture room in the sidebar';
+  await session.click(await roomInSidebar(details));
   checkpoint = 'find the room composer';
   await first(locators.composer);
 }
@@ -451,6 +474,164 @@ await runTier(tiers[2], async () => {
   checkpoint = 'end the call and remove its MatrixRTC membership';
   await clickText('End');
   await eventually(async () => !(await progress()).inCall, { what: 'peer sees call teardown' });
+});
+
+async function observeWebView2Media(mediaIds) {
+  if (!windowsDebug) return;
+  const targets = await (await fetch(`http://127.0.0.1:${windowsDebug}/json/list`)).json();
+  const address = targets.find((target) => target.type === 'page' &&
+    /^https?:\/\/tauri\.localhost(?:[/:]|$)/.test(target.url))?.webSocketDebuggerUrl;
+  if (!address) return;
+  results.webView2Media ??= {};
+  const socket = new WebSocket(address);
+  mediaSocket = socket;
+  const requests = new Map();
+  const count = (key) => { results.webView2Media[key] = (results.webView2Media[key] ?? 0) + 1; };
+  socket.addEventListener('message', ({ data }) => {
+    const { method, params } = JSON.parse(data);
+    if (method === 'Network.requestWillBeSent' &&
+        /^https?:\/\/dirac-media\.localhost\//.test(params.request.url)) {
+      // Only record the native scheme's operation. Its query can contain keys.
+      const path = new URL(params.request.url).pathname.split('/');
+      const operation = path[2] ?? 'other';
+      if (/^(download|thumbnail|encrypted)$/.test(operation)) {
+        const label = Object.hasOwn(mediaIds, path.at(-1)) ? mediaIds[path.at(-1)] : 'other';
+        requests.set(params.requestId, { operation: `${label} ${operation}`, status: undefined });
+      }
+    }
+    const request = requests.get(params?.requestId);
+    if (!request) return;
+    if (method === 'Network.responseReceived') request.status = params.response.status;
+    if (method === 'Network.responseReceivedExtraInfo') request.status = params.statusCode;
+    if (method === 'Network.loadingFailed') {
+      const code = /^net::ERR_[A-Z_]+$/.test(params.errorText) ? params.errorText : 'failed';
+      count(`${request.operation} ${code}`);
+    }
+    if (method === 'Network.loadingFailed' || method === 'Network.loadingFinished') {
+      if (request.status) count(`${request.operation} HTTP ${request.status}`);
+      requests.delete(params.requestId);
+    }
+  });
+  await once(socket, 'open', { signal: AbortSignal.timeout(5_000) });
+  socket.send(JSON.stringify({ id: 1, method: 'Network.enable' }));
+}
+
+async function currentMedia() {
+  if (!mac) return session.execute(`return (${mediaDimensions.toString()})();`);
+  const tree = await session.find(nativeTextContaining('smoke-image-'), 'xpath');
+  const sizes = {};
+  for (const element of tree) {
+    for (const attribute of ['label', 'value', 'name', 'title']) {
+      const value = await session.attribute(element, attribute).catch(() => undefined);
+      if (typeof value !== 'string') continue;
+      for (const [, name, width, height] of value.matchAll(/smoke-([a-zA-Z]+)-(\d+)x(\d+)/g)) {
+        sizes[name] = [Number(width), Number(height)];
+      }
+    }
+  }
+  return sizes;
+}
+
+async function openMediaRoom(details) {
+  await openRoom(details);
+  checkpoint = 'wait for the selected room title';
+  await eventually(async () => mac
+    ? (await session.find(nativeTextContaining(`smoke-room-${details.roomName}`), 'xpath')).length
+    : session.execute(
+      'return document.querySelector(\'[data-testid="room-title"]\')?.textContent.trim() === arguments[0]',
+      details.roomName,
+    ), { what: 'the selected room title' });
+}
+
+async function readMediaCases(names) {
+  const values = {};
+  await eventually(async () => {
+    Object.assign(values, Object.fromEntries(Object.entries(await currentMedia())
+      .filter(([name, value]) => names.includes(name) && value?.every((dimension) => dimension > 0))));
+    return names.every((name) => values[name]);
+  }, { timeout: 15_000, what: 'the requested media decoded' }).catch(() => undefined);
+  for (const name of names) results.media[name] = values[name] ?? null;
+  if (diagnostics && names.some((name) => !values[name])) {
+    try {
+      writeFileSync(join(diagnostics, `media-${names[0]}.png`), await session.screenshot());
+    } catch { /* The decoded sizes already record the failed check. */ }
+  }
+}
+
+await runTier(tiers[3], async () => {
+  checkpoint = 'read the run-local media fixture';
+  fixture ??= readFixture();
+  const details = { ...await progress(), url: fixture.url };
+  await prepareMacDiscovery();
+  results.media = {};
+  results.sync = {};
+  checkpoint = 'launch the media build';
+  await start();
+  await observeWebView2Media(details.mediaIds).catch(() => { results.webView2Probe = 'unavailable'; });
+  await resetFixtureSession(details.roomName, textPresent, logout);
+  const signIn = performance.now();
+  await login(details);
+  await openMediaRoom(details);
+  results.sync.signInToRoomMs = Math.round(performance.now() - signIn);
+  checkpoint = 'decode timeline images, avatars, emoji and link preview';
+  await readMediaCases(['image', 'memberAvatar', 'roomAvatar', 'messageEmoji', 'preview']);
+  checkpoint = 'time a message from another client';
+  const heldPoll = await eventually(async () => (await progress()).activePolls
+    .find(({ timeout, ms }) => timeout > 0 && ms >= 1_000),
+  { timeout: 5_000, what: 'a sync request held open' }).catch(() => undefined);
+  results.sync.pollBeforePeerMessage = heldPoll ?? null;
+  const peerStart = performance.now();
+  const livePulse = await progress('/pulse', 'POST');
+  const sent = performance.now();
+  if (mac) {
+    const marker = `smoke-peer-${livePulse.body.split(' ').at(-1)}`;
+    await eventually(async () => (await session.find(nativeTextContaining(marker), 'xpath')).length,
+      { what: 'peer message visible in the timeline' });
+  } else {
+    await eventually(() => session.execute(
+      'return document.querySelector(\'[data-testid="timeline"]\')?.innerText.includes(arguments[0])',
+      livePulse.body,
+    ), { what: 'peer message visible in the timeline' });
+  }
+  const visible = performance.now();
+  results.sync.peerAcknowledgedToVisibleMs = Math.round(visible - sent);
+  results.sync.peerSendToVisibleMs = Math.round(visible - peerStart);
+
+  await openMediaRoom({ room: details.vault, roomName: details.vaultName });
+  checkpoint = 'decode an image in the encrypted room';
+  await clickText('Keep off', 'button', 5_000).catch(() => undefined);
+  await readMediaCases(['encryptedImage']);
+  await openMediaRoom(details);
+  checkpoint = 'decode the custom emoji from the emoji board';
+  try {
+    const opener = ['button[aria-label="Emoji"]', nativeButton('Emoji')];
+    await eventually(async () => {
+      const [button] = await findControl(session, mac, opener);
+      if (!button) return false;
+      await session.click(button);
+      return true;
+    }, { timeout: 15_000, what: 'open the emoji board in the selected room' });
+    if (!mac) await type(['input[placeholder^="Search"]'], 'smoke_comet');
+    await readMediaCases(['boardEmoji']);
+  } catch (error) {
+    results.media.boardEmoji = null;
+    results.boardControl = driverFinding(error) ?? 'could not open the emoji board';
+  }
+
+  checkpoint = 'time cold restart until the new room appears in the list';
+  await quit();
+  const newRoom = await progress('/restart-room', 'POST');
+  const coldStart = performance.now();
+  await start();
+  results.sync.startToWebViewMs = Math.round(performance.now() - coldStart);
+  await roomInSidebar(newRoom);
+  results.sync.startToCurrentListMs = Math.round(performance.now() - coldStart);
+  const state = await progress();
+  results.sync.requestTimeoutsMs = state.syncTimeouts;
+  results.sync.completedPolls = state.syncReplies;
+  results.sync.failedRequests = state.failures;
+  checkpoint = 'every media case decoded';
+  assert.ok(Object.values(results.media).every(Boolean));
 });
 
 if (mac && share === 'picker' && chosen(tiers[2])) {

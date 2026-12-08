@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { createMacDiscovery, macDiscovery } from './desktop-smoke/mac-discovery.mjs';
 import { findControl, resetFixtureSession } from './desktop-smoke/controls.mjs';
+import { mediaDimensions } from './desktop-smoke/media-probe.mjs';
 
 test('Mac smoke delegates native discovery to the HTTPS fixture', async (t) => {
   const fixture = 'https://test-smoke.trycloudflare.com';
@@ -51,4 +53,25 @@ test('Desktop smoke signs out the preceding fixture session before a new sign-in
     });
   }
   assert.deepEqual(resets, [roomName]);
+});
+
+test('Desktop media smoke requires decoded pixels from a displayed attachment', () => {
+  const displayed = {
+    currentSrc: 'http://dirac-media.localhost/fixture',
+    getBoundingClientRect: () => ({ width: 64, height: 64 }),
+    naturalWidth: 64,
+    naturalHeight: 64,
+  };
+  const images = [
+    { ...displayed, currentSrc: 'data:image/png;base64,placeholder' },
+    { ...displayed, getBoundingClientRect: () => ({ width: 0, height: 0 }) },
+    { ...displayed, naturalHeight: 0 },
+  ];
+  const document = {
+    querySelectorAll: (selector) => selector === 'img[alt="Smoke image.png"]' ? images : [],
+  };
+  const measure = () => runInNewContext(`(${mediaDimensions.toString()})()`, { document });
+  assert.equal(measure().image, null);
+  images.push(displayed);
+  assert.deepEqual(Array.from(measure().image), [64, 64]);
 });
