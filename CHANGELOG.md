@@ -39,6 +39,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- The Windows desktop app loads pictures, avatars and custom emoji, which it refused to show.
 - An open browser tab can keep loading parts of Dirac after a new web build is deployed.
 
 - The "New Messages" line stays where it was when you opened the room, above the first message you had not read, and goes once you have read past it or marked the room as read: messages that arrive while you are looking at the room no longer bring it back above each of them, and messages that arrive while the window is in the background get one line, above the first of them. Showing hidden events no longer takes it away.

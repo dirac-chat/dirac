@@ -932,6 +932,7 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                             proxied_dev_server: tauri::is_dev()
                                 && cfg!(any(target_os = "android", target_os = "ios")),
                             https: window.use_https_scheme,
+                            own_scheme_over_http: media::Build::OWN_SCHEME_OVER_HTTP,
                         },
                     )
                 })
