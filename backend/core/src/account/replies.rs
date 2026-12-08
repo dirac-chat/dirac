@@ -1064,7 +1064,7 @@ pub(super) async fn load(
 }
 
 /// Whether the homeserver refused the event: unknown or not to be seen.
-fn refused(error: &matrix_sdk::Error) -> bool {
+pub(super) fn refused(error: &matrix_sdk::Error) -> bool {
     error
         .as_client_api_error()
         .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))

@@ -173,6 +173,9 @@ function AttachmentPlaceholder({ label, name }: { label: string; name?: string }
   );
 }
 
+/** Counts the times a quoted message was shown in a result. */
+let resultReplyVisits = 0;
+
 function ResultReply({
   roomId,
   eventId,
@@ -191,24 +194,24 @@ function ResultReply({
   // Read again when the users the account ignores change: nothing of theirs
   // is quoted, all of it again once they are no longer ignored.
   const ignoredKey = useIgnoredUsers().join('\n');
-  const {
-    data: parent,
-    isPending,
-    isError,
-  } = useQuery({
-    queryKey: ['result-reply', account, roomId, eventId, ignoredKey],
-    // As the homeserver has it now: a copy held here may predate an edit or
-    // a deletion, as v1.9.3 fetched the quoted message. Not kept once no
-    // result shows it, so that coming back never shows an older answer
-    // first; and a failed read shows no earlier one.
+  // Read anew each time the result is shown: an answer held from an earlier
+  // visit, or a read still under way when it ended, may predate a deletion.
+  const [visit] = useState(() => {
+    resultReplyVisits += 1;
+    return resultReplyVisits;
+  });
+  const { data: parent, isError } = useQuery({
+    queryKey: ['result-reply', account, roomId, eventId, ignoredKey, visit],
+    // As the homeserver has it now, as v1.9.3 fetched the quoted message;
+    // not kept once no result shows it.
     queryFn: () => command('event.item', { roomId, eventId, fresh: true }),
     gcTime: 0,
   });
 
   let quoted: Embedded;
-  if (parent && !isError)
-    quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
-  else quoted = { t: isPending ? 'loading' : 'unavailable' };
+  if (isError) quoted = { t: 'unavailable' };
+  else if (parent) quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
+  else quoted = { t: 'loading' };
   return (
     <EmbeddedReply
       roomId={roomId}

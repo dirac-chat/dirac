@@ -1066,6 +1066,23 @@ impl Active {
         if event.as_ref().is_some_and(is_redacted) {
             return false;
         }
+        // Nothing of someone the account ignores, also ignored since the
+        // event arrived (on any device). The cache is emptied when the
+        // ignore list changes: the homeserver is asked then, and it gives
+        // no event of an ignored user.
+        let sender = match &event {
+            Some(event) => event.sender(),
+            None => match room.load_or_fetch_event(&event_id, None).await {
+                Ok(event) => event.sender(),
+                Err(error) if super::replies::refused(&error) => return false,
+                Err(_) => None,
+            },
+        };
+        if let Some(sender) = sender
+            && self.client.is_user_ignored(&sender).await
+        {
+            return false;
+        }
         let links = event.as_ref().map(Links::of_event);
         !notification_id_was_read(&room, &event_id, links.as_ref(), None, DELIVERY_READ_CHUNKS)
             .await
@@ -1394,6 +1411,77 @@ mod tests {
     use serde_json::json;
 
     use super::{Newest, RoomId, Told, is_mute, take_sent};
+
+    /// A banner waiting to be shown is not shown for someone the account
+    /// ignored since: whether the homeserver no longer gives their event, or
+    /// still does.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_banner_for_someone_ignored_meanwhile() {
+        use dirac_protocol::notifications::CanDeliverParams;
+        use matrix_sdk::ruma::{events::GlobalAccountDataEventType, user_id};
+
+        const ROOM: &str = "!hall:example.org";
+        let event = |id: &str, sender: &str| {
+            json!({
+                "type": "m.room.message", "event_id": id, "room_id": ROOM,
+                "sender": sender, "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": "words" },
+            })
+        };
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
+            let path = request.path.as_str();
+            if request.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": ROOM })))
+            } else if path.ends_with("/event/$refused") || path.contains("/context/") {
+                Some((404, json!({ "errcode": "M_NOT_FOUND", "error": "ignored" })))
+            } else if path.ends_with("/event/$given") {
+                Some((200, event("$given", "@other:example.org")))
+            } else if path.ends_with("/event/$friendly") {
+                Some((200, event("$friendly", "@friend:example.org")))
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(ROOM).unwrap())
+            .await
+            .unwrap();
+        let mut changes = matrix_sdk_base::StateChanges::default();
+        changes.account_data.insert(
+            GlobalAccountDataEventType::IgnoredUserList,
+            Raw::new(&json!({
+                "type": "m.ignored_user_list",
+                "content": { "ignored_users": { "@other:example.org": {} } },
+            }))
+            .unwrap()
+            .cast_unchecked(),
+        );
+        active
+            .client
+            .state_store()
+            .save_changes(&changes)
+            .await
+            .unwrap();
+        assert!(
+            active
+                .client
+                .is_user_ignored(user_id!("@other:example.org"))
+                .await
+        );
+        let can = |event_id: &str| {
+            active.can_deliver(CanDeliverParams {
+                room_id: ROOM.to_owned(),
+                event_id: event_id.to_owned(),
+            })
+        };
+        assert!(!can("$refused").await, "the homeserver no longer gives it");
+        assert!(!can("$given").await, "its sender is ignored");
+        assert!(can("$friendly").await, "someone else's is shown");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_late_key_cannot_notify_about_a_deleted_message() {
