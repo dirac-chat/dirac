@@ -1,6 +1,7 @@
 import React, {
   ChangeEventHandler,
   MouseEventHandler,
+  ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -25,6 +26,7 @@ import {
   Tooltip,
   TooltipProvider,
   config,
+  toRem,
 } from 'folds';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import classNames from 'classnames';
@@ -74,6 +76,8 @@ type MemberDrawerHeaderProps = {
   joinedCount?: number;
   onClose: () => void;
 };
+const countLabelOf = (joinedCount?: number) =>
+  joinedCount ? `${millify(joinedCount)} Members` : 'Members';
 function MemberDrawerHeader({ joinedCount, onClose }: MemberDrawerHeaderProps) {
   const label = joinedCount ? `${millify(joinedCount)} Members` : 'Members';
   return (
@@ -178,12 +182,28 @@ type MembersDrawerProps = {
   onClose: () => void;
   /** Takes the width it is given instead of the width of a side panel. */
   fill?: boolean;
+  /**
+   * The room header's search bar, above the list beside the room: the list
+   * then shows its member count where its name field was, and the field
+   * behind a magnifier.
+   */
+  topBar?: ReactNode;
 };
-function MemberList({ roomId, details }: { roomId: string; details?: RoomDetails }) {
+function MemberList({
+  roomId,
+  details,
+  countLabel,
+}: {
+  roomId: string;
+  details?: RoomDetails;
+  /** Shown in place of the name field until the magnifier asks for it. */
+  countLabel?: string;
+}) {
   const members = useMembers(roomId);
   const typing = useTypingUsers(roomId);
   const scrollRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const [findingMember, setFindingMember] = useState(false);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
 
   const powerLevels = (details?.powerLevels as IPowerLevels | undefined) ?? NO_POWER_LEVELS;
@@ -389,42 +409,78 @@ function MemberList({ roomId, details }: { roomId: string; details?: RoomDetails
                 )}
               </UseStateProvider>
             </Box>
-            <Box direction="Column" gap="100">
-              <Input
-                ref={searchInputRef}
-                id="members-drawer-search"
-                name="members-drawer-search"
-                onChange={handleSearchChange}
-                style={{ paddingRight: config.space.S200 }}
-                placeholder="Type name..."
-                variant="Surface"
-                size="400"
-                radii="400"
-                before={<Icon size="50" src={Icons.Search} />}
-                after={
-                  result && (
-                    <Chip
-                      variant={result.items.length > 0 ? 'Success' : 'Critical'}
-                      size="400"
-                      radii="Pill"
-                      aria-pressed
-                      onClick={() => {
-                        if (searchInputRef.current) {
-                          searchInputRef.current.value = '';
-                          searchInputRef.current.focus();
-                        }
-                        resetSearch();
-                      }}
-                      after={<Icon size="50" src={Icons.Cross} />}
-                    >
-                      <Text size="B300">{`${result.items.length || 'No'} ${
-                        result.items.length === 1 ? 'Result' : 'Results'
-                      }`}</Text>
-                    </Chip>
-                  )
-                }
-              />
-            </Box>
+            {countLabel !== undefined && !findingMember ? (
+              <Box alignItems="Center" gap="200" style={{ minHeight: toRem(36) }}>
+                <Box grow="Yes">
+                  <Text size="L400" priority="300" truncate>
+                    {countLabel}
+                  </Text>
+                </Box>
+                <IconButton
+                  size="300"
+                  radii="300"
+                  variant="Background"
+                  aria-label="Find a member"
+                  onClick={() => setFindingMember(true)}
+                >
+                  <Icon size="100" src={Icons.Search} />
+                </IconButton>
+              </Box>
+            ) : (
+              <Box direction="Column" gap="100">
+                <Input
+                  ref={searchInputRef}
+                  // eslint-disable-next-line jsx-a11y/no-autofocus
+                  autoFocus={countLabel !== undefined}
+                  id="members-drawer-search"
+                  name="members-drawer-search"
+                  onChange={handleSearchChange}
+                  style={{ paddingRight: config.space.S200 }}
+                  placeholder="Type name..."
+                  variant="Surface"
+                  size="400"
+                  radii="400"
+                  before={<Icon size="50" src={Icons.Search} />}
+                  after={
+                    countLabel !== undefined && !result ? (
+                      <IconButton
+                        size="300"
+                        radii="300"
+                        variant="Surface"
+                        aria-label="Show the member count"
+                        onClick={() => {
+                          resetSearch();
+                          setFindingMember(false);
+                        }}
+                      >
+                        <Icon size="50" src={Icons.Cross} />
+                      </IconButton>
+                    ) : (
+                      result && (
+                        <Chip
+                          variant={result.items.length > 0 ? 'Success' : 'Critical'}
+                          size="400"
+                          radii="Pill"
+                          aria-pressed
+                          onClick={() => {
+                            if (searchInputRef.current) {
+                              searchInputRef.current.value = '';
+                              searchInputRef.current.focus();
+                            }
+                            resetSearch();
+                          }}
+                          after={<Icon size="50" src={Icons.Cross} />}
+                        >
+                          <Text size="B300">{`${result.items.length || 'No'} ${
+                            result.items.length === 1 ? 'Result' : 'Results'
+                          }`}</Text>
+                        </Chip>
+                      )
+                    )
+                  }
+                />
+              </Box>
+            )}
           </Box>
 
           <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
@@ -512,7 +568,7 @@ function MemberList({ roomId, details }: { roomId: string; details?: RoomDetails
  * so membership and power level changes re-render the list and not the
  * room beside it.
  */
-export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
+export function MembersDrawer({ roomId, onClose, fill, topBar }: MembersDrawerProps) {
   const summary = useRoomSummary(roomId);
   const details = useRoomDetails(roomId);
   const joinedCount = details?.summary.joinedCount || summary?.joinedCount;
@@ -528,8 +584,24 @@ export function MembersDrawer({ roomId, onClose, fill }: MembersDrawerProps) {
       direction="Column"
       data-testid="members-drawer"
     >
-      <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
-      <MemberList key={roomId} roomId={roomId} details={details} />
+      {topBar ? (
+        <Header
+          className={css.MembersDrawerHeader}
+          variant="Background"
+          size="600"
+          style={{ paddingRight: config.space.S300 }}
+        >
+          {topBar}
+        </Header>
+      ) : (
+        <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
+      )}
+      <MemberList
+        key={roomId}
+        roomId={roomId}
+        details={details}
+        countLabel={topBar ? countLabelOf(joinedCount) : undefined}
+      />
     </Box>
   );
 }

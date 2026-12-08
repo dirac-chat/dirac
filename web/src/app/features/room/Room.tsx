@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
-import { Box, Line, Spinner, config } from 'folds';
+import { Box, Line, Spinner, color, config } from 'folds';
 import { useAtom, useAtomValue } from 'jotai';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { RoomView } from './RoomView';
@@ -33,6 +33,9 @@ import { useRoomNavigate } from '../../hooks/useRoomNavigate';
 import { useAccount, useStreamItems, useStreamStatus } from '../../../backend/hooks';
 import { getSpacePath } from '../../pages/pathUtils';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
+import { SearchColumn } from './side-search/SearchColumn';
+import { HeaderSearchBar } from './side-search/HeaderSearchBar';
+import { useSideSearch } from './side-search/sideSearch';
 
 /**
  * The calls repair of a room created in no space whose form was closed
@@ -72,7 +75,12 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
 
   // A wide window has room for the member list beside the room, and keeps
   // it there from room to room. Elsewhere it opens over the room.
-  const desktop = useScreenSizeContext() === ScreenSize.Desktop;
+  const screenSize = useScreenSizeContext();
+  const desktop = screenSize === ScreenSize.Desktop;
+  // A search beside the room takes the member list's place while it is open;
+  // a narrower window shows it over the room's right side. A phone keeps
+  // its full-page search.
+  const searchOpen = useSideSearch().open && screenSize !== ScreenSize.Mobile;
   const [membersBeside, setMembersBeside] = useSetting(settingsAtom, 'isPeopleDrawer');
   const [membersOverlayRoom, setMembersOverlayRoom] = useState<string>();
   const membersOver = membersOverlayRoom === roomId;
@@ -85,7 +93,7 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   };
 
   return (
-    <Box grow="Yes">
+    <Box grow="Yes" style={{ position: 'relative' }}>
       {callView && (desktop || !chat) && (
         <RoomView
           key="call"
@@ -126,11 +134,41 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
           callChat={chat}
         />
       )}
-      {desktop && membersBeside && !chat && (
+      {desktop && searchOpen && !chat && (
+        <>
+          <Line variant="Background" direction="Vertical" size="300" />
+          <PanelErrorBoundary label="Search" resetKeys={[roomId]}>
+            <SearchColumn room={room} direct={direct} />
+          </PanelErrorBoundary>
+        </>
+      )}
+      {!desktop && searchOpen && (
+        <Box
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            bottom: 0,
+            zIndex: 2,
+            maxWidth: '100%',
+            backgroundColor: color.Background.Container,
+            boxShadow: `-${config.borderWidth.B300} 0 0 ${color.Background.ContainerLine}, 0 0 ${config.space.S600} rgba(0, 0, 0, 0.18)`,
+          }}
+        >
+          <PanelErrorBoundary label="Search" resetKeys={[roomId]}>
+            <SearchColumn room={room} direct={direct} overlay />
+          </PanelErrorBoundary>
+        </Box>
+      )}
+      {desktop && membersBeside && !chat && !searchOpen && (
         <>
           <Line variant="Background" direction="Vertical" size="300" />
           <PanelErrorBoundary label="Member list" resetKeys={[roomId]}>
-            <MembersDrawer roomId={roomId} onClose={() => setMembersBeside(false)} />
+            <MembersDrawer
+              roomId={roomId}
+              onClose={() => setMembersBeside(false)}
+              topBar={<HeaderSearchBar key={roomId} room={room} direct={direct} />}
+            />
           </PanelErrorBoundary>
         </>
       )}

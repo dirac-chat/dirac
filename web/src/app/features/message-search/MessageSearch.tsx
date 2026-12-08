@@ -76,6 +76,8 @@ import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
 import { unchangedSearchGroups, usePublicSearchChanges } from './usePublicSearchChanges';
+import { DrawerOrModal } from '../../components/drawer/DrawerOrModal';
+import { sideSearchCarried } from '../room/side-search/sideSearch';
 import {
   CURSOR_PAGES,
   CURSOR_PARAM,
@@ -380,12 +382,19 @@ function SearchModeTabs({
   );
 }
 
+/** The search shown in a column beside a room, its bar in the room's header. */
+export type SearchColumnControls = {
+  onClose: () => void;
+  onFullPage: () => void;
+};
+
 type MessageSearchProps = {
   defaultRoomsFilterName: string;
   allowGlobal?: boolean;
   rooms: string[];
   senders?: string[];
   scrollRef: RefObject<HTMLDivElement | null>;
+  column?: SearchColumnControls;
 };
 export function MessageSearch({
   defaultRoomsFilterName,
@@ -393,6 +402,7 @@ export function MessageSearch({
   rooms,
   senders,
   scrollRef,
+  column,
 }: MessageSearchProps) {
   const account = useAccount();
   const ignored = useStreamValue('accountData', { type: 'm.ignored_user_list' }, account) as
@@ -464,6 +474,8 @@ export function MessageSearch({
     [setRouteSearchParams]
   );
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
+  // Beside a room the filters open over it, asked for by the bar or here.
+  const [filtersOpen, setFiltersOpen] = useState(() => searchParams.get('filters') === '1');
   const { navigateRoom } = useRoomNavigate();
   const isGlobal = searchPathSearchParams.global === 'true';
   const routeSearchMode = parseSearchMode(searchPathSearchParams.mode);
@@ -1290,7 +1302,7 @@ export function MessageSearch({
           onChange={handleSearchModeChange}
           encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
         />
-        {showSearch && !noRoomsInScope && (
+        {showSearch && !noRoomsInScope && !column && (
           <>
             <SearchInput
               active={!!msgSearchParams.term}
@@ -1335,6 +1347,91 @@ export function MessageSearch({
               onBeforeDateTimeChange={handleBeforeDateTimeChange}
             />
           </>
+        )}
+        {column && (
+          <Box alignItems="Center" gap="200">
+            <Button
+              size="300"
+              radii="300"
+              variant="Secondary"
+              fill="Soft"
+              before={<Icon size="100" src={Icons.Filter} />}
+              onClick={() => setFiltersOpen(true)}
+            >
+              <Text size="B300">Filters</Text>
+            </Button>
+            <Box grow="Yes" />
+            <IconButton
+              size="300"
+              radii="300"
+              variant="SurfaceVariant"
+              aria-label="Open the full search"
+              onClick={column.onFullPage}
+            >
+              <Icon size="100" src={Icons.External} />
+            </IconButton>
+            <IconButton
+              size="300"
+              radii="300"
+              variant="SurfaceVariant"
+              aria-label="Close the search"
+              onClick={column.onClose}
+            >
+              <Icon size="100" src={Icons.Cross} />
+            </IconButton>
+          </Box>
+        )}
+        {column && (
+          <DrawerOrModal
+            open={filtersOpen}
+            requestClose={() => setFiltersOpen(false)}
+            scope="search-filters"
+            label="Search filters"
+            modalSize="500"
+            modalFlexHeight
+          >
+            <Box direction="Column" gap="300" style={{ padding: config.space.S400 }}>
+              <Text size="H4">Search filters</Text>
+              <SearchFilters
+                defaultRoomsFilterName={defaultRoomsFilterName}
+                allowGlobal={allowGlobal}
+                roomList={roomList}
+                selectedRooms={searchParamRooms}
+                onSelectedRoomsChange={handleSelectedRoomsChange}
+                global={isGlobal}
+                onGlobalChange={handleGlobalChange}
+                order={msgSearchParams.order}
+                onOrderChange={handleOrderChange}
+                allowOldest={searchMode === 'encrypted'}
+                encryptedFilters={searchMode === 'encrypted'}
+                selectedSenders={searchMode === 'encrypted' ? searchParamsSenders : undefined}
+                onSelectedSendersChange={handleSelectedSendersChange}
+                selectedMentionedUserIds={
+                  searchMode === 'encrypted' ? searchParamsMentions : undefined
+                }
+                onSelectedMentionedUserIdsChange={handleSelectedMentionsChange}
+                selectedDomains={searchMode === 'encrypted' ? searchParamsDomains : undefined}
+                onSelectedDomainsChange={handleSelectedDomainsChange}
+                reactionFilters={searchMode === 'encrypted' ? searchParamsReactions : undefined}
+                onReactionFiltersChange={handleReactionFiltersChange}
+                mentionedUser={msgSearchParams.mentionedUser}
+                onMentionedUserChange={handleMentionedUserChange}
+                mentionedRoom={msgSearchParams.mentionedRoom}
+                onMentionedRoomChange={handleMentionedRoomChange}
+                selectedHasTypes={searchMode === 'encrypted' ? searchParamsHasTypes : undefined}
+                onSelectedHasTypesChange={handleHasTypesChange}
+                afterDateTime={searchMode === 'encrypted' ? afterDateTime : undefined}
+                onAfterDateTimeChange={handleAfterDateTimeChange}
+                beforeDateTime={searchMode === 'encrypted' ? beforeDateTime : undefined}
+                onBeforeDateTimeChange={handleBeforeDateTimeChange}
+              />
+              <Box justifyContent="End">
+                <Button size="300" radii="300" onClick={() => setFiltersOpen(false)}>
+                  <Text size="B300">Done</Text>
+                </Button>
+              </Box>
+            </Box>
+          </DrawerOrModal>
         )}
       </Box>
 
@@ -1483,6 +1580,7 @@ export function MessageSearch({
         )}
 
       {showSearch &&
+        !column &&
         !noRoomsInScope &&
         !msgSearchParams.term &&
         !hasEncryptedFilters &&
@@ -1586,7 +1684,17 @@ export function MessageSearch({
                       notePlace(eventId);
                       // Back from the result comes to it.
                       writeCursor(eventId);
-                      navigateRoom(roomId, eventId, undefined, threadRootId);
+                      navigateRoom(
+                        roomId,
+                        eventId,
+                        undefined,
+                        threadRootId,
+                        column
+                          ? {
+                              search: sideSearchCarried(location.search),
+                            }
+                          : undefined
+                      );
                     }}
                     showReplyContext
                     legacyUsernameColor={mDirects.has(groupRoom.roomId)}

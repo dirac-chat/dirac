@@ -7,7 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { FocusTrap } from 'focus-trap-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useAtom } from 'jotai';
 import {
   Box,
@@ -71,6 +71,8 @@ import { useRooms } from '../../hooks/useRooms';
 import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pages/pathUtils';
 import { _SearchPathSearchParams } from '../../pages/paths';
+import { HeaderSearchBar } from './side-search/HeaderSearchBar';
+import { SIDE_PARAM, useSideSearch, withoutSideSearch } from './side-search/sideSearch';
 
 /** The dialogs the room menu opens; the header holds them, not the menu. */
 type RoomDialog = 'invite' | 'jump' | 'leave';
@@ -359,6 +361,18 @@ export function RoomViewHeader({
     const path = spaceId ? getSpaceSearchPath(aliasOrRoomId(rooms, spaceId)) : getHomeSearchPath();
     navigate(withSearchParam(path, searchParams));
   };
+  // A wide window has the search bar in the header, above the member list's
+  // place; a narrower one keeps a button that opens the bar and its results
+  // over the room's right side. A phone opens the full-page search.
+  const location = useLocation();
+  const sideSearch = useSideSearch();
+  const desktop = screenSize === ScreenSize.Desktop;
+  const barInHeader = desktop && !membersOpen && !sideSearch.open;
+  const openSideSearch = () => {
+    const next = withoutSideSearch(sideSearch.params);
+    next.set(SIDE_PARAM, '1');
+    navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
+  };
 
   // Get the room's routing servers on entry and refresh when the menu
   // opens. If a lookup is already running, both callers share its result.
@@ -645,26 +659,29 @@ export function RoomViewHeader({
               </FocusTrap>
             }
           />
-          <TooltipProvider
-            position="Bottom"
-            offset={4}
-            tooltip={
-              <Tooltip>
-                <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
-              </Tooltip>
-            }
-          >
-            {(triggerRef) => (
-              <IconButton
-                fill="None"
-                ref={triggerRef}
-                onClick={handleSearchClick}
-                aria-label="Search in this room"
-              >
-                <Icon size="400" src={Icons.MessageSearch} />
-              </IconButton>
-            )}
-          </TooltipProvider>
+          {!desktop && (
+            <TooltipProvider
+              position="Bottom"
+              offset={4}
+              tooltip={
+                <Tooltip>
+                  <Text>Search in {`${direct ? '@' : '#'}${name}`}</Text>
+                </Tooltip>
+              }
+            >
+              {(triggerRef) => (
+                <IconButton
+                  fill="None"
+                  ref={triggerRef}
+                  onClick={phone ? handleSearchClick : openSideSearch}
+                  aria-label="Search in this room"
+                  aria-pressed={!phone && sideSearch.open}
+                >
+                  <Icon size="400" src={Icons.MessageSearch} filled={!phone && sideSearch.open} />
+                </IconButton>
+              )}
+            </TooltipProvider>
+          )}
           {!phone && (
             <TooltipProvider
               position="Bottom"
@@ -738,6 +755,11 @@ export function RoomViewHeader({
               </FocusTrap>
             }
           />
+          {barInHeader && (
+            <Box shrink="No" alignItems="Center" style={{ width: toRem(244) }}>
+              <HeaderSearchBar key={room.roomId} room={room} direct={direct} />
+            </Box>
+          )}
           {dialog === 'invite' && (
             <InviteUserPrompt roomId={room.roomId} requestClose={() => setDialog(undefined)} />
           )}
