@@ -113,6 +113,7 @@ import {
   dividerAfter,
   dividerAtMarker,
   dividerKey,
+  openingDivider,
   isKeyOf,
   groupImages,
   isShown,
@@ -978,34 +979,19 @@ export function RoomTimeline({
   );
   const opensUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
   const { fullyReadEventId: openingReadId } = details;
-  const openingDivider = useMemo((): DividerBoundary | null | undefined => {
+  const opening = useMemo((): DividerBoundary | null | undefined => {
     if (!mainTimeline || visitDivider !== undefined || status !== 'ready') return undefined;
-    const events = items.filter((entry) => entry.kind === 'event');
-    // Nothing loaded yet to place the line among.
-    if (events.length === 0) return undefined;
-    const untilId = dividerKey(events[events.length - 1]);
-    if (openingReadId) {
-      const after = dividerAfter(items, openingReadId);
-      if (after !== undefined) return after;
-      // Unread, with the read marker further back than what is loaded: the
-      // line goes after it once older messages are loaded, above nothing
-      // newer than what there is now.
-      return opensUnread ? { untilId, readId: openingReadId } : null;
-    }
-    // No read marker of the account's: the timeline's, from the receipt.
-    const atMarker = dividerAtMarker(items);
-    if (atMarker) return atMarker;
-    return readMarkerIndex(items) >= 0 ? { untilId } : null;
+    return openingDivider(items, opensUnread, openingReadId);
   }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId]);
   // Once taken, the visit's line holds, `null` (no line) as well.
-  const visitOrOpening = visitDivider !== undefined ? visitDivider : openingDivider;
+  const visitOrOpening = visitDivider !== undefined ? visitDivider : opening;
   const rowDivider = mainTimeline ? visitOrOpening : undefined;
   useLayoutEffect(() => {
-    if (visitDivider !== undefined || openingDivider === undefined) return;
+    if (visitDivider !== undefined || opening === undefined) return;
     // eslint-disable-next-line no-param-reassign
-    visit.divider = openingDivider;
-    setVisitDivider(openingDivider);
-  }, [visit, visitDivider, openingDivider]);
+    visit.divider = opening;
+    setVisitDivider(opening);
+  }, [visit, visitDivider, opening]);
   // The read marker further back comes with older messages: the line stays
   // where it showed then.
   useLayoutEffect(() => {

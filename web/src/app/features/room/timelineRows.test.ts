@@ -8,6 +8,7 @@ import {
   dividerAtMarker,
   dividerKey,
   groupImages,
+  openingDivider,
   reachedStart,
   readMarkerIndex,
   rowForEvent,
@@ -243,6 +244,19 @@ test("the line goes after the account's read marker, wherever the marker item wa
   });
   assert.equal(dividerAfter([first, newest], readId), undefined);
   assert.equal(dividerAfter([first, read], readId), null);
+});
+
+test('a room that opens read has no line, whatever its read marker says', () => {
+  const read = event('@a:test', NOON);
+  const later = event('@a:test', NOON + 1);
+  const readId = (read.kind === 'event' && read.eventId) || '';
+  // A marker left behind on a homeserver that keeps an older one.
+  assert.equal(openingDivider([read, marker, later], false, readId), null);
+  assert.deepEqual(openingDivider([read, marker, later], true, readId), {
+    beforeId: dividerKey(later),
+    untilId: dividerKey(later),
+  });
+  assert.equal(openingDivider([], true, readId), undefined);
 });
 
 test('a line waiting for a marker further back goes no lower than where it was taken', () => {

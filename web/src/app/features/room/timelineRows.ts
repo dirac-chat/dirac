@@ -307,6 +307,36 @@ export const dividerAfter = (
 };
 
 /**
+ * Where a visit of a room puts its "New Messages" line, from what the room
+ * holds when it first shows. Undefined while nothing is loaded yet; `null`
+ * for no line. A room that opens read has none, whatever its read marker
+ * says: a marker can be left behind (a homeserver that keeps an older one, a
+ * read by receipt only), and is never on its own a sign of unread messages.
+ */
+export const openingDivider = (
+  items: ReadonlyArray<TimelineItem>,
+  opensUnread: boolean,
+  readId: string | undefined
+): DividerBoundary | null | undefined => {
+  const events = items.filter((entry) => entry.kind === 'event');
+  if (events.length === 0) return undefined;
+  if (!opensUnread) return null;
+  const untilId = dividerKey(events[events.length - 1]);
+  if (readId) {
+    const after = dividerAfter(items, readId);
+    if (after !== undefined) return after;
+    // The read marker is further back than what is loaded: the line goes
+    // after it once older messages are loaded, above nothing newer than what
+    // there is now.
+    return { untilId, readId };
+  }
+  // No read marker of the account's: the timeline's, from the receipt.
+  const atMarker = dividerAtMarker(items);
+  if (atMarker) return atMarker;
+  return readMarkerIndex(items) >= 0 ? { untilId } : null;
+};
+
+/**
  * The row to open on for an event: its own, or, when it is not shown (such
  * as the event that created the room), the first row after it, else the last
  * one before it. Undefined when the event is not among the items.
