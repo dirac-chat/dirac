@@ -454,7 +454,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   assert.equal(readFileSync(join(f.root, 'app/proguard-dirac-backend.pro'), 'utf8'), DIRAC_BACKEND_RULES);
   const natives = readFileSync(new URL('../backend/host-tauri/src/android.rs', import.meta.url), 'utf8');
   const externals = [...kotlin.matchAll(/external fun (\w+)\(/g)].map((m) => m[1]);
-  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativePush', 'nativeSetPushToken']);
+  assert.deepEqual(externals, ['nativeStart', 'nativeOnScreen', 'nativePush', 'nativeCatchUp', 'nativeSetPushToken']);
   for (const name of externals) {
     assert.match(natives, new RegExp(`fn Java_chat_dirac_backend_DiracBackend_${name}<`), name);
   }
@@ -465,6 +465,7 @@ test('DiracBackend: written by the script, its native methods are the backend\'s
   ]) {
     assert.ok(kotlin.includes(signature), signature);
   }
+  assert.match(kotlin, /fun catchUp\(\s*context: Context,\s*tag: String,\s*rooms: String,\s*done: PushDone\? = null,\s*budgetMs: Long = PUSH_BUDGET_MS\s*\)/);
   assert.match(kotlin, /fun push\(\s*context: Context,\s*tag: String,\s*roomId: String\?,\s*eventId: String\?,\s*unread: Int,\s*highPriority: Boolean,\s*done: PushDone\? = null,\s*budgetMs: Long = PUSH_BUDGET_MS\s*\)/);
   // The shell, and only the shell, can start the backend without a window.
   const manifest = readFileSync(f.manifest, 'utf8');

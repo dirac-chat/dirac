@@ -116,6 +116,33 @@ object DiracBackend {
     }
   }
 
+  // Alerts of the account \`tag\` that the push queue collapsed into one:
+  // the backend announces what is still unread in \`rooms\` (a line
+  // "count<TAB>room" for each, the room's \`count\` most recent alerts; none
+  // for every room) by its own rules, as it does a push. \`done\` and
+  // \`budgetMs\` as for \`push\`.
+  @JvmStatic
+  @JvmOverloads
+  fun catchUp(
+    context: Context,
+    tag: String,
+    rooms: String,
+    done: PushDone? = null,
+    budgetMs: Long = PUSH_BUDGET_MS
+  ) {
+    val once = done?.let { OncePushDone(it) }
+    try {
+      if (!start(context)) {
+        once?.done(false)
+        return
+      }
+      nativeCatchUp(tag, rooms, once, budgetMs)
+    } catch (error: Throwable) {
+      Log.e(TAG, "a catch-up could not be handed to the backend", error)
+      once?.done(false)
+    }
+  }
+
   // This install's push token for \`platform\` ("fcm"), or null when the
   // platform took it back. Every signed-in account's pusher follows it.
   @JvmStatic
@@ -153,6 +180,8 @@ object DiracBackend {
     done: PushDone?,
     budgetMs: Long
   )
+
+  @JvmStatic private external fun nativeCatchUp(tag: String, rooms: String, done: PushDone?, budgetMs: Long)
 
   @JvmStatic private external fun nativeSetPushToken(platform: String, appId: String, token: String?, order: Long)
 }

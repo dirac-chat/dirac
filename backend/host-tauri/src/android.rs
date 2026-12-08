@@ -273,6 +273,52 @@ pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativePush<'local>(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// `DiracBackend.nativeCatchUp(tag, rooms, done, budgetMs)`: the account
+/// of `tag`, whose oldest alerts the push queue collapsed, caught up
+/// (`Backend::catch_up_within`). `rooms` holds a line "count<TAB>room" for
+/// each room, and nothing for every room. `done` as for `nativePush`.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_chat_dirac_backend_DiracBackend_nativeCatchUp<'local>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    tag: JString<'local>,
+    rooms: JString<'local>,
+    done: JObject<'local>,
+    budget_ms: jlong,
+) {
+    let deadline = std::time::Instant::now()
+        + std::time::Duration::from_millis(u64::try_from(budget_ms).unwrap_or(0));
+    env.with_env(|env| -> Result<(), jni::errors::Error> {
+        let tag = tag.try_to_string(env)?;
+        let rooms = process::catch_up_rooms(&rooms.try_to_string(env)?);
+        let done = Done(
+            (!done.is_null())
+                .then(|| env.new_global_ref(&done))
+                .transpose()?,
+        );
+        tauri::async_runtime::spawn(async move {
+            let handled = match process::current() {
+                Some(process) => match process.backend().await {
+                    Ok(backend) => {
+                        let budget = deadline.saturating_duration_since(std::time::Instant::now());
+                        let outcome = backend.catch_up_within(tag, rooms, budget).await;
+                        tracing::info!(?outcome, "a catch-up was handled");
+                        process::handled(&outcome)
+                    }
+                    Err(error) => {
+                        tracing::error!(%error, "a catch-up came, and the backend did not start");
+                        false
+                    }
+                },
+                None => false,
+            };
+            done.tell(handled);
+        });
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The order of the last token change the backend was given: one handed
 /// over earlier but arriving later is dropped.
 static TOKEN_ORDER: tokio::sync::Mutex<i64> = tokio::sync::Mutex::const_new(0);

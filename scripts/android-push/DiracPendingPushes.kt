@@ -1,11 +1,11 @@
 package chat.dirac
 
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.io.UTFDataFormatException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
@@ -17,44 +17,61 @@ internal data class DiracPendingPush(
     val payload: DiracPushPayload,
     val highPriority: Boolean,
     val receivedAt: Long,
+    /**
+     * For a catch-up marker: the rooms whose oldest alerts it stands for,
+     * each with how many (at most [DiracPendingPushes.ROOM_CATCH_UP]), or
+     * [DiracPendingPushes.EVERY_ROOM] alone for every room.
+     */
+    val catchUp: Map<String, Int>? = null,
 ) {
     /** A count-only push saying that nothing of the account is unread. */
-    val isClear: Boolean get() = payload.eventId == null
+    val isClear: Boolean get() = catchUp == null && payload.eventId == null
+
+    /** Alerts of the account collapsed into one: the backend catches up. */
+    val isCatchUp: Boolean get() = catchUp != null
+
+    val isEvent: Boolean get() = catchUp == null && payload.eventId != null
 }
 
 /** What recording a push came to: its record, and whether it is a new one. */
 internal data class DiracRecorded(val push: DiracPendingPush, val added: Boolean)
 
 /**
- * The pushes that reached this device and are not yet retired, one file each,
- * in arrival order. A record goes only when the backend's outcome retires it
- * ([acknowledge]); nothing here drops one that is still owed. The disk stays
- * bounded by what is owed: a push already queued (the same event, or a clear
- * right behind a clear still waiting) adds no record.
+ * The pushes that reached this device and are not yet retired, in arrival
+ * order, in one journal file: one line per record added or retired, synced
+ * to disk before the call returns. A record goes when the backend's outcome
+ * retires it ([acknowledge]). What is owed is the user's knowledge that
+ * unread messages exist, so each account keeps at most [ACCOUNT_ALERTS]
+ * alerts: beyond them its oldest collapse into one catch-up marker, for
+ * which the backend announces what is still unread in those rooms. A clear
+ * is never collapsed; no account's alerts touch another's.
  */
-internal class DiracPendingPushes(private val directory: File) {
-    // All callers share one store in the app process. The filename provides
-    // FIFO order and the random suffix identifies retries in debug diagnostics.
+internal class DiracPendingPushes(private val journal: File, private val legacy: File? = null) {
+    // All callers share one store in the app process. The key provides FIFO
+    // order and the random suffix identifies retries in debug diagnostics.
     private var sequence = 0L
-    // Each account's records by key, read from disk once per process.
+    // Each account's records by key, read from the journal once per process.
     private var accounts: MutableMap<String, TreeMap<String, DiracPendingPush>>? = null
     // Keys with the backend now, whoever handed them over.
     private val handing = mutableSetOf<String>()
-    // Record files that could not be read yet (not corrupt): still owed.
-    private val unreadable = mutableSetOf<String>()
+    // Lines in the journal that no longer hold a live record.
+    private var dead = 0
+    // The journal could not be read for now (not corrupt): still owed.
+    private var unreadable = false
 
-    /** Records cut short or garbled, or left half written, removed at load. */
+    /** Lines cut short or garbled, removed at load. */
     var removedAtLoad = 0
         private set
 
     @Synchronized
     fun record(payload: DiracPushPayload, highPriority: Boolean, receivedAt: Long): DiracRecorded {
-        val queued = loaded()[payload.tag]
+        val accounts = loaded() ?: throw IOException("the push queue cannot be read for now")
+        val queued = accounts[payload.tag]
         // The same event again (the count it carries may differ): its record,
         // waiting or with the backend, settles it either way.
         if (payload.eventId != null) {
             queued?.values?.firstOrNull {
-                it.payload.eventId == payload.eventId && it.payload.roomId == payload.roomId
+                it.isEvent && it.payload.eventId == payload.eventId && it.payload.roomId == payload.roomId
             }?.let { return DiracRecorded(it, false) }
         } else {
             // A clear waiting behind a waiting clear closes nothing more: the
@@ -63,69 +80,123 @@ internal class DiracPendingPushes(private val directory: File) {
                 return DiracRecorded(it, false)
             }
         }
-        Files.createDirectories(directory.toPath())
-        val key = "${(++sequence).toString().padStart(19, '0')}-${UUID.randomUUID()}"
-        val push = DiracPendingPush(key, payload, highPriority, receivedAt)
-        write(push)
-        loaded().getOrPut(payload.tag) { TreeMap() }[key] = push
+        val push = DiracPendingPush(newKey(++sequence), payload, highPriority, receivedAt)
+        append(listOf(addLine(push)))
+        accounts.getOrPut(payload.tag) { TreeMap() }[push.key] = push
+        if (push.isEvent) bound(payload.tag)
         return DiracRecorded(push, true)
     }
 
-    private fun write(push: DiracPendingPush) {
-        val temporary = File(directory, "${push.key}.tmp")
-        try {
-            FileOutputStream(temporary).use { stream ->
-                val data = DataOutputStream(stream)
-                data.writeUTF(push.payload.tag)
-                data.writeUTF(push.payload.roomId.orEmpty())
-                data.writeUTF(push.payload.eventId.orEmpty())
-                data.writeInt(push.payload.unread ?: -1)
-                data.writeBoolean(push.highPriority)
-                data.writeLong(push.receivedAt)
-                // Formerly a failure count; failures no longer retire a record.
-                data.writeInt(0)
-                data.flush()
-                stream.fd.sync()
+    // Keeps the account at ACCOUNT_ALERTS alerts: its oldest ones not with
+    // the backend collapse into its catch-up marker, which takes the place
+    // of the newest of them. The marker then never comes before a clear
+    // that came after one of its alerts, and a catch-up judges every alert
+    // by what is unread when it runs, so passing older clears loses nothing.
+    private fun bound(tag: String) {
+        val queued = loaded()?.get(tag) ?: return
+        val over = queued.values.count { it.isEvent } - ACCOUNT_ALERTS
+        if (over <= 0) return
+        val collapsed = queued.values.filter { it.isEvent && it.key !in handing }.take(over)
+        if (collapsed.isEmpty()) return
+        val old = queued.values.firstOrNull { it.isCatchUp && it.key !in handing }
+        val rooms = (old?.catchUp ?: emptyMap()).toMutableMap()
+        if (EVERY_ROOM !in rooms) {
+            for (push in collapsed) {
+                val room = push.payload.roomId ?: continue
+                rooms[room] = minOf(ROOM_CATCH_UP, (rooms[room] ?: 0) + 1)
             }
-            Files.move(temporary.toPath(), recordFile(push).toPath(), ATOMIC_MOVE)
-        } finally {
-            temporary.delete()
         }
+        val everyRoom = EVERY_ROOM in rooms || rooms.size > CATCH_UP_ROOMS
+        val newest = maxOf(collapsed.last().key, old?.key ?: "")
+        val marker = DiracPendingPush(
+            newKey(newest.substringBefore('-').toLong()),
+            DiracPushPayload(tag, null, null, null),
+            false,
+            collapsed.last().receivedAt,
+            if (everyRoom) mapOf(EVERY_ROOM to ROOM_CATCH_UP) else rooms,
+        )
+        // The marker first: a stop between the lines leaves alerts twice,
+        // never none.
+        val gone = collapsed + listOfNotNull(old)
+        append(listOf(addLine(marker)) + gone.map { "R\t${it.key}" })
+        gone.forEach { queued.remove(it.key) }
+        queued[marker.key] = marker
+        mergeClears(queued)
+    }
+
+    // Clears left side by side by a collapse: the first, still waiting,
+    // covers the next.
+    private fun mergeClears(queued: TreeMap<String, DiracPendingPush>) {
+        var previous: DiracPendingPush? = null
+        val merged = mutableListOf<DiracPendingPush>()
+        for (push in queued.values) {
+            if (push.isClear && previous?.isClear == true && previous.key !in handing) {
+                merged.add(push)
+            } else {
+                previous = push
+            }
+        }
+        if (merged.isEmpty()) return
+        append(merged.map { "R\t${it.key}" })
+        merged.forEach { queued.remove(it.key) }
     }
 
     @Synchronized
-    fun hasPending(): Boolean = loaded().isNotEmpty() || unreadable.isNotEmpty()
+    fun hasPending(): Boolean = loaded()?.isNotEmpty() ?: true
 
     @Synchronized
-    fun size(): Int = loaded().values.sumOf { it.size }
+    fun size(): Int = loaded()?.values?.sumOf { it.size } ?: 0
+
+    /**
+     * What a catch-up marker asks of the backend: for each room, how many of
+     * its newest messages to judge. A conversation shows its newest
+     * [ROOM_CATCH_UP]; the account's alerts kept for the room are among
+     * them, so only what they leave room for of the collapsed ones counts,
+     * and a room they fill needs nothing. Null for every room.
+     */
+    @Synchronized
+    fun catchUpRooms(marker: DiracPendingPush): Map<String, Int>? {
+        val rooms = marker.catchUp ?: return emptyMap()
+        if (EVERY_ROOM in rooms) return null
+        val kept = loaded()?.get(marker.payload.tag)?.values.orEmpty().filter { it.isEvent }
+        return rooms.mapNotNull { (room, collapsed) ->
+            val alerts = kept.count { it.payload.roomId == room }
+            if (alerts >= ROOM_CATCH_UP) null else room to minOf(ROOM_CATCH_UP, alerts + collapsed)
+        }.toMap()
+    }
+
+    /** Every live record, oldest first (diagnostics and tests). */
+    @Synchronized
+    fun all(): List<DiracPendingPush> = loaded()?.values?.flatMap { it.values }?.sortedBy { it.key }.orEmpty()
 
     /**
      * The next push to hand over of each account that has none with the
      * backend now (`busy`), oldest first. Within an account the pushes keep
-     * their order around clears: event pushes between two clears do not wait
-     * for each other, so one in `skipped` (tried in this run already) lets the
-     * next go; a clear waits for every earlier record of its account, and
-     * every later record waits for it.
+     * their order around clears: alerts between two clears do not wait for
+     * each other, so one in `skipped` (tried in this run already) lets the
+     * next go; a clear waits until every earlier record of its account was
+     * tried in this run (one that failed holds it no longer), and every
+     * later record waits for the clear.
      */
     @Synchronized
     fun ready(busy: Set<String>, skipped: Set<String>): List<DiracPendingPush> =
-        loaded().filterKeys { it !in busy }.values.mapNotNull { queued ->
-            var first = true
+        loaded().orEmpty().filterKeys { it !in busy }.values.mapNotNull { queued ->
             for (push in queued.values) {
-                if (push.isClear) return@mapNotNull push.takeIf { first && it.key !in skipped }
+                if (push.isClear) return@mapNotNull push.takeIf { it.key !in skipped }
                 if (push.key !in skipped) return@mapNotNull push
-                first = false
             }
             null
         }.sortedBy { it.key }
 
     @Synchronized
     fun acknowledge(push: DiracPendingPush) {
-        Files.deleteIfExists(recordFile(push).toPath())
-        loaded()[push.payload.tag]?.let { queued ->
-            queued.remove(push.key)
-            if (queued.isEmpty()) loaded().remove(push.payload.tag)
-        }
+        val accounts = loaded() ?: return
+        val queued = accounts[push.payload.tag] ?: return
+        if (queued[push.key] == null) return
+        append(listOf("R\t${push.key}"))
+        queued.remove(push.key)
+        if (queued.isEmpty()) accounts.remove(push.payload.tag)
+        compactIfWorth()
     }
 
     /** The push is with the backend from now on, or no longer ([handed]). */
@@ -139,68 +210,193 @@ internal class DiracPendingPushes(private val directory: File) {
         handing.remove(key)
     }
 
-    private fun recordFile(push: DiracPendingPush) = File(directory, push.key)
+    private fun newKey(sequence: Long) = "${sequence.toString().padStart(19, '0')}-${UUID.randomUUID()}"
 
-    private fun loaded(): MutableMap<String, TreeMap<String, DiracPendingPush>> {
-        accounts?.let { found ->
-            // Records a read error kept out: tried again at every use.
-            if (unreadable.isNotEmpty()) unreadable.toList().forEach { load(File(directory, it), found) }
-            return found
+    private fun append(lines: List<String>) {
+        journal.parentFile?.let { Files.createDirectories(it.toPath()) }
+        FileOutputStream(journal, true).use { stream ->
+            stream.write(lines.joinToString("") { "$it\n" }.toByteArray(Charsets.UTF_8))
+            stream.flush()
+            stream.fd.sync()
         }
+        dead += lines.count { it.startsWith("R\t") } * 2
+    }
+
+    // Rewrites the journal with the live records once dead lines are most of
+    // it: a new file, synced, renamed over the old one.
+    private fun compactIfWorth() {
+        val live = loaded()?.values?.sumOf { it.size } ?: return
+        if (dead < COMPACT_AFTER || dead < live * 2) return
+        val temporary = File(journal.path + ".tmp")
+        try {
+            FileOutputStream(temporary).use { stream ->
+                stream.write(all().joinToString("") { "${addLine(it)}\n" }.toByteArray(Charsets.UTF_8))
+                stream.flush()
+                stream.fd.sync()
+            }
+            Files.move(temporary.toPath(), journal.toPath(), ATOMIC_MOVE)
+            dead = 0
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    private fun loaded(): MutableMap<String, TreeMap<String, DiracPendingPush>>? {
+        accounts?.let { return it }
         val found = mutableMapOf<String, TreeMap<String, DiracPendingPush>>()
-        directory.listFiles()?.forEach { file ->
+        val bytes = try {
+            if (journal.exists()) journal.readBytes() else ByteArray(0)
+        } catch (_: IOException) {
+            // Perhaps for now only: kept, and read again at the next use.
+            unreadable = true
+            return null
+        }
+        unreadable = false
+        val complete = bytes.lastIndexOf('\n'.code.toByte()) + 1
+        if (complete < bytes.size) {
+            // A line cut short by a stop while it was written: it was never
+            // confirmed as recorded. Cut away, so that the next line starts
+            // fresh.
+            RandomAccessFile(journal, "rw").use { it.setLength(complete.toLong()) }
+            removedAtLoad += 1
+        }
+        var lines = 0
+        for (line in String(bytes, 0, complete, Charsets.UTF_8).split('\n')) {
+            if (line.isEmpty()) continue
+            lines += 1
+            val fields = line.split('\t')
             when {
-                file.name.matches(recordName) -> load(file, found)
-                // Written by a process that stopped before renaming it: the
-                // push it held was never confirmed as recorded.
-                file.name.endsWith(".tmp") -> if (file.delete()) removedAtLoad += 1
+                fields[0] == "R" && fields.size == 2 ->
+                    found.values.forEach { it.remove(fields[1]) }
+                fields[0] == "A" || fields[0] == "C" -> {
+                    val push = parse(fields)
+                    if (push == null) {
+                        removedAtLoad += 1
+                        continue
+                    }
+                    found.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
+                    sequence = maxOf(sequence, push.key.substringBefore('-').toLong())
+                }
+                else -> removedAtLoad += 1
             }
         }
+        found.values.removeAll { it.isEmpty() }
         accounts = found
+        dead = lines - found.values.sumOf { it.size }
+        importLegacy(found)
         return found
     }
 
-    private fun load(file: File, into: MutableMap<String, TreeMap<String, DiracPendingPush>>) {
-        val push = try {
-            read(file)
-        } catch (_: CorruptRecord) {
-            // Cut short or garbled: nothing could ever hand it over. A record
-            // is renamed into place whole, so only a failing disk does this.
-            unreadable.remove(file.name)
-            if (file.delete()) removedAtLoad += 1
-            return
-        } catch (_: IOException) {
-            // Perhaps for now only (the file is renamed into place whole):
-            // kept, and read again later.
-            if (file.exists()) unreadable.add(file.name) else unreadable.remove(file.name)
-            return
+    // Records of the earlier queue, one file each, moved into the journal.
+    private fun importLegacy(into: MutableMap<String, TreeMap<String, DiracPendingPush>>) {
+        val files = legacy?.listFiles()?.sortedBy { it.name } ?: return
+        for (file in files) {
+            if (file.name.matches(legacyName)) {
+                val old = try {
+                    readLegacy(file)
+                } catch (_: IOException) {
+                    null
+                }
+                if (old != null) {
+                    val push = old.copy(key = newKey(++sequence))
+                    append(listOf(addLine(push)))
+                    into.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
+                }
+            }
+            file.delete()
         }
-        unreadable.remove(file.name)
-        into.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
-        sequence = maxOf(sequence, file.name.substringBefore('-').toLong())
+        legacy?.delete()
     }
 
-    private class CorruptRecord : IOException()
-
-    private fun read(file: File): DiracPendingPush =
+    private fun readLegacy(file: File): DiracPendingPush =
         DataInputStream(file.inputStream().buffered()).use { data ->
             try {
                 val payload = DiracPushPayload(
                     data.readUTF(), data.readUTF().ifEmpty { null }, data.readUTF().ifEmpty { null },
                     data.readInt().takeUnless { it == -1 },
                 )
-                val push = DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong())
-                data.readInt()
-                if (payload.tag.isBlank() || data.read() != -1) throw CorruptRecord()
-                push
+                DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong())
             } catch (_: EOFException) {
-                throw CorruptRecord()
+                throw IOException("a record cut short")
             } catch (_: UTFDataFormatException) {
-                throw CorruptRecord()
+                throw IOException("a garbled record")
             }
         }
 
-    private companion object {
-        val recordName = Regex("[0-9]{19}-[a-f0-9-]{36}")
+    private fun addLine(push: DiracPendingPush): String {
+        val p = push.payload
+        return if (push.catchUp != null) {
+            val rooms = push.catchUp.entries.joinToString(",") { "${it.value}=${encode(it.key)}" }
+            listOf("C", push.key, encode(p.tag), rooms, if (push.highPriority) "1" else "0", push.receivedAt.toString())
+        } else {
+            listOf("A", push.key, encode(p.tag), encode(p.roomId.orEmpty()), encode(p.eventId.orEmpty()),
+                p.unread?.toString() ?: "-", if (push.highPriority) "1" else "0", push.receivedAt.toString())
+        }.joinToString("\t")
+    }
+
+    private fun parse(fields: List<String>): DiracPendingPush? = try {
+        if (!fields[1].matches(keyName)) null
+        else if (fields[0] == "C" && fields.size == 6) {
+            val rooms = fields[3].split(',').filter { it.isNotEmpty() }.associate { entry ->
+                val (count, room) = entry.split('=', limit = 2)
+                decode(room) to count.toInt()
+            }
+            val tag = decode(fields[2])
+            if (tag.isBlank() || rooms.isEmpty()) null
+            else DiracPendingPush(fields[1], DiracPushPayload(tag, null, null, null),
+                fields[4] == "1", fields[5].toLong(), rooms)
+        } else if (fields[0] == "A" && fields.size == 8) {
+            DiracPushPayload.fromFields(
+                decode(fields[2]), decode(fields[3]).ifEmpty { null }, decode(fields[4]).ifEmpty { null },
+                fields[5].takeUnless { it == "-" }?.toInt(),
+            )?.let { DiracPendingPush(fields[1], it, fields[6] == "1", fields[7].toLong()) }
+        } else null
+    } catch (_: RuntimeException) {
+        null
+    }
+
+    companion object {
+        /**
+         * Alerts kept per account. Android shows at most 50 notifications of
+         * an app at a time and drops further ones, so more alerts of one
+         * account could never all be on screen at once.
+         */
+        const val ACCOUNT_ALERTS = 50
+
+        /** Messages a conversation notification shows at most (Android keeps 25). */
+        const val ROOM_CATCH_UP = 25
+
+        /** Rooms a marker names before it stands for every room. */
+        const val CATCH_UP_ROOMS = 50
+
+        const val EVERY_ROOM = "*"
+
+        private const val COMPACT_AFTER = 256
+        private val keyName = Regex("[0-9]{19}-[a-f0-9-]{36}")
+        private val legacyName = keyName
+
+        private fun encode(value: String) = buildString {
+            for (c in value) {
+                when (c) {
+                    '%', '\t', '\n', '\r', ',', '=' -> append('%').append("%02X".format(c.code))
+                    else -> append(c)
+                }
+            }
+        }
+
+        private fun decode(value: String): String {
+            if ('%' !in value) return value
+            val out = StringBuilder()
+            var i = 0
+            while (i < value.length) {
+                if (value[i] == '%') {
+                    out.append(value.substring(i + 1, i + 3).toInt(16).toChar())
+                    i += 3
+                } else {
+                    out.append(value[i++])
+                }
+            }
+            return out.toString()
+        }
     }
 }

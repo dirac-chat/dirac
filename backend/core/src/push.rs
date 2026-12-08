@@ -58,3 +58,16 @@ pub enum PushOutcome {
     /// could not be read. Hand the push over again later.
     Failed(BackendError),
 }
+
+/// The rooms a catch-up looks at (`Backend::catch_up_within`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CatchUpRooms {
+    /// Every room of the account.
+    Every,
+    /// These rooms, each with how many of its most recent alerts at most.
+    Named(Vec<(String, u32)>),
+}
+
+/// How many alerts of one room a catch-up announces at most: what a
+/// conversation notification on Android shows.
+pub const CATCH_UP_PER_ROOM: u32 = 25;

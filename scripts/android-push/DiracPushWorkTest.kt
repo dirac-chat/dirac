@@ -1,5 +1,6 @@
 package chat.dirac
 
+import java.io.DataOutputStream
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
@@ -7,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -15,70 +17,68 @@ import org.junit.rules.TemporaryFolder
 class DiracPushWorkTest {
     @get:Rule val folder = TemporaryFolder()
 
-    private fun event(tag: String, id: Int) = DiracPushPayload(tag, "!room:example.test", "event-$id", 1)
+    private fun event(tag: String, id: Int, room: String = "!room:example.test") =
+        DiracPushPayload(tag, room, "event-$id", 1)
     private fun clear(tag: String) = DiracPushPayload(tag, null, null, 0)
+    private fun journal() = File(folder.newFolder(), "pending-pushes.journal")
     private fun DiracPendingPushes.add(payload: DiracPushPayload) = record(payload, false, 0).push
-    private fun records(path: File) = path.listFiles().orEmpty().map { it.name }.sorted()
+    // A new store on the same journal: what a process started after a stop reads.
+    private fun reopened(journal: File) = DiracPendingPushes(journal)
+    private fun keys(journal: File) = reopened(journal).all().map { it.key }
 
     @Test
-    fun recordsSurviveReopenAndOnlyAcknowledgedFilesGoAway() {
-        val path = folder.newFolder()
-        val firstStore = DiracPendingPushes(path)
-        val first = firstStore.record(event("account", 1), true, 14).push
-        val second = firstStore.record(clear("account"), false, 15).push
-        File(path, "${second.key}.tmp").writeText("incomplete")
-        val reopened = DiracPendingPushes(path)
-        assertEquals(listOf(first), reopened.ready(emptySet(), emptySet()))
-        assertFalse("a half-written file is removed at load", File(path, "${second.key}.tmp").exists())
-        reopened.acknowledge(first)
-        assertEquals(listOf(second), reopened.ready(emptySet(), emptySet()))
-        val third = reopened.add(event("account", 3))
-        reopened.acknowledge(second)
-        assertEquals(listOf(third), DiracPendingPushes(path).ready(emptySet(), emptySet()))
+    fun recordsSurviveReopenAndOnlyAcknowledgedOnesGoAway() {
+        val journal = journal()
+        val first = DiracPendingPushes(journal).record(event("account", 1), true, 14).push
+        val second = reopened(journal).record(clear("account"), false, 15).push
+        // A stop while a line was written: never confirmed, cut away.
+        journal.appendText("A\t0000000000000000099-")
+        val store = reopened(journal)
+        assertEquals(listOf(first), store.ready(emptySet(), emptySet()))
+        assertEquals(1, store.removedAtLoad)
+        store.acknowledge(first)
+        val third = reopened(journal).add(event("account", 3))
+        val again = reopened(journal)
+        assertEquals(listOf(second), again.ready(emptySet(), emptySet()))
+        again.acknowledge(second)
+        assertEquals(listOf(third), reopened(journal).ready(emptySet(), emptySet()))
     }
 
     @Test
-    fun anUnreadableRecordIsRemovedAndHoldsNoOtherAccount() = runBlocking {
-        val path = folder.newFolder()
-        val store = DiracPendingPushes(path)
-        store.add(event("first", 1))
-        val healthy = store.add(event("second", 2))
-        // Cut short by a failing disk: it cannot be read back.
-        val corrupt = File(path, records(path).first())
-        corrupt.writeBytes(corrupt.readBytes().copyOf(5))
-        val reopened = DiracPendingPushes(path)
+    fun aGarbledLineIsDroppedAndHoldsNoOtherAccount() = runBlocking {
+        val journal = journal()
+        DiracPendingPushes(journal).add(event("first", 1))
+        val healthy = reopened(journal).add(event("second", 2))
+        // A failing disk garbles the first record.
+        journal.writeText(journal.readText().replaceFirst("\tfirst\t", "\tfirst"))
+        val store = reopened(journal)
         val handled = mutableListOf<DiracPendingPush>()
-        DiracPushDrain.drain(reopened, { 10_000 }) { item, _ -> handled.add(item); true }
+        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> handled.add(item); true }
         assertEquals(listOf(healthy), handled)
-        assertEquals(1, reopened.removedAtLoad)
-        assertEquals(emptyList<String>(), records(path))
+        assertEquals(1, store.removedAtLoad)
+        assertEquals(emptyList<String>(), keys(journal))
     }
 
     @Test
-    fun aRecordThatCannotBeReadForNowIsKeptAndReadAgain() = runBlocking {
-        val path = folder.newFolder()
-        val store = DiracPendingPushes(path)
-        val owed = store.add(event("first", 1))
-        val healthy = store.add(event("second", 2))
-        val file = File(path, owed.key)
-        // A read error that is not the record's own (here: no permission).
-        assertTrue(file.setReadable(false))
-        val reopened = DiracPendingPushes(path)
+    fun aJournalThatCannotBeReadForNowIsKeptAndReadAgain() = runBlocking {
+        val journal = journal()
+        val owed = DiracPendingPushes(journal).add(event("first", 1))
+        // A read error that is not the journal's own (here: no permission).
+        assertTrue(journal.setReadable(false))
+        val store = reopened(journal)
         val handled = mutableListOf<DiracPendingPush>()
-        DiracPushDrain.drain(reopened, { 10_000 }) { item, _ -> handled.add(item); true }
-        assertEquals(listOf(healthy), handled)
-        assertTrue("kept: it is still owed", file.exists())
-        assertEquals(0, reopened.removedAtLoad)
-        assertTrue(reopened.hasPending())
-        assertTrue(file.setReadable(true))
-        DiracPushDrain.drain(reopened, { 10_000 }) { item, _ -> handled.add(item); true }
-        assertEquals(listOf(healthy, owed), handled)
-        assertFalse(reopened.hasPending())
+        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> handled.add(item); true }
+        assertEquals(emptyList<DiracPendingPush>(), handled)
+        assertTrue("still owed", store.hasPending())
+        assertTrue(journal.setReadable(true))
+        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> handled.add(item); true }
+        assertEquals(listOf(owed), handled)
+        assertFalse(store.hasPending())
     }
 
     @Test
     fun drainsThirtyInOrderAndKeepsSingleAccountSequential() = runBlocking {
-        val store = DiracPendingPushes(folder.newFolder())
+        val store = DiracPendingPushes(journal())
         repeat(30) { store.record(event("account", it), true, it.toLong()) }
         val handled = mutableListOf<String?>()
         var withBackend = 0
@@ -97,7 +97,7 @@ class DiracPushWorkTest {
 
     @Test
     fun aFailedEventHoldsNeitherTheNextEventNorAnotherAccount() = runBlocking {
-        val store = DiracPendingPushes(folder.newFolder())
+        val store = DiracPendingPushes(journal())
         val first = store.add(event("offline", 1))
         val second = store.add(event("offline", 2))
         val other = store.add(event("online", 3))
@@ -113,41 +113,48 @@ class DiracPushWorkTest {
     }
 
     @Test
-    fun aClearWaitsForEarlierRecordsAndLaterOnesWaitForIt() = runBlocking {
-        val store = DiracPendingPushes(folder.newFolder())
+    fun aFailedPushHoldsAClearForOneTryAndLaterOnesWaitForTheClear() = runBlocking {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
         val before = store.add(event("account", 1))
         val read = store.add(clear("account"))
         val after = store.add(event("account", 2))
         val attempts = mutableListOf<DiracPendingPush>()
-        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> attempts.add(item); false }
-        assertEquals("nothing passes a clear, nor a clear an earlier push", listOf(before), attempts)
-        attempts.clear()
-        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> attempts.add(item); true }
+        // The earlier push fails: the clear goes after its one try, and what
+        // came after the clear still waits for it.
+        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> attempts.add(item); item == read }
         assertEquals(listOf(before, read, after), attempts)
+        assertEquals(listOf(before.key, after.key), keys(journal))
+        attempts.clear()
+        // A clear that fails holds what came after it.
+        val later = reopened(journal)
+        val read2 = later.add(clear("account"))
+        val after2 = later.add(event("account", 3))
+        DiracPushDrain.drain(later, { 10_000 }) { item, _ -> attempts.add(item); false }
+        assertEquals(listOf(before, after, read2), attempts)
+        assertEquals(listOf(before.key, after.key, read2.key, after2.key), keys(journal))
     }
 
     @Test
     fun failuresNeverDiscardAnOwedAlertOrClear() = runBlocking {
-        val path = folder.newFolder()
-        val store = DiracPendingPushes(path)
-        val alert = store.add(event("account", 1))
-        val read = store.add(clear("account"))
+        val journal = journal()
+        val alert = DiracPendingPushes(journal).add(event("account", 1))
+        val read = reopened(journal).add(clear("account"))
         // Homeserver unreachable through many runs and process restarts.
         repeat(25) {
-            val reopened = DiracPendingPushes(path)
-            val drained = DiracPushDrain.drain(reopened, { 10_000 }) { _, _ -> false }
-            assertEquals(DiracDrained(retired = 0, failed = 1, outOfTime = false), drained)
+            val drained = DiracPushDrain.drain(reopened(journal), { 10_000 }) { _, _ -> false }
+            assertEquals(DiracDrained(retired = 0, failed = 2, outOfTime = false), drained)
         }
-        assertEquals(listOf(alert.key, read.key), records(path))
+        assertEquals(listOf(alert.key, read.key), keys(journal))
         val handled = mutableListOf<DiracPendingPush>()
-        DiracPushDrain.drain(DiracPendingPushes(path), { 10_000 }) { item, _ -> handled.add(item); true }
+        DiracPushDrain.drain(reopened(journal), { 10_000 }) { item, _ -> handled.add(item); true }
         assertEquals("the homeserver is back: both are handled, in order", listOf(alert, read), handled)
-        assertEquals(emptyList<String>(), records(path))
+        assertEquals(emptyList<String>(), keys(journal))
     }
 
     @Test
     fun aSlowAccountHoldsNoHealthyAccount() = runBlocking {
-        val store = DiracPendingPushes(folder.newFolder())
+        val store = DiracPendingPushes(journal())
         val slow = store.add(event("slow", 0))
         repeat(10) { store.add(event("healthy", it + 1)) }
         val release = CompletableDeferred<Unit>()
@@ -169,8 +176,8 @@ class DiracPushWorkTest {
 
     @Test
     fun aPushAlreadyQueuedAddsNoRecord() {
-        val path = folder.newFolder()
-        val store = DiracPendingPushes(path)
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
         val alert = store.record(event("account", 1), false, 0)
         assertTrue(alert.added)
         // The same event again, with a newer count: one record.
@@ -186,29 +193,128 @@ class DiracPushWorkTest {
         store.handing(read.push.key)
         assertTrue(store.record(clear("account"), false, 4).added)
         store.handed(read.push.key)
-        assertEquals(4, records(path).size)
-        assertEquals(4, DiracPendingPushes(path).size())
-        // An event after a clear is a record of its own, also if seen before
-        // the clear: its first record still comes first.
+        assertEquals(4, keys(journal).size)
         assertFalse(store.record(event("account", 1), false, 5).added)
         assertTrue(store.record(event("account", 2), false, 5).added)
     }
 
     @Test
+    fun anAccountKeepsAtMostFiftyAlertsAndCollapsesItsOldestIntoACatchUp() = runBlocking {
+        val journal = journal()
+        val limit = DiracPendingPushes.ACCOUNT_ALERTS
+        // An older alert in a quiet room, then a busy room, and another
+        // account; every push after a process stop.
+        reopened(journal).add(event("account", 0, "!quiet:example.test"))
+        repeat(limit + 10) { reopened(journal).add(event("account", it + 1, "!busy:example.test")) }
+        val others = (1..3).map { reopened(journal).add(event("other", it)) }
+        val store = reopened(journal)
+        val mine = store.all().filter { it.payload.tag == "account" }
+        assertEquals(limit, mine.count { it.isEvent })
+        val marker = mine.single { it.isCatchUp }
+        assertEquals(mapOf("!quiet:example.test" to 1, "!busy:example.test" to 10), marker.catchUp)
+        // It stands where the newest alert it took was: before the rest.
+        assertEquals(marker, mine.first())
+        assertEquals((11..limit + 10).map { "event-$it" }, mine.drop(1).map { it.payload.eventId })
+        assertEquals("no account's growth touches another's", others, store.all().filter { it.payload.tag == "other" })
+        // What it asks of the backend: the quiet room's alert; the busy
+        // room's 50 kept alerts fill its conversation, so nothing more there.
+        assertEquals(mapOf("!quiet:example.test" to 1), store.catchUpRooms(marker))
+        // Handed over like any alert; once it is done, the account goes on.
+        val handled = mutableListOf<DiracPendingPush>()
+        DiracPushDrain.drain(store, { 10_000 }) { item, _ -> handled.add(item); true }
+        assertEquals(marker, handled.first { it.payload.tag == "account" })
+        assertEquals(emptyList<String>(), keys(journal))
+    }
+
+    @Test
+    fun aRoomCountStopsAtWhatAConversationShowsAndManyRoomsMeanEveryRoom() {
+        val journal = journal()
+        repeat(DiracPendingPushes.ACCOUNT_ALERTS + 40) { reopened(journal).add(event("account", it)) }
+        val one = reopened(journal).all().single { it.isCatchUp }
+        assertEquals(mapOf("!room:example.test" to DiracPendingPushes.ROOM_CATCH_UP), one.catchUp)
+        val wide = journal()
+        repeat(DiracPendingPushes.ACCOUNT_ALERTS + DiracPendingPushes.CATCH_UP_ROOMS + 1) {
+            reopened(wide).add(event("account", it, "!room-$it:example.test"))
+        }
+        val every = reopened(wide).all().single { it.isCatchUp }
+        assertEquals(mapOf(DiracPendingPushes.EVERY_ROOM to DiracPendingPushes.ROOM_CATCH_UP), every.catchUp)
+        assertEquals("every room", null, reopened(wide).catchUpRooms(every))
+        // A room with few alerts kept asks for those and the collapsed ones.
+        val few = journal()
+        reopened(few).add(event("account", 0, "!few:example.test"))
+        repeat(DiracPendingPushes.ACCOUNT_ALERTS) { reopened(few).add(event("account", it + 1, "!busy:example.test")) }
+        reopened(few).add(event("account", 99, "!few:example.test"))
+        val store = reopened(few)
+        val marker = store.all().single { it.isCatchUp }
+        assertEquals(mapOf("!few:example.test" to 1, "!busy:example.test" to 1), marker.catchUp)
+        assertEquals(mapOf("!few:example.test" to 2), store.catchUpRooms(marker))
+    }
+
+    @Test
+    fun clearsAreNeverCollapsedAway() {
+        val journal = journal()
+        val limit = DiracPendingPushes.ACCOUNT_ALERTS
+        // Every alert read elsewhere at once, while nothing can be handled.
+        repeat(limit + 10) {
+            reopened(journal).add(event("account", it))
+            reopened(journal).add(clear("account"))
+        }
+        val all = reopened(journal).all()
+        assertEquals(limit, all.count { it.isEvent })
+        val marker = all.indexOfFirst { it.isCatchUp }
+        assertTrue("a clear before the marker still closes what came before", all[marker - 1].isClear)
+        assertTrue("the clear after the newest alert it took stays", all[marker + 1].isClear)
+        assertTrue("every clear after an alert kept stays", all.last().isClear)
+        assertFalse("clears left side by side are one",
+            all.zipWithNext().any { (a, b) -> a.isClear && b.isClear })
+        assertEquals(limit + 2, all.count { it.isClear })
+    }
+
+    @Test
+    fun theJournalStaysSmallWhatRecordsComeAndGo() {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        val kept = store.add(event("account", 0))
+        repeat(2_000) { store.acknowledge(store.add(event("account", it + 1))) }
+        assertTrue("${journal.length()} bytes", journal.length() < 64 * 1024)
+        assertEquals(listOf(kept.key), keys(journal))
+    }
+
+    @Test
+    fun recordsOfTheEarlierQueueAreMovedIntoTheJournal() {
+        val legacy = folder.newFolder("pending-pushes")
+        File(legacy, "0000000000000000001-00000000-0000-0000-0000-000000000001").outputStream().use { stream ->
+            val data = DataOutputStream(stream)
+            data.writeUTF("account")
+            data.writeUTF("!room:example.test")
+            data.writeUTF("event-1")
+            data.writeInt(1)
+            data.writeBoolean(true)
+            data.writeLong(7)
+            data.writeInt(0)
+        }
+        val journal = File(folder.root, "pending-pushes.journal")
+        val moved = DiracPendingPushes(journal, legacy).all().single()
+        assertEquals(event("account", 1), moved.payload)
+        assertFalse(legacy.exists())
+        assertNotNull(reopened(journal).all().single { it.payload == moved.payload })
+    }
+
+    @Test
     fun aBurstOfOneEventStaysOneRecordWhileTheHomeserverIsDown() = runBlocking {
-        val path = folder.newFolder()
-        val store = DiracPendingPushes(path)
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
         repeat(500) {
             store.record(event("account", it % 3), true, it.toLong())
             store.record(clear("account"), false, it.toLong())
             DiracPushDrain.drain(store, { 10_000 }) { _, _ -> false }
         }
-        assertEquals("three events, each with one clear behind it", 6, records(path).size)
+        assertEquals("three events, each with one clear behind it", 6, keys(journal).size)
     }
 
     @Test
     fun exhaustedBudgetKeepsEveryUnconfirmedRecordAndStopsHandovers() = runBlocking {
-        val store = DiracPendingPushes(folder.newFolder())
+        val store = DiracPendingPushes(journal())
         val first = store.add(event("account", 1))
         store.add(event("account", 2))
         val attempted = mutableListOf<DiracPendingPush>()

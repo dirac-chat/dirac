@@ -382,6 +382,26 @@ impl Backend {
         self.inner.push(push, deadline).await
     }
 
+    /// Catches up the account of `tag`, whose oldest alerts the device's
+    /// push queue collapsed into one: announces what is still unread in
+    /// `rooms` by this device's rules, as a push of each would, answered
+    /// within `budget` (the outcomes of `push`).
+    pub async fn catch_up_within(
+        &self,
+        tag: String,
+        rooms: push::CatchUpRooms,
+        budget: std::time::Duration,
+    ) -> push::PushOutcome {
+        let deadline = matrix_sdk::ruma::time::Instant::now() + budget;
+        match self.inner.account_of_tag(&tag).await {
+            Ok(Some((account, sign_in))) => {
+                account.catch_up(&sign_in, &tag, &rooms, deadline).await
+            }
+            Ok(None) => push::PushOutcome::UnknownAccount,
+            Err(outcome) => outcome,
+        }
+    }
+
     /// Waits until no account is restoring its stored session any more, and
     /// tells how many accounts there are and how many of them are signed in.
     /// A host that started the backend for one job (a push, without a
@@ -453,6 +473,19 @@ impl Inner {
         push: push::Push,
         deadline: matrix_sdk::ruma::time::Instant,
     ) -> push::PushOutcome {
+        match self.account_of_tag(&push.tag).await {
+            Ok(Some((account, sign_in))) => account.push(&sign_in, &push, deadline).await,
+            Ok(None) => push::PushOutcome::UnknownAccount,
+            Err(outcome) => outcome,
+        }
+    }
+
+    /// The account whose pusher carries `tag`, and the sign-in the tag is
+    /// of; None when no account here has it.
+    async fn account_of_tag(
+        &self,
+        tag: &str,
+    ) -> std::result::Result<Option<(AccountBackend, String)>, push::PushOutcome> {
         let accounts: Vec<_> = self
             .accounts
             .lock()
@@ -469,14 +502,14 @@ impl Inner {
                 // Unreadable now, perhaps the one asked for: tried again.
                 Err(error) => {
                     tracing::warn!(%slot, "could not read an account's push tag");
-                    return push::PushOutcome::Failed(error);
+                    return Err(push::PushOutcome::Failed(error));
                 }
             };
-            if record.tag == push.tag {
-                return account.push(&record.sign_in, &push, deadline).await;
+            if record.tag == tag {
+                return Ok(Some((account, record.sign_in)));
             }
         }
-        push::PushOutcome::UnknownAccount
+        Ok(None)
     }
 
     /// Wipes an account whose removal has been recorded and drops it from

@@ -9,6 +9,7 @@ mod call;
 mod call_bridge;
 mod call_members;
 mod call_scope;
+mod catch_up;
 mod classic_sync;
 mod crypto;
 mod devices;
@@ -919,6 +920,40 @@ impl AccountBackend {
         push: &crate::push::Push,
         deadline: matrix_sdk::ruma::time::Instant,
     ) -> crate::push::PushOutcome {
+        self.for_push(sign_in, deadline, |active| async move {
+            active.handle_push(push, deadline).await
+        })
+        .await
+    }
+
+    /// Catches the account up, if it is still signed in as `sign_in`
+    /// (`Backend::catch_up_within`); as `push`.
+    pub(crate) async fn catch_up(
+        &self,
+        sign_in: &str,
+        tag: &str,
+        rooms: &crate::push::CatchUpRooms,
+        deadline: matrix_sdk::ruma::time::Instant,
+    ) -> crate::push::PushOutcome {
+        self.for_push(sign_in, deadline, |active| async move {
+            active.catch_up(tag, rooms, deadline).await
+        })
+        .await
+    }
+
+    /// Runs `work` for a push on the account, if it is still signed in as
+    /// `sign_in`, the sign-in the push's tag is of, by `deadline`: waits for
+    /// a restore under way, and gives up when the session ends meanwhile.
+    async fn for_push<F, Fut>(
+        &self,
+        sign_in: &str,
+        deadline: matrix_sdk::ruma::time::Instant,
+        work: F,
+    ) -> crate::push::PushOutcome
+    where
+        F: FnOnce(Arc<Active>) -> Fut,
+        Fut: std::future::Future<Output = crate::push::PushOutcome>,
+    {
         use crate::push::PushOutcome;
         let remaining = deadline.saturating_duration_since(matrix_sdk::ruma::time::Instant::now());
         let active = match matrix_sdk::timeout::timeout(self.inner.active(), remaining).await {
@@ -949,7 +984,7 @@ impl AccountBackend {
                 }
             }
         };
-        let handled = active.handle_push(push, deadline);
+        let handled = work(active.clone());
         pin_mut!(ended, handled);
         match select(handled, ended).await {
             Either::Left((outcome, _)) => outcome,

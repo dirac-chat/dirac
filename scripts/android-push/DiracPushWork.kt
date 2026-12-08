@@ -60,7 +60,10 @@ internal object DiracPushWork {
 
     @Synchronized
     fun store(context: Context): DiracPendingPushes =
-        store ?: DiracPendingPushes(File(context.noBackupFilesDir, "pending-pushes")).also { store = it }
+        store ?: DiracPendingPushes(
+            File(context.noBackupFilesDir, "pending-pushes.journal"),
+            File(context.noBackupFilesDir, "pending-pushes"),
+        ).also { store = it }
 
     @Synchronized
     fun receive(context: Context, push: DiracPushPayload, highPriority: Boolean): Boolean {
@@ -242,12 +245,26 @@ internal object DiracPushWork {
             store.handing(item.key)
             callback.invokeOnCompletion { store.handed(item.key) }
             try {
-                with(item.payload) {
-                    DiracBackend.push(
-                        context, tag, roomId, eventId, unread ?: -1, item.highPriority,
-                        done = PushDone { callback.complete(it) },
-                        budgetMs = minOf(budgetMs, DiracBackend.PUSH_BUDGET_MS),
-                    )
+                val done = PushDone { callback.complete(it) }
+                val budget = minOf(budgetMs, DiracBackend.PUSH_BUDGET_MS)
+                if (item.isCatchUp) {
+                    val rooms = store.catchUpRooms(item)
+                    if (rooms != null && rooms.isEmpty()) {
+                        // The alerts kept fill every conversation: none of
+                        // the collapsed ones could be shown.
+                        callback.complete(true)
+                    } else {
+                        // One line per room, "count<TAB>room"; none for every room.
+                        val named = rooms.orEmpty().entries.joinToString("\n") { "${it.value}\t${it.key}" }
+                        DiracBackend.catchUp(context, item.payload.tag, named, done, budget)
+                    }
+                } else {
+                    with(item.payload) {
+                        DiracBackend.push(
+                            context, tag, roomId, eventId, unread ?: -1, item.highPriority,
+                            done = done, budgetMs = budget,
+                        )
+                    }
                 }
             } catch (_: RuntimeException) {
                 callback.complete(false)
@@ -281,7 +298,7 @@ class DiracPushWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val run = DiracPushWork.workerStarted()
         var finished = false
         try {
-            if (store.removedAtLoad > 0) Log.w(LOG_TAG, "unreadable_records_removed=${store.removedAtLoad}")
+            if (store.removedAtLoad > 0) Log.w(LOG_TAG, "broken_queue_lines_removed=${store.removedAtLoad}")
             val skipped = mutableSetOf<String>()
             var retired = 0
             var failed = 0

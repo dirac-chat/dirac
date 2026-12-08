@@ -74,6 +74,29 @@ pub(crate) fn handled(outcome: &dirac_core::push::PushOutcome) -> bool {
     }
 }
 
+/// The rooms of a catch-up as Kotlin names them: a line "count<TAB>room"
+/// for each, nothing at all for every room. Lines that are not one are left
+/// out.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) fn catch_up_rooms(lines: &str) -> dirac_core::push::CatchUpRooms {
+    use dirac_core::push::CatchUpRooms;
+    if lines.trim().is_empty() {
+        return CatchUpRooms::Every;
+    }
+    let named: Vec<_> = lines
+        .lines()
+        .filter_map(|line| {
+            let (count, room) = line.split_once('\t')?;
+            Some((room.to_owned(), count.parse().ok()?))
+        })
+        .collect();
+    if named.is_empty() {
+        CatchUpRooms::Every
+    } else {
+        CatchUpRooms::Named(named)
+    }
+}
+
 /// Whether a token change numbered `order` is newer than the last one that
 /// took effect, `last`, which it then becomes.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -432,6 +455,16 @@ mod tests {
                 "not an event ID"
             ))),
             "a malformed push never holds its account"
+        );
+        // A catch-up's rooms, as Kotlin names them.
+        use dirac_core::push::CatchUpRooms;
+        assert_eq!(catch_up_rooms(""), CatchUpRooms::Every);
+        assert_eq!(
+            catch_up_rooms("3\t!a:example.test\n25\t!b:example.test\nbroken"),
+            CatchUpRooms::Named(vec![
+                ("!a:example.test".to_owned(), 3),
+                ("!b:example.test".to_owned(), 25)
+            ])
         );
         // Token changes take effect in the order Kotlin received them.
         let mut last = 0;

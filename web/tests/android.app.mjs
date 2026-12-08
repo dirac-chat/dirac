@@ -581,11 +581,11 @@ const checkClosedAppPush = async (webPage) => {
       'the gateway received the registered account tag'
     );
     const unread = notification.counts ? notification.counts.unread ?? 0 : undefined;
-    const inject = async (eventId, highPriority, unreadCount) => {
+    const inject = async (eventId, highPriority, unreadCount, inRoom = room) => {
       const unreadArg = Number.isInteger(unreadCount) ? ` --ei unread ${unreadCount}` : '';
       const eventArgs = eventId == null
         ? ''
-        : ` --es room_id ${shellArg(room)} --es event_id ${shellArg(eventId)}`;
+        : ` --es room_id ${shellArg(inRoom)} --es event_id ${shellArg(eventId)}`;
       const result = await phone.shell(
         `am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.DiracDebugPushReceiver -a chat.dirac.DEBUG_PUSH` +
           ` --es tag ${shellArg(target.data.tag)}${eventArgs}${unreadArg} --ez high_priority ${highPriority}`
@@ -630,11 +630,30 @@ const checkClosedAppPush = async (webPage) => {
     if (pushWake) {
       // Runs last: it reboots the device, which ends the page and the
       // device connection.
+      // A second conversation, for alerts the queue keeps while the first
+      // one's oldest collapse.
+      const elsewhereName = `Second room ${randomUUID().slice(0, 8)}`;
+      const elsewhere = await friend.createRoom({
+        name: elsewhereName,
+        preset: 'trusted_private_chat',
+        is_direct: true,
+        invite: [me.userId],
+      });
+      await me.join(elsewhere);
+      learn(elsewhere);
       await checkAndroidPushWake({
         phone,
         pkg,
         send,
         inject: (id, high) => inject(id, high, 1),
+        sendElsewhere: (text) =>
+          friend.sendEvent(elsewhere, 'm.room.message', {
+            msgtype: 'm.text',
+            body: text,
+            'm.mentions': { user_ids: [me.userId] },
+          }),
+        injectElsewhere: (id, high) => inject(id, high, 1, elsewhere),
+        elsewhereName,
         shown,
         adb,
         roomName,

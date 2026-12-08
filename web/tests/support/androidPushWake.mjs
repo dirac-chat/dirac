@@ -20,6 +20,30 @@ function summarize(log) {
 }
 
 const recordKey = /^\d{19}-[\w-]{36}$/;
+const journal = 'no_backup/pending-pushes.journal';
+
+// The live records of the push queue's journal, oldest first: lines add
+// ("A", an alert or a clear; "C", a catch-up marker) or retire ("R") one.
+function liveRecords(text) {
+  const live = new Map();
+  text.split('\n').forEach((line) => {
+    const fields = line.split('\t');
+    const complete = (fields[0] === 'A' && fields.length === 8) || (fields[0] === 'C' && fields.length === 6);
+    if (complete && recordKey.test(fields[1])) live.set(fields[1], fields);
+    else if (fields[0] === 'R') live.delete(fields[1]);
+  });
+  return [...live.keys()].sort().map((key) => {
+    const fields = live.get(key);
+    let kind = 'clear';
+    if (fields[0] === 'C') kind = 'catch-up';
+    else if (fields[4]) kind = 'alert';
+    return { key, kind, fields };
+  });
+}
+
+function readJournal(output) {
+  return output.includes('No such file') ? '' : output;
+}
 
 // With the homeserver out of reach (the phone online, its homeserver not),
 // every handover fails. A push that reached the phone is never given up: not
@@ -27,12 +51,21 @@ const recordKey = /^\d{19}-[\w-]{36}$/;
 // stop, nor after a reboot; once the homeserver answers again it is shown,
 // without a new push. Plain adb throughout: the reboot ends the page and
 // Playwright's device connection, so this runs last.
-async function checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserverReachable, roomName }) {
-  const queue = 'no_backup/pending-pushes';
+async function checkOwedPushOutlivesFailures({
+  pkg,
+  send,
+  inject,
+  sendElsewhere,
+  injectElsewhere,
+  elsewhereName,
+  adb,
+  homeserverReachable,
+  roomName,
+}) {
   const logs = () => adb('logcat', '-d', '-s', 'DiracPush:I');
   const pid = () => adb('shell', `pidof ${pkg} || true`).trim();
-  const keys = () =>
-    adb('shell', 'run-as', pkg, 'ls', queue).split(/\s+/).filter((entry) => recordKey.test(entry)).sort();
+  const records = () => liveRecords(readJournal(adb('shell', `run-as ${pkg} cat ${journal} 2>&1 || true`)));
+  const keys = () => records().map(({ key }) => key);
   const handovers = (log, key) => log.split(`handover key=${key} `).length - 1;
   const failures = (log, key) => log.split(`handled key=${key} result=false`).length - 1;
   const waitFor = (condition, timeout = patience.timeout) =>
@@ -47,12 +80,12 @@ async function checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserve
     if (pid() === before) adb('shell', 'run-as', pkg, 'kill', '-9', before);
     await eventually(async () => pid() !== before, patience);
   };
-  const shownNow = (text) => {
+  const shownNow = (text, name = roomName) => {
     const dump = adb('shell', 'dumpsys', 'notification', '--noredact');
     const active = dump.split('Notification List:')[1]?.split('Enqueued Notification List:')[0] ?? '';
     return active
       .split('NotificationRecord(')
-      .some((entry) => entry.includes(`pkg=${pkg} `) && (entry.includes(text) || entry.includes(roomName)));
+      .some((entry) => entry.includes(`pkg=${pkg} `) && (entry.includes(text) || entry.includes(name)));
   };
 
   adb('shell', 'am', 'force-stop', pkg);
@@ -80,6 +113,23 @@ async function checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserve
     assert(!shownNow(owedText), 'nothing was shown while the homeserver was out of reach');
     console.log(`push failing 7 times across 6 process stops: ${kept.length} retained`);
 
+    // More alerts than Android would show at once, in a second
+    // conversation: the account keeps 50, and the first conversation's 7
+    // collapse into one catch-up, through process stops.
+    for (let index = 1; index <= 50; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      if (index % 10 === 0) await stopProcess();
+      // eslint-disable-next-line no-await-in-loop
+      await injectElsewhere(await sendElsewhere(`Push past the bound ${index}`), true);
+    }
+    const bounded = records();
+    assert.equal(bounded.filter(({ kind }) => kind === 'alert').length, 50, 'the account keeps 50 alerts');
+    const markers = bounded.filter(({ kind }) => kind === 'catch-up');
+    assert.equal(markers.length, 1, 'its oldest collapse into one catch-up');
+    assert.match(markers[0].fields[3], /^7=/, 'the catch-up stands for the 7 alerts of the first conversation');
+    assert(!shownNow(owedText), 'still nothing shown');
+    console.log(`push past the bound: ${bounded.length} records, 50 alerts and one catch-up`);
+
     const reversed = adb('reverse', '--list')
       .split('\n')
       .map((line) => line.trim().split(/\s+/).slice(-2))
@@ -93,24 +143,43 @@ async function checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserve
       }
     }, { timeout: 240_000, every: 2_000 });
     reversed.forEach(([onDevice, host]) => adb('reverse', onDevice, host));
-    // Nothing new arrives: WorkManager's persisted run hands the queue over.
-    await waitFor((log) => handovers(log, key) > 0 && failures(log, key) > 0, 300_000);
-    assert.deepEqual(keys(), kept, 'a reboot keeps every owed push');
+    // Nothing new arrives: WorkManager's persisted run hands the queue over,
+    // the catch-up first.
+    await waitFor(
+      (log) => handovers(log, markers[0].key) > 0 && failures(log, markers[0].key) > 0,
+      300_000
+    );
+    assert.deepEqual(keys(), bounded.map((record) => record.key), 'a reboot keeps every owed push');
     console.log('push after reboot: handed over again by itself, all retained');
 
     adb('logcat', '-c');
     homeserverReachable(true);
-    // Still no new push: the next retry delivers what was owed.
-    await waitFor((log) => log.includes(`handled key=${key} result=true`), 300_000);
+    // Still no new push: the next retry delivers what was owed, the
+    // catch-up included.
+    await waitFor((log) => log.includes(`handled key=${markers[0].key} result=true`), 300_000);
     await eventually(async () => keys().length === 0, { timeout: 300_000, every: 2_000 });
+    // Both conversations: the first one's from the catch-up alone.
     await eventually(async () => shownNow('Push after stop 6'), patience);
-    console.log('push owed through failures and a reboot: shown once the homeserver answered');
+    await eventually(async () => shownNow('Push past the bound 50', elsewhereName), patience);
+    console.log('push owed through failures, a reboot and the bound: shown once the homeserver answered');
   } finally {
     homeserverReachable(true);
   }
 }
 
-export async function checkAndroidPushWake({ phone, pkg, send, inject, shown, adb, homeserverReachable, roomName }) {
+export async function checkAndroidPushWake({
+  phone,
+  pkg,
+  send,
+  inject,
+  sendElsewhere,
+  injectElsewhere,
+  elsewhereName,
+  shown,
+  adb,
+  homeserverReachable,
+  roomName,
+}) {
   const shell = async (command) => (await phone.shell(command)).toString().trim();
   const logs = () => shell('logcat -d -s DiracPush:I');
   const pid = () => shell(`pidof ${pkg}`);
@@ -209,7 +278,17 @@ export async function checkAndroidPushWake({ phone, pkg, send, inject, shown, ad
   await shown('Push across process death 30');
   report('process death (30)', recovered);
 
-  await checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserverReachable, roomName });
+  await checkOwedPushOutlivesFailures({
+    pkg,
+    send,
+    inject,
+    sendElsewhere,
+    injectElsewhere,
+    elsewhereName,
+    adb,
+    homeserverReachable,
+    roomName,
+  });
 }
 
 export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send, inject }) {
@@ -218,7 +297,7 @@ export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send,
   const pid = () => shell(`pidof ${pkg}`);
   const queue = 'no_backup/pending-pushes';
   const keys = async () =>
-    (await shell(`run-as ${pkg} ls ${queue}`)).split(/\s+/).filter((entry) => /^\d{19}-[\w-]{36}$/.test(entry)).sort();
+    liveRecords(readJournal(await shell(`run-as ${pkg} cat ${journal} 2>&1 || true`))).map(({ key }) => key);
   const handover = (log) => /handover key=([\w-]+)/.exec(log)?.[1];
   const waitFor = (condition) => eventually(async () => {
     const log = await logs();
@@ -232,7 +311,7 @@ export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send,
     // The test owns this debug installation. Isolate the phases while keeping
     // the real sign-in and the registered Matrix pusher on disk.
     await shell(`am force-stop ${pkg}`);
-    await shell(`run-as ${pkg} rm -rf ${queue} no_backup/androidx.work.workdb no_backup/androidx.work.workdb-shm no_backup/androidx.work.workdb-wal`);
+    await shell(`run-as ${pkg} rm -rf ${queue} ${journal} no_backup/androidx.work.workdb no_backup/androidx.work.workdb-shm no_backup/androidx.work.workdb-wal`);
     await shell('logcat -c');
   }
 

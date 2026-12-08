@@ -14,7 +14,7 @@ use super::tokio;
 use dirac_core::{
     host::Host as _,
     protocol::push::{PushPlatform, SetPushTokenParams},
-    push::{Push, PushOutcome},
+    push::{CatchUpRooms, Push, PushOutcome},
 };
 
 const APP_ID: &str = "chat.dirac.dev";
@@ -2184,4 +2184,138 @@ async fn a_cold_start_answers_a_push_within_its_budget() {
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&sender_dir);
     }
+}
+
+/// Hands a catch-up over as the app's push queue does once it collapsed an
+/// account's oldest alerts, while the notifiers acknowledge.
+async fn catch_up_through(
+    backend: &Backend,
+    ui: &mut Ui,
+    notifiers: &mut [&mut Notifier],
+    tag: &str,
+    rooms: CatchUpRooms,
+) -> PushOutcome {
+    let backend = backend.clone();
+    let tag = tag.to_owned();
+    let task = tokio::spawn(async move {
+        backend
+            .catch_up_within(tag, rooms, dirac_core::push::PUSH_BUDGET)
+            .await
+    });
+    loop {
+        if task.is_finished() {
+            return task.await.unwrap();
+        }
+        ui.pump(std::time::Duration::from_millis(50)).await;
+        for notifier in notifiers.iter_mut() {
+            notifier.ack(ui).await;
+        }
+    }
+}
+
+/// Alerts the phone's queue collapsed are not lost: a catch-up announces
+/// what is still unread in their rooms by this device's rules, also in a
+/// room this device never heard of, owes nothing a second time, and owes
+/// nothing for a room the account is not in.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_catch_up_announces_what_is_still_unread() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-catch-up");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let hana = login(&mut ui, &homeserver, &accounts[11]).await;
+    ui.request::<p::NotificationsSetRules>(Some(&hana), every_message())
+        .await;
+    set_token(&mut ui, &hana, &key).await;
+    let tag = kept_tag(&mut ui, &host, &hana).await;
+    let mut n = notifier(&mut ui, &hana).await;
+    until_sync(&mut ui, &hana, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &hana, "idle").await;
+
+    // While the phone could not fetch anything, messages came in a room
+    // its other device joined.
+    let other_dir = data_dir("push-catch-up-other");
+    let other = start(&other_dir).await;
+    let mut other_ui = Ui::connect(&other);
+    login(&mut other_ui, &homeserver, &accounts[11]).await;
+    let kim = login(&mut other_ui, &homeserver, &accounts[5]).await;
+    let backlog = other_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Backlog", "invite": [hana.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut other_ui, &hana, &backlog).await;
+    let mut sent = Vec::new();
+    for i in 0..3 {
+        sent.push(
+            send(
+                &mut other_ui,
+                &kim,
+                &backlog,
+                text(&format!("collapsed {i}")),
+            )
+            .await,
+        );
+    }
+    let elsewhere = other_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Elsewhere" }),
+            },
+        )
+        .await
+        .room_id;
+
+    let rooms = CatchUpRooms::Named(vec![(backlog.clone(), 3)]);
+    assert_eq!(
+        catch_up_through(&backend, &mut ui, &mut [&mut n], &tag, rooms.clone()).await,
+        PushOutcome::Notified
+    );
+    for (i, id) in sent.iter().enumerate() {
+        let body = format!("collapsed {i}");
+        ui.wait(n.told, "a collapsed alert, announced", |r| {
+            r.values
+                .iter()
+                .any(|v| v["eventId"] == id.as_str() && shows(v, &body))
+                .then_some(())
+        })
+        .await;
+    }
+    // Shown already: nothing more is owed.
+    assert_eq!(
+        catch_up_through(&backend, &mut ui, &mut [&mut n], &tag, rooms).await,
+        PushOutcome::Nothing
+    );
+    // Not a room of the account: nothing is owed, nothing holds it.
+    assert_eq!(
+        catch_up_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            &tag,
+            CatchUpRooms::Named(vec![(elsewhere.clone(), 1)])
+        )
+        .await,
+        PushOutcome::Nothing
+    );
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(other_ui);
+    other.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
 }
