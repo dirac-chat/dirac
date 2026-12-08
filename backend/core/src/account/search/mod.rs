@@ -6535,12 +6535,28 @@ mod tests {
             unread: None,
             high_priority: false,
         };
-        assert_eq!(
-            active
-                .handle_push(&push, Instant::now() + Duration::from_secs(10))
-                .await,
-            PushOutcome::Nothing
-        );
+        // Found deleted, what an earlier run may have told of it is taken
+        // down, and the push is done once a notifier confirmed that.
+        let mut clears = active.pushes.read_elsewhere_for_tests();
+        let _notifier = active.pushes.acknowledger();
+        let pushed = tokio::spawn({
+            let (active, push) = (active.clone(), push.clone());
+            async move {
+                active
+                    .handle_push(&push, Instant::now() + Duration::from_secs(10))
+                    .await
+            }
+        });
+        let clear = tokio::time::timeout(Duration::from_secs(10), clears.recv())
+            .await
+            .expect("the deleted push was taken down")
+            .expect("the take-down went out");
+        assert_eq!(clear.event_id.as_deref(), Some("$pushed"));
+        active.pushes.ack(dirac_protocol::notifications::AckParams {
+            event_ids: Vec::new(),
+            read_elsewhere: vec![clear.seq],
+        });
+        assert_eq!(pushed.await.unwrap(), PushOutcome::Nothing);
         assert!(
             !requests.lock().unwrap().iter().any(|request| {
                 request.contains("pushed")

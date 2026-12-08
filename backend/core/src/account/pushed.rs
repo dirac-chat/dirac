@@ -330,6 +330,12 @@ impl Pushes {
         self.wake.notify_waiters();
     }
 
+    /// For tests elsewhere: what goes out on `readElsewhere`.
+    #[cfg(test)]
+    pub(crate) fn read_elsewhere_for_tests(&self) -> broadcast::Receiver<ReadElsewhere> {
+        self.read_elsewhere.subscribe()
+    }
+
     pub(crate) fn acknowledger(&self) -> Acknowledger {
         self.acknowledgers.fetch_add(1, Ordering::SeqCst);
         self.wake();
