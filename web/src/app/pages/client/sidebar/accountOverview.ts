@@ -36,6 +36,8 @@ export type AccountOverview = {
   roomsIn: (spaceId: string) => string[];
   /** The unread of several spaces together (a closed folder). */
   unreadOfAll: (spaceIds: string[]) => Unread | undefined;
+  /** Whether a space is in no other space: one that cannot be unpinned. */
+  isOrphan: (spaceId: string) => boolean;
 };
 
 const joined = (room: RoomSummary | undefined): boolean => room?.membership === 'joined';
@@ -78,6 +80,7 @@ export const accountOverview = (
   const invites = rooms.filter((room) => room.membership === 'invited').length;
 
   const chatIds = new Set(chatRooms);
+  const orphans = new Set(orphanSpaces);
   return {
     homeRooms,
     roomsIn: (spaceId) =>
@@ -95,6 +98,7 @@ export const accountOverview = (
     },
     items: parseSidebarItems(lookup, orphanSpaces, content),
     unreadOf: (roomId) => roomToUnread.get(roomId),
+    isOrphan: (spaceId) => orphans.has(spaceId),
     home: withInvites(aggregateNotificationUnread(homeRooms, roomToUnread), invites),
     all: withInvites(aggregateNotificationUnread(chatRooms, roomToUnread), invites),
   };

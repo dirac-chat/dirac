@@ -9,10 +9,12 @@ import React, {
 } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { Icon, Icons, Text } from 'folds';
+import { useAtom, useSetAtom } from 'jotai';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import {
   AccountProvider,
   useAccount,
+  useCommand,
   useStreamItems,
   useStreamValue,
 } from '../../../../backend/hooks';
@@ -37,7 +39,14 @@ import {
   subscribeSwitchFailure,
 } from '../../../state/accountSwitch';
 import { AccountDataEvent } from '../../../../types/matrix/accountData';
-import type { InCinnySpacesContent } from '../../../hooks/useSidebarItems';
+import {
+  InCinnySpacesContent,
+  sidebarContent,
+  sidebarItemWithout,
+} from '../../../hooks/useSidebarItems';
+import { useOpenSpaceSettings } from '../../../state/hooks/spaceSettings';
+import { spaceInviteAtom } from '../../../state/spaceInvite';
+import { InviteUserPrompt } from '../../../components/invite-user-prompt';
 import { HomeTab } from './HomeTab';
 import { SpaceTabs } from './SpaceTabs';
 import { CreateTab } from './CreateTab';
@@ -47,6 +56,7 @@ import {
   OtherFolder,
   OtherSpaceTile,
   OtherTileMenu,
+  SpaceMenuActions,
   UnreadMark,
   useTileMenu,
 } from './OtherAccountTiles';
@@ -168,6 +178,16 @@ type OpenGroupProps = Omit<GroupProps, 'head' | 'children' | 'active'> & {
   scrollRef: RefObject<HTMLDivElement | null>;
 };
 
+/**
+ * The invite prompt a space menu on another account's part of the rail
+ * asked for, once that account is the open one.
+ */
+function PendingSpaceInvite() {
+  const [request, setRequest] = useAtom(spaceInviteAtom);
+  if (!request) return null;
+  return <InviteUserPrompt roomId={request.roomId} requestClose={() => setRequest(undefined)} />;
+}
+
 /** The open account: today's tiles, ordering, folders, drag and menus. */
 function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
   const { summary, collapsed } = props;
@@ -194,6 +214,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
       <SidebarStack className={css.AddStack}>
         <CreateTab />
       </SidebarStack>
+      <PendingSpaceInvite />
     </AccountGroup>
   );
 }
@@ -239,6 +260,37 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
     },
     [account]
   );
+  // What the menu of a space does as this account: Unpin writes its order
+  // here; Invite and Space Settings need it on the screen, so they open the
+  // space there first (the one-click switch) and then do what they say.
+  const command = useCommand();
+  const openSpaceSettings = useOpenSpaceSettings();
+  const requestInvite = useSetAtom(spaceInviteAtom);
+  const openThen = useCallback(
+    (spaceId: string, then: () => void) => {
+      switchTo(account, { kind: 'space', spaceId })
+        .then((outcome) => {
+          if (outcome.status === 'opened') then();
+        })
+        .catch(() => undefined);
+    },
+    [switchTo, account]
+  );
+  const actionsOf = (spaceId: string): SpaceMenuActions => ({
+    unpin: overview.isOrphan(spaceId)
+      ? undefined
+      : () => {
+          const next = sidebarContent(
+            content ?? undefined,
+            sidebarItemWithout(overview.items, spaceId)
+          );
+          command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next }).catch(
+            () => undefined
+          );
+        },
+    invite: () => openThen(spaceId, () => requestInvite({ roomId: spaceId })),
+    settings: () => openThen(spaceId, () => openSpaceSettings(spaceId)),
+  });
   const homeMenu = useTileMenu((close, mobile) => (
     <OtherTileMenu
       rooms={overview.homeRooms}
@@ -258,6 +310,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
         unread={overview.unreadOf(spaceId)}
         rooms={overview.roomsIn(spaceId)}
         onOpen={() => open({ kind: 'space', spaceId })}
+        actions={actionsOf(spaceId)}
       />
     );
   };

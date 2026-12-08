@@ -10,6 +10,7 @@ import { roomToParentsAtom } from '../room/roomToParents';
 import { roomToParentsOf, roomToUnreadOf, sameRoomToParents, sameRoomToUnread } from '../rooms';
 import { roomSettingsAtom } from '../roomSettings';
 import { spaceSettingsAtom } from '../spaceSettings';
+import { spaceInviteAtom } from '../spaceInvite';
 import { createRoomModalAtom } from '../createRoomModal';
 import { createSpaceModalAtom } from '../createSpaceModal';
 
@@ -21,6 +22,7 @@ import { createSpaceModalAtom } from '../createSpaceModal';
 const retireAccountRequests = (store: ReturnType<typeof useStore>) => {
   store.set(roomSettingsAtom, undefined);
   store.set(spaceSettingsAtom, undefined);
+  store.set(spaceInviteAtom, undefined);
   store.set(createRoomModalAtom, undefined);
   store.set(createSpaceModalAtom, undefined);
 };

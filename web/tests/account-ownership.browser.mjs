@@ -1,7 +1,8 @@
 // What is opened under one account never acts as another, against a test
 // homeserver with two accounts signed in in one tab: another account's
 // space that it never visited and Join with Address from its add button open
-// in that account, and the space's menu dismisses and acts in that account;
+// in that account, and the space's menu dismisses, has the open account's
+// entries and acts in that account, switching to it where an entry needs it;
 // Back from a switch, from the tab's first page, returns to
 // the first account; a settings dialog open on a phone closes when another
 // account is switched to; a page notification opens its own account; and
@@ -111,6 +112,15 @@ const run = async (context, page) => {
   });
   const shed = await b.createRoom({ name: 'Morgan Shed', preset: 'public_chat' });
   await b.setState(yard, 'm.space.child', shed, { via: [b.server] });
+  // A space inside it that the second account keeps on its rail, so its
+  // menu offers Unpin.
+  const porch = await b.createRoom({
+    name: 'Morgan Porch',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  await b.setState(yard, 'm.space.child', porch, { via: [b.server] });
+  await b.setAccountData('in.cinny.spaces', { sidebar: [yard, porch] });
   // A public space neither account is in, for Join with Address.
   const square = await outsider.createRoom({
     name: 'Town Square',
@@ -225,6 +235,81 @@ const run = async (context, page) => {
     await markRead.click(PATIENCE);
     await copyLink.waitFor({ state: 'detached', ...PATIENCE });
     await unread.waitFor({ state: 'detached', ...PATIENCE });
+    await showsAccount(page, a.userId);
+  });
+
+  await step('foreign space menu entries', async () => {
+    // The menu of another account's space has the entries of the open
+    // account's own space menu, in the same order; those that need the
+    // account on the screen open the space there first, then do what they say.
+    const names = ['Mark as Read', 'Unpin', 'Invite', 'Copy Link', 'Space Settings'];
+    const entries = async () => {
+      await page.getByRole('button', { name: 'Copy Link', exact: true }).waitFor(PATIENCE);
+      const found = (
+        await Promise.all(
+          names.map(async (name) => {
+            const entry = page.getByRole('button', { name, exact: true });
+            if ((await entry.count()) === 0) return undefined;
+            return { name, y: (await entry.first().boundingBox())?.y ?? 0 };
+          })
+        )
+      ).filter((entry) => entry !== undefined);
+      return found.sort((x, y) => x.y - y.y).map((entry) => entry.name);
+    };
+    const closeMenu = async () => {
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('button', { name: 'Copy Link', exact: true })
+        .waitFor({ state: 'detached', ...PATIENCE });
+    };
+    const openAs = async (who) => {
+      await page.evaluate((account) => window.diracSwitchAccount(account, { kind: 'home' }), who);
+      await showsAccount(page, who);
+    };
+    const tileOf = (owner, spaceId) => page.locator(`${group(owner)} button[data-id="${spaceId}"]`);
+
+    await openAs(b.userId);
+    await tileOf(b, porch).click({ button: 'right', ...PATIENCE });
+    const own = await entries();
+    await closeMenu();
+    await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
+    const ownOrphan = await entries();
+    await closeMenu();
+    assert.deepEqual(own, names, `the open account's menu: ${own}`);
+
+    await openAs(a.userId);
+    await tileOf(b, porch).click({ button: 'right', ...PATIENCE });
+    assert.deepEqual(await entries(), own, "another account's space menu");
+    await closeMenu();
+    await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
+    assert.deepEqual(await entries(), ownOrphan, "another account's top space menu");
+
+    // Space Settings: the space opens in its account, with its settings.
+    await page.getByRole('button', { name: 'Space Settings', exact: true }).click(PATIENCE);
+    await showsAccount(page, b.userId);
+    await page.getByRole('button', { name: 'Permissions', exact: true }).waitFor(PATIENCE);
+    await page.keyboard.press('Escape');
+    await page
+      .getByRole('button', { name: 'Permissions', exact: true })
+      .waitFor({ state: 'detached', ...PATIENCE });
+
+    // Invite: the same, with the invite prompt.
+    await openAs(a.userId);
+    await tileOf(b, yard).click({ button: 'right', ...PATIENCE });
+    await page.getByRole('button', { name: 'Invite', exact: true }).click(PATIENCE);
+    await showsAccount(page, b.userId);
+    const prompt = page.locator('header').filter({ hasText: /^Invite$/ });
+    await prompt.waitFor(PATIENCE);
+    // Its own close button: Escape in its focused field stays in the field.
+    await prompt.getByRole('button').click(PATIENCE);
+    await prompt.waitFor({ state: 'detached', ...PATIENCE });
+
+    // Unpin: taken off that account's rail, as that account, without leaving
+    // the one on the screen.
+    await openAs(a.userId);
+    await tileOf(b, porch).click({ button: 'right', ...PATIENCE });
+    await page.getByRole('button', { name: 'Unpin', exact: true }).click(PATIENCE);
+    await tileOf(b, porch).waitFor({ state: 'detached', ...PATIENCE });
     await showsAccount(page, a.userId);
   });
 

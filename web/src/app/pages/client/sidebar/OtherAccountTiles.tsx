@@ -4,6 +4,7 @@ import {
   Icon,
   IconButton,
   Icons,
+  Line,
   Menu,
   MenuItem,
   RectCords,
@@ -39,6 +40,7 @@ import { getMatrixToRoom } from '../../../plugins/matrix-to';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import type { ISidebarFolder } from '../../../hooks/useSidebarItems';
 import type { Unread } from '../../../../types/matrix/room';
+import { useOwnPermissions, useRoomDetails } from '../../../hooks/useRoomDetails';
 
 export function UnreadMark({ unread }: { unread: Unread | undefined }) {
   if (!unread) return null;
@@ -103,27 +105,13 @@ type TileMenuProps = {
   /** The rooms "Mark as Read" marks. */
   rooms: string[];
   unread: boolean;
-  /** The space whose link "Copy Link" copies. */
-  space?: RoomSummary;
   close: () => void;
   mobile: boolean;
   ref?: Ref<HTMLDivElement>;
 };
 
-/** The menu of another account's space or Home: as that account. */
-export function OtherTileMenu({ rooms, unread, space, close, mobile, ref }: TileMenuProps) {
-  const command = useCommand();
-  const copyLink = async () => {
-    if (!space) return;
-    const alias = space.canonicalAlias && isRoomAlias(space.canonicalAlias);
-    const idOrAlias = alias && space.canonicalAlias ? space.canonicalAlias : space.roomId;
-    // A link by room ID only works with servers to reach the space through.
-    const via = alias
-      ? undefined
-      : await command('room.via', { roomId: space.roomId }).catch(() => undefined);
-    copyToClipboard(getMatrixToRoom(idOrAlias, via));
-    close();
-  };
+/** The menu of another account's Home: as that account. */
+export function OtherTileMenu({ rooms, unread, close, mobile, ref }: TileMenuProps) {
   return (
     <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
       <Box
@@ -138,18 +126,118 @@ export function OtherTileMenu({ rooms, unread, space, close, mobile, ref }: Tile
           radii="300"
           aria-disabled={!unread}
         />
-        {space && (
+      </Box>
+    </Menu>
+  );
+}
+
+/**
+ * What the menu of another account's space does that needs that account on
+ * the screen: the account is switched to first, at the space, as a click on
+ * it would, and then the entry does what it says.
+ */
+export type SpaceMenuActions = {
+  /** Takes the space out of the rail, as that account; absent where it cannot be. */
+  unpin?: () => void;
+  invite: () => void;
+  settings: () => void;
+};
+
+type SpaceMenuProps = Omit<TileMenuProps, 'ref'> & {
+  space: RoomSummary;
+  actions: SpaceMenuActions;
+  ref?: Ref<HTMLDivElement>;
+};
+
+/**
+ * The menu of another account's space: the entries of the open account's
+ * space menu, in the same order and look, each acting as that account.
+ */
+export function OtherSpaceMenu({
+  space,
+  rooms,
+  unread,
+  actions,
+  close,
+  mobile,
+  ref,
+}: SpaceMenuProps) {
+  const command = useCommand();
+  const canInvite = useOwnPermissions(useRoomDetails(space.roomId)).action('invite');
+  const copyLink = async () => {
+    const alias = space.canonicalAlias && isRoomAlias(space.canonicalAlias);
+    const idOrAlias = alias && space.canonicalAlias ? space.canonicalAlias : space.roomId;
+    // A link by room ID only works with servers to reach the space through.
+    const via = alias
+      ? undefined
+      : await command('room.via', { roomId: space.roomId }).catch(() => undefined);
+    copyToClipboard(getMatrixToRoom(idOrAlias, via));
+    close();
+  };
+  const then = (action: () => void) => () => {
+    close();
+    action();
+  };
+  const size = mobile ? '400' : '300';
+  const padding = mobile ? config.space.S200 : config.space.S100;
+  return (
+    <Menu ref={ref} style={mobile ? { width: '100%' } : { maxWidth: toRem(160), width: '100vw' }}>
+      <Box direction="Column" gap="100" style={{ padding }}>
+        <MarkAsReadMenuItem
+          roomIds={rooms}
+          requestClose={close}
+          size={size}
+          radii="300"
+          aria-disabled={!unread}
+        />
+        {actions.unpin && (
           <MenuItem
-            onClick={copyLink}
-            size={mobile ? '400' : '300'}
-            after={<Icon size="100" src={Icons.Link} />}
+            size={size}
             radii="300"
+            onClick={then(actions.unpin)}
+            after={<Icon size="100" src={Icons.Pin} />}
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-              Copy Link
+              Unpin
             </Text>
           </MenuItem>
         )}
+      </Box>
+      <Line variant="Surface" size="300" />
+      <Box direction="Column" gap="100" style={{ padding }}>
+        <MenuItem
+          onClick={then(actions.invite)}
+          variant="Primary"
+          fill="None"
+          size={size}
+          after={<Icon size="100" src={Icons.UserPlus} />}
+          radii="300"
+          disabled={!canInvite}
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            Invite
+          </Text>
+        </MenuItem>
+        <MenuItem
+          onClick={copyLink}
+          size={size}
+          after={<Icon size="100" src={Icons.Link} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            Copy Link
+          </Text>
+        </MenuItem>
+        <MenuItem
+          onClick={then(actions.settings)}
+          size={size}
+          after={<Icon size="100" src={Icons.Setting} />}
+          radii="300"
+        >
+          <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+            Space Settings
+          </Text>
+        </MenuItem>
       </Box>
     </Menu>
   );
@@ -162,12 +250,20 @@ type SpaceTileProps = {
   unread: Unread | undefined;
   rooms: string[];
   onOpen: () => void;
+  actions: SpaceMenuActions;
 };
 
 /** A space of another account: one click opens it there. */
-export function OtherSpaceTile({ space, picture, unread, rooms, onOpen }: SpaceTileProps) {
+export function OtherSpaceTile({ space, picture, unread, rooms, onOpen, actions }: SpaceTileProps) {
   const { onContextMenu, menu } = useTileMenu((close, mobile) => (
-    <OtherTileMenu rooms={rooms} unread={!!unread} space={space} close={close} mobile={mobile} />
+    <OtherSpaceMenu
+      space={space}
+      rooms={rooms}
+      unread={!!unread}
+      actions={actions}
+      close={close}
+      mobile={mobile}
+    />
   ));
   // The menu is beside the tile, not in it: a click in it must not reach
   // the tile, which would open the space (React passes events up through
