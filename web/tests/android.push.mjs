@@ -363,13 +363,19 @@ const clearPrompts = async (page) => {
   }
 };
 
-/** Taps the notification that says `text` in the shade. */
+/**
+ * Taps the notification that says `text` in the shade: woken and unlocked,
+ * the shade opened afresh on each try (after a reboot it can open on the
+ * lock screen's short form first).
+ */
 const tapInShade = async (text) => {
-  awake();
-  shell('cmd statusbar expand-notifications');
   await until(
     'the notification in the shade',
     async () => {
+      awake();
+      shell('cmd statusbar collapse');
+      shell('cmd statusbar expand-notifications');
+      await sleep(1_000);
       shell('uiautomator dump /sdcard/dirac-ui.xml');
       const node = shell('cat /sdcard/dirac-ui.xml')
         .split('<node ')
@@ -380,7 +386,7 @@ const tapInShade = async (text) => {
       shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
       return true;
     },
-    30_000
+    60_000
   );
 };
 
