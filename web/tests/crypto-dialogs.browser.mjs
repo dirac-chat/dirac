@@ -364,7 +364,7 @@ try {
   });
   await show(verifier, { ...otherFlow, phase: 'done' });
   await verifier.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
-  const claim = verifier.getByText(/It can read your encrypted messages now/);
+  const claim = verifier.getByText(/It can now receive the keys to your encrypted messages/);
   await verifier.getByText('is verified…', { exact: false }).waitFor(PATIENCE);
   assert.equal(await claim.count(), 0, 'no claim without the other device’s current proof');
   await verifier.evaluate(() =>
@@ -412,7 +412,9 @@ try {
   await settling.evaluate(() =>
     window.cryptoDialogs.device('OTHERDEVICE', { verified: true, ed25519Key: 'OTHERKEY' })
   );
-  await settling.getByText(/It can read your encrypted messages now/).waitFor(PATIENCE);
+  await settling
+    .getByText(/It can now receive the keys to your encrypted messages/)
+    .waitFor(PATIENCE);
   const keyless = await open('verification');
   await show(keyless, { ...otherFlow, flowId: 'verifies-keyless' });
   await keyless.getByText('Waiting for your other device', { exact: false }).waitFor(PATIENCE);
@@ -825,7 +827,9 @@ try {
     .getByText('This device is verified.', { exact: true })
     .waitFor(PATIENCE);
   assert.equal(
-    await completedBeforeRole.getByText(/It can read your encrypted messages now/).count(),
+    await completedBeforeRole
+      .getByText(/It can now receive the keys to your encrypted messages/)
+      .count(),
     0
   );
 

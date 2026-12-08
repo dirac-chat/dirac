@@ -120,7 +120,7 @@ function OtherDeviceOutcome({
   if (row && sameKeys && deviceVerification(row) === true) {
     return (
       <>
-        <b>{name}</b> is verified. It can read your encrypted messages now.
+        <b>{name}</b> is verified. It can now receive the keys to your encrypted messages.
       </>
     );
   }

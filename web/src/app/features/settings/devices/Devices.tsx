@@ -329,8 +329,8 @@ function DeviceTile({
           {typeof device.lastSeenTs === 'number' && <DeviceActiveTime ts={device.lastSeenTs} />}
           {device.keysChanged && !device.current && (
             <Text size="T200" priority="300" data-testid="device-keys-changed">
-              This device’s keys changed since Dirac last saw it. Verify it again, or sign it out
-              if you do not recognize it.
+              This device’s keys changed since Dirac last saw it. Verify it again, or sign it out if
+              you do not recognize it.
             </Text>
           )}
           {details && (
