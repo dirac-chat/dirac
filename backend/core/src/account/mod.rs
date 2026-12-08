@@ -594,6 +594,19 @@ pub(crate) struct Inner {
     background: watch::Sender<bool>,
     /// This device's push token, which the account's pusher carries.
     push: pushers::Token,
+    /// Whether the restore of the stored session may begin: an account
+    /// created to wait (`AccountBackend::new_waiting`) begins only when
+    /// asked, or never, when it is shut down first.
+    start: watch::Sender<Start>,
+}
+
+/// Whether an account's restore may begin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Start {
+    Waiting,
+    Begin,
+    /// Shut down before it began: it never restores in this run.
+    Skip,
 }
 
 #[derive(Default)]
@@ -836,6 +849,26 @@ impl AccountBackend {
         claims: Arc<dyn Claims>,
         background: bool,
     ) -> Self {
+        Self::create(host, slot, claims, background, Start::Begin)
+    }
+
+    /// `new`, in the background, with the restore of its stored session
+    /// waiting until `begin`: what a process started for a push does with
+    /// every account but the one the push names, so that a cold start
+    /// restores only what the push needs. Until then the account shows as
+    /// being restored; a command or a stream for it begins it. (A notifier
+    /// follows only accounts that are ready.)
+    pub fn new_waiting(host: Arc<dyn Host>, slot: &str, claims: Arc<dyn Claims>) -> Self {
+        Self::create(host, slot, claims, true, Start::Waiting)
+    }
+
+    fn create(
+        host: Arc<dyn Host>,
+        slot: &str,
+        claims: Arc<dyn Claims>,
+        background: bool,
+        start: Start,
+    ) -> Self {
         let summary = AccountSummary {
             account: format!("pending:{slot}"),
             slot: slot.to_owned(),
@@ -877,13 +910,40 @@ impl AccountBackend {
             commands: Default::default(),
             background: watch::channel(background).0,
             push: watch::channel(None).0,
+            start: watch::channel(start).0,
         });
         let starting = inner.clone();
         spawn_small(async move {
-            Box::pin(starting.restore()).await;
+            let mut start = starting.start.subscribe();
+            let begun = start
+                .wait_for(|start| *start != Start::Waiting)
+                .await
+                .is_ok_and(|start| *start == Start::Begin);
+            if begun {
+                Box::pin(starting.restore()).await;
+            } else {
+                starting.phase.send_replace(Phase::NoSession);
+            }
             drop(restoring);
         });
         Self { inner }
+    }
+
+    /// Lets the restore of an account created to wait begin
+    /// (`new_waiting`); nothing for any other.
+    pub fn begin(&self) {
+        self.inner.start.send_if_modified(|start| {
+            let waiting = *start == Start::Waiting;
+            if waiting {
+                *start = Start::Begin;
+            }
+            waiting
+        });
+    }
+
+    /// Whether the account's restore began (or it needs none).
+    pub fn begun(&self) -> bool {
+        *self.inner.start.borrow() == Start::Begin
     }
 
     pub fn slot(&self) -> &str {
@@ -1016,6 +1076,8 @@ impl AccountBackend {
         key: Option<String>,
         sign_in: Option<String>,
     ) {
+        // Someone asks for it: an account waiting to begin is restored now.
+        self.begin();
         let inner = self.inner.clone();
         let conn = conn.clone();
         let bound = inner.bind(sign_in.as_deref());
@@ -1148,6 +1210,8 @@ impl AccountBackend {
         subscribe: Subscribe,
         sign_in: Option<String>,
     ) {
+        // Someone asks for it: an account waiting to begin is restored now.
+        self.begin();
         let inner = self.inner.clone();
         let emitter = Emitter::new(conn.clone(), id);
         let bound = inner.bind(sign_in.as_deref());
@@ -1296,6 +1360,8 @@ impl AccountBackend {
     /// the end of the session. One that fails part way can be called again
     /// to finish; the account does not start again either way.
     pub async fn wipe(&self) -> Result<bool> {
+        // What it stored is found by its restore, as for any account.
+        self.begin();
         self.inner.wipe().await
     }
 }
@@ -1542,6 +1608,18 @@ impl Inner {
 
     /// Marks the account as going: nothing starts it from now on.
     fn close(&self, how: Closing) {
+        // An account that waits to begin: a shutdown leaves it as it is, a
+        // removal finds what it stored by its restore.
+        self.start.send_if_modified(|start| {
+            let waiting = *start == Start::Waiting;
+            if waiting {
+                *start = match how {
+                    Closing::Removed => Start::Begin,
+                    _ => Start::Skip,
+                };
+            }
+            waiting
+        });
         self.closing.send_if_modified(|closing| {
             // A removal is not undone by the shutdown that may follow.
             if *closing == Closing::Removed || *closing == how {

@@ -91,7 +91,10 @@ impl Backend {
     /// `start`, with `background` in force before any account starts: in the
     /// background (`set_background`) no account syncs until the app comes
     /// to the front. What a host that starts for a push, without a window,
-    /// calls with `true`.
+    /// calls with `true`: then an account's stored session is restored only
+    /// once a push names the account or the app comes to the front, so
+    /// that a push waits for its own account's restore alone, and the
+    /// others cost nothing meanwhile.
     pub async fn start_with_background(host: Arc<dyn Host>, background: bool) -> Result<Self> {
         let app::Loaded {
             app,
@@ -125,7 +128,7 @@ impl Backend {
             }
         }
         for slot in slots {
-            backend.inner.start_account(&slot);
+            backend.inner.start_account(&slot, background);
         }
         for slot in removing {
             // A removal that stopped part way: its account does not start
@@ -348,6 +351,10 @@ impl Backend {
         self.inner.background.store(background, Ordering::SeqCst);
         for account in self.inner.accounts.lock().unwrap().values() {
             account.set_background(background);
+            // In front: every account is restored now.
+            if !background {
+                account.begin();
+            }
         }
     }
 
@@ -405,7 +412,9 @@ impl Backend {
     /// Waits until no account is restoring its stored session any more, and
     /// tells how many accounts there are and how many of them are signed in.
     /// A host that started the backend for one job (a push, without a
-    /// window) learns when it can be done.
+    /// window) learns when it can be done. An account whose restore waits
+    /// to begin (a start without a window) is not waited for, and does not
+    /// count as signed in.
     pub async fn restored(&self) -> (usize, usize) {
         let accounts: Vec<_> = self
             .inner
@@ -417,6 +426,9 @@ impl Backend {
             .collect();
         let mut ready = 0;
         for account in &accounts {
+            if !account.begun() {
+                continue;
+            }
             let mut summaries = account.summary();
             let mut phase = account.current_summary().phase;
             while phase == dirac_protocol::accounts::AccountPhase::Restoring {
@@ -506,6 +518,8 @@ impl Inner {
                 }
             };
             if record.tag == tag {
+                // Restored now, if its restore waited for this.
+                account.begin();
                 return Ok(Some((account, record.sign_in)));
             }
         }
@@ -550,17 +564,19 @@ impl Inner {
 
     /// Creates the account for a slot and forwards what it reports about
     /// itself to the registry.
-    fn start_account(self: &Arc<Self>, slot: &str) -> AccountBackend {
+    /// `waiting`: its restore waits until a push names it or the app comes
+    /// to the front (`AccountBackend::new_waiting`).
+    fn start_account(self: &Arc<Self>, slot: &str, waiting: bool) -> AccountBackend {
         let mut accounts = self.accounts.lock().unwrap();
         if let Some(account) = accounts.get(slot) {
             return account.clone();
         }
-        let account = AccountBackend::new_with(
-            self.host.clone(),
-            slot,
-            self.app.clone(),
-            self.background.load(Ordering::SeqCst),
-        );
+        let background = self.background.load(Ordering::SeqCst);
+        let account = if waiting && background {
+            AccountBackend::new_waiting(self.host.clone(), slot, self.app.clone())
+        } else {
+            AccountBackend::new_with(self.host.clone(), slot, self.app.clone(), background)
+        };
         account.set_push_target(self.push_target());
         accounts.insert(slot.to_owned(), account.clone());
 
@@ -613,7 +629,7 @@ impl Inner {
             ),
             Request::AccountsBeginLogin(p) => {
                 let slot = self.app.begin_login(p.attempt).await?;
-                self.start_account(&slot);
+                self.start_account(&slot, false);
                 reply::<AccountsBeginLogin>(BeginLogin {
                     account: pending_key(&slot),
                 })

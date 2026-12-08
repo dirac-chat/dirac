@@ -7897,9 +7897,16 @@ async fn a_backend_started_in_the_background_syncs_only_once_back() {
     let backend = Backend::start_with_background(host, true)
         .await
         .expect("backend starts");
-    // The host learns when the account is ready for a push.
+    // Nothing is restored until something asks for the account (a push, a
+    // window, a stream); the host learns that it waits for nothing.
+    assert_eq!(backend.restored().await, (1, 0));
+    let mut ui = Ui::connect(&backend);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the account restored", |r| {
+        r.value.is_object().then_some(())
+    })
+    .await;
     assert_eq!(backend.restored().await, (1, 1));
-    let ui = Ui::connect(&backend);
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     assert_eq!(
         syncs.load(Ordering::SeqCst),

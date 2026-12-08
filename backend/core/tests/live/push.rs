@@ -2190,6 +2190,32 @@ async fn a_cold_start_answers_a_push_within_its_budget() {
         eprintln!("a cold start with {count} account(s) answered a push in {took:?}");
         assert_eq!(outcome, PushOutcome::Notified);
         assert!(took < dirac_core::push::PUSH_BUDGET, "{took:?}");
+        // Only the account the push named was restored; the others wait
+        // until the app comes to the front.
+        let listed = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+        let ready = |r: &Replica| r.keyed.values().filter(|a| a["phase"] == "ready").count();
+        assert_eq!(
+            ready(ui.replica(listed)),
+            1,
+            "accounts no push named were restored: {:#?}",
+            ui.replica(listed).keyed
+        );
+        backend.set_background(false);
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while ready(ui.replica(listed)) < count {
+            let phases: Vec<String> = ui
+                .replica(listed)
+                .keyed
+                .values()
+                .map(|a| format!("{} {} {}", a["account"], a["phase"], a["attention"]))
+                .collect();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "not every account restored once in front: {phases:#?}"
+            );
+            ui.pump(std::time::Duration::from_millis(100)).await;
+        }
+        ui.unsubscribe(listed);
 
         ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
             .await;
