@@ -53,6 +53,7 @@ import { RoomMentionsMenu } from './room-mentions-menu/RoomMentionsMenu';
 import { JumpToTime } from './jump-to-time';
 import { useOpenRoomSettings } from '../../state/hooks/roomSettings';
 import { useRoomNavigate } from '../../hooks/useRoomNavigate';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { stopPropagation } from '../../utils/keyboard';
 import { getMatrixToRoom } from '../../plugins/matrix-to';
@@ -71,6 +72,8 @@ import { useSpaceIdOptionally } from '../../hooks/useSpaceRooms';
 import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pages/pathUtils';
 import { _SearchPathSearchParams } from '../../pages/paths';
 
+/** The dialogs the room menu opens; the header holds them, not the menu. */
+type RoomDialog = 'invite' | 'jump' | 'leave';
 type RoomMenuProps = {
   room: RoomSummary;
   /**
@@ -80,11 +83,11 @@ type RoomMenuProps = {
   via: () => string[] | Promise<string[]>;
   canInvite: boolean;
   requestClose: () => void;
+  /** Closes the menu, then opens one of the room's dialogs in its place. */
+  openDialog: (dialog: RoomDialog) => void;
 };
 const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
-  ({ room, via, canInvite, requestClose }, ref) => {
-    const { navigateRoom } = useRoomNavigate();
-    const [invitePrompt, setInvitePrompt] = useState(false);
+  ({ room, via, canInvite, requestClose, openDialog }, ref) => {
     const openSettings = useOpenRoomSettings();
     const spaceId = useSpaceIdOptionally();
     const handleOpenSettings = () => {
@@ -155,28 +158,18 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
           <MenuItem
-            onClick={() => setInvitePrompt(true)}
+            onClick={() => openDialog('invite')}
             variant="Primary"
             fill="None"
             size="300"
             after={<Icon size="100" src={Icons.UserPlus} />}
             radii="300"
-            aria-pressed={invitePrompt}
             disabled={!canInvite}
           >
             <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
               Invite
             </Text>
           </MenuItem>
-          {invitePrompt && (
-            <InviteUserPrompt
-              roomId={room.roomId}
-              requestClose={() => {
-                setInvitePrompt(false);
-                requestClose();
-              }}
-            />
-          )}
           <MenuItem
             onClick={handleCopyLink}
             size="300"
@@ -197,63 +190,31 @@ const RoomMenu = forwardRef<HTMLDivElement, RoomMenuProps>(
               Room Settings
             </Text>
           </MenuItem>
-          <UseStateProvider initial={false}>
-            {(promptJump, setPromptJump) => (
-              <>
-                <MenuItem
-                  onClick={() => setPromptJump(true)}
-                  size="300"
-                  after={<Icon size="100" src={Icons.RecentClock} />}
-                  radii="300"
-                  aria-pressed={promptJump}
-                >
-                  <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                    Jump to Time
-                  </Text>
-                </MenuItem>
-                {promptJump && (
-                  <JumpToTime
-                    roomId={room.roomId}
-                    onSubmit={(eventId) => {
-                      setPromptJump(false);
-                      navigateRoom(room.roomId, eventId);
-                      requestClose();
-                    }}
-                    onCancel={() => setPromptJump(false)}
-                  />
-                )}
-              </>
-            )}
-          </UseStateProvider>
+          <MenuItem
+            onClick={() => openDialog('jump')}
+            size="300"
+            after={<Icon size="100" src={Icons.RecentClock} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Jump to Time
+            </Text>
+          </MenuItem>
         </Box>
         <Line variant="Surface" size="300" />
         <Box direction="Column" gap="100" style={{ padding: config.space.S100 }}>
-          <UseStateProvider initial={false}>
-            {(promptLeave, setPromptLeave) => (
-              <>
-                <MenuItem
-                  onClick={() => setPromptLeave(true)}
-                  variant="Critical"
-                  fill="None"
-                  size="300"
-                  after={<Icon size="100" src={Icons.ArrowGoLeft} />}
-                  radii="300"
-                  aria-pressed={promptLeave}
-                >
-                  <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
-                    Leave Room
-                  </Text>
-                </MenuItem>
-                {promptLeave && (
-                  <LeaveRoomPrompt
-                    roomId={room.roomId}
-                    onDone={requestClose}
-                    onCancel={() => setPromptLeave(false)}
-                  />
-                )}
-              </>
-            )}
-          </UseStateProvider>
+          <MenuItem
+            onClick={() => openDialog('leave')}
+            variant="Critical"
+            fill="None"
+            size="300"
+            after={<Icon size="100" src={Icons.ArrowGoLeft} />}
+            radii="300"
+          >
+            <Text style={{ flexGrow: 1 }} as="span" size="T300" truncate>
+              Leave Room
+            </Text>
+          </MenuItem>
         </Box>
       </Menu>
     );
@@ -292,6 +253,16 @@ export function RoomViewHeader({
   const mediaUrl = useMediaUrl();
   const screenSize = useScreenSizeContext();
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
+  const [dialog, setDialog] = useState<RoomDialog>();
+  const { navigateRoom } = useRoomNavigate();
+  // The menu goes before its dialog opens. On a phone the menu is a sheet
+  // with a history entry of its own: the dialog opens once that entry is
+  // gone, or its own entry would be the one Back takes away.
+  const openDialog = (next: RoomDialog) =>
+    navigateAfterModalHistory(() => {
+      setMenuAnchor(undefined);
+      setDialog(next);
+    });
   const [pinMenuAnchor, setPinMenuAnchor] = useState<RectCords>();
   const [mentionsMenuAnchor, setMentionsMenuAnchor] = useState<RectCords>();
 
@@ -299,6 +270,7 @@ export function RoomViewHeader({
   if (menuRoom !== room.roomId) {
     setMenuRoom(room.roomId);
     setMenuAnchor(undefined);
+    setDialog(undefined);
     setPinMenuAnchor(undefined);
     setMentionsMenuAnchor(undefined);
   }
@@ -671,10 +643,31 @@ export function RoomViewHeader({
                   via={via}
                   canInvite={canInvite}
                   requestClose={() => setMenuAnchor(undefined)}
+                  openDialog={openDialog}
                 />
               </FocusTrap>
             }
           />
+          {dialog === 'invite' && (
+            <InviteUserPrompt roomId={room.roomId} requestClose={() => setDialog(undefined)} />
+          )}
+          {dialog === 'jump' && (
+            <JumpToTime
+              roomId={room.roomId}
+              onSubmit={(eventId) => {
+                setDialog(undefined);
+                navigateRoom(room.roomId, eventId);
+              }}
+              onCancel={() => setDialog(undefined)}
+            />
+          )}
+          {dialog === 'leave' && (
+            <LeaveRoomPrompt
+              roomId={room.roomId}
+              onDone={() => setDialog(undefined)}
+              onCancel={() => setDialog(undefined)}
+            />
+          )}
         </Box>
       </Box>
     </PageHeader>

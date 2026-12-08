@@ -46,6 +46,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Home's Notifications drops a message as soon as you ignore its sender, also on another device.
 - In Home, a renamed room moves to its place, a direct chat with new activity moves to the top of People, and a room's link follows a change of its address.
 - The menu of a space of another signed-in account on the rail has the same entries as for the open account: Invite and Space Settings open that account at the space first, and Unpin takes the space off that account's rail right away.
+- On a phone, Invite, Jump to Time and Leave Room from a room's menu close the menu as they open, instead of opening over it.
 - On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button, and at a large Page Zoom they move to a row of their own so every button stays on the screen.
 - Message search leaves out messages from people you ignore, including when it counts results.
 - Nothing shows the name or words of someone you ignore where a message is quoted or previewed: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results show nothing of them, also after a reload. All of it shows again once you stop ignoring them.

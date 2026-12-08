@@ -264,6 +264,16 @@ try {
     )
   );
   const header = page.locator('header').filter({ has: page.getByTestId('room-title') });
+  // A dialog picked in the room's menu takes the menu's place: no menu sheet
+  // stays under it, and Back closes the dialog and stays in the room.
+  await header.getByRole('button', { name: 'More options' }).click();
+  await page.getByText('Jump to Time', { exact: true }).click();
+  const openTimeline = page.getByRole('button', { name: 'Open Timeline' });
+  await openTimeline.waitFor(PATIENCE);
+  await page.getByText('Mark as Read', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
+  await page.goBack({ waitUntil: 'commit' });
+  await openTimeline.waitFor({ state: 'detached', ...PATIENCE });
+  await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
   moves.push(
     await panelMoves(
       'header arrow',
