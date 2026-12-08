@@ -9,9 +9,9 @@ on:
         options: [baseline, picker]
         default: baseline
       mode:
-        description: The whole smoke, or only the universal macOS release bundle (built, checked, kept three days)
+        description: Both smoke platforms, macOS smoke only, or the universal macOS release bundle
         type: choice
-        options: [smoke, mac-bundle]
+        options: [smoke, mac-smoke, mac-bundle]
         default: smoke
 
 permissions:
@@ -57,6 +57,8 @@ jobs:
           node-version-file: .nvmrc
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
+        env:
+          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || 'windows,macos' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
@@ -112,18 +114,12 @@ jobs:
     name: Desktop smoke (${{ matrix.platform }})
     if: inputs.mode != 'mac-bundle'
     needs: prepare-web
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.timeout }}
+    runs-on: ${{ matrix.platform == 'macos' && 'macos-15' || 'windows-2025' }}
+    timeout-minutes: ${{ matrix.platform == 'macos' && 65 || 80 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - platform: windows
-            os: windows-2025
-            timeout: 80
-          - platform: macos
-            os: macos-15
-            timeout: 65
+        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || '["windows","macos"]') }}
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
@@ -319,6 +315,8 @@ jobs:
         if: runner.os == 'macOS'
         timeout-minutes: 10
         run: |
+          export SMOKE_DIAGNOSTICS="$RUNNER_TEMP/desktop-smoke-diagnostics"
+          mkdir -p "$SMOKE_DIAGNOSTICS"
           open "$SMOKE_APP"
           "$SMOKE_APPIUM" --address 127.0.0.1 --port 4444 --log-level error \
             > "$RUNNER_TEMP/desktop-smoke-appium.log" 2>&1 &
@@ -354,7 +352,9 @@ jobs:
         if: always()
         with:
           name: desktop-smoke-${{ matrix.platform }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/desktop-smoke-result.json
+          path: |
+            ${{ runner.temp }}/desktop-smoke-result.json
+            ${{ runner.temp }}/desktop-smoke-diagnostics/*.png
           if-no-files-found: error
           retention-days: 7
 

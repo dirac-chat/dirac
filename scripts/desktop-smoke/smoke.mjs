@@ -16,6 +16,7 @@ const app = process.env.SMOKE_APP;
 const output = process.env.SMOKE_RESULTS ?? 'desktop-smoke.json';
 const share = process.env.SMOKE_SHARE ?? 'baseline';
 const fixtureFile = process.env.SMOKE_LEASE;
+const diagnostics = process.env.SMOKE_DIAGNOSTICS;
 const tiers = [
   '1 offline launch and discovery',
   '2 password, peer, session restore and logout',
@@ -58,12 +59,13 @@ const locators = {
   ],
   login: ['button[type="submit"]'],
   settings: ['[data-testid="account-tab"]', nativeButton('Settings')],
+  logout: ['', nativeButton('Logout'), nativeText('Logout')],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
 };
 
-const first = (locator) => eventually(async () => (await findControl(session, mac, locator))[0],
-  { what: 'requested control' });
+const first = (locator, options) => eventually(async () => (await findControl(session, mac, locator))[0],
+  { what: 'requested control', ...options });
 const click = async (locator) => session.click(await first(locator));
 const type = async (locator, value) => session.type(await first(locator), value);
 const textPresent = async (text) => mac
@@ -200,27 +202,57 @@ async function hoverButton(tooltip) {
   throw new Error('expected button tooltip did not appear');
 }
 
+const logoutSteps = {
+  settings: 'open Settings for the signed-in account',
+  control: 'find Logout in Settings',
+  dialog: 'observe the logout confirmation',
+  done: 'confirm logout and see the signed-out screen',
+};
+
 async function logout() {
-  checkpoint = 'open Settings for the signed-in account';
-  await click(locators.settings);
+  checkpoint = logoutSteps.settings;
+  const settings = await first(locators.settings);
+  await session.click(settings);
   if (mac) {
-    checkpoint = 'find the Settings navigation';
-    await waitText('Devices');
-    checkpoint = 'select Logout in Settings';
-    await click(['', nativeButton('Logout'), nativeText('Logout')]);
-    checkpoint = 'observe the logout confirmation';
+    checkpoint = logoutSteps.control;
+    // The Settings menu can scroll independent of its footer. In a short
+    // window WebKit may omit menu items that are offscreen from its tree.
+    // Wait for the footer's Logout control, which is the one we need.
+    const target = await first(locators.logout, { timeout: 5000 }).catch(async () => {
+      // The AX button can be focused without activating on a mouse click.
+      // Space activates the actual Settings button in either case.
+      await session.execute('macos: keys', { elementId: settings, keys: [' '] });
+      return first(locators.logout);
+    });
+    await session.click(target);
+    checkpoint = logoutSteps.dialog;
     await first(['', nativeTextContaining('about to log out')]);
   } else {
     checkpoint = 'open the logout confirmation';
     await clickText('Logout');
     await waitText('You’re about to log out. Are you sure?');
   }
-  checkpoint = 'confirm logout and see the signed-out screen';
+  checkpoint = logoutSteps.done;
   if (mac) {
     const buttons = await session.find(nativeButton('Logout'), 'xpath');
     await session.click(buttons.at(-1));
   } else await clickText('Logout', '[data-testid="logout-dialog"] button');
   await signedOut();
+}
+
+async function captureLogoutEvidence(tier) {
+  if (!mac || !session || !Object.values(logoutSteps).includes(checkpoint)) return;
+  const labels = ['Settings', 'Devices', 'Logout', 'Cancel', 'Homeserver'];
+  const readings = await Promise.allSettled(labels.map(textPresent));
+  results.tiers[tier].controls = Object.fromEntries(
+    labels.map((label, index) => [label, readings[index].value ?? null])
+  );
+  // Keep the logged-out form and any recovery dialog out of the artifact.
+  if (diagnostics && results.tiers[tier].controls.Homeserver === false &&
+    (await findControl(session, true, locators.password)).length === 0 &&
+    !(await textPresent('Recovery Key'))) {
+    writeFileSync(join(diagnostics, `macos-tier-${tier[0]}.png`), await session.screenshot());
+  }
 }
 
 function readFixture() {
@@ -310,6 +342,7 @@ async function runTier(name, run) {
       const finding = driverFinding(error);
       if (finding) results.tiers[name].reason = finding;
     }
+    await captureLogoutEvidence(name).catch(() => undefined);
     if (process.env.SMOKE_DEBUG === '1') console.error(error);
     process.exitCode = 1;
   } finally {
