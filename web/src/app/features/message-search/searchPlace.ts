@@ -85,24 +85,28 @@ export const dropPlaces = (account: string, slot?: string): void => {
   });
 };
 
-/** The address `href` with the cursor set to `eventId`, or without one. */
+/**
+ * The address `href` with the cursor set to `eventId`, or without one. Only
+ * the cursor changes: the rest of the address keeps its own spelling.
+ */
 export const withCursor = (href: string, eventId: string | undefined): string => {
-  const url = new URL(href);
-  const set = (params: URLSearchParams) => {
-    if (eventId) params.set(CURSOR_PARAM, eventId);
-    else params.delete(CURSOR_PARAM);
+  const cursor = (query: string) => {
+    const kept = query
+      .split('&')
+      .filter((part) => part !== '' && !part.startsWith(`${CURSOR_PARAM}=`));
+    if (eventId) kept.push(`${CURSOR_PARAM}=${encodeURIComponent(eventId)}`);
+    return kept.length > 0 ? `?${kept.join('&')}` : '';
   };
+  const hashAt = href.indexOf('#');
+  const base = hashAt < 0 ? href : href.slice(0, hashAt);
+  const hash = hashAt < 0 ? '' : href.slice(hashAt);
   // The hash router keeps the address, and its search, in the hash.
-  if (url.hash.startsWith('#/')) {
-    const [path, query = ''] = url.hash.slice(1).split('?');
-    const params = new URLSearchParams(query);
-    set(params);
-    const search = params.toString();
-    url.hash = `${path}${search ? `?${search}` : ''}`;
-  } else {
-    set(url.searchParams);
+  if (hash.startsWith('#/')) {
+    const [path, query = ''] = hash.split('?');
+    return `${base}${path}${cursor(query)}`;
   }
-  return url.toString();
+  const [path, query = ''] = base.split('?');
+  return `${path}${cursor(query)}${hash}`;
 };
 
 /**

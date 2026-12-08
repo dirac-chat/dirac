@@ -13,6 +13,7 @@ import {
   eventually,
   goOnUnverified,
   keepLinkPreviewsOff,
+  waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -252,7 +253,7 @@ const run = async () => {
      * from memory to the pixel, without a frame without its rows; after a
      * reload, read again, with the opened result on screen.
      */
-    const roundTrip = async (what, eventId, { reload = false } = {}) => {
+    const roundTrip = async (what, eventId, { reload = false, encrypted = false } = {}) => {
       const row = p.locator(`[data-testid="search-result"][data-event-id="${eventId}"]`);
       await row.scrollIntoViewIfNeeded();
       // Until the rows drawn last are measured and the row holds still.
@@ -277,6 +278,17 @@ const run = async () => {
           ?.click()
       );
       await p.getByTestId('room-title').waitFor(PATIENCE);
+      // An encrypted room asks once about link previews, in a dialog that Back
+      // would close first: answered here, as the user would.
+      if (encrypted) {
+        await p
+          .getByText('Show link previews here?', { exact: true })
+          .waitFor({ timeout: 5_000 })
+          .then(
+            () => waitForLinkPreviewsOff(p, PATIENCE),
+            () => {}
+          );
+      }
       const roomUrl = await p.evaluate(() => window.location.hash);
       await p.waitForTimeout(800);
       if (reload) {
@@ -417,7 +429,7 @@ const run = async () => {
         timeout: 60_000,
       }).catch(() => loadRows(CIPHERS));
       await loadRows(CIPHERS);
-      await roundTrip('encrypted, far down', (await rowIds()).at(-2));
+      await roundTrip('encrypted, far down', (await rowIds()).at(-2), { encrypted: true });
     }
     // eslint-disable-next-line no-await-in-loop
     await context.close();

@@ -29,6 +29,21 @@ test('the last few places are kept, the older let go, and an account takes its o
   assert.equal(placeOf('@b:x\ns\n/p\n0')?.scrollTop, 9);
 });
 
+test('only the cursor changes in the address', () => {
+  assert.equal(
+    withCursor('https://app.test/#/home/search/?rooms=!a:x.org&term=a%20b', '$e1'),
+    'https://app.test/#/home/search/?rooms=!a:x.org&term=a%20b&at=%24e1'
+  );
+  assert.equal(
+    withCursor('https://app.test/#/home/search/?at=%24e1&rooms=!a:x.org', '$e2'),
+    'https://app.test/#/home/search/?rooms=!a:x.org&at=%24e2'
+  );
+  assert.equal(
+    withCursor('https://app.test/#/home/search/', '$e3'),
+    'https://app.test/#/home/search/?at=%24e3'
+  );
+});
+
 test('the cursor goes into the address, in the hash or the search', () => {
   assert.equal(
     withCursor('https://app.test/#/home/search/?term=anchor', '$e1'),
