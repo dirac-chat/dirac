@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HistoryShare } from '../../backend/protocol.gen';
+import type { AccountSummary, HistoryShare } from '../../backend/protocol.gen';
 import {
   forgetHistoryShares,
   historyShareState,
@@ -242,4 +242,26 @@ test('an invite answering after its account was removed records nothing', async 
   again.resolve({ t: 'sent', devices: 1 });
   await tried;
   assert.equal(historyShareState('acct-i', room, user), undefined);
+});
+
+test('a sign-in that ended in another tab takes what its invites left, in this one too', async () => {
+  const { watchSignIns } = await import('./signIns');
+  const account = '@ended:example.org';
+  await invited(account, '!room:example.org', '@guest:example.org', NO_DEVICE);
+  assert.ok(historyShareState(account, '!room:example.org', '@guest:example.org'));
+  let accounts = [
+    { account, slot: 'slot-e', signIn: 'sign-in-e', phase: 'ready' },
+  ] as AccountSummary[];
+  let changed: () => void = () => undefined;
+  const stop = watchSignIns(
+    () => accounts,
+    (listener) => {
+      changed = listener;
+      return () => undefined;
+    }
+  );
+  accounts = [];
+  changed();
+  stop();
+  assert.equal(historyShareState(account, '!room:example.org', '@guest:example.org'), undefined);
 });

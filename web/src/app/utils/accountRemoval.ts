@@ -18,6 +18,9 @@ import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
+import { dropAccountQueries, forgetAccountStorage } from '../state/accountStorage';
+import { forgetMovedTexts } from '../state/room/movedTexts';
+import { signInAsked } from '../features/recovery/signInVerificationState';
 import { keepEndedSignIns, retireSignIn } from '../state/signIns';
 import { broadcastAvatarCacheClear } from './media/avatarSession';
 
@@ -79,6 +82,15 @@ export const removeAccount = async (
   forgetHistoryShares(account);
   // The hues it read from profile pictures.
   if (signIn !== undefined) forgetNameHues(signIn);
+  // Texts an earlier version moved into its composers.
+  forgetMovedTexts(account);
+  // Whether its sign-in is still to be asked to verify the device.
+  signInAsked(account);
+  // Everything else it stored per account on this device (where it was,
+  // folders, categories, hidden media, room notification settings, call
+  // choices), and what its queries fetched.
+  forgetAccountStorage(account);
+  dropAccountQueries(queryClient, account);
   if (!removed.sessionEnded || options.ended) {
     announceSessionLeft({
       account,

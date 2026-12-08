@@ -7,6 +7,7 @@ import {
   SidebarItemTooltip,
 } from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
+import { onSignInsChanged } from '../../../state/signIns';
 import * as railCss from './AccountRail.css';
 import {
   useAccount,
@@ -95,6 +96,15 @@ function useBoundedAttention(account: string | undefined, unresolved: string) {
  * next one is, the rail keeps showing what the last one said.
  */
 const lastReadyList = new Map<string, { unknown: string; count: number }>();
+
+// What was known of the devices of a sign-in that ended goes, in every view:
+// a later sign-in of the same user waits for its own list.
+onSignInsChanged(({ ended }) =>
+  ended.forEach(({ account }) => {
+    unresolvedSince.delete(account);
+    lastReadyList.delete(account);
+  })
+);
 
 function useSettled(account: string | undefined, waiting: boolean) {
   const [settled, setSettled] = useState(false);

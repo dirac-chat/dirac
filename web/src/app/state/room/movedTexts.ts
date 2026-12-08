@@ -10,7 +10,7 @@
  * next page start, by canceling the message first (see `reconcileMoves`),
  * so that the text is never in both places.
  *
- * Kept in `localStorage`, which the app clears when an account is removed.
+ * Kept in `localStorage`; an account's records go when it is removed.
  * It holds the plaintext of a message bound for an encrypted room, as the
  * outbox's journal does.
  */
@@ -81,6 +81,15 @@ export const rememberMove = (
   };
   write([...read(), record]);
   return record;
+};
+
+/** Drops every record of `account`, as when it is removed from the device. */
+export const forgetMovedTexts = (account: string): void => {
+  try {
+    write(read().filter((record) => record.account !== account));
+  } catch {
+    // Left to expire.
+  }
 };
 
 /** The held message is canceled. */

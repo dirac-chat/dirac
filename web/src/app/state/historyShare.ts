@@ -1,4 +1,5 @@
 import { HistoryShare } from '../../backend/protocol.gen';
+import { onSignInsChanged } from './signIns';
 
 /**
  * What became of the keys of a room's earlier messages after an invite, per
@@ -130,6 +131,10 @@ export const forgetHistoryShares = (account: string) => {
   });
   if (changed) notify();
 };
+
+// What a sign-in that ended sent goes in every view: a later sign-in of the
+// same user starts afresh.
+onSignInsChanged(({ ended }) => ended.forEach(({ account }) => forgetHistoryShares(account)));
 
 const deviceCount = (devices: number): string => (devices === 1 ? 'one' : `${devices}`);
 

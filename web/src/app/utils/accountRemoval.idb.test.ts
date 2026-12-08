@@ -116,3 +116,62 @@ test('a sign-out the backend refuses leaves the sign-in working, and one it take
   assert.ok(isSignInRetired('sign-in-4'));
   assert.ok((await retiredInJournal()).includes('sign-in-4'));
 });
+
+test('removing one of two accounts deletes what it stored per account, and nothing of the other', async () => {
+  const { removeAccount } = await import('./accountRemoval');
+  const { queryClient } = await import('../state/queryClient');
+  const { getCachedMessage } = await import('../plugins/message-cache');
+  const A = '@c:example.org';
+  const B = '@d:example.org';
+  const LOOKALIKE = '@xc:example.org';
+  const perAccount = [
+    'closedNavCategories',
+    'closedLobbyCategories',
+    'navToActivePath',
+    'openedSidebarFolder',
+    'callPreferences',
+    'hiddenMedia',
+    'roomNotificationOverrides',
+    'spaceRooms',
+    'hiddenMediaSyncJoined',
+    'last_active_path:',
+  ];
+  perAccount.forEach((prefix) => {
+    storage.setItem(`${prefix}${A}`, '["!room:example.org"]');
+    storage.setItem(`${prefix}${B}`, '["!room:example.org"]');
+    storage.setItem(`${prefix}${LOOKALIKE}`, '["!room:example.org"]');
+  });
+  storage.setItem('dirac-rail-collapsed', JSON.stringify([A, B]));
+  storage.setItem(
+    'dirac.movedTexts',
+    JSON.stringify([
+      { id: '1', account: A, from: '!a', to: '!b', text: 'secret', at: Date.now() },
+      { id: '2', account: B, from: '!a', to: '!b', text: 'kept', at: Date.now() },
+    ])
+  );
+  storage.setItem('dirac-verify-sign-ins', JSON.stringify({ [A]: 'DEVA', [B]: 'DEVB' }));
+  queryClient.setQueryData([A, '!room:example.org', '$event', 'event.raw'], { body: 'secret' });
+  queryClient.setQueryData(['inbox-notifications', A, false], [{ body: 'secret' }]);
+  queryClient.setQueryData([B, '!room:example.org', '$event', 'event.raw'], { body: 'kept' });
+
+  const accounts = [summary('s3', A, 'sign-in-3'), summary('s4', B, 'sign-in-4')];
+  await removeAccount(fakeBackend(accounts, []), A, { signIn: 'sign-in-3' });
+
+  perAccount.forEach((prefix) => {
+    assert.equal(storage.getItem(`${prefix}${A}`), null, `${prefix} of the removed account`);
+    assert.ok(storage.getItem(`${prefix}${B}`), `${prefix} of the other account stays`);
+    assert.ok(storage.getItem(`${prefix}${LOOKALIKE}`), `${prefix} of a lookalike account stays`);
+  });
+  assert.deepEqual(JSON.parse(storage.getItem('dirac-rail-collapsed') ?? '[]'), [B]);
+  assert.ok(!(storage.getItem('dirac.movedTexts') ?? '').includes('secret'));
+  assert.ok((storage.getItem('dirac.movedTexts') ?? '').includes('kept'));
+  assert.deepEqual(JSON.parse(storage.getItem('dirac-verify-sign-ins') ?? '{}'), { [B]: 'DEVB' });
+  assert.equal(queryClient.getQueryData([A, '!room:example.org', '$event', 'event.raw']), undefined);
+  assert.equal(queryClient.getQueryData(['inbox-notifications', A, false]), undefined);
+  assert.deepEqual(queryClient.getQueryData([B, '!room:example.org', '$event', 'event.raw']), {
+    body: 'kept',
+  });
+  assert.equal(getCachedMessage(A, '$event'), undefined);
+  // Its timers would keep the test process open.
+  queryClient.clear();
+});

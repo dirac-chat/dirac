@@ -15,7 +15,7 @@ import {
   useSpaceHierarchy,
 } from '../../hooks/useSpaceHierarchy';
 import { VirtualTile } from '../../components/virtualizer';
-import { spaceRoomsAtom } from '../../state/spaceRooms';
+import { makeSpaceRoomsAtom } from '../../state/spaceRooms';
 import { MembersDrawer } from '../room/MembersDrawer';
 import { useSetting } from '../../state/hooks/settings';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -186,6 +186,7 @@ function LobbyContent({ onTopChange }: { onTopChange: (onTop: boolean) => void }
   const scrollRef = useRef<HTMLDivElement>(null);
   const heroSectionRef = useRef<HTMLDivElement>(null);
   const [heroSectionHeight, setHeroSectionHeight] = useState<number>();
+  const spaceRoomsAtom = useMemo(() => makeSpaceRoomsAtom(userId), [userId]);
   const [spaceRooms, setSpaceRooms] = useAtom(spaceRoomsAtom);
   const [closedCategories, setClosedCategories] = useAtom(useClosedLobbyCategoriesAtom());
   const roomToParents = useAtomValue(roomToParentsAtom);

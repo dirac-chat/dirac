@@ -9,6 +9,7 @@ import { queryClient } from './queryClient';
 import { dropSearchesOfLoginsGone } from '../features/message-search/searchKeys';
 import { importEmojiUsageOfAccounts } from '../plugins/emoji-usage-import';
 import { onSignInsChanged, watchSignIns } from './signIns';
+import { dropAccountQueries } from './accountStorage';
 
 /**
  * `otherTab`: this browser cannot share the backend between tabs, and
@@ -216,7 +217,11 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   // view ended it: a new sign-in of the same user starts afresh.
   const signIns = replica;
   onSignInsChanged(({ ended }) =>
-    ended.forEach(({ account, signIn }) => signIns.forgetSignIn(account, signIn))
+    ended.forEach(({ account, signIn }) => {
+      signIns.forgetSignIn(account, signIn);
+      // And what its queries fetched (events, notifications, profiles).
+      dropAccountQueries(queryClient, account);
+    })
   );
   watchSignIns(
     () => accounts.all(),
