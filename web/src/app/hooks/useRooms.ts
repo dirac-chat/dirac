@@ -38,6 +38,22 @@ export const useRoomIdForAlias = (alias: string | undefined): string | undefined
   return useSyncExternalStore(store.subscribe, get);
 };
 
+/**
+ * Every room of the account, as a list that is a new array whenever any room
+ * changes (a name, an alias, new activity) and re-renders the component then:
+ * for what is worked out over many rooms, such as a list's order and links.
+ */
+export const useRoomList = (): readonly RoomSummary[] => {
+  const replica = useReplica();
+  const account = useAccount();
+  const signIn = useSignIn();
+  const store = useMemo(
+    () => replica.store('rooms', {}, account, signIn),
+    [replica, account, signIn]
+  );
+  return useSyncExternalStore(store.subscribe, store.all);
+};
+
 /** One room, re-rendering when it changes. */
 export const useRoomSummary = (roomId: string): RoomSummary | undefined =>
   useStreamItem('rooms', {}, useAccount(), roomId);

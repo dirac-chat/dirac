@@ -60,7 +60,7 @@ import { useSelectedThread } from '../../../hooks/router/useSelectedThread';
 import { useRoomThreadNavigation } from '../../../hooks/router/useRoomThreadNavigation';
 import { useHomeRooms } from './useHomeRooms';
 import { useDirectRooms } from '../direct/useDirectRooms';
-import { useRooms } from '../../../hooks/useRooms';
+import { useRoomList, useRooms } from '../../../hooks/useRooms';
 import { MarkAsReadMenuItem } from '../../../components/MarkAsReadMenuItem';
 import { aliasOrRoomId, byActivity, byName } from '../../../state/rooms';
 import { VirtualTile } from '../../../components/virtualizer';
@@ -509,20 +509,43 @@ export function Home() {
   const noRoomToDisplay = rooms.length === 0 && directs.length === 0 && inviteCount === 0;
   const [closedCategories, setClosedCategories] = useAtom(useClosedNavCategoriesAtom());
 
+  // Home is drawn again whenever a room changes, so that a renamed room, a
+  // chat with new activity and a changed alias are in their place and
+  // linked as they are now; each order is sorted again only when what it
+  // sorts by changed.
+  const roomList = useRoomList();
   const directSet = useMemo(() => new Set(directs), [directs]);
+  const roomSet = useMemo(() => new Set(rooms), [rooms]);
   const isDirect = (roomId: string) => directSet.has(roomId);
   const getLinkPath = (roomId: string) => getHomeRoomPath(aliasOrRoomId(roomLookup, roomId));
 
+  const roomsByActivity = closedCategories.has(ROOMS_CATEGORY_ID);
+  const summaries = useMemo(() => new Map(roomList.map((room) => [room.roomId, room])), [roomList]);
+  const directsActivity = useMemo(
+    () => directs.map((roomId) => summaries.get(roomId)?.recencyTs).join(' '),
+    [summaries, directs]
+  );
+  const roomsSortKey = useMemo(
+    () =>
+      rooms
+        .map((roomId) => {
+          const room = summaries.get(roomId);
+          return roomsByActivity ? room?.recencyTs : room?.name;
+        })
+        .join('\n'),
+    [summaries, rooms, roomsByActivity]
+  );
   const orderedDirects = useMemo(
     () => Array.from(directs).sort(byActivity(roomLookup)),
-    [roomLookup, directs]
+    // The activity key stands for what the lookup holds now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roomLookup, directs, directsActivity]
   );
   const orderedRooms = useMemo(
-    () =>
-      Array.from(rooms).sort(
-        closedCategories.has(ROOMS_CATEGORY_ID) ? byActivity(roomLookup) : byName(roomLookup)
-      ),
-    [roomLookup, rooms, closedCategories]
+    () => Array.from(rooms).sort(roomsByActivity ? byActivity(roomLookup) : byName(roomLookup)),
+    // The sort key stands for what the lookup holds now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [roomLookup, rooms, roomsByActivity, roomsSortKey]
   );
 
   // Pinned and muted rooms leave their section; a closed section keeps the
@@ -557,8 +580,8 @@ export function Home() {
   ]);
 
   const sortedPinnedRooms = useMemo(
-    () => pinnedRoomIds.filter((roomId) => directSet.has(roomId) || rooms.includes(roomId)),
-    [pinnedRoomIds, directSet, rooms]
+    () => pinnedRoomIds.filter((roomId) => directSet.has(roomId) || roomSet.has(roomId)),
+    [pinnedRoomIds, directSet, roomSet]
   );
 
   const visiblePinnedRooms = useMemo(() => {
@@ -602,7 +625,7 @@ export function Home() {
   );
   const { openThread } = useRoomThreadNavigation();
   const threadRoomId =
-    selectedRoomId && (directSet.has(selectedRoomId) || rooms.includes(selectedRoomId))
+    selectedRoomId && (directSet.has(selectedRoomId) || roomSet.has(selectedRoomId))
       ? selectedRoomId
       : undefined;
 

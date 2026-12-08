@@ -2,8 +2,9 @@
 // Rooms sections scrolled end to end with a row wherever a row belongs, the
 // menu marking the direct chats read apart from the rooms, a focused row that
 // moves to another section taking its focus along instead of handing it to
-// the next room, and the Invites entry with no invites. It needs what the
-// `app` suite needs; see the README.
+// the next room, the Invites entry with no invites, and a renamed room, a
+// chat with new activity and a changed alias taking effect at once. It needs
+// what the `app` suite needs; see the README.
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
@@ -31,10 +32,11 @@ try {
     // eslint-disable-next-line no-await-in-loop
     pals.push(await me.createRoom({ name: `List Pal ${pad(i)}`, preset: 'private_chat' }));
   }
+  const listRooms = [];
   // eslint-disable-next-line no-restricted-syntax
   for (let i = 1; i <= ROOMS; i += 1) {
     // eslint-disable-next-line no-await-in-loop
-    await me.createRoom({ name: `List Room ${pad(i)}`, preset: 'private_chat' });
+    listRooms.push(await me.createRoom({ name: `List Room ${pad(i)}`, preset: 'private_chat' }));
   }
   const unreadChat = await me.createRoom({
     name: 'List Unread Chat',
@@ -178,9 +180,81 @@ try {
   assert.ok(!page.url().includes(encodeURIComponent(second)), `Enter opened ${page.url()}`);
   assert.ok(page.url() === before || page.url().includes(encodeURIComponent(first)), page.url());
 
+  // The rows of a section, in the order they are drawn.
+  const sectionOrder = (categoryId) =>
+    page
+      .locator(`[data-category-id="${categoryId}"]`)
+      .locator('xpath=ancestor::header/following-sibling::div[1]')
+      .evaluate((listElement) =>
+        [...listElement.querySelectorAll('[data-room-id]')]
+          .map((element) => ({
+            id: element.getAttribute('data-room-id'),
+            top: element.getBoundingClientRect().top,
+          }))
+          .sort((a, b) => a.top - b.top)
+          .map(({ id }) => id)
+      );
+  const scrollListTop = () =>
+    list.evaluate((content) => {
+      const scroll = /** @type {HTMLElement} */ (content.parentElement);
+      scroll.scrollTop = 0;
+    });
+
+  // A room renamed on another device takes its new place in Rooms.
+  const renamed = listRooms[ROOMS - 1];
+  await me.setState(renamed, 'm.room.name', '', { name: 'Aaaa Aardvark' });
+  await scrollListTop();
+  await eventually(async () => (await sectionOrder('home|room'))[0] === renamed, PATIENCE).catch(
+    async () => {
+      throw new Error(`the renamed room stayed in its place: ${await sectionOrder('home|room')}`);
+    }
+  );
+
+  // A chat with new activity moves to the top of People.
+  const quiet = pals[0];
+  await me.send(quiet, 'back again');
+  await scrollListTop();
+  await eventually(async () => (await sectionOrder('direct|direct'))[0] === quiet, PATIENCE).catch(
+    async () => {
+      throw new Error(`the active chat did not move up: ${await sectionOrder('direct|direct')}`);
+    }
+  );
+
+  // A room's link follows its alias as it changes.
+  const aliasRoom = listRooms[0];
+  const stamp = Date.now().toString(36);
+  const aliases = [`#list-cove-${stamp}:${me.server}`, `#list-bay-${stamp}:${me.server}`];
+  // eslint-disable-next-line no-restricted-syntax
+  for (const alias of aliases) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.put(`/directory/room/${encodeURIComponent(alias)}`, { room_id: aliasRoom });
+  }
+  const href = async () =>
+    decodeURIComponent((await row(aliasRoom).locator('a').first().getAttribute('href')) ?? '');
+  // eslint-disable-next-line no-restricted-syntax
+  for (const alias of aliases) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.setState(aliasRoom, 'm.room.canonical_alias', '', { alias });
+    // eslint-disable-next-line no-await-in-loop
+    await reveal(aliasRoom);
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(async () => (await href()).includes(alias), PATIENCE).catch(async () => {
+      throw new Error(`the link stayed ${await href()}, not ${alias}`);
+    });
+  }
+
   assert.deepEqual(errors, []);
   console.log(
-    JSON.stringify({ people: PEOPLE, rooms: ROOMS, gaps: 0, markRead: true, focus: true })
+    JSON.stringify({
+      people: PEOPLE,
+      rooms: ROOMS,
+      gaps: 0,
+      markRead: true,
+      focus: true,
+      renamed: true,
+      activity: true,
+      alias: true,
+    })
   );
   await context.close();
 } finally {
