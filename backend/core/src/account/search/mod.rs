@@ -4618,7 +4618,7 @@ mod tests {
         let hold = Arc::new(AtomicBool::new(step == "sent"));
         let restarted = Arc::new(AtomicBool::new(false));
         let asked_again = Arc::new(AtomicUsize::new(0));
-        let answer_again = Arc::new(AtomicBool::new(step == "written"));
+        let answer_again = Arc::new(AtomicBool::new(false));
         let unreachable = Arc::new(AtomicUsize::new(match again {
             Again::Offline => 3,
             Again::Refused => 2,
@@ -4651,6 +4651,12 @@ mod tests {
                         ));
                     }
                     if restarted.load(Ordering::SeqCst) {
+                        if step == "written" {
+                            // Catching up from the newest event after restart is
+                            // a separate job. Nothing new was sent while stopped.
+                            // The old page and its s2 cursor must already be kept.
+                            return Some((200, json!({ "start": "head", "chunk": [] })));
+                        }
                         if unreachable.load(Ordering::SeqCst) > 0 {
                             unreachable.fetch_sub(1, Ordering::SeqCst);
                             return Some(if refusing {
