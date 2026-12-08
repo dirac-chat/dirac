@@ -89,10 +89,17 @@ export const currentTextMatches = (text: string, term: string): boolean => {
   return words(term).every(wordMatches) && phrases.every(phraseMatches);
 };
 
+/**
+ * The hit as its message reads now, or nothing where it no longer matches.
+ * A look-up that keeps failing leaves the hit as the homeserver gave it,
+ * unless it is known to have changed since (`changed`): then it stays
+ * hidden, as what it said may be deleted.
+ */
 const currentSearchHit = async (
   hit: ServerHit,
   readMessage: (roomId: string, eventId: string) => Promise<EventItem>,
-  term: string
+  term: string,
+  changed = false
 ): Promise<{ hit: ServerHit; highlights?: string[] } | undefined> => {
   const { result } = hit;
   if (result.unsigned?.redacted_because) return undefined;
@@ -113,7 +120,7 @@ const currentSearchHit = async (
       break;
     } catch (error) {
       if (error instanceof BackendError && error.matrix?.status === 404) return undefined;
-      if (attempt >= LOOKUP_RETRIES.length) return { hit };
+      if (attempt >= LOOKUP_RETRIES.length) return changed ? undefined : { hit };
       const asked = error instanceof BackendError ? error.matrix?.retryAfterMs : undefined;
       // eslint-disable-next-line no-await-in-loop
       await wait(Math.min(LOOKUP_MAX_WAIT_MS, Math.max(asked ?? 0, LOOKUP_RETRIES[attempt])));
@@ -314,7 +321,8 @@ export const recheckPublicHits = async (
           const again = await currentSearchHit(
             { rank: item.rank, result: item.event, context: item.context },
             readMessage,
-            term
+            term,
+            true
           );
           if (!again) return undefined;
           const { editId, edited } = again.hit;

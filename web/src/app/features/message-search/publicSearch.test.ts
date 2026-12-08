@@ -306,3 +306,37 @@ test('an edited text matches as near as the homeserver search would', () => {
   // Unspaced scripts match anywhere.
   assert.equal(currentTextMatches('灯台の明かり', '明かり'), true);
 });
+
+test('a hit known to have changed stays hidden while it cannot be checked again', async () => {
+  const { command: base } = backend({ '': { results: [kept('doomed'), kept('kept')] } });
+  let offline = false;
+  const command = (async (method: string, args: { eventId?: string }) => {
+    if (method === 'event.item' && offline && args.eventId === '$doomed') {
+      throw new BackendError({ code: 'network', message: 'the connection dropped' });
+    }
+    return base(method as never, args as never);
+  }) as unknown as RunCommand;
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  // Deleted elsewhere while the page was named, and the connection drops.
+  offline = true;
+  const groups: ResultGroup[] = [
+    {
+      roomId: '!room:example.org',
+      items: (page.results ?? []).map((hit) => ({
+        rank: hit.rank,
+        event: hit.result,
+        context: { events_before: [], events_after: [], profile_info: {} },
+      })),
+    },
+  ];
+  const checked = await recheckPublicHits(
+    command,
+    groups,
+    (item) => item.event.event_id === '$doomed',
+    'lighthouse'
+  );
+  assert.deepEqual(
+    checked.flatMap(({ items }) => items.map(({ event }) => event.event_id)),
+    ['$kept']
+  );
+});
