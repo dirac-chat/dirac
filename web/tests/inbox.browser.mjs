@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
 import { matrixProxy } from './support/matrixProxy.mjs';
+import { installSwitchControls } from './support/switchControls.mjs';
 
 /**
  * Home's notifications, from the Notifications row of Home's list. Home is
@@ -561,6 +562,148 @@ const checkSharedInviter = async (me, neighbor) => {
   }
 };
 
+// Opening the notifications says "No Notifications" only once that is the
+// answer: while this device's own rows and the check of the homeserver's
+// rows are still on their way, the loading cards stand in. While a new
+// count is looked at, the page keeps what it showed until the new row is
+// there.
+const checkNoEmptyFlash = async (me, friend) => {
+  const room = await friend.createRoom({ name: 'Lighthouse', preset: 'public_chat' });
+  await me.join(room);
+  const notify = (body) =>
+    friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+  const first = await notify('The lamp needs a new bulb');
+  const read = new Set();
+  // The homeserver's list, the same on every homeserver: this room's
+  // mentions, read once the test has read them.
+  listNotifications = async (from) => {
+    if (from) return { body: { notifications: [] } };
+    const events = (await friend.latest(room, 20)).filter((event) =>
+      event.content?.['m.mentions']?.user_ids?.includes(me.userId),
+    );
+    return {
+      body: {
+        notifications: events.map((event) => ({
+          room_id: room,
+          ts: event.origin_server_ts,
+          event,
+          read: read.has(event.event_id),
+        })),
+      },
+    };
+  };
+
+  // The controls that hold a command at the worker are put in by a reload,
+  // which also starts the notifications from an empty cache.
+  await page.context().addInitScript(installSwitchControls);
+  await page.getByTestId('home-tab').click();
+  await page.reload();
+  await navRow(page, room).waitFor(PATIENCE);
+
+  const watch = () =>
+    page.evaluate(() => {
+      const frames = [];
+      Reflect.set(window, 'emptyFlashFrames', frames);
+      const tick = () => {
+        const list = document.querySelector('[data-testid="inbox-notifications"]');
+        if (list && Reflect.get(window, 'emptyFlashFrames') === frames) {
+          frames.push({
+            empty: list.textContent.includes('No Notifications'),
+            loading: !!list.querySelector('[data-testid="notifications-loading"]'),
+            rows: list.querySelectorAll('[data-testid="search-result"]').length,
+            target: !!list.querySelector(
+              `[data-event-id="${Reflect.get(window, 'emptyFlashTarget')}"]`,
+            ),
+          });
+        }
+        if (Reflect.get(window, 'emptyFlashFrames') === frames) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  const frames = () => page.evaluate(() => Reflect.get(window, 'emptyFlashFrames'));
+  const letter = (f) => {
+    if (f.empty) return 'E';
+    if (f.loading) return 'L';
+    return f.rows > 0 ? 'R' : '_';
+  };
+  const show = (seen) => seen.map(letter).join('');
+
+  // Both answers held: the homeserver's page alone is no answer.
+  await page.evaluate(() => {
+    Reflect.get(window, 'switchHold')('notifications.local');
+    Reflect.get(window, 'switchHold')('notifications.stillUnread');
+  });
+  await watch();
+  pageRequests.length = 0;
+  await openHomeNotifications(page);
+  const list = page.getByTestId('inbox-notifications');
+  await list.waitFor(PATIENCE);
+  await eventually(() => pageRequests.includes(''), PATIENCE);
+  await page.waitForFunction(
+    () =>
+      Reflect.get(window, 'switchPending')('notifications.local') &&
+      Reflect.get(window, 'switchPending')('notifications.stillUnread'),
+    undefined,
+    PATIENCE,
+  );
+  // Long enough for the page list to have been taken in.
+  await delay(1500);
+  await page.getByTestId('notifications-loading').waitFor(PATIENCE);
+  await page.evaluate(() => {
+    Reflect.get(window, 'switchRelease')('notifications.local');
+    Reflect.get(window, 'switchRelease')('notifications.stillUnread');
+  });
+  const group = roomGroup(list, room);
+  const row = (id) => group.locator(`[data-testid="search-result"][data-event-id="${id}"]`);
+  await row(first).waitFor(PATIENCE);
+  await delay(500);
+  let seen = await frames();
+  assert.ok(!seen.some((f) => f.empty), `"No Notifications" before the answer: ${show(seen)}`);
+
+  read.add(first);
+  await group.getByRole('button', { name: 'Mark as Read' }).click();
+  await row(first).waitFor({ state: 'detached', ...PATIENCE });
+  await delay(1000);
+
+  // A new mention while this device's rows are held: the page keeps what it
+  // showed (other rooms' rows, or "No Notifications" when there are none)
+  // until the new row is there, without loading cards in between.
+  await watch();
+  await page.evaluate(() => Reflect.get(window, 'switchHold')('notifications.local'));
+  const second = await notify('The fog horn is back');
+  await page.evaluate((id) => Reflect.set(window, 'emptyFlashTarget', id), second);
+  await page.waitForFunction(
+    () => Reflect.get(window, 'switchPending')('notifications.local'),
+    undefined,
+    PATIENCE,
+  );
+  await delay(1000);
+  await page.evaluate(() => Reflect.get(window, 'switchRelease')('notifications.local'));
+  await eventually(
+    async () => {
+      if ((await row(second).count()) > 0) return true;
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      return false;
+    },
+    { ...PATIENCE, every: 3000 },
+  );
+  seen = await frames();
+  const before = seen.slice(
+    0,
+    seen.findIndex((f) => f.target),
+  );
+  const held = before.length > 0 ? letter(before[0]) : '?';
+  assert.ok(
+    (held === 'E' || held === 'R') && before.every((f) => letter(f) === held),
+    `the page did not keep what it showed until the new row: ${show(before)}`,
+  );
+  await page.evaluate(() => Reflect.set(window, 'emptyFlashFrames', undefined));
+};
+
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -668,6 +811,7 @@ const run = async () => {
   await checkFreshQuote(me, friend);
   await checkLocalReceipts(me, friend);
   if (neighbor) await checkSharedInviter(me, neighbor);
+  await checkNoEmptyFlash(me, friend);
   assert.deepEqual(errors, []);
 };
 
@@ -695,6 +839,7 @@ try {
       pagination: true,
       scrollToTop: true,
       sharedInviter: accounts.length > 2,
+      noEmptyFlash: true,
     }),
   );
 } finally {

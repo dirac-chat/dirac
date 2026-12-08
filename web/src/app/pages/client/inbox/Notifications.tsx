@@ -65,6 +65,10 @@ const notificationsQuery = (command: Command, account: string, onlyHighlights: b
   ) => nextNotificationCursor(lastPage.nextToken, pageParams),
 });
 
+/** Whether two rooms-to-`listed` maps hold the same counts. */
+const sameListed = (a: ReadonlyMap<string, number>, b: ReadonlyMap<string, number>): boolean =>
+  a.size === b.size && Array.from(a).every(([roomId, listed]) => b.get(roomId) === listed);
+
 type NotificationGroup = { roomId: string; items: ResultItem[] };
 
 const toResultItem = (notification: ListedNotification): ResultItem => {
@@ -174,7 +178,12 @@ export function Notifications() {
   );
   const listedNowRef = useRef(listedNow);
   listedNowRef.current = listedNow;
-  const { data: local, refetch: refetchLocal } = useQuery({
+  const {
+    data: local,
+    refetch: refetchLocal,
+    isPlaceholderData: localIsPrevious,
+    isError: localFailed,
+  } = useQuery({
     queryKey: ['inbox-local-notifications', account, listed],
     queryFn: async () => {
       const listedAt = listedNowRef.current;
@@ -206,7 +215,11 @@ export function Notifications() {
     [server]
   );
   const askedKey = asked.map(sourceKey).join(' ');
-  const { data: stillUnread, refetch: refetchStillUnread } = useQuery({
+  const {
+    data: stillUnread,
+    refetch: refetchStillUnread,
+    isError: stillUnreadFailed,
+  } = useQuery({
     queryKey: ['inbox-still-unread', account, listed, askedKey],
     queryFn: async (): Promise<StillUnreadAnswer> => {
       const listedAt = listedNowRef.current;
@@ -222,11 +235,14 @@ export function Notifications() {
     gcTime: 0,
   });
 
+  // A homeserver row shows only once checked against its room as it is
+  // now, and a row of this device's own only while its room is as it was
+  // listed: one read or redacted since never shows in between.
+  const { read, unchecked } = useMemo(
+    () => checkedRows(server, stillUnread, listedNow),
+    [server, stillUnread, listedNow]
+  );
   const groups = useMemo(() => {
-    // A homeserver row shows only once checked against its room as it is
-    // now, and a row of this device's own only while its room is as it was
-    // listed: one read or redacted since never shows in between.
-    const { read, unchecked } = checkedRows(server, stillUnread, listedNow);
     const listedLocal = local ? listedSince(local.rows, local.listedAt, listedNow) : [];
     const own = listedLocal.filter((notification) => rooms.has(notification.roomId));
     return groupByRoom(
@@ -236,7 +252,7 @@ export function Notifications() {
         onlyHighlights
       )
     );
-  }, [server, stillUnread, local, rooms, onlyHighlights, listedNow]);
+  }, [server, read, unchecked, local, rooms, onlyHighlights, listedNow]);
 
   const virtualizer = useVirtualizer({
     count: groups.length,
@@ -256,6 +272,33 @@ export function Notifications() {
   }, [lastGroupInRange, nextCursor, isFetching, isFetchNextPageError, fetchNextPage]);
 
   const unsupported = data?.pages[0]?.unsupported === true;
+
+  // Whether what the list shows is the answer for the rooms as they are now:
+  // the homeserver's first page is not being asked again, this device's own
+  // rows were listed with the counts the rooms have now, and every
+  // homeserver row has been checked. Until then an empty list says nothing.
+  const known =
+    (status === 'error' || (status === 'success' && !(isFetching && !isFetchingNextPage))) &&
+    (localFailed ||
+      (local !== undefined && !localIsPrevious && sameListed(local.listedAt, listedNow))) &&
+    (stillUnreadFailed || unchecked.size === 0);
+  const emptyKnown =
+    known && status === 'success' && !unsupported && !hasNextPage && groups.length === 0;
+  // The list keeps what it last showed for this filter while it checks
+  // again: "No Notifications" stays up while a new count is looked at, and
+  // otherwise the loading cards stand in until the answer is there.
+  const viewKey = `${account} ${onlyHighlights}`;
+  const lastShown = useRef<{ key: string; empty: boolean }>(undefined);
+  const keepEmpty =
+    !known && groups.length === 0 && lastShown.current?.key === viewKey && lastShown.current.empty;
+  const showEmpty = emptyKnown || keepEmpty;
+  const showLoading =
+    status === 'pending' ||
+    (!known && groups.length === 0 && !showEmpty && !unsupported && status !== 'error');
+  useEffect(() => {
+    if (groups.length > 0) lastShown.current = { key: viewKey, empty: false };
+    else if (emptyKnown) lastShown.current = { key: viewKey, empty: true };
+  });
 
   const markGroupRead = async (roomId: string) => {
     // The room's own timeline, and a manual unread mark stays: as v1.9.3.
@@ -338,7 +381,7 @@ export function Notifications() {
                   </Box>
                 </Box>
 
-                {status === 'pending' && (
+                {showLoading && (
                   <Box direction="Column" gap="100" data-testid="notifications-loading">
                     {[...Array(4).keys()].map((key) => (
                       <SequenceCard
@@ -365,7 +408,7 @@ export function Notifications() {
                   </Box>
                 )}
 
-                {status === 'success' && !unsupported && !hasNextPage && groups.length === 0 && (
+                {showEmpty && (
                   <Box
                     className={ContainerColor({ variant: 'SurfaceVariant' })}
                     style={{ padding: config.space.S400, borderRadius: config.radii.R400 }}
