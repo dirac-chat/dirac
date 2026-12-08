@@ -47,6 +47,11 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const serial = process.env.ANDROID_SERIAL;
 const GATEWAY = 'https://push.dirac.chat/_matrix/push/v1/notify';
 const senderProgram = process.env.ANDROID_TEST_SENDER;
+// A fresh install of this APK first (uninstalled before), and this one
+// installed over it once its accounts are signed in, before the first
+// message comes with the app closed: what an earlier build kept must serve.
+const freshInstall = process.env.ANDROID_TEST_INSTALL;
+const upgradeTo = process.env.ANDROID_TEST_UPGRADE_TO;
 const PATIENCE = 90_000;
 /** How long a push may take through the gateway and Firebase. */
 const DELIVERY = 120_000;
@@ -573,11 +578,21 @@ const isRead = async (page, account, room, event, how) => {
 };
 
 /** The page settled somewhere other than `room`; says where. */
-const elsewhere = async (page, room, how) => {
+const elsewhere = async (page, room, how, tapped) => {
   await page.waitForFunction(() => document.readyState === 'complete', null, { timeout: PATIENCE });
   await sleep(5_000);
   const at = await page.evaluate(() => decodeURIComponent(window.location.hash));
-  assert.ok(!at.includes(room), `the launcher opened the unread room itself (${how})`);
+  const launched = shell('dumpsys activity activities')
+    .split('\n')
+    .filter((line) => /intent=|Intent \{/.test(line) && line.includes(pkg))
+    .map((line) => (line.includes('OPEN_NOTIFICATION') ? 'a notification tap' : 'the launcher'))
+    .slice(0, 2);
+  assert.ok(
+    !at.includes(room),
+    `the launcher opened the unread room itself (${how}; at the earlier tapped message: ${at.includes(
+      tapped
+    )}; the task's intents: ${launched.join(', ')})`
+  );
   const where = at.includes('/home/') ? 'Home' : 'another room or view';
   console.log(`${how}: the app opened at ${where}`);
 };
@@ -595,6 +610,15 @@ const staysUnread = async (page, account, room, event, how) => {
 };
 
 const cases = async (holder, sender) => {
+  if (freshInstall) {
+    try {
+      adb('uninstall', pkg);
+    } catch {
+      // Not installed.
+    }
+    adb('install', freshInstall);
+    passed('installed fresh');
+  }
   shell(`pm clear ${pkg}`);
   if (Number(shell('getprop ro.build.version.sdk')) >= 33) {
     shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
@@ -672,6 +696,10 @@ const cases = async (holder, sender) => {
   const sealedLater = senderProgram ? await directWith(mine, true) : undefined;
   // The app takes in the new rooms before it goes.
   await sleep(8_000);
+  if (upgradeTo) {
+    adb('install', '-r', '-d', upgradeTo);
+    passed('upgrade: installed over the signed-in earlier build, not opened since');
+  }
 
   // The app closed.
   await closeIfRunning();
@@ -875,7 +903,7 @@ const cases = async (holder, sender) => {
   shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
   page = await attach();
   await clearPrompts(page);
-  await elsewhere(page, directOther, 'launcher, cold');
+  await elsewhere(page, directOther, 'launcher, cold', tapped);
   await staysUnread(page, other, directOther, unseen, 'launcher, cold');
 
   // The same with the app already open in the background: the launcher
@@ -887,7 +915,7 @@ const cases = async (holder, sender) => {
   const later = await writer.send(directOther, 'And one more while away');
   await shown('a message while in the background', saying('And one more while away'));
   shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
-  await elsewhere(page, directOther, 'launcher, in the background');
+  await elsewhere(page, directOther, 'launcher, in the background', tapped);
   await staysUnread(page, other, directOther, later, 'launcher, in the background');
   shell('input keyevent KEYCODE_HOME');
   await sleep(2_000);
