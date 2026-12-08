@@ -119,6 +119,7 @@ const run = async (page) => {
   const senderName = (text, userId) =>
     message(text).locator(`button[data-user-id="${userId}"]`).filter({ hasText: /./ });
   const colorOf = (locator) => locator.evaluate((element) => element.style.color);
+  const shownColor = (locator) => locator.evaluate((element) => getComputedStyle(element).color);
   const replyName = () =>
     message('answering the sails').locator(`[data-event-id="${crimson}"] b`).first();
   const openGallery = async () => {
@@ -148,7 +149,7 @@ const run = async (page) => {
     )
   );
   await replyName().waitFor(PATIENCE);
-  const replyRoleColor = await colorOf(replyName());
+  const replyRoleColor = await shownColor(replyName());
   assert.equal(replyRoleColor, roleColors[red.userId], 'the reply line has the sender color');
   assert.equal(roleColors[red.userId], roleColors[blue.userId], 'members share the role color');
   assert.notEqual(roleColors[green.userId], roleColors[red.userId], 'the moderator differs');
@@ -221,7 +222,7 @@ const run = async (page) => {
   );
   assert.equal(await colorOf(senderName(texts[me.userId], me.userId)), roleColors[me.userId]);
   const redColor = await colorOf(senderName(texts[red.userId], red.userId));
-  assert.equal(await colorOf(replyName()), redColor, 'the reply line takes the picture color');
+  assert.equal(await shownColor(replyName()), redColor, 'the reply line takes the picture color');
 
   // The profile's name, too.
   await senderName(texts[blue.userId], blue.userId).click();
