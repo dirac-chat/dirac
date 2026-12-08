@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -429,9 +429,22 @@ await runTier(tiers[2], async () => {
     throw error;
   }
   if (mac && share === 'baseline') {
-    checkpoint = 'baseline macOS Share control stays inactive';
-    await session.click(await hoverButton('Start Screenshare'));
-    await hoverButton('Start Screenshare');
+    checkpoint = 'read the installed macOS WebKit build';
+    const version = execFileSync('/usr/libexec/PlistBuddy', [
+      '-c', 'Print :CFBundleVersion', '/System/Library/Frameworks/WebKit.framework/Resources/Info.plist',
+    ], { encoding: 'utf8' }).trim();
+    assert.match(version, /^\d+(?:\.\d+)*$/);
+    // The native capture gate first supports WebKit build 21624.
+    const sharingAvailable = Number(version.split('.')[0]) >= 21624;
+    results.macShare = { webkit: version, expectedControl: sharingAvailable ? 'available' : 'hidden' };
+    if (sharingAvailable) {
+      checkpoint = 'macOS Share stays inactive without a selected screen';
+      await session.click(await hoverButton('Start Screenshare'));
+      await hoverButton('Start Screenshare');
+    } else {
+      checkpoint = 'macOS Share is hidden on unsupported WebKit';
+      assert.equal(await textPresent('Start Screenshare'), false);
+    }
     assert.equal(await textPresent('Stop Screenshare'), false);
     assert.ok((await progress()).inCall);
   }
