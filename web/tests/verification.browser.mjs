@@ -21,6 +21,7 @@ import {
   png,
   say,
   signInPrompt,
+  waitForLinkPreviewsOff,
 } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -128,12 +129,7 @@ const newDevice = async (from = browser, { seen = false } = {}) => {
     })
   );
   const page = await context.newPage();
-  // The verification dialog can cover the room's question. Finish the
-  // verification before trying to answer it.
-  await keepLinkPreviewsOff(
-    page,
-    page.locator('body:not(:has([data-testid="verification-dialog"]))')
-  );
+  await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   pages.push(page);
@@ -246,6 +242,7 @@ const run = async () => {
   const openVault = async (page) => {
     await page.locator(`[data-room-id="${vault}"]`).getByText('Vault', { exact: true }).click();
     await page.getByTestId('room-title').getByText('Vault', { exact: true }).waitFor(PATIENCE);
+    await waitForLinkPreviewsOff(page, PATIENCE);
   };
 
   // The first device gives the account its identity and its recovery, and

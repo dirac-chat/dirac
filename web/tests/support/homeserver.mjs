@@ -222,22 +222,41 @@ export const say = async (page, text) => {
   await page.keyboard.press('Enter');
 };
 
-/**
- * Answers a question the app asks once on a device, the first time an
- * encrypted room is open, for the suites that are not about it: link
- * previews stay off there. The answer is given whenever the question is in
- * the way of a step. A narrower scope can defer the answer while a dialog
- * is open.
- */
-export const keepLinkPreviewsOff = (page, scope = page) => {
-  const question = scope.getByText('Show link previews here?');
-  return page.addLocatorHandler(question, async () => {
-    const keepOff = scope.getByRole('button', { name: 'Keep off', exact: true });
-    // The question goes with its room: a room that closes meanwhile (the
-    // account was removed from it) leaves nothing to answer.
-    await keepOff.click({ timeout: 10_000 }).catch(async (error) => {
+const linkPreviewAnswers = new WeakMap();
+
+/** Keeps encrypted link previews off in suites unrelated to that choice. */
+export const keepLinkPreviewsOff = async (page) => {
+  // The verification and recovery dialogs may sit above the room's question.
+  const scope = page.locator(
+    'body:not(:has([data-testid="verification-dialog"]:visible, [data-testid="recovery-dialog"]:visible, [data-testid="first-setup"]:visible))'
+  );
+  const question = scope.getByText('Show link previews here?', { exact: true });
+  const keepOff = scope.getByRole('button', { name: 'Keep off', exact: true });
+  const answer = { question, keptOff: false };
+  await page.addLocatorHandler(question, async () => {
+    try {
+      await keepOff.click({ timeout: 10_000 });
+      answer.keptOff = true;
+    } catch (error) {
+      // A room may close or a verification may open while the action waits.
       if (await question.isVisible()) throw error;
-    });
+    }
+  });
+  linkPreviewAnswers.set(page, answer);
+};
+
+/** Waits for the first encrypted room's question to be answered on this page. */
+export const waitForLinkPreviewsOff = async (page, options) => {
+  const answer = linkPreviewAnswers.get(page);
+  if (!answer) throw new Error('call keepLinkPreviewsOff before opening the encrypted room');
+  await eventually(async () => {
+    if (!answer.keptOff && (await answer.question.isVisible())) {
+      // Run Playwright's locator handlers without clicking behind the question.
+      await page.locator('body').click({ trial: true, timeout: 10_000 });
+    }
+    return answer.keptOff;
+  }, options).catch((cause) => {
+    throw new Error('the encrypted room’s link-preview question was not answered', { cause });
   });
 };
 

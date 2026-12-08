@@ -18,6 +18,7 @@ import {
   device,
   eventually,
   keepLinkPreviewsOff,
+  waitForLinkPreviewsOff,
   say,
   signInPrompt,
 } from './support/homeserver.mjs';
@@ -280,6 +281,7 @@ const run = async () => {
       }, rooms[index]);
     }
     await page.getByTestId('room-title').getByText(ROOMS[index], { exact: true }).waitFor(PATIENCE);
+    await waitForLinkPreviewsOff(page, PATIENCE);
   };
 
   // The first device gives the account its recovery, writes in the rooms,
