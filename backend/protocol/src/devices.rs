@@ -58,6 +58,13 @@ pub struct Device {
     /// The latest key lookup failed. Unknown trust fields are omitted.
     #[serde(default)]
     pub verification_error: bool,
+    /// The homeserver serves the device with another signing key than the
+    /// one this device holds for it: it was signed out and signed in again
+    /// under the same ID. Nobody verified its keys here since; verifying it
+    /// (`crypto.requestDeviceVerification`) takes its new keys in first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub keys_changed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

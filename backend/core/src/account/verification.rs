@@ -1886,13 +1886,36 @@ impl Active {
                 "Could not check this device’s verification.",
             ));
         }
-        let device = self
-            .client
-            .encryption()
-            .get_device(&self.user_id, &device_id)
-            .await
-            .map_err(|error| BackendError::internal(format!("reading the device: {error}")))?
-            .ok_or_else(|| BackendError::not_found("the device has no encryption keys"))?;
+        let encryption = self.client.encryption();
+        let read = || async {
+            encryption
+                .get_device(&self.user_id, &device_id)
+                .await
+                .map_err(|error| BackendError::internal(format!("reading the device: {error}")))
+        };
+        let mut device = read().await?;
+        // Signed out and signed in again under the same ID: the SDK holds the
+        // old keys and refuses the new ones for good. The user asks to verify
+        // the device as it is now, so its new keys are taken in first, with
+        // no trust of the old ones, and the verification compares those.
+        if let Some(changed) = device
+            .as_ref()
+            .and_then(|stored| served.changed_key(device_id.as_str(), stored.as_device_keys()))
+        {
+            encryption
+                .forget_device_with_changed_keys(&self.user_id, &device_id, changed)
+                .await
+                .map_err(|error| {
+                    BackendError::internal(format!("forgetting the device's old keys: {error}"))
+                })?;
+            if let Err(error) = encryption.request_user_identity(&self.user_id).await {
+                tracing::debug!(%error, "could not take the device's new keys in");
+            }
+            let _ = self.devices_changed.send(());
+            device = read().await?;
+        }
+        let device =
+            device.ok_or_else(|| BackendError::not_found("the device has no encryption keys"))?;
         if !served.serves_record(device_id.as_str(), device.as_device_keys()) {
             // Not the device the page showed: as for one that is gone.
             return Err(BackendError::not_found("device not found"));

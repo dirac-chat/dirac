@@ -637,6 +637,21 @@ try {
   await interrupted.evaluate(() => window.cryptoDialogs.device('PHONE', { verified: false }));
   const verifyOther = otherRow.getByTestId('verify-device');
   await verifyOther.waitFor(PATIENCE);
+  // Signed in again under the same ID with other keys: unverified, with
+  // Verify and Sign Out, and a line that says the keys changed.
+  const keysChanged = otherRow.getByTestId('device-keys-changed');
+  assert.equal(await keysChanged.count(), 0);
+  await interrupted.evaluate(() =>
+    window.cryptoDialogs.device('PHONE', { verified: false, keysChanged: true })
+  );
+  await keysChanged
+    .getByText('keys changed since Dirac last saw it', { exact: false })
+    .waitFor(PATIENCE);
+  assert.ok(await otherRow.getByText('Unverified', { exact: true }).isVisible());
+  assert.ok(await verifyOther.isVisible());
+  assert.ok(await otherRow.getByTestId('sign-out-device').isVisible());
+  await interrupted.evaluate(() => window.cryptoDialogs.device('PHONE', { keysChanged: false }));
+  await keysChanged.waitFor({ state: 'detached', ...PATIENCE });
   await interrupted.evaluate(() => window.cryptoDialogs.gap('devices'));
   await currentBadge.waitFor({ state: 'detached', ...PATIENCE });
   assert.ok(await currentRow.getByText('This laptop').isVisible());

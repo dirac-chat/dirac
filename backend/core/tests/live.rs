@@ -4393,7 +4393,9 @@ async fn recovery_reads_this_devices_verification_when_it_decides() {
 /// ID. A device logged out and logged in again under the same ID has new
 /// keys, which nobody verified: neither while this device has yet to ask
 /// for them, nor once the SDK, which refuses a changed key under a known
-/// ID, keeps the old device's keys, does the row show the old badge.
+/// ID, keeps the old device's keys, does the row show the old badge. It
+/// shows the device unverified, with its keys changed, and Verify takes the
+/// new keys in.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_device_id_used_again_does_not_inherit_the_badge() {
     let Some((homeserver, accounts)) = live() else {
@@ -4492,12 +4494,24 @@ async fn a_device_id_used_again_does_not_inherit_the_badge() {
         first.pump(left).await;
         never_verified(&first, "once the SDK kept the old keys");
     }
-    let row_now = row(first.replica(devices), "New phone").expect("still listed");
-    assert_eq!(row_now["hasKeys"], true, "{row_now}");
-    // Its keys are not the ones this device holds: it is not asked to
-    // verify.
+    // The SDK keeps the old keys for good: the row says the keys changed,
+    // shows the device unverified (this device is verified), and names the
+    // key served now.
+    let changed = first
+        .wait(devices, "the row to say the keys changed", |r| {
+            let row = row(r, "New phone")?;
+            (row["keysChanged"] == true).then_some(row)
+        })
+        .await;
+    assert_eq!(changed["hasKeys"], true, "{changed}");
+    assert_eq!(changed["verified"], false, "{changed}");
+    let new_key = changed["ed25519Key"]
+        .as_str()
+        .expect("the key served now")
+        .to_owned();
+    // Verify takes the new keys in first, and asks the device as it is now.
     first
-        .try_request::<p::CryptoRequestDeviceVerification>(
+        .request::<p::CryptoRequestDeviceVerification>(
             Some(&me),
             RequestDeviceVerificationParams {
                 device_id: phone_id.clone(),
@@ -4505,8 +4519,17 @@ async fn a_device_id_used_again_does_not_inherit_the_badge() {
                 replaces: None,
             },
         )
-        .await
-        .expect_err("a device whose keys are in conflict is not asked");
+        .await;
+    first
+        .request::<p::DevicesRefresh>(Some(&me), Empty {})
+        .await;
+    let taken_in = first
+        .wait(devices, "the new keys to be taken in", |r| {
+            let row = row(r, "New phone")?;
+            (row["keysChanged"].is_null() && row["verified"] == false).then_some(row)
+        })
+        .await;
+    assert_eq!(taken_in["ed25519Key"], new_key.as_str(), "{taken_in}");
 
     let _ = again.matrix_auth().logout().await;
     drop(first);

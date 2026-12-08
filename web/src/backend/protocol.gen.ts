@@ -382,7 +382,14 @@ ed25519Key?: string,
 /**
  * The latest key lookup failed. Unknown trust fields are omitted.
  */
-verificationError: boolean, };
+verificationError: boolean,
+/**
+ * The homeserver serves the device with another signing key than the
+ * one this device holds for it: it was signed out and signed in again
+ * under the same ID. Nobody verified its keys here since; verifying it
+ * (`crypto.requestDeviceVerification`) takes its new keys in first.
+ */
+keysChanged?: boolean, };
 
 /**
  * The account's devices and whether the homeserver's list is current.

@@ -174,6 +174,7 @@ impl Active {
                     verified: trust.verified,
                     verification_error: trust.error,
                     ed25519_key: trust.key,
+                    keys_changed: trust.keys_changed,
                 }
             })
             .collect())
@@ -482,6 +483,7 @@ fn clear_device_trust(devices: &mut [Device]) {
         device.verified = None;
         device.ed25519_key = None;
         device.verification_error = false;
+        device.keys_changed = false;
     }
 }
 
@@ -593,6 +595,18 @@ impl ServedKeys {
             .and_then(|device| device.keys.as_ref())
             .and_then(signed_body)
             .is_some_and(|served| Some(served) == signed_body(stored))
+    }
+
+    /// The Ed25519 key this answer serves the device `device_id` under,
+    /// with its own valid signature, when it is another than the one of the
+    /// record `stored`: the device's keys changed, see `Device::keys_changed`.
+    pub(super) fn changed_key(
+        &self,
+        device_id: &str,
+        stored: &DeviceKeys,
+    ) -> Option<matrix_sdk_base::crypto::vodozemac::Ed25519PublicKey> {
+        let served = self.devices.get(device_id)?.keys.as_ref()?.ed25519_key()?;
+        (Some(served) != stored.ed25519_key()).then_some(served)
     }
 
     fn of(response: &get_keys::v3::Response, user_id: &UserId) -> Self {
@@ -730,6 +744,9 @@ struct RowTrust {
     verified: Option<bool>,
     error: bool,
     key: Option<String>,
+    /// The homeserver serves the device with another Ed25519 key than the
+    /// one this device holds for it, see `Device::keys_changed`.
+    keys_changed: bool,
 }
 
 /// A row's trust from what the homeserver serves now (`None`: the query
@@ -755,6 +772,7 @@ fn row_trust(
         verified: None,
         error: false,
         key: None,
+        keys_changed: false,
     };
     let Some(served) = served else {
         let has_keys = matches!(stored, Ok(Some(_))).then_some(true);
@@ -763,6 +781,7 @@ fn row_trust(
             verified: None,
             error: true,
             key: None,
+            keys_changed: false,
         };
     };
     let (Ok(stored), Ok(identity)) = (stored, identity) else {
@@ -771,6 +790,7 @@ fn row_trust(
             verified: None,
             error: true,
             key: None,
+            keys_changed: false,
         };
     };
     let (row, stored) = match (&served.row, stored) {
@@ -782,6 +802,7 @@ fn row_trust(
                 verified: Some(false),
                 error: false,
                 key: None,
+                keys_changed: false,
             };
         }
         // The SDK still holds keys the homeserver no longer serves.
@@ -790,11 +811,20 @@ fn row_trust(
         (Some(_), None) => return unresolved(Some(true)),
         (Some(row), Some(stored)) => (row, stored),
     };
-    if !row.valid
-        || row.ed25519.is_none()
-        || row.ed25519 != stored.ed25519
-        || row.body.is_none()
-        || row.body != stored.body
+    // Served with another Ed25519 key, under its own valid signature: the
+    // device was signed out and signed in again under the same ID, and the
+    // SDK, which refuses a changed key under a known ID, keeps the old one
+    // for good. Nobody verified the keys served now on this device.
+    let keys_changed = row.valid
+        && row.ed25519.is_some()
+        && stored.ed25519.is_some()
+        && row.ed25519 != stored.ed25519;
+    if !keys_changed
+        && (!row.valid
+            || row.ed25519.is_none()
+            || row.ed25519 != stored.ed25519
+            || row.body.is_none()
+            || row.body != stored.body)
     {
         return unresolved(Some(true));
     }
@@ -820,9 +850,22 @@ fn row_trust(
             _ => None,
         }
     };
+    if keys_changed {
+        // Where this device vouches at all, the keys served now are
+        // unverified, whoever signed them: the user verifies them again, or
+        // signs the device out.
+        return RowTrust {
+            has_keys: Some(true),
+            verified: verified.map(|_| false),
+            error: false,
+            key: row.ed25519.clone(),
+            keys_changed: true,
+        };
+    }
     RowTrust {
         has_keys: Some(true),
         key: verified.is_some().then(|| row.ed25519.clone()).flatten(),
+        keys_changed: false,
         verified,
         error: false,
     }
@@ -1138,6 +1181,7 @@ mod tests {
         RowTrust {
             has_keys: Some(true),
             key: verified.is_some().then(|| "phone-a".to_owned()),
+            keys_changed: false,
             verified,
             error: false,
         }
@@ -1148,6 +1192,7 @@ mod tests {
         verified: None,
         error: false,
         key: None,
+        keys_changed: false,
     };
 
     #[test]
@@ -1177,8 +1222,9 @@ mod tests {
             row_trust(signed(), Ok(&phone), Ok(&untrusted), false),
             UNRESOLVED
         );
-        // The ID used again with new keys after a reset, the SDK's key query
-        // still to come: unresolved.
+        // The ID used again with new keys after a reset, the SDK holding the
+        // old ones and the identity it served not taken in yet: the keys
+        // changed, and nothing is vouched for.
         assert_eq!(
             row_trust(
                 Some(served(B, Some(("phone-b", true)))),
@@ -1186,7 +1232,11 @@ mod tests {
                 Ok(&a),
                 false
             ),
-            UNRESOLVED
+            RowTrust {
+                key: Some("phone-b".to_owned()),
+                keys_changed: true,
+                ..UNRESOLVED
+            }
         );
         // The same device, the identity replaced or its self-signing key
         // alone.
@@ -1201,15 +1251,45 @@ mod tests {
                 UNRESOLVED
             );
         }
-        // A changed key the SDK refused, under an identity it took in.
+        // A changed key the SDK refused, under an identity it took in and
+        // holds as verified: unverified, signed or not, and the keys changed.
         let b = identity(B, true);
+        for signed in [true, false] {
+            assert_eq!(
+                row_trust(
+                    Some(served(B, Some(("phone-b", signed)))),
+                    Ok(&phone),
+                    Ok(&b),
+                    false
+                ),
+                RowTrust {
+                    verified: Some(false),
+                    key: Some("phone-b".to_owned()),
+                    keys_changed: true,
+                    ..UNRESOLVED
+                }
+            );
+        }
+        // Not vouching (this device not verified): the keys changed, no badge.
         assert_eq!(
             row_trust(
                 Some(served(B, Some(("phone-b", true)))),
                 Ok(&phone),
-                Ok(&b),
+                Ok(&identity(B, false)),
                 false
             ),
+            RowTrust {
+                key: Some("phone-b".to_owned()),
+                keys_changed: true,
+                ..UNRESOLVED
+            }
+        );
+        // A changed key without the device's own valid signature is no
+        // device at all: unresolved, as before.
+        let mut forged_change = served(B, Some(("phone-b", true)));
+        forged_change.row.as_mut().unwrap().valid = false;
+        assert_eq!(
+            row_trust(Some(forged_change), Ok(&phone), Ok(&b), false),
             UNRESOLVED
         );
         // A genuinely signed record with the same Ed25519 key and another
@@ -1245,6 +1325,7 @@ mod tests {
                 verified: Some(false),
                 error: false,
                 key: None,
+                keys_changed: false,
             }
         );
     }
@@ -1314,6 +1395,7 @@ mod tests {
             verified: None,
             error: true,
             key: None,
+            keys_changed: false,
         };
         assert_eq!(row_trust(None, Ok(&phone), Ok(&a), false), failed);
         let now = || Some(served(A, Some(("phone-a", true))));
@@ -1346,11 +1428,13 @@ mod tests {
             verified: Some(true),
             ed25519_key: Some("PHONEKEY".into()),
             verification_error: false,
+            keys_changed: true,
         }];
         clear_device_trust(&mut devices);
         assert_eq!(devices[0].display_name.as_deref(), Some("Phone"));
         assert_eq!(devices[0].has_keys, None);
         assert_eq!(devices[0].verified, None);
+        assert!(!devices[0].keys_changed);
     }
 
     #[test]
