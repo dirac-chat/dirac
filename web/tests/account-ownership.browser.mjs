@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { installSwitchControls } from './support/switchControls.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -120,7 +121,13 @@ const run = async (context, page) => {
     creation_content: { type: 'm.space' },
   });
   await b.setState(yard, 'm.space.child', porch, { via: [b.server] });
-  await b.setAccountData('in.cinny.spaces', { sidebar: [yard, porch] });
+  const deck = await b.createRoom({
+    name: 'Morgan Deck',
+    preset: 'public_chat',
+    creation_content: { type: 'm.space' },
+  });
+  await b.setState(yard, 'm.space.child', deck, { via: [b.server] });
+  await b.setAccountData('in.cinny.spaces', { sidebar: [yard, porch, deck] });
   // A public space neither account is in, for Join with Address.
   const square = await outsider.createRoom({
     name: 'Town Square',
@@ -304,12 +311,25 @@ const run = async (context, page) => {
     await prompt.getByRole('button').click(PATIENCE);
     await prompt.waitFor({ state: 'detached', ...PATIENCE });
 
-    // Unpin: taken off that account's rail, as that account, without leaving
-    // the one on the screen.
+    // Unpin: taken off that account's rail at once, as that account, without
+    // leaving the one on the screen; a second Unpin while the first is on
+    // its way builds on it, and both stay off.
     await openAs(a.userId);
+    await page.evaluate(() => Reflect.get(window, 'switchHold')('account.setData'));
     await tileOf(b, porch).click({ button: 'right', ...PATIENCE });
     await page.getByRole('button', { name: 'Unpin', exact: true }).click(PATIENCE);
     await tileOf(b, porch).waitFor({ state: 'detached', ...PATIENCE });
+    await tileOf(b, deck).click({ button: 'right', ...PATIENCE });
+    await page.getByRole('button', { name: 'Unpin', exact: true }).click(PATIENCE);
+    await tileOf(b, deck).waitFor({ state: 'detached', ...PATIENCE });
+    await page.evaluate(() => Reflect.get(window, 'switchRelease')('account.setData'));
+    await until(async () => {
+      const order = await b.getAccountData('in.cinny.spaces');
+      assert.deepEqual(order.sidebar, [yard], `the order is ${JSON.stringify(order)}`);
+    });
+    await page.waitForTimeout(2000);
+    assert.equal(await tileOf(b, porch).count(), 0, 'the first space came back');
+    assert.equal(await tileOf(b, deck).count(), 0, 'the second space came back');
     await showsAccount(page, a.userId);
   });
 
@@ -459,6 +479,7 @@ try {
     hashRouter: { enabled: true, basename: '/' },
   };
   await context.route('**/config.json', (route) => route.fulfill({ json: config }));
+  await context.addInitScript(installSwitchControls);
   const page = await context.newPage();
   await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));

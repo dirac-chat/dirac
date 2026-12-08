@@ -4,6 +4,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -230,10 +231,19 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
   const switchTo = useSwitchAccount();
   const rooms = useStreamItems('rooms', {}, account);
   const spaces = useStreamItems('spaces', {}, account);
-  const content = useStreamValue('accountData', { type: AccountDataEvent.CinnySpaces }, account) as
-    | InCinnySpacesContent
-    | null
-    | undefined;
+  const streamed = useStreamValue(
+    'accountData',
+    { type: AccountDataEvent.CinnySpaces },
+    account
+  ) as InCinnySpacesContent | null | undefined;
+  // The order written here (Unpin), shown at once and built on by the next
+  // change while the account's own copy catches up with every write.
+  const [written, setWritten] = useState<InCinnySpacesContent>();
+  const writes = useRef(0);
+  useEffect(() => {
+    if (writes.current === 0) setWritten(undefined);
+  }, [streamed]);
+  const content = written ?? streamed ?? undefined;
   const overview = useMemo(
     () => accountOverview(rooms, spaces, content ?? undefined),
     [rooms, spaces, content]
@@ -280,13 +290,14 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
     unpin: overview.isOrphan(spaceId)
       ? undefined
       : () => {
-          const next = sidebarContent(
-            content ?? undefined,
-            sidebarItemWithout(overview.items, spaceId)
-          );
-          command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next }).catch(
-            () => undefined
-          );
+          const next = sidebarContent(content, sidebarItemWithout(overview.items, spaceId));
+          setWritten(next);
+          writes.current += 1;
+          command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next })
+            .catch(() => setWritten(undefined))
+            .finally(() => {
+              writes.current -= 1;
+            });
         },
     invite: () => openThen(spaceId, () => requestInvite({ roomId: spaceId })),
     settings: () => openThen(spaceId, () => openSpaceSettings(spaceId)),
