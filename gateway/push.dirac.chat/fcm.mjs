@@ -45,7 +45,9 @@ export function createFcmClient(fetcher, now) {
         grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         assertion: await assertion(account, Math.floor(started / 1000)),
       }),
-      redirect: 'error',
+      // Workers refuse 'error' ("use manual and check the status"): a
+      // redirect comes back as a response that is not ok.
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
     if (!response.ok) {
@@ -74,7 +76,7 @@ export function createFcmClient(fetcher, now) {
           method: 'POST',
           headers: { authorization: `Bearer ${access.token}`, 'content-type': 'application/json' },
           body: JSON.stringify({ message }),
-          redirect: 'error',
+          redirect: 'manual',
           signal: AbortSignal.timeout(timeoutMs),
         });
       } catch {

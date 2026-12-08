@@ -41,6 +41,10 @@ function setup(send = () => Response.json({ name: 'fcm-message' })) {
     pause: async (ms) => { waits.push(ms); },
     log: (event) => logs.push(event),
     fetcher: async (url, init) => {
+      // As the Workers runtime does: it implements no other redirect mode.
+      if (!['follow', 'manual', undefined].includes(init.redirect)) {
+        throw new TypeError('Invalid redirect value, must be one of "follow" or "manual"');
+      }
       if (url === 'https://oauth2.googleapis.com/token') {
         assert.equal(init.method, 'POST');
         assert.equal(init.body.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
@@ -88,6 +92,13 @@ test('signs the OAuth assertion and refreshes the cached token before expiry', a
   advance(3540);
   assert.equal((await notify()).status, 200);
   assert.equal(assertions.length, 2);
+});
+
+test('talks to Google with a redirect mode the Workers runtime implements', async () => {
+  const { notify, messages, assertions } = setup();
+  assert.equal((await notify()).status, 200);
+  assert.equal(assertions.length, 1);
+  assert.equal(messages.length, 1);
 });
 
 test('sends a data-only envelope and matches priority and package for both apps', async () => {
