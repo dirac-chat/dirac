@@ -2342,6 +2342,10 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
             active: Arc::downgrade(active),
             unknown,
         })));
+    // The pages and fetches a stop left are asked for again at once, not
+    // once the index opened: their rooms are held, and copies shown from
+    // them are read from the homeserver, until then.
+    active.keep(super::spawn_small(Box::pin(recover(active.clone()))));
     let setup = active.clone();
     // On the heap, and so is each part that runs alongside the others: a
     // join holds its parts inline, and each poll of it would otherwise
@@ -2363,7 +2367,6 @@ pub(crate) fn start(active: &Arc<Active>, updates: broadcast::Receiver<RoomUpdat
                 Box::pin(history(setup.clone())),
                 Box::pin(keys(setup.clone())),
                 Box::pin(drainer(setup.clone())),
-                Box::pin(recover(setup.clone())),
                 Box::pin(memberships(setup.clone())),
                 Box::pin(unknown_answers(setup.clone(), answered)),
                 Box::pin(forgets(setup.clone()))
