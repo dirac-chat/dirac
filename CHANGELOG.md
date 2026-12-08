@@ -64,6 +64,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Homeservers can remove Android push registrations that the gateway cannot use.
 - Android notifies you about a message that arrived while Dirac was reconnecting its notifications, instead of missing it.
 - On Android, a notification that cannot be fetched while your homeserver is unreachable is kept, however long that lasts, and shown once the homeserver answers; it no longer holds up your other accounts, and repeated pushes of one message no longer pile up on the phone.
+- Android shows a notification only for messages you have not read: a late push of a message you read on another device shows nothing, also when you read a later message there, a retried notification goes away once you read its message or mute its room, and a late "all read" from your homeserver leaves the notifications of messages that arrived after it. Server clocks no longer decide what counts as read.
 - An account stays signed in across reloads and restarts on homeservers that renew sign-ins every few minutes: Dirac saves each renewed sign-in before using it, where a reload at the wrong moment, or a save that failed, could leave the account unable to continue and shown as signed out by its homeserver.
 - Deleted text stays deleted in pinned messages, threads, and timelines opened at a message.
 - A delayed send confirmation or an older thread preview cannot bring back a deleted message.

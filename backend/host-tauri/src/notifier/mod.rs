@@ -17,8 +17,8 @@
 //! - a room's notification goes when the room is read (it had something
 //!   unread and has nothing now) or left, or a push says it was read
 //!   elsewhere; an account's when it signs out; every one when notifications
-//!   go off. A read wins over an announcement that comes after it for an
-//!   event the room held when it was read.
+//!   go off. The backend announces an event only while it is unread, by the
+//!   account's receipts, and checks it again before it tells it again.
 
 #[cfg(target_os = "android")]
 pub mod android;
@@ -364,9 +364,6 @@ struct AccountKnown {
     recent: VecDeque<Notification>,
     /// The first sync of this run was applied.
     loaded: bool,
-    /// Per room, when the newest event it held was sent when it was last
-    /// read or left: an announcement of an event no newer is old news.
-    read_upto: HashMap<String, u64>,
 }
 
 impl AccountKnown {
@@ -395,22 +392,14 @@ impl AccountKnown {
             .collect();
     }
 
-    /// The room was read or left: what it held is old news, and the page's
-    /// requests for it are void.
-    fn settle(&mut self, room_id: &str, latest: Option<u64>) {
-        let upto = latest.unwrap_or_else(now_ms);
-        tracing::debug!(room = %room_id, ?latest, upto, "notifier: room read or left");
-        let entry = self.read_upto.entry(room_id.to_owned()).or_default();
-        *entry = (*entry).max(upto);
+    /// The room was read or left: what was announced of it is old news, and
+    /// the page's requests for it are void. What is announced after is
+    /// news: the backend announces only what is unread when it announces
+    /// it, by the account's receipts, never by the time an event carries
+    /// (the clocks of homeservers differ).
+    fn settle(&mut self, room_id: &str) {
+        tracing::debug!(room = %room_id, "notifier: room read or left");
         self.recent.retain(|n| n.room_id != room_id);
-    }
-
-    /// Whether the room was read past the event since it was announced.
-    fn read_past(&self, notification: &Notification) -> bool {
-        match (notification.ts, self.read_upto.get(&notification.room_id)) {
-            (Some(ts), Some(upto)) => ts <= *upto,
-            _ => false,
-        }
     }
 }
 
@@ -458,11 +447,7 @@ fn apply_rooms(known: &mut AccountKnown, data: Option<Value>, ops: Vec<Value>) -
                 tracing::debug!(room = %room_id, "notifier: count dropped, messages still unread");
             }
             if now.as_ref().is_none_or(|room| room.read_all) {
-                let latest = now
-                    .as_ref()
-                    .and_then(|room| room.latest)
-                    .or(before.and_then(|room| room.latest));
-                known.settle(&room_id, latest);
+                known.settle(&room_id);
             }
             settled.push(room_id.clone());
         }
@@ -587,9 +572,6 @@ fn decide(
         Some(_) => return Decision::Skip,
         None => false,
     };
-    if known.read_past(notification) {
-        return Decision::Skip;
-    }
     let room = known.rooms.get(&notification.room_id);
     if room.is_some_and(|room| room.space) {
         return Decision::Skip;
@@ -1200,16 +1182,11 @@ impl Notifier {
             tracing::debug!(
                 event = %notification.event_id,
                 room = %notification.room_id,
-                ts = ?notification.ts,
-                read_upto = ?known.read_upto.get(&notification.room_id),
                 "notifier: announced"
             );
-            // An event of a room read since is no request the page can make.
-            if !known.read_past(&notification) {
-                known.recent.push_back(notification.clone());
-                while known.recent.len() > RECENT {
-                    known.recent.pop_front();
-                }
+            known.recent.push_back(notification.clone());
+            while known.recent.len() > RECENT {
+                known.recent.pop_front();
             }
         }
         self.announced.notify_waiters();
@@ -1235,19 +1212,28 @@ impl Notifier {
                     event_id,
                 },
                 (Some(room_id), None) => {
-                    let latest = known.rooms.get(&room_id).and_then(|room| room.latest);
-                    known.settle(&room_id, latest);
+                    known.settle(&room_id);
                     Close::Rooms {
                         account: account.to_owned(),
                         room_ids: vec![room_id],
                     }
                 }
-                (None, _) => {
-                    // Counts give no position in any room. The backend
-                    // checks a later announcement against actual receipts.
+                (None, _) if read.unread_rooms.is_empty() => {
                     known.recent.clear();
                     Close::Account {
                         account: account.to_owned(),
+                    }
+                }
+                // Read everywhere but in rooms told of since: their
+                // notifications stay.
+                (None, _) => {
+                    known
+                        .recent
+                        .retain(|n| read.unread_rooms.contains(&n.room_id));
+                    Close::LeftOver {
+                        account: account.to_owned(),
+                        unread: read.unread_rooms.clone(),
+                        before: u64::MAX,
                     }
                 }
             }

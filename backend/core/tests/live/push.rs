@@ -444,6 +444,12 @@ async fn notifier(ui: &mut Ui, account: &str) -> Notifier {
 }
 
 impl Notifier {
+    /// Takes what came so far as lost: a post that failed, acknowledged
+    /// never.
+    fn skip(&mut self, ui: &Ui) {
+        self.acked = ui.replica(self.told).values.len();
+    }
+
     /// Acknowledges what came since the last time.
     async fn ack(&mut self, ui: &mut Ui) {
         let values = ui.replica(self.told).values.clone();
@@ -1451,6 +1457,293 @@ async fn a_push_is_done_with_only_once_a_notifier_has_it() {
         .await;
     }
     stalled.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
+/// What the account has read decides, whatever order pushes, receipts and
+/// counts come in: a late push of a message read since on another device,
+/// by a receipt alone, at a later message, also one this device does not
+/// hold; a retry after a read of the message while a later one is unread,
+/// or after its room was muted; and a count of zero that arrives after a
+/// newer message was told, which stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_push_is_judged_by_what_was_read_since() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-read");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let rae = login(&mut ui, &homeserver, &accounts[6]).await;
+    let sender_dir = data_dir("push-read-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let room = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Reading room", "invite": [rae.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut ui, &rae, &room).await;
+    ui.request::<p::NotificationsSetRules>(Some(&rae), every_message())
+        .await;
+    set_token(&mut ui, &rae, &key).await;
+    let tag = kept_tag(&mut ui, &host, &rae).await;
+    let mut n = notifier(&mut ui, &rae).await;
+    until_sync(&mut ui, &rae, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &rae, "idle").await;
+
+    // Rae's other device reads, with a public receipt alone.
+    async fn read_at(ui: &mut Ui, account: &str, room: &str, event: &str) {
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{}/receipt/m.read/{}",
+                    enc(room),
+                    enc(event)
+                ),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
+    }
+    let clear = || Push {
+        tag: tag.clone(),
+        room_id: None,
+        event_id: None,
+        unread: Some(0),
+        high_priority: false,
+    };
+    let times_told = |ui: &Ui, n: &Notifier, id: &str| {
+        ui.replica(n.told)
+            .values
+            .iter()
+            .filter(|v| v["eventId"] == id)
+            .count()
+    };
+    let taken_down = |ui: &Ui, n: &Notifier, id: &str| {
+        ui.replica(n.clears)
+            .values
+            .iter()
+            .any(|v| v["eventId"] == id && v["roomId"] == room.as_str())
+    };
+
+    // Read through a later message, then a count of zero; the pushes of
+    // both come after.
+    let first = send(&mut sender_ui, &kim, &room, text("first of two")).await;
+    let second = send(&mut sender_ui, &kim, &room, text("second of two")).await;
+    read_at(&mut ui, &rae, &room, &second).await;
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], clear()).await,
+        PushOutcome::Cleared
+    );
+    for (id, what) in [(&first, "the earlier message"), (&second, "the one read")] {
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, id)).await,
+            PushOutcome::Nothing,
+            "{what}, read by a receipt alone"
+        );
+    }
+    // Read through a message twenty later: the pushed one is not among
+    // the newest the push brings.
+    let flooded = send(&mut sender_ui, &kim, &room, text("before the flood")).await;
+    let mut last = String::new();
+    for i in 0..20 {
+        last = send(&mut sender_ui, &kim, &room, text(&format!("flood {i}"))).await;
+    }
+    read_at(&mut ui, &rae, &room, &last).await;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &flooded)
+        )
+        .await,
+        PushOutcome::Nothing,
+        "a message far before the receipt"
+    );
+    // Sent after the read: told.
+    let after = send(&mut sender_ui, &kim, &room, text("after the read")).await;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &after)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    let told_now = told(ui.replica(n.told), &[room.as_str()]);
+    assert_eq!(
+        told_now,
+        vec![after.clone()],
+        "only the message sent after the read"
+    );
+
+    // The post fails; the message is read elsewhere while a later one is
+    // still unread; the retry tells it no more and takes it down.
+    let partly = send(
+        &mut sender_ui,
+        &kim,
+        &room,
+        text("read on the other device"),
+    )
+    .await;
+    let outcome = backend
+        .push_within(
+            pushed(&tag, &room, &partly),
+            std::time::Duration::from_secs(3),
+        )
+        .await;
+    assert!(
+        matches!(&outcome, PushOutcome::Failed(e) if e.code == ErrorCode::Timeout),
+        "{outcome:?}"
+    );
+    ui.wait(n.told, "the post that fails", |r| {
+        (r.value["eventId"] == partly.as_str()).then_some(())
+    })
+    .await;
+    n.skip(&ui);
+    send(&mut sender_ui, &kim, &room, text("still unread")).await;
+    read_at(&mut ui, &rae, &room, &partly).await;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &partly)
+        )
+        .await,
+        PushOutcome::Nothing,
+        "a retry after a partial read"
+    );
+    assert_eq!(times_told(&ui, &n, &partly), 1, "told again after the read");
+    assert!(
+        taken_down(&ui, &n, &partly),
+        "the read message was not taken down"
+    );
+
+    // The same after the room was muted.
+    let muted = send(&mut sender_ui, &kim, &room, text("muted later")).await;
+    let outcome = backend
+        .push_within(
+            pushed(&tag, &room, &muted),
+            std::time::Duration::from_secs(3),
+        )
+        .await;
+    assert!(
+        matches!(&outcome, PushOutcome::Failed(e) if e.code == ErrorCode::Timeout),
+        "{outcome:?}"
+    );
+    ui.wait(n.told, "the post that fails", |r| {
+        (r.value["eventId"] == muted.as_str()).then_some(())
+    })
+    .await;
+    n.skip(&ui);
+    // Muted as the app mutes: on the homeserver and in the device's rules.
+    ui.request::<p::NotificationsMuteRoom>(
+        Some(&rae),
+        p::notifications::MuteRoomParams {
+            room_id: room.clone(),
+            muted: true,
+        },
+    )
+    .await;
+    let mut muting = every_message();
+    muting.rooms.push(p::notifications::RoomUnreadRule {
+        room_id: room.clone(),
+        level: None,
+        special: None,
+        suppress_at_room: false,
+        muted: true,
+    });
+    ui.request::<p::NotificationsSetRules>(Some(&rae), muting)
+        .await;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &muted)
+        )
+        .await,
+        PushOutcome::Nothing,
+        "a retry after a mute"
+    );
+    assert_eq!(times_told(&ui, &n, &muted), 1, "told again after the mute");
+    assert!(
+        taken_down(&ui, &n, &muted),
+        "the muted message was not taken down"
+    );
+    ui.request::<p::NotificationsMuteRoom>(
+        Some(&rae),
+        p::notifications::MuteRoomParams {
+            room_id: room.clone(),
+            muted: false,
+        },
+    )
+    .await;
+    ui.request::<p::NotificationsSetRules>(Some(&rae), every_message())
+        .await;
+
+    // The app runs: a message is told and read elsewhere, a newer one is
+    // told, and only then does the count of zero of the first read come.
+    backend.set_background(false);
+    until_sync_state(&mut ui, &rae, "running").await;
+    let read_live = send(&mut sender_ui, &kim, &room, text("read before the count")).await;
+    ui.wait(n.told, "the live notification", |r| {
+        (r.value["eventId"] == read_live.as_str()).then_some(())
+    })
+    .await;
+    n.ack(&mut ui).await;
+    read_at(&mut ui, &rae, &room, &read_live).await;
+    let newer = send(&mut sender_ui, &kim, &room, text("newer than the count")).await;
+    ui.wait(n.told, "the newer notification", |r| {
+        (r.value["eventId"] == newer.as_str()).then_some(())
+    })
+    .await;
+    n.ack(&mut ui).await;
+    let before = ui.replica(n.clears).values.len();
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], clear()).await,
+        PushOutcome::Cleared
+    );
+    let clears: Vec<Value> = ui.replica(n.clears).values[before..].to_vec();
+    eprintln!("clears: {clears:?}");
+    assert!(
+        clears
+            .iter()
+            .all(|v| !v["roomId"].is_string() || v["eventId"] != newer.as_str()),
+        "the newer message was taken down"
+    );
+    let whole: Vec<&Value> = clears.iter().filter(|v| v["roomId"].is_null()).collect();
+    assert_eq!(whole.len(), 1, "{clears:?}");
+    assert_eq!(whole[0]["unreadRooms"], json!([room]), "its room stays");
+    assert!(
+        taken_down(&ui, &n, &read_live),
+        "the message read was not taken out"
+    );
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;

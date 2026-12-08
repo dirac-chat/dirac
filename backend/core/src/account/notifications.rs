@@ -36,7 +36,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    ledger::{Evidence, notification_id_was_read},
+    ledger::{Evidence, held_notification_was_read, notification_id_was_read},
     matching::{self, Me},
     placement::Links,
     unread::RoomKind,
@@ -259,9 +259,10 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             };
             if event_type != ENCRYPTED {
                 super::rings::observe(active, room_id, event.raw());
-                let telling = notice(active, &room, event)
-                    .await
-                    .map(|notification| tell(active, notification, true));
+                let telling = match notice(active, &room, event).await {
+                    Some(notification) => tell_unread(active, &room, event, notification).await,
+                    None => None,
+                };
                 judged_unless_unheard(active, event, telling);
                 continue;
             }
@@ -306,11 +307,16 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                     };
                     let notification = notice(&active, &room, &event).await;
                     // A sync can delete the message while we decrypt it or
-                    // calculate the notification. Hold its view through sending.
+                    // calculate the notification, or bring a read of it.
+                    // Hold its view through sending.
                     let applied = active.client.hold_applied_sync().await;
                     if !applied.state.settled() {
                         continue;
                     }
+                    let notification = match notification {
+                        Some(_) if held_notification_was_read(&room, &event).await => None,
+                        notification => notification,
+                    };
                     let judged_current = cache
                         .with_current_event(&event_id, |current| {
                             let Some(current) = current else { return false };
@@ -332,6 +338,23 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
             });
         }
     }
+}
+
+/// Tells a notification of an event the sync brought, unless the account
+/// has read the event by now (here, elsewhere, or by writing after it), as
+/// the syncs applied have it: held through sending, so that a read the next
+/// sync brings comes after the notification.
+async fn tell_unread(
+    active: &Active,
+    room: &Room,
+    event: &TimelineEvent,
+    notification: Notification,
+) -> Option<Telling> {
+    let _applied = active.client.hold_applied_sync().await;
+    if held_notification_was_read(room, event).await {
+        return None;
+    }
+    Some(tell(active, notification, true))
 }
 
 pub(super) fn is_redacted(event: &TimelineEvent) -> bool {
@@ -599,11 +622,42 @@ impl Told {
         self.sent.iter().rev().find(|n| n.event_id == id)
     }
 
-    /// Retires the notifications the count-only push closes. The count
-    /// cannot place any other event on a timeline.
-    pub(crate) fn clear_notifications(&mut self) {
-        self.sent.clear();
-        self.unread = Recent::default();
+    /// Puts `notification` in place of the one kept for its event: what
+    /// its event says now, to send again.
+    pub(crate) fn resend(&mut self, notification: Notification) {
+        if let Some(kept) = self
+            .sent
+            .iter_mut()
+            .find(|n| n.event_id == notification.event_id)
+        {
+            *kept = notification;
+        }
+    }
+
+    /// The rooms and events of the notifications kept to send again: what
+    /// this run told and a clear has not retired.
+    pub(crate) fn shown(&self) -> Vec<(OwnedRoomId, OwnedEventId)> {
+        self.sent
+            .iter()
+            .filter_map(|n| {
+                Some((
+                    OwnedRoomId::try_from(n.room_id.as_str()).ok()?,
+                    OwnedEventId::try_from(n.event_id.as_str()).ok()?,
+                ))
+            })
+            .collect()
+    }
+
+    /// Retires the notifications of the events `read`, which a clear
+    /// closed.
+    pub(crate) fn retire(&mut self, read: &HashSet<OwnedEventId>) {
+        self.sent.retain(|n| {
+            OwnedEventId::try_from(n.event_id.as_str()).is_ok_and(|id| !read.contains(&id))
+        });
+        // Told unread and closed: what it says, once readable, is no news.
+        for id in read {
+            self.unread.remove(id);
+        }
     }
 }
 

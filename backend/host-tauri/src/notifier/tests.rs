@@ -346,24 +346,23 @@ fn an_event_in_a_room_not_known_yet_is_shown_without_a_name() {
 }
 
 #[test]
-fn a_read_wins_over_a_later_announcement_of_an_older_event() {
-    let mut known = rooms_known(vec![room_at("!a", "Alpha", 2, Some(500))]);
-    // Read at the event of 500 (here or, by its counts, elsewhere).
+fn the_time_an_event_carries_never_hides_it_after_a_read() {
+    let now = now_ms();
+    // Read at an event from a homeserver whose clock runs ahead.
+    let mut known = rooms_known(vec![room_at("!a", "Alpha", 2, Some(now + 300_000))]);
     apply_rooms(
         &mut known,
         None,
-        vec![json!({"op": "upsert", "value": room_at("!a", "Alpha", 0, Some(500))})],
+        vec![json!({"op": "upsert", "value": room_at("!a", "Alpha", 0, Some(now + 300_000))})],
     );
     let mut state = State::default();
     known.slot = slot(ANA);
     state.accounts.insert(ANA.into(), known);
-    // A key that came late: the event of 400 is announced after the read.
-    let late = sent_at(notification("!a", "$late"), 400);
-    assert_eq!(decide(&state, ANA, &late, false, 1), Decision::Skip);
-    // A message sent after the read, even one that beats the room's count.
-    let fresh = sent_at(notification("!a", "$fresh"), 501);
+    // A message the backend announces after the read, from a homeserver
+    // whose clock runs behind: the backend found it unread.
+    let behind = sent_at(notification("!a", "$behind"), now - 300_000);
     assert!(matches!(
-        decide(&state, ANA, &fresh, false, 1),
+        decide(&state, ANA, &behind, false, 1),
         Decision::Show(_)
     ));
 }
@@ -1011,7 +1010,7 @@ fn a_sealed_event_is_replaced_once_its_text_is_known() {
 }
 
 #[test]
-fn a_room_read_elsewhere_closes_its_notification_and_wins_over_older_news() {
+fn a_room_read_elsewhere_closes_its_notification_and_a_clear_spares_rooms_told_since() {
     let recorder = Arc::new(Recorder::default());
     let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
     tauri::async_runtime::block_on(async {
@@ -1043,20 +1042,33 @@ fn a_room_read_elsewhere_closes_its_notification_and_wins_over_older_news() {
                 room_ids: vec!["!a".into()]
             })
         );
-        // The event read is announced after the read: nothing.
+        // What the backend announces after the read is news, whatever
+        // time it carries: it announces only what is unread.
         let notifications = sub_of(&notifier, "notifications", ANA);
         notifier
             .take_in(snap(
                 notifications,
-                serde_json::to_value(sent_at(notification("!a", "$old"), 700)).unwrap(),
+                serde_json::to_value(sent_at(notification("!a", "$new"), 600)).unwrap(),
             ))
             .await;
-        assert!(recorder.shown.lock().unwrap().is_empty());
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
         notifier.take_in(snap(read, json!({"seq": 2}))).await;
         assert_eq!(
             recorder.closed.lock().unwrap().last(),
             Some(&Close::Account {
                 account: ANA.into()
+            })
+        );
+        // Everything read but rooms told of since: they stay.
+        notifier
+            .take_in(snap(read, json!({"unreadRooms": ["!b"], "seq": 3})))
+            .await;
+        assert_eq!(
+            recorder.closed.lock().unwrap().last(),
+            Some(&Close::LeftOver {
+                account: ANA.into(),
+                unread: vec!["!b".into()],
+                before: u64::MAX,
             })
         );
     });
@@ -1128,7 +1140,6 @@ fn a_count_that_drops_for_a_moment_holds_back_nothing() {
         vec![json!({"op": "upsert", "value": blip})],
     );
     assert_eq!(change.settled, vec!["!a"]);
-    assert!(known.read_upto.is_empty());
     let mut state = State::default();
     known.slot = slot(ANA);
     state.accounts.insert(ANA.into(), known);

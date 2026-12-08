@@ -92,8 +92,9 @@ pub struct PushState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadElsewhere {
-    /// The room read; absent when the account has nothing unread anywhere,
-    /// so that every notification of the account goes.
+    /// The room read; absent when the account had nothing unread anywhere,
+    /// so that every notification of the account goes but those of
+    /// `unreadRooms`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub room_id: Option<String>,
@@ -103,6 +104,12 @@ pub struct ReadElsewhere {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub event_id: Option<String>,
+    /// With neither `roomId` nor `eventId`: the rooms whose notifications
+    /// stay, as something they tell of is still unread. A count of zero
+    /// can come after a message that arrived since was told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(optional, as = "Option<Vec<String>>")]
+    pub unread_rooms: Vec<String>,
     /// Counts up with every value, so that two alike are still two.
     pub seq: u64,
 }

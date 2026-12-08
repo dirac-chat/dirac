@@ -3738,3 +3738,106 @@ async fn eventually<T, F: Future<Output = Option<T>>>(mut check: impl FnMut() ->
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
+
+/// The event of `json`, as a push or the sync hands it over.
+fn timeline_event(json: Value) -> matrix_sdk::deserialized_responses::TimelineEvent {
+    matrix_sdk::deserialized_responses::TimelineEvent::from_plaintext(
+        matrix_sdk::ruma::serde::Raw::from_json_string(json.to_string()).unwrap(),
+    )
+}
+
+/// A notification is read when a receipt names its event or a later one
+/// the device holds, or the account wrote after it; a receipt before it
+/// leaves it unread. The order of the events decides, never their times.
+#[tokio::test]
+async fn a_notification_is_placed_against_the_receipts_by_the_order_of_events() {
+    let mut lab = Lab::new().await;
+    let me = lab.me();
+    let a = lab.message("$a");
+    let b = lab.message("$b");
+    // Sent from a homeserver whose clock is far ahead.
+    let ahead = lab.event_at(
+        FRIEND,
+        "$ahead",
+        lab.ts + 600_000,
+        json!({ "body": "ahead" }),
+    );
+    lab.sync_with(
+        vec![a.clone(), b.clone(), ahead.clone()],
+        (3, 0),
+        None,
+        None,
+    )
+    .await;
+    let room = lab.room();
+    for event in [&a, &b, &ahead] {
+        assert!(!super::notification_was_read(&room, &timeline_event(event.clone()), None).await);
+    }
+    // Read through `b` elsewhere: `a` and `b` are read, the later one not,
+    // whatever its time says.
+    let receipt = lab.receipt("$b", None);
+    lab.sync_with(vec![], (1, 0), None, Some(receipt)).await;
+    assert!(super::notification_was_read(&room, &timeline_event(a.clone()), None).await);
+    assert!(super::notification_was_read(&room, &timeline_event(b.clone()), None).await);
+    assert!(!super::notification_was_read(&room, &timeline_event(ahead.clone()), None).await);
+    assert!(!super::held_notification_was_read(&room, &timeline_event(ahead.clone())).await);
+    // From a homeserver whose clock is behind, after the read: unread.
+    let behind = lab.event_at(FRIEND, "$behind", 10, json!({ "body": "behind" }));
+    lab.sync(vec![behind.clone()], (2, 0)).await;
+    assert!(!super::notification_was_read(&room, &timeline_event(behind.clone()), None).await);
+    // The account writes after it: read.
+    let mine = lab.message_from(&me, "$mine", json!({ "body": "on it" }));
+    lab.sync(vec![mine], (0, 0)).await;
+    assert!(super::notification_was_read(&room, &timeline_event(behind), None).await);
+    assert!(super::notification_was_read(&room, &timeline_event(ahead), None).await);
+}
+
+/// A pushed event the device does not hold is placed by the homeserver's
+/// order of the events after it: read where a receipt names one of them,
+/// unread where none does, its time notwithstanding.
+#[tokio::test]
+async fn a_notification_not_held_is_placed_by_the_homeserver_s_order() {
+    use matrix_sdk::test_utils::wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+    let mut lab = Lab::new().await;
+    // Pushed long ago by the clock of a homeserver that runs ahead, read
+    // since through `$later`; then a gap, and only `$latest` is held.
+    let old = lab.event_at(FRIEND, "$old", lab.ts + 900_000, json!({ "body": "old" }));
+    let later = lab.message("$later");
+    let latest = lab.message("$latest");
+    // Pushed after the read, from a homeserver whose clock is behind.
+    let new = lab.event_at(FRIEND, "$new", 10, json!({ "body": "new" }));
+    let receipt = lab.receipt("$later", None);
+    lab.sync_with(vec![latest.clone()], (1, 0), Some("gap"), Some(receipt))
+        .await;
+    let context = |event: &Value, after: Vec<Value>| {
+        json!({
+            "event": event,
+            "events_before": [],
+            "events_after": after,
+            "state": [],
+            "start": "s",
+            "end": "e",
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)old"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(context(&old, vec![later.clone(), latest.clone()])),
+        )
+        .mount(lab.server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)new"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(context(&new, vec![])))
+        .mount(lab.server.server())
+        .await;
+    let room = lab.room();
+    assert!(super::notification_was_read(&room, &timeline_event(old.clone()), None).await);
+    assert!(!super::notification_was_read(&room, &timeline_event(new.clone()), None).await);
+    // Not held, nothing asks the homeserver for a live event.
+    assert!(!super::held_notification_was_read(&room, &timeline_event(old)).await);
+}

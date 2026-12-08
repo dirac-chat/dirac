@@ -298,6 +298,20 @@ impl Reads {
         reads
     }
 
+    /// Takes in the receipts of another view of the room: each is a point
+    /// the account read up to.
+    fn absorb(&mut self, other: Reads) {
+        self.unthreaded.extend(other.unthreaded);
+        self.main.extend(other.main);
+        for (root, ids) in other.threads {
+            self.threads.entry(root).or_default().extend(ids);
+        }
+        self.slots.extend(other.slots);
+        if self.fully_read.is_none() {
+            self.fully_read = other.fully_read;
+        }
+    }
+
     /// Whether a receipt or the marker names this event, in its scope.
     fn names(&self, id: &EventId, root: Option<&EventId>) -> bool {
         self.unthreaded.contains(id)
@@ -308,64 +322,194 @@ impl Reads {
     }
 }
 
-/// Whether the account's receipts or marker cover this notification. Use
-/// cached event order, or a receipt that names the event directly.
+/// How many events after a pushed event the homeserver is asked for, to
+/// place it against the account's receipts when the device does not hold it.
+const PLACED_AFTER: u32 = 50;
+
+/// What reads a notification: the account's receipts in its scope, its
+/// fully-read marker, or a message of its own after it.
+struct ReadBy<'a> {
+    me: &'a str,
+    reads: Reads,
+    root: Option<OwnedEventId>,
+    /// Whether the event's timeline is known: if not, only a receipt for
+    /// the room as a whole reads it.
+    scope_known: bool,
+    /// The fully-read marker as the homeserver has it now.
+    fresh_marker: Option<OwnedEventId>,
+}
+
+impl ReadBy<'_> {
+    /// Whether `event`, later than the notification's, reads it.
+    fn later(&self, event: &TimelineEvent) -> bool {
+        let Some(id) = event.event_id() else {
+            return false;
+        };
+        if self.reads.unthreaded.contains(id) {
+            return true;
+        }
+        let peeked = peek(event);
+        if let Some(peek) = &peeked
+            && peek.sender == self.me
+            && is_join(peek)
+        {
+            return true;
+        }
+        if !self.scope_known {
+            return false;
+        }
+        let root = self.root.as_deref();
+        if self.reads.names(id, root)
+            || (root.is_none() && self.fresh_marker.as_deref() == Some(id))
+        {
+            return true;
+        }
+        // A message of the account's own reads its timeline up to it.
+        peeked.is_some_and(|peek| {
+            peek.sender == self.me && !is_join(&peek) && thread_root(&peek).as_deref() == root
+        })
+    }
+}
+
+/// Whether the account has read this notification's event: a receipt or the
+/// marker in its scope names it or a later event, or the account wrote in
+/// its timeline after it. The events the device holds place it; where it
+/// holds none of them, the homeserver's order of the events after it does
+/// (`/context`). Never by any time an event carries: the clocks of
+/// homeservers differ. `fresh` is the room as a fetch just synced it (the
+/// notification client's), whose receipts and marker count too.
 pub(super) async fn notification_was_read(
     room: &Room,
     event: &TimelineEvent,
-    fresh_marker: Option<&EventId>,
+    fresh: Option<&Room>,
 ) -> bool {
     let Some(event_id) = event.event_id() else {
         return false;
     };
     let links = Links::of_event(event);
-    notification_id_was_read(room, event_id, Some(&links), fresh_marker, 0).await
+    let Some(by) = read_by(room, event_id, Some(&links), fresh).await else {
+        return true;
+    };
+    match read_in_cache(room, event_id, &by, 0).await {
+        Some(read) => read,
+        None => read_on_server(room, event_id, &by).await,
+    }
 }
 
-/// Also checks an ID after the event's copy has left the cache, when a
-/// receipt that names it can still prove it read.
+/// [`notification_was_read`] by the events the device holds alone: a live
+/// event, which the device holds. One it does not hold is taken unread.
+pub(super) async fn held_notification_was_read(room: &Room, event: &TimelineEvent) -> bool {
+    let Some(event_id) = event.event_id() else {
+        return false;
+    };
+    let links = Links::of_event(event);
+    notification_id_was_read(room, event_id, Some(&links), None, 0).await
+}
+
+/// [`held_notification_was_read`] by the event's ID, also once its copy has
+/// left the cache: then a receipt that names it can still prove it read.
+/// Looks through `stored_chunks` of the stored timeline beyond memory.
 pub(super) async fn notification_id_was_read(
     room: &Room,
     event_id: &EventId,
     links: Option<&Links>,
-    fresh_marker: Option<&EventId>,
+    fresh: Option<&Room>,
     stored_chunks: usize,
 ) -> bool {
-    if fresh_marker == Some(event_id) {
+    let Some(by) = read_by(room, event_id, links, fresh).await else {
         return true;
+    };
+    read_in_cache(room, event_id, &by, stored_chunks)
+        .await
+        .unwrap_or(false)
+}
+
+/// What reads the event; None where a receipt or the marker names it.
+async fn read_by<'a>(
+    room: &'a Room,
+    event_id: &EventId,
+    links: Option<&Links>,
+    fresh: Option<&Room>,
+) -> Option<ReadBy<'a>> {
+    let fresh_marker = match fresh {
+        Some(fresh) => fully_read(fresh).await,
+        None => None,
+    };
+    if fresh_marker.as_deref() == Some(event_id) {
+        return None;
     }
-    let cache = crate::util::room_event_cache(room).await;
     let scope = match links {
-        Some(links) => notification_placement(links, cache.as_ref().map(|(cache, _)| cache)).await,
+        Some(links) => {
+            let cache = crate::util::room_event_cache(room).await;
+            notification_placement(links, cache.as_ref().map(|(cache, _)| cache)).await
+        }
         None => Lives::Nowhere,
     };
     let root = match &scope {
-        Lives::Thread(root) => Some(root.as_ref()),
+        Lives::Thread(root) => Some(root.clone()),
         _ => None,
     };
-    let reads = Reads::load(room, &root.into_iter().map(ToOwned::to_owned).collect()).await;
-    if reads.names(event_id, root) {
-        return true;
+    let roots: HashSet<OwnedEventId> = root.iter().cloned().collect();
+    let mut reads = Reads::load(room, &roots).await;
+    if let Some(fresh) = fresh {
+        reads.absorb(Reads::load(fresh, &roots).await);
     }
-    let Some((cache, _handles)) = cache else {
-        return false;
-    };
+    if reads.names(event_id, root.as_deref()) {
+        return None;
+    }
+    Some(ReadBy {
+        me: room.own_user_id().as_str(),
+        reads,
+        root,
+        scope_known: scope != Lives::Nowhere,
+        fresh_marker,
+    })
+}
+
+/// Whether what the device holds after the event reads it, in memory and
+/// in `stored_chunks` of the stored timeline; None where it does not hold
+/// the event there.
+async fn read_in_cache(
+    room: &Room,
+    event_id: &EventId,
+    by: &ReadBy<'_>,
+    stored_chunks: usize,
+) -> Option<bool> {
+    let (cache, _handles) = crate::util::room_event_cache(room).await?;
     let mut read = false;
     cache
         .rfind_map_event_in_cache_by(stored_chunks, |event| {
-            let id = event.event_id()?;
-            if id == event_id {
+            if event.event_id() == Some(event_id) {
                 return Some(read);
             }
-            read |= reads.unthreaded.contains(id)
-                || scope != Lives::Nowhere
-                    && (reads.names(id, root) || (root.is_none() && fresh_marker == Some(id)));
+            read |= by.later(event);
             None
         })
         .await
         .ok()
         .flatten()
-        .unwrap_or(false)
+}
+
+/// Whether the events the homeserver has after the event read it. What it
+/// cannot place (the events after it are more than are asked for, or the
+/// homeserver does not answer) is taken unread.
+async fn read_on_server(room: &Room, event_id: &EventId, by: &ReadBy<'_>) -> bool {
+    let asked = room.event_with_context(
+        event_id,
+        // The members of the events alone, not the room's whole state.
+        true,
+        // Before and after it, about half each.
+        (2 * PLACED_AFTER).into(),
+        Some(matrix_sdk::config::RequestConfig::short_retry()),
+    );
+    match matrix_sdk::timeout::timeout(asked, std::time::Duration::from_secs(10)).await {
+        Ok(Ok(context)) => context.events_after.iter().any(|event| by.later(event)),
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "could not place a notification against the receipts");
+            false
+        }
+        Err(_) => false,
+    }
 }
 
 /// A pending edit belongs to its original message's timeline, even though

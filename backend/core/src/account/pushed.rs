@@ -31,6 +31,7 @@
 //! brings is checked against the account's own receipts and read marker.
 
 use std::{
+    collections::{BTreeSet, HashSet},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -44,11 +45,12 @@ use matrix_sdk::{
     Room, RoomState,
     config::RequestConfig,
     deserialized_responses::{EncryptionInfo, TimelineEvent, TimelineEventKind},
-    ruma::{OwnedEventId, OwnedRoomId, time::Instant},
+    ruma::{OwnedEventId, OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw, time::Instant},
 };
 use matrix_sdk_ui::{
     notification_client::{
-        NotificationClient, NotificationProcessSetup, NotificationStatus, RawNotificationEvent,
+        NotificationClient, NotificationItemsRequest, NotificationProcessSetup, NotificationStatus,
+        RawNotificationEvent,
     },
     sync_service::State,
 };
@@ -57,7 +59,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    ledger::{fully_read, notification_was_read},
+    ledger::notification_was_read,
     notifications::{Recent, Telling, is_redacted, notice_unreadable, notice_with, settle, tell},
 };
 use crate::{
@@ -129,7 +131,8 @@ impl Pushes {
             host,
             slot,
             turn: Default::default(),
-            read_elsewhere: broadcast::channel(8).0,
+            // A clear can take down an event in each room it leaves.
+            read_elsewhere: broadcast::channel(256).0,
             seq: AtomicU64::new(0),
             unread: Default::default(),
             saving: Default::default(),
@@ -301,6 +304,28 @@ enum Fetched {
     Failed(PushOutcome),
 }
 
+/// What fetching an event with the notification client came to. Short
+/// lived: one per fetch.
+#[allow(clippy::large_enum_variant)]
+enum Fresh {
+    Event {
+        raw: Raw<AnySyncTimelineEvent>,
+        info: Option<Arc<EncryptionInfo>>,
+        room: Room,
+        /// The room as the notification client's small sync has it now:
+        /// the account's receipts and marker there.
+        fresh: Option<Room>,
+    },
+    Redacted,
+    /// From someone ignored.
+    FilteredOut,
+    Invite,
+    /// The homeserver answered that the event is gone or not to be seen
+    /// (a room left since, say): nothing is owed for it.
+    Refused,
+    Failed(PushOutcome),
+}
+
 impl Active {
     /// Handles a push for the account, by `deadline`; see the module.
     pub(crate) async fn handle_push(
@@ -417,8 +442,12 @@ impl Active {
         }
     }
 
-    /// Validates a retry against the homeserver even if the normal sync
-    /// has stopped. A deletion the cache already knows wins immediately.
+    /// Judges a retry again, as the event and the account are on the
+    /// homeserver now, also while the normal sync is stopped: a deletion,
+    /// a read here or elsewhere (of the event, or of anything after it), an
+    /// ignored sender, a mute or rules by which it no longer notifies take
+    /// what was told down instead. What it is told again is what it says
+    /// now. A deletion the cache already knows wins immediately.
     async fn replay(&self, id: &OwnedEventId, room_id: &OwnedRoomId) -> Result<bool, PushOutcome> {
         let known = self.client.get_room(room_id);
         let cache = match &known {
@@ -431,37 +460,47 @@ impl Active {
             self.withdraw_retry(room_id, id);
             return Ok(false);
         }
-        let room = match known {
-            Some(room) if room.state() == RoomState::Joined => Some(room),
-            _ => self
-                .pushes
-                .turn
-                .lock()
-                .await
-                .as_ref()
-                .and_then(|client| room_of(self, client, room_id)),
-        }
-        .ok_or_else(|| failed(ErrorCode::NotFound, "the room is not known"))?;
-        let event = match room.event(id, Some(RequestConfig::short_retry())).await {
-            Ok(event) => event,
-            // Gone, or no longer to be seen here: nothing is owed for it,
-            // and kept, the push would hold its account's later ones.
-            Err(error) if refused(&error) => {
+        // One at a time with the fetches and clears.
+        let mut turn = self.pushes.turn.lock().await;
+        let (raw, info, room, fresh) = match self.fetch_fresh(&mut turn, room_id, id).await {
+            Fresh::Event {
+                raw,
+                info,
+                room,
+                fresh,
+            } => (raw, info, room, fresh),
+            Fresh::Redacted | Fresh::FilteredOut | Fresh::Refused => {
                 self.withdraw_retry(room_id, id);
                 return Ok(false);
             }
-            Err(error) => {
-                tracing::debug!(%error, "could not check a notification retry");
-                return Err(failed(
-                    ErrorCode::Network,
-                    "could not check the pushed event again",
-                ));
-            }
+            Fresh::Invite => return Ok(false),
+            Fresh::Failed(outcome) => return Err(outcome),
         };
-        if is_redacted(&event) {
+        let event = TimelineEvent::from_plaintext(raw);
+        if notification_was_read(&room, &event, fresh.as_ref()).await {
             self.withdraw_retry(room_id, id);
             return Ok(false);
         }
+        // What the room and the rules say of it now. Still unreadable, it
+        // is told again as it was, if a message of the room still notifies.
+        let sealed = event
+            .raw()
+            .get_field::<String>("type")
+            .ok()
+            .flatten()
+            .as_deref()
+            == Some(ENCRYPTED);
+        let now = if sealed {
+            notice_unreadable(self, &room, &event).await.map(|_| None)
+        } else {
+            notice_with(self, &room, &event, info.as_deref())
+                .await
+                .map(Some)
+        };
+        let Some(now) = now else {
+            self.withdraw_retry(room_id, id);
+            return Ok(false);
+        };
         // As with the late-key live path, hold the applied view and the
         // cache copy through publication. A clear can also retire the row
         // while the request is in flight, so read it under Told's lock.
@@ -477,14 +516,15 @@ impl Active {
                 self.withdraw_retry(room_id, id);
                 return Ok(false);
             }
-            let told = self.told.lock().unwrap();
-            let Some(notification) = told.sent(id.as_str()) else {
-                return Ok(false);
-            };
-            if self.pushes.acked_event(id.as_str()) {
+            let mut told = self.told.lock().unwrap();
+            if told.sent(id.as_str()).is_none() || self.pushes.acked_event(id.as_str()) {
                 return Ok(false);
             }
-            self.notifications.send(notification.clone()).map_err(|_| {
+            if let Some(now) = &now {
+                told.resend(now.clone());
+            }
+            let notification = told.sent(id.as_str()).cloned().expect("kept above");
+            self.notifications.send(notification).map_err(|_| {
                 failed(
                     ErrorCode::Cancelled,
                     "nothing listens for the account's notifications",
@@ -492,13 +532,15 @@ impl Active {
             })?;
             Ok(true)
         };
-        match &cache {
+        let published = match &cache {
             Some((cache, _handles)) => cache
                 .with_current_event(id, publish)
                 .await
                 .map_err(|_| failed(ErrorCode::Internal, "could not check the cached event"))?,
             None => publish(None),
-        }
+        };
+        drop(turn);
+        published
     }
 
     fn withdraw_retry(&self, room_id: &OwnedRoomId, id: &OwnedEventId) {
@@ -529,31 +571,78 @@ impl Active {
         }
     }
 
-    /// Closes what is shown and retires notifications already published.
+    /// Closes what was read, as a count of zero says everything was when
+    /// the homeserver counted it. That count may come late: a notification
+    /// told since, of a message still unread, stays, and with it its room's
+    /// notification; what this device told in that room and is read now is
+    /// taken out of it. The judgment is the homeserver's own receipts and
+    /// order of events, fetched now.
     async fn clear(self: &Arc<Self>, deadline: Instant) -> PushOutcome {
         let remaining = deadline.saturating_duration_since(Instant::now());
         // After the fetches under way, which come first.
-        let Ok(_turn) = matrix_sdk::timeout::timeout(self.pushes.turn.lock(), remaining).await
+        let Ok(mut turn) = matrix_sdk::timeout::timeout(self.pushes.turn.lock(), remaining).await
         else {
             return failed(ErrorCode::Timeout, "the clear did not get its turn in time");
         };
-        let kept: Vec<_> = self
-            .pushes
-            .kept_of(|_| true)
-            .into_iter()
-            .filter(|kept| kept.shown)
-            .map(|k| k.event_id)
-            .collect();
-        let seq = {
-            let mut told = self.told.lock().unwrap();
-            told.clear_notifications();
-            self.take_down(None, None)
+        // What this device told and may show: told in this run, and told
+        // unread in this or an earlier one.
+        let mut shown: Vec<(OwnedRoomId, OwnedEventId)> = self.told.lock().unwrap().shown();
+        for kept in self.pushes.kept_of(|_| true) {
+            if kept.shown && !shown.iter().any(|(_, id)| *id == kept.event_id) {
+                shown.push((kept.room_id, kept.event_id));
+            }
+        }
+        let unread = if shown.is_empty() {
+            HashSet::new()
+        } else {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match matrix_sdk::timeout::timeout(self.unread_of(&mut turn, &shown), remaining).await {
+                Ok(unread) => unread,
+                Err(_) => {
+                    return failed(
+                        ErrorCode::Timeout,
+                        "what is still unread was not found in time",
+                    );
+                }
+            }
         };
-        self.pushes.forget_unread(&kept).await;
+        let read: HashSet<OwnedEventId> = shown
+            .iter()
+            .filter(|(_, id)| !unread.contains(id))
+            .map(|(_, id)| id.clone())
+            .collect();
+        let seqs = {
+            let mut told = self.told.lock().unwrap();
+            // Told meanwhile, by the sync: news, so its room stays too.
+            let mut staying: BTreeSet<OwnedRoomId> = told
+                .shown()
+                .into_iter()
+                .filter(|(_, id)| !read.contains(id))
+                .map(|(room, _)| room)
+                .collect();
+            staying.extend(
+                shown
+                    .iter()
+                    .filter(|(_, id)| unread.contains(id))
+                    .map(|(room, _)| room.clone()),
+            );
+            told.retire(&read);
+            let mut seqs = vec![self.take_down_but(staying.iter().map(ToString::to_string))];
+            for (room, id) in &shown {
+                if read.contains(id) && staying.contains(room) {
+                    seqs.push(self.take_down(Some(room.to_string()), Some(id.to_string())));
+                }
+            }
+            seqs
+        };
+        let read: Vec<OwnedEventId> = read.into_iter().collect();
+        self.pushes.forget_unread(&read).await;
+        drop(turn);
         let acked = self
             .pushes
             .until(deadline, || {
-                self.pushes.acknowledged_by_anyone() && self.pushes.acked_clear(seq)
+                self.pushes.acknowledged_by_anyone()
+                    && seqs.iter().all(|seq| self.pushes.acked_clear(*seq))
             })
             .await;
         if acked {
@@ -568,6 +657,66 @@ impl Active {
         }
     }
 
+    /// Which of these events are still unread, as the homeserver has the
+    /// account's receipts now. One that cannot be checked counts as unread:
+    /// a clear never takes down what may be unread.
+    async fn unread_of(
+        &self,
+        turn: &mut Option<Arc<NotificationClient>>,
+        shown: &[(OwnedRoomId, OwnedEventId)],
+    ) -> HashSet<OwnedEventId> {
+        let all = || shown.iter().map(|(_, id)| id.clone()).collect();
+        let Ok(client) = notification_client(self, turn).await else {
+            return all();
+        };
+        let mut requests: Vec<NotificationItemsRequest> = Vec::new();
+        for (room_id, event_id) in shown {
+            match requests.iter_mut().find(|r| r.room_id == *room_id) {
+                Some(request) => request.event_ids.push(event_id.clone()),
+                None => requests.push(NotificationItemsRequest {
+                    room_id: room_id.clone(),
+                    event_ids: vec![event_id.clone()],
+                }),
+            }
+        }
+        let fetched = match client.get_notifications(&requests).await {
+            Ok(fetched) => fetched,
+            Err(error) => {
+                tracing::debug!(%error, "could not check what is still unread");
+                return all();
+            }
+        };
+        let mut unread = HashSet::new();
+        for (room_id, event_id) in shown {
+            let raw = match fetched.get(event_id) {
+                Some(Ok(NotificationStatus::Event(item))) => match &item.raw_event {
+                    RawNotificationEvent::Timeline(raw) => raw.clone(),
+                    RawNotificationEvent::Invite(_) => continue,
+                },
+                // Deleted, or its sender ignored: it shows no more.
+                Some(Ok(
+                    NotificationStatus::EventRedacted | NotificationStatus::EventFilteredOut,
+                )) => {
+                    continue;
+                }
+                _ => {
+                    unread.insert(event_id.clone());
+                    continue;
+                }
+            };
+            let Some(room) = room_of(self, &client, room_id) else {
+                unread.insert(event_id.clone());
+                continue;
+            };
+            let event = TimelineEvent::from_plaintext(raw);
+            let fresh = client.get_room(room_id);
+            if !notification_was_read(&room, &event, fresh.as_ref()).await {
+                unread.insert(event_id.clone());
+            }
+        }
+        unread
+    }
+
     async fn fetch_pushed(
         self: &Arc<Self>,
         room_id: &OwnedRoomId,
@@ -578,105 +727,30 @@ impl Active {
         if self.told.lock().unwrap().was_told(event_id) {
             return Fetched::Told;
         }
-        let client = match &*turn {
-            Some(client) => client.clone(),
-            None => {
-                let setup = NotificationProcessSetup::SingleProcess {
-                    sync_service: self.sync.clone(),
-                };
-                match NotificationClient::new(self.client.clone(), setup).await {
-                    Ok(client) => {
-                        // This device's rules decide, not the homeserver's.
-                        let client = Arc::new(client.with_push_rules_filter(false));
-                        *turn = Some(client.clone());
-                        client
-                    }
-                    Err(error) => {
-                        tracing::warn!("could not set up the notification client");
-                        tracing::debug!(%error, "the notification client");
-                        return Fetched::Failed(failed(
-                            ErrorCode::Internal,
-                            "could not set up the notification client",
-                        ));
-                    }
-                }
-            }
-        };
-        let fetched = match client.get_notification(room_id, event_id).await {
-            Ok(NotificationStatus::Event(item)) => match item.raw_event {
-                RawNotificationEvent::Timeline(raw) => Some((raw, item.encryption_info)),
-                // An invitation is told by the invitations themselves.
-                RawNotificationEvent::Invite(_) => return Fetched::Nothing,
-            },
-            // Redacted: written down for the search index, as nothing else
-            // of this device may have heard of it.
-            Ok(NotificationStatus::EventRedacted) => {
+        let (raw, info, room, fresh) = match self.fetch_fresh(&mut turn, room_id, event_id).await {
+            Fresh::Event {
+                raw,
+                info,
+                room,
+                fresh,
+            } => (raw, info, room, fresh),
+            Fresh::Redacted => {
+                // Written down for the search index, as nothing else of
+                // this device may have heard of it.
                 self.search_deleted_seen(room_id.as_str(), [event_id.to_string()])
                     .await;
                 return Fetched::Nothing;
             }
-            // From someone ignored.
-            Ok(NotificationStatus::EventFilteredOut) => {
-                return Fetched::Nothing;
-            }
-            Ok(NotificationStatus::EventNotFound) => None,
-            Err(error) => {
-                tracing::debug!(%error, "the notification client did not fetch the event");
-                None
-            }
-        };
-        // Not among what the short sync brought (a room joined elsewhere
-        // with many messages since), nor found through the room this device
-        // knows: asked for by itself, in the room as the notification client
-        // or this device knows it.
-        let (raw, info) = match fetched {
-            Some(fetched) => fetched,
-            None => {
-                let Some(room) = room_of(self, &client, room_id) else {
-                    return Fetched::Failed(failed(ErrorCode::NotFound, "the room is not known"));
-                };
-                match room
-                    .event(event_id, Some(RequestConfig::short_retry()))
-                    .await
-                {
-                    Ok(event) => {
-                        let info = event.encryption_info().cloned();
-                        (event.into_raw(), info)
-                    }
-                    // The homeserver's answer that the event is gone or not
-                    // to be seen (a room left since, say): nothing is owed.
-                    Err(error) if refused(&error) => return Fetched::Nothing,
-                    Err(error) => {
-                        tracing::debug!(%error, "could not fetch the pushed event");
-                        return Fetched::Failed(failed(
-                            ErrorCode::Network,
-                            "could not fetch the pushed event",
-                        ));
-                    }
-                }
-            }
-        };
-        // Only the event asked for is told about.
-        if raw
-            .get_field::<OwnedEventId>("event_id")
-            .ok()
-            .flatten()
-            .as_ref()
-            != Some(event_id)
-        {
-            return Fetched::Failed(failed(ErrorCode::Internal, "another event came back"));
-        }
-        let Some(room) = room_of(self, &client, room_id) else {
-            return Fetched::Failed(failed(ErrorCode::NotFound, "the room is not known"));
+            // From someone ignored, or refused (kept, the push would hold
+            // its account's later ones); an invitation is told by the
+            // invitations themselves.
+            Fresh::FilteredOut | Fresh::Refused | Fresh::Invite => return Fetched::Nothing,
+            Fresh::Failed(outcome) => return Fetched::Failed(outcome),
         };
         let event = TimelineEvent::from_plaintext(raw.clone());
-        // The small sync for this push brings room account data even when
-        // the normal sync is stopped. It may have a newer m.fully_read.
-        let marker = match client.get_room(room_id) {
-            Some(room) => fully_read(&room).await,
-            None => None,
-        };
-        if notification_was_read(&room, &event, marker.as_deref()).await {
+        // The small sync for this push brings the room's account data and
+        // the account's receipts even when the normal sync is stopped.
+        if notification_was_read(&room, &event, fresh.as_ref()).await {
             settle(self, event_id);
             return Fetched::Nothing;
         }
@@ -707,6 +781,83 @@ impl Active {
         fetched_of(telling, false)
     }
 
+    /// Fetches an event with the notification client, whose small sync
+    /// also brings the room's newest events, its account data and the
+    /// account's receipts there, as they are now on the homeserver.
+    async fn fetch_fresh(
+        &self,
+        turn: &mut Option<Arc<NotificationClient>>,
+        room_id: &OwnedRoomId,
+        event_id: &OwnedEventId,
+    ) -> Fresh {
+        let client = match notification_client(self, turn).await {
+            Ok(client) => client,
+            Err(outcome) => return Fresh::Failed(outcome),
+        };
+        let fetched = match client.get_notification(room_id, event_id).await {
+            Ok(NotificationStatus::Event(item)) => match item.raw_event {
+                RawNotificationEvent::Timeline(raw) => Some((raw, item.encryption_info)),
+                RawNotificationEvent::Invite(_) => return Fresh::Invite,
+            },
+            Ok(NotificationStatus::EventRedacted) => return Fresh::Redacted,
+            Ok(NotificationStatus::EventFilteredOut) => return Fresh::FilteredOut,
+            Ok(NotificationStatus::EventNotFound) => None,
+            Err(error) => {
+                tracing::debug!(%error, "the notification client did not fetch the event");
+                None
+            }
+        };
+        // Not among what the short sync brought (a room joined elsewhere
+        // with many messages since), nor found through the room this device
+        // knows: asked for by itself, in the room as the notification client
+        // or this device knows it.
+        let (raw, info) = match fetched {
+            Some(fetched) => fetched,
+            None => {
+                let Some(room) = room_of(self, &client, room_id) else {
+                    return Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known"));
+                };
+                match room
+                    .event(event_id, Some(RequestConfig::short_retry()))
+                    .await
+                {
+                    Ok(event) if is_redacted(&event) => return Fresh::Redacted,
+                    Ok(event) => {
+                        let info = event.encryption_info().cloned();
+                        (event.into_raw(), info)
+                    }
+                    Err(error) if refused(&error) => return Fresh::Refused,
+                    Err(error) => {
+                        tracing::debug!(%error, "could not fetch the pushed event");
+                        return Fresh::Failed(failed(
+                            ErrorCode::Network,
+                            "could not fetch the pushed event",
+                        ));
+                    }
+                }
+            }
+        };
+        // Only the event asked for is told about.
+        if raw
+            .get_field::<OwnedEventId>("event_id")
+            .ok()
+            .flatten()
+            .as_ref()
+            != Some(event_id)
+        {
+            return Fresh::Failed(failed(ErrorCode::Internal, "another event came back"));
+        }
+        let Some(room) = room_of(self, &client, room_id) else {
+            return Fresh::Failed(failed(ErrorCode::NotFound, "the room is not known"));
+        };
+        Fresh::Event {
+            raw,
+            info,
+            room,
+            fresh: client.get_room(room_id),
+        }
+    }
+
     /// Takes down notifications: of an event, of a room, or with neither,
     /// all of the account's. Returns the value's `seq`.
     fn take_down(&self, room_id: Option<String>, event_id: Option<String>) -> u64 {
@@ -714,6 +865,20 @@ impl Active {
         let _ = self.pushes.read_elsewhere.send(ReadElsewhere {
             room_id,
             event_id,
+            unread_rooms: Vec::new(),
+            seq,
+        });
+        seq
+    }
+
+    /// Takes down every notification of the account but those of the rooms
+    /// `staying`. Returns the value's `seq`.
+    fn take_down_but(&self, staying: impl Iterator<Item = String>) -> u64 {
+        let seq = self.pushes.seq.fetch_add(1, Ordering::SeqCst) + 1;
+        let _ = self.pushes.read_elsewhere.send(ReadElsewhere {
+            room_id: None,
+            event_id: None,
+            unread_rooms: staying.collect(),
             seq,
         });
         seq
@@ -745,6 +910,36 @@ fn fetched_of(telling: Option<Telling>, told: bool) -> Fetched {
         )),
         _ if told => Fetched::Told,
         _ => Fetched::Nothing,
+    }
+}
+
+/// The client that fetches pushed events, made for the first, held with
+/// the turn.
+async fn notification_client(
+    active: &Active,
+    turn: &mut Option<Arc<NotificationClient>>,
+) -> Result<Arc<NotificationClient>, PushOutcome> {
+    if let Some(client) = &*turn {
+        return Ok(client.clone());
+    }
+    let setup = NotificationProcessSetup::SingleProcess {
+        sync_service: active.sync.clone(),
+    };
+    match NotificationClient::new(active.client.clone(), setup).await {
+        Ok(client) => {
+            // This device's rules decide, not the homeserver's.
+            let client = Arc::new(client.with_push_rules_filter(false));
+            *turn = Some(client.clone());
+            Ok(client)
+        }
+        Err(error) => {
+            tracing::warn!("could not set up the notification client");
+            tracing::debug!(%error, "the notification client");
+            Err(failed(
+                ErrorCode::Internal,
+                "could not set up the notification client",
+            ))
+        }
     }
 }
 

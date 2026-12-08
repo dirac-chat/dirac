@@ -1622,8 +1622,9 @@ pending: boolean, };
  */
 export type ReadElsewhere = {
 /**
- * The room read; absent when the account has nothing unread anywhere,
- * so that every notification of the account goes.
+ * The room read; absent when the account had nothing unread anywhere,
+ * so that every notification of the account goes but those of
+ * `unreadRooms`.
  */
 roomId?: string,
 /**
@@ -1632,6 +1633,12 @@ roomId?: string,
  * notify.
  */
 eventId?: string,
+/**
+ * With neither `roomId` nor `eventId`: the rooms whose notifications
+ * stay, as something they tell of is still unread. A count of zero
+ * can come after a message that arrived since was told.
+ */
+unreadRooms?: Array<string>,
 /**
  * Counts up with every value, so that two alike are still two.
  */
