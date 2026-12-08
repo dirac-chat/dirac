@@ -53,6 +53,7 @@ const locators = {
     nativeText('Send a message...'),
   ],
   login: ['button[type="submit"]'],
+  settings: ['[data-testid="account-tab"]', nativeButton('Settings')],
   send: ['button[aria-label="Send"]', nativeButton('Send')],
   call: ['[data-testid="room-call"]:enabled', `${nativeButton('Start Call')}[@enabled="true"]`],
 };
@@ -196,10 +197,12 @@ async function hoverButton(tooltip) {
 }
 
 async function logout() {
-  if (mac) await session.click(await hoverButton('User Settings'));
-  else await click(['[data-testid="account-tab"]']);
+  checkpoint = 'open Settings for the signed-in account';
+  await click(locators.settings);
+  checkpoint = 'open the logout confirmation';
   await clickText('Logout');
   await waitText('You’re about to log out. Are you sure?');
+  checkpoint = 'confirm logout and see the signed-out screen';
   if (mac) {
     const buttons = await session.find(nativeButton('Logout'), 'xpath');
     await session.click(buttons.at(-1));
