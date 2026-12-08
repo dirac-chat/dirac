@@ -223,19 +223,14 @@ test('asks the homeserver to retry partial delivery and delivers to the recovere
   assert.equal(observability.traces.enabled, false);
 });
 
-test('acknowledges permanent failures without retries or rejection', async () => {
+test('acknowledges ambiguous or permanent FCM failures without retries or rejection', async () => {
   const statuses = { unauthorized: 401, foreign: 403, invalid: 400, 'unknown-token': 404 };
   const { notify, messages, waits, logs, assertions } = setup(({ token }) =>
     new Response(null, { status: statuses[token] ?? 200 }));
   const pushkeys = Object.keys(statuses);
   const response = await notify({
     ...notification,
-    devices: [
-      { ...device, app_id: 'unknown-app' },
-      { ...device, data: {} },
-      { ...device, pushkey: '' },
-      ...pushkeys.map((pushkey) => ({ ...device, pushkey })),
-    ],
+    devices: pushkeys.map((pushkey) => ({ ...device, pushkey })),
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { rejected: [] });
@@ -244,6 +239,62 @@ test('acknowledges permanent failures without retries or rejection', async () =>
   assert.deepEqual(logs, []);
   assert.equal((await notify()).status, 200);
   assert.equal(assertions.length, 2, 'the OAuth token was invalidated on 401');
+});
+
+test('rejects unusable registrations without interrupting delivery to working devices', async () => {
+  const { notify, messages } = setup();
+  const unsupported = { ...device, app_id: 'unknown-app', pushkey: 'unsupported-token' };
+  const oversizedPushkey = 'é'.repeat(257);
+  const response = await notify({
+    ...notification,
+    devices: [
+      unsupported,
+      unsupported,
+      { ...device, data: {}, pushkey: 'missing-tag' },
+      { ...device, data: { tag: 'x'.repeat(257) }, pushkey: 'oversized-tag' },
+      { ...device, pushkey: '' },
+      { ...device, pushkey: oversizedPushkey },
+      { ...device, pushkey: 123 },
+      null,
+      device,
+      { ...device, data: {} },
+    ],
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    rejected: ['unsupported-token', 'missing-tag', 'oversized-tag', '', oversizedPushkey],
+  });
+  assert.deepEqual(messages.map(({ token }) => token), [device.pushkey]);
+});
+
+test('reports unusable registrations on badge-only requests without calling Google', async () => {
+  const { notify, assertions, messages } = setup();
+  const response = await notify({
+    counts: { unread: 2 },
+    devices: [device, { ...device, pushkey: 'missing-tag', data: {} }],
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { rejected: ['missing-tag'] });
+  assert.deepEqual(assertions, []);
+  assert.deepEqual(messages, []);
+});
+
+test('keeps a working registration when only the event payload is too large', async () => {
+  const { notify, assertions } = setup();
+  const response = await notify({
+    ...notification,
+    room_id: `!${'界'.repeat(1000)}`,
+    event_id: `$${'界'.repeat(1000)}`,
+    devices: [
+      { ...device, app_id: 'unknown-app' },
+      { ...device, app_id: 'unknown-app', pushkey: 'unsupported-token' },
+      device,
+    ],
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { rejected: ['unsupported-token'] });
+  assert.deepEqual(assertions, []);
+  assert.equal((await notify()).status, 200);
 });
 
 test('reserves one OAuth subrequest and two attempts per supported device', async () => {
@@ -271,9 +322,6 @@ test('validates paths, methods, envelopes and sizes before talking to Google', a
   assert.equal((await post('{')).status, 400);
   assert.equal((await post(' '.repeat(64 * 1024 + 1))).status, 413);
   assert.equal((await notify({ ...notification, counts: { unread: -1 } })).status, 400);
-  const malformedDevice = await notify({ ...notification, devices: [{ ...device, data: {} }] });
-  assert.equal(malformedDevice.status, 200);
-  assert.deepEqual(await malformedDevice.json(), { rejected: [] });
   assert.equal((await notify({ ...notification, devices: Array(25).fill(device) })).status, 400);
   assert.equal(assertions.length, 0);
 });

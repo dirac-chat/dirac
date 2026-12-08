@@ -68,19 +68,28 @@ function prepareMessages(notification) {
   if (room_id !== undefined && !isText(room_id, 1024)) return null;
   if (event_id !== undefined && (!room_id || !isText(event_id, 1024))) return null;
   // A positive badge count alone cannot wake a room; a zero clears the account.
-  if (!event_id && unread !== 0) return [];
-
+  const shouldSend = event_id !== undefined || unread === 0;
   const messages = [];
+  const rejected = new Set();
+  const validPushkeys = new Set();
   for (const device of devices) {
-    if (!appIds.has(device?.app_id) || !isText(device.pushkey, 512) || !isText(device.data?.tag, 256)) {
+    const token = device?.pushkey;
+    if (typeof token !== 'string') continue;
+    const tag = device.data?.tag;
+    if (!appIds.has(device.app_id) || !isText(tag, 256) ||
+        !isText(token, 512) || utf8.encode(token).byteLength > 512) {
+      rejected.add(token);
       continue;
     }
+    validPushkeys.add(token);
+    if (!shouldSend) continue;
+
     // A future version can carry ciphertext under the same payload key.
-    const payload = JSON.stringify({ tag: device.data.tag, room_id, event_id, unread });
+    const payload = JSON.stringify({ tag, room_id, event_id, unread });
     const data = { v: '1', payload };
     if (utf8.encode(payload).byteLength > 4_000) continue;
     messages.push({
-      token: device.pushkey,
+      token,
       data,
       android: {
         priority: prio === 'low' ? 'normal' : 'high',
@@ -89,7 +98,9 @@ function prepareMessages(notification) {
       },
     });
   }
-  return messages;
+  // The response identifies a pushkey alone, which several registrations can share.
+  for (const token of validPushkeys) rejected.delete(token);
+  return { messages, rejected };
 }
 
 export function createWorker({
@@ -111,16 +122,17 @@ export function createWorker({
       }
       if (Number(request.headers.get('content-length')) > maxRequestBytes) return reply(413, {});
 
-      let messages;
+      let prepared;
       try {
         const { body, status } = await readJson(request);
         if (status) return reply(status, {});
-        messages = prepareMessages(body?.notification);
+        prepared = prepareMessages(body?.notification);
       } catch {
         return reply(400, {});
       }
-      if (!messages) return reply(400, {});
-      if (!messages.length) return reply(200, { rejected: [] });
+      if (!prepared) return reply(400, {});
+      const { messages, rejected } = prepared;
+      if (!messages.length) return reply(200, { rejected: [...rejected] });
 
       // One device cannot be flooded through any number of addresses. Nothing
       // has been sent yet, so the homeserver's retry repeats no delivery.
@@ -137,7 +149,6 @@ export function createWorker({
         return reply(502, {});
       }
 
-      const rejected = new Set();
       let delivered = 0;
       let transientFailures = 0;
       for (let offset = 0; offset < messages.length; offset += concurrentSends) {

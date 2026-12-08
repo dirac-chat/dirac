@@ -12,7 +12,7 @@ An event waits in FCM for up to 24 hours for an offline phone. A count-only push
 
 | Case | Answer |
 | --- | --- |
-| Every device was sent, or failed permanently | HTTP 200 with `rejected` listing only the tokens FCM confirmed as unregistered. Device entries with an unknown app ID, a missing token or tag, or an oversized payload are skipped. A permanent FCM failure such as a bad argument or a sender mismatch never rejects a token. |
+| No device has a remaining transient failure | HTTP 200 with `rejected` listing tokens FCM confirmed as unregistered and string pushkeys from registrations the gateway cannot use because of the app ID, tag, or pushkey. A working registration protects a shared pushkey from rejection based on another registration's fields. An oversized event payload is skipped without removing the registration. Ambiguous FCM errors, including a bad argument or sender mismatch, leave the registration in place. |
 | A transient failure persists for any device | HTTP 502, so the homeserver can retry the request. Devices FCM already accepted may receive the event again. The app recognizes the same notification by its event ID. Confirmed unregistered keys are reported on a successful response. |
 | The OAuth call to Google failed before any send | HTTP 502, so the homeserver retries. |
 | The request is malformed, or lists too many devices | HTTP 400. |
@@ -45,7 +45,13 @@ The limiters are Cloudflare's Workers Rate Limiting bindings. Their counts are a
 
 Synapse treats a 429 like any other failed push. It does not read `Retry-After`. It retries that pusher after one second, doubling the wait up to an hour, holds the pusher's later notifications behind the failed one, and drops a notification only after it has failed for a day. A 429 therefore delays every notification of the affected pusher, which is why the limits sit far above what a phone or a homeserver normally sends. A homeserver with many Dirac users may need a higher address limit one day.
 
-What the Worker cannot do: every request that reaches it counts toward the account's daily Workers request allowance (100,000 on the Free plan, shared by every Worker of the account), refused ones included. Only the edge rules below keep a flood from reaching the Worker at all.
+### Daily request allowance
+
+Every request that reaches the Worker uses one of the account's 100,000 daily Workers Free requests, including badge-only requests, denied requests, and homeserver retries. OAuth, FCM sends, and the Worker's own FCM retries are outbound subrequests. Batching devices into one HTTP request would use one daily request, but Synapse sends one request per eligible pusher. Each Android account registers its own pusher, so two accounts on one phone can use two requests for the same event. The Worker can save future requests by rejecting unusable registrations and can avoid FCM calls for positive badge-only requests. The homeserver controls how many requests reach the Worker. [Synapse HTTP pusher](https://github.com/element-hq/synapse/blob/develop/synapse/push/httppusher.py) · [Cloudflare Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
+
+With one pusher per device and the whole allowance available, the gateway reaches 100,000 requests in a day at about 1.16 requests per second averaged across all callers. For example, 10 requests per device per day reach the limit at 10,000 devices, 50 at 2,000 devices, 100 at 1,000 devices, and 500 at 200 devices. Count event pushes, badge changes, and retries in the daily rate. Subtract requests used by other Workers on the account and other gateway traffic from the allowance before dividing by requests per device.
+
+After exhaustion, Cloudflare returns error 1027 until midnight UTC. The Worker cannot forward new pushes during that time. Synapse retries event pushes with backoff and eventually drops an event if delivery keeps failing for a day. Synapse sends badge-only updates on a best-effort basis. Pushes already accepted by FCM can still reach phones. [Cloudflare daily request limit](https://developers.cloudflare.com/workers/platform/limits/#daily-requests) · [Synapse HTTP pusher](https://github.com/element-hq/synapse/blob/develop/synapse/push/httppusher.py)
 
 ### Edge rules
 
