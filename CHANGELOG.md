@@ -34,6 +34,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ### Fixed
 
 - Message search leaves out messages from people you ignore, including when it counts results.
+- Search results show each sender's current room name and picture.
 - Recent encrypted messages keep looking for their keys when the homeserver is temporarily unavailable or asks Dirac to slow down.
 - Message search results show senders’ pictures in encrypted and unencrypted rooms.
 - Message search keeps a sender’s picture and name when they leave the room.

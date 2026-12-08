@@ -81,8 +81,15 @@ test('names mentioned users and senders the results came without', async () => {
   assert.deepEqual(asked.sort(), ['@ines:example.org', '@marta:example.org']);
 });
 
-test('keeps the names the homeserver gave and reads nothing for them', async () => {
-  const { command, asked } = backend({ '@ines:example.org': 'Stored' });
+test('uses the current room profile even when the homeserver gives a complete old profile', async () => {
+  const asked: string[] = [];
+  const avatarUrl = 'mxc://example.org/current-portrait';
+  const command = (async (_method: string, { stateKey }: { stateKey: string }) => {
+    asked.push(stateKey);
+    return stateKey === '@ines:example.org'
+      ? [{ content: { membership: 'join', displayname: 'Ines North', avatar_url: avatarUrl } }]
+      : [];
+  }) as unknown as RunCommand;
   const groups: ResultGroup[] = [
     {
       roomId: ROOM,
@@ -108,17 +115,20 @@ test('keeps the names the homeserver gave and reads nothing for them', async () 
   // Ola is not stored: the pill falls back to the user ID, as before.
   assert.deepEqual(group.items[0].context.profile_info, {
     '@ines:example.org': {
-      displayname: 'Ines Varga',
-      avatar_url: 'mxc://example.org/homeserver-portrait',
+      displayname: 'Ines North',
+      avatar_url: avatarUrl,
     },
   });
-  assert.deepEqual(asked, ['@ola:example.org']);
+  assert.deepEqual(asked.sort(), ['@ines:example.org', '@ola:example.org']);
 });
 
-test('fills a missing sender picture without overwriting the search result name', async () => {
+test('does not resurrect a removed room picture from a search result', async () => {
   const sender = '@ines:example.org';
-  const avatarUrl = 'mxc://example.org/room-portrait';
-  const command = (async () => [{ content: { avatar_url: avatarUrl } }]) as unknown as RunCommand;
+  const command = (async () => [
+    {
+      content: { membership: 'join', displayname: 'Ines Varga' },
+    },
+  ]) as unknown as RunCommand;
   const groups: ResultGroup[] = [
     {
       roomId: ROOM,
@@ -129,7 +139,7 @@ test('fills a missing sender picture without overwriting the search result name'
           context: {
             events_before: [],
             events_after: [],
-            profile_info: { [sender]: { displayname: 'Ines Varga' } },
+            profile_info: { [sender]: { avatar_url: 'mxc://example.org/old-portrait' } },
           },
         },
       ],
@@ -137,7 +147,7 @@ test('fills a missing sender picture without overwriting the search result name'
   ];
   const [group] = await withStoredProfiles(command, groups);
   assert.deepEqual(group.items[0].context.profile_info, {
-    [sender]: { displayname: 'Ines Varga', avatar_url: avatarUrl },
+    [sender]: { displayname: 'Ines Varga' },
   });
 });
 

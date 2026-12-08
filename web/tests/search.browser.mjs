@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, keepLinkPreviewsOff } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -242,6 +242,26 @@ const run = async () => {
   assert.equal(await own.count(), 1);
   await me.setAccountData('m.ignored_user_list', { ignored_users: {} });
   await eventually(async () => (await results.count()) === 2, PATIENCE);
+
+  // The result predates this room-specific profile, so a historical profile
+  // returned by the search endpoint would name the sender as Marta Quill.
+  await friend.setState(harbor, 'm.room.member', friend.userId, {
+    membership: 'join',
+    displayname: 'Marta North',
+    avatar_url: await friend.upload(png(96, [90, 120, 165])),
+  });
+  const renamed = results.filter({ hasText: 'The lantern is in the shed' });
+  await eventually(async () => {
+    await page.locator('input[name="searchInput"]').press('Enter');
+    return renamed
+      .getByText('Marta North', { exact: true })
+      .waitFor({ timeout: 1500 })
+      .then(
+        () => true,
+        () => false
+      );
+  }, PATIENCE);
+  await renamed.locator('img[alt="Marta North"][data-image-loaded]').waitFor(PATIENCE);
 
   assert.deepEqual(errors, []);
 };

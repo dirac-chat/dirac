@@ -79,9 +79,9 @@ const readHistoricalMember = async (
 };
 
 /**
- * Adds stored names for senders and mentions, and pictures for senders whose
- * results came without one. The local index carries no profiles. If lazy
- * sync has not brought a sender's member event, ask for that event alone.
+ * Uses the room's current member profile for each sender. A homeserver's
+ * search profile can describe the person when they sent the message. If lazy
+ * sync has not brought the member event, ask for that event alone.
  */
 export const withStoredProfiles = async (
   command: RunCommand,
@@ -104,27 +104,25 @@ export const withStoredProfiles = async (
 
   return Promise.all(
     groups.map(async (group): Promise<ResultGroup> => {
-      const known = new Map<string, SearchProfile>();
+      const knownNames = new Set<string>();
+      const senders = new Map<string, SearchEvent>();
       group.items.forEach((item) => {
+        if (!senders.has(item.event.sender)) senders.set(item.event.sender, item.event);
         Object.entries(item.context.profile_info).forEach(([userId, profile]) => {
-          const previous = known.get(userId);
-          known.set(userId, {
-            displayname: profile.displayname || previous?.displayname,
-            avatar_url: profile.avatar_url || previous?.avatar_url,
-          });
+          if (profile?.displayname) knownNames.add(userId);
         });
       });
       const named = (item: ResultItem) => [item.event.sender, ...mentionedUsers(item.event)];
-      const wanted = new Set(group.items.flatMap(named).filter((userId) => !known.has(userId)));
-      const senders = new Set(group.items.map((item) => item.event.sender));
-      senders.forEach((userId) => {
-        const profile = known.get(userId);
-        if (!profile?.displayname || !profile.avatar_url) wanted.add(userId);
-      });
+      const wanted = new Set([
+        ...senders.keys(),
+        ...group.items
+          .flatMap((item) => mentionedUsers(item.event))
+          .filter((id) => !knownNames.has(id)),
+      ]);
       const found = new Map<string, SearchProfile>();
       await Promise.all(
         [...wanted].map(async (userId) => {
-          const sender = senders.has(userId);
+          const sender = senders.get(userId);
           const member = readMember(group.roomId, userId);
           const stored = await member.stored;
           if (sender && !stored) {
@@ -137,16 +135,13 @@ export const withStoredProfiles = async (
           const content = stored ?? (sender ? await member.fetched : undefined);
           let historical: MemberContent | undefined;
           if (sender && departed(content) && (!content?.avatar_url || !content.displayname)) {
-            const event = group.items.find((item) => item.event.sender === userId)?.event;
-            if (event) {
-              member.historical ??= readHistoricalMember(
-                command,
-                group.roomId,
-                event.event_id,
-                userId
-              );
-              historical = await member.historical;
-            }
+            member.historical ??= readHistoricalMember(
+              command,
+              group.roomId,
+              sender.event_id,
+              userId
+            );
+            historical = await member.historical;
           }
           const displayname = content?.displayname || historical?.displayname;
           const avatarUrl = content?.avatar_url || historical?.avatar_url;
@@ -157,7 +152,7 @@ export const withStoredProfiles = async (
           if (sender && typeof avatarUrl === 'string' && avatarUrl) {
             profile.avatar_url = avatarUrl;
           }
-          if (profile.displayname || profile.avatar_url) found.set(userId, profile);
+          if (sender || profile.displayname) found.set(userId, profile);
         })
       );
       if (found.size === 0) return group;
@@ -165,22 +160,9 @@ export const withStoredProfiles = async (
         ...group,
         items: group.items.map((item) => {
           const profiles = { ...item.context.profile_info };
-          named(item).forEach((userId) => {
+          new Set([...Object.keys(profiles), ...named(item)]).forEach((userId) => {
             const profile = found.get(userId);
-            if (!profile) return;
-            if (profile.displayname && !known.get(userId)?.displayname) {
-              profiles[userId] = { ...profiles[userId], displayname: profile.displayname };
-            }
-            if (
-              userId === item.event.sender &&
-              profile.avatar_url &&
-              !profiles[userId]?.avatar_url
-            ) {
-              profiles[userId] = {
-                ...(profiles[userId] ?? known.get(userId)),
-                avatar_url: profile.avatar_url,
-              };
-            }
+            if (profile) profiles[userId] = profile;
           });
           return { ...item, context: { ...item.context, profile_info: profiles } };
         }),
