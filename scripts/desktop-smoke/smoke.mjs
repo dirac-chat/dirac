@@ -477,7 +477,7 @@ await runTier(tiers[2], async () => {
   await eventually(async () => !(await progress()).inCall, { what: 'peer sees call teardown' });
 });
 
-async function observeWebView2Media() {
+async function observeWebView2Media(mediaIds) {
   if (!windowsDebug) return;
   const targets = await (await fetch(`http://127.0.0.1:${windowsDebug}/json/list`)).json();
   const address = targets.find((target) => target.type === 'page' &&
@@ -493,9 +493,11 @@ async function observeWebView2Media() {
     if (method === 'Network.requestWillBeSent' &&
         /^https?:\/\/dirac-media\.localhost\//.test(params.request.url)) {
       // Only record the native scheme's operation. Its query can contain keys.
-      const operation = new URL(params.request.url).pathname.split('/')[2] ?? 'other';
+      const path = new URL(params.request.url).pathname.split('/');
+      const operation = path[2] ?? 'other';
       if (/^(download|thumbnail|encrypted)$/.test(operation)) {
-        requests.set(params.requestId, { operation, status: undefined });
+        const label = Object.hasOwn(mediaIds, path.at(-1)) ? mediaIds[path.at(-1)] : 'other';
+        requests.set(params.requestId, { operation: `${label} ${operation}`, status: undefined });
       }
     }
     const request = requests.get(params?.requestId);
@@ -517,9 +519,7 @@ async function observeWebView2Media() {
 
 async function currentMedia() {
   if (!mac) return session.execute(`return (${mediaDimensions.toString()})();`);
-  const tree = await session.find(
-    nativeTextContaining('smoke-image-').replace('//*', '//XCUIElementTypeStaticText'), 'xpath',
-  );
+  const tree = await session.find(nativeTextContaining('smoke-image-'), 'xpath');
   const sizes = {};
   for (const element of tree) {
     for (const attribute of ['label', 'value', 'name', 'title']) {
@@ -557,7 +557,7 @@ await runTier(tiers[3], async () => {
   results.sync = {};
   checkpoint = 'launch the media build';
   await start();
-  await observeWebView2Media().catch(() => { results.webView2Probe = 'unavailable'; });
+  await observeWebView2Media(details.mediaIds).catch(() => { results.webView2Probe = 'unavailable'; });
   await resetFixtureSession(details.roomName, textPresent, logout);
   const signIn = performance.now();
   await login(details);
@@ -573,8 +573,11 @@ await runTier(tiers[3], async () => {
   const peerStart = performance.now();
   const livePulse = await progress('/pulse', 'POST');
   const sent = performance.now();
-  if (mac) await waitText(livePulse.body);
-  else {
+  if (mac) {
+    const marker = `smoke-peer-${livePulse.body.split(' ').at(-1)}`;
+    await eventually(async () => (await session.find(nativeTextContaining(marker), 'xpath')).length,
+      { what: 'peer message visible in the timeline' });
+  } else {
     await eventually(() => session.execute(
       'return document.querySelector(\'[data-testid="timeline"]\')?.innerText.includes(arguments[0])',
       livePulse.body,
@@ -592,12 +595,11 @@ await runTier(tiers[3], async () => {
   checkpoint = 'decode the custom emoji from the emoji board';
   try {
     await click(['button[aria-label="Emoji"]', nativeButton('Emoji')]);
-    const search = await first(['input[placeholder^="Search"]',
-      '//XCUIElementTypeWebView//XCUIElementTypeTextField']);
-    await session.type(search, 'smoke_comet');
+    // The fixture only has one custom pack, at the top of the emoji board.
     await readMediaCases(['boardEmoji']);
-  } catch {
+  } catch (error) {
     results.media.boardEmoji = null;
+    results.boardControl = driverFinding(error) ?? 'could not open the emoji board';
   }
 
   checkpoint = 'time cold restart until the new room appears in the list';

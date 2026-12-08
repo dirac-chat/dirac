@@ -51,5 +51,8 @@ export async function provisionMedia(owner, peer, room, platform) {
       hashes: { sha256: createHash('sha256').update(bytes).digest('base64').replace(/=+$/, '') },
     },
   });
-  return { preview, previewUrl, vault, vaultName };
+  const mediaIds = Object.fromEntries(Object.entries({
+    image, memberAvatar, roomAvatar, emoji, preview, encryptedImage: ciphertext,
+  }).map(([label, mxc]) => [mxc.split('/').at(-1), label]));
+  return { preview, previewUrl, vault, vaultName, mediaIds };
 }

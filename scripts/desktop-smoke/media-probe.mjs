@@ -26,9 +26,12 @@ export function exposeMediaDimensions() {
     'position:fixed;bottom:0;left:0;opacity:.05;pointer-events:none;z-index:2147483647;font:11px monospace';
   document.body.append(region);
   function update() {
-    const label = Object.entries(mediaDimensions())
-      .map(([name, size]) => `smoke-${name}-${size?.join('x') ?? 'waiting'}`)
-      .join(' ');
+    const sizes = Object.entries(mediaDimensions())
+      .map(([name, size]) => `smoke-${name}-${size?.join('x') ?? 'waiting'}`);
+    const timeline = document.querySelector('[data-testid="timeline"]');
+    const pulse = timeline?.innerText.match(/\bSmoke sync ([0-9a-f]{12})\b/)?.[1];
+    if (pulse) sizes.push(`smoke-peer-${pulse}`);
+    const label = sizes.join(' ');
     if (region.textContent !== label) region.textContent = label;
   }
   update();

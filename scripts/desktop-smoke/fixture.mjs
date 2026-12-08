@@ -146,7 +146,7 @@ async function serve(request, response) {
       }));
       return respond(response, 200, {
         ...details, vault: media.vault, vaultName: media.vaultName,
-        syncTimeouts: [...syncTimeouts], activePolls, sfuSecret, sfuPort,
+        mediaIds: media.mediaIds, syncTimeouts: [...syncTimeouts], activePolls, sfuSecret, sfuPort,
       });
     }
   }
