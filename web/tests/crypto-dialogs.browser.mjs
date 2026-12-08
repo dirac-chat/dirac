@@ -391,6 +391,41 @@ try {
   );
   await claim.waitFor(PATIENCE);
 
+  // A row that stays unverified under the compared keys, or a device that
+  // has no keys at all, does not leave the end checking for ever.
+  const settling = await open('verification', { clock: true });
+  await show(settling, otherFlow);
+  await settling.getByText('Waiting for your other device', { exact: false }).waitFor(PATIENCE);
+  await settling.evaluate(() =>
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: false, ed25519Key: 'OTHERKEY' })
+  );
+  await show(settling, { ...otherFlow, phase: 'done' });
+  await settling.getByText('is verified…', { exact: false }).waitFor(PATIENCE);
+  await settling.clock.runFor(29_000);
+  assert.equal(
+    await settling.getByText('Could not check whether', { exact: false }).count(),
+    0,
+    'still checking before the settling time'
+  );
+  await settling.clock.runFor(2_000);
+  await settling.getByText('Could not check whether', { exact: false }).waitFor(PATIENCE);
+  await settling.evaluate(() =>
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: true, ed25519Key: 'OTHERKEY' })
+  );
+  await settling.getByText(/It can read your encrypted messages now/).waitFor(PATIENCE);
+  const keyless = await open('verification');
+  await show(keyless, { ...otherFlow, flowId: 'verifies-keyless' });
+  await keyless.getByText('Waiting for your other device', { exact: false }).waitFor(PATIENCE);
+  await keyless.evaluate(() =>
+    window.cryptoDialogs.device('OTHERDEVICE', {
+      hasKeys: false,
+      verified: false,
+      ed25519Key: undefined,
+    })
+  );
+  await show(keyless, { ...otherFlow, flowId: 'verifies-keyless', phase: 'done' });
+  await keyless.getByText('Could not check whether', { exact: false }).waitFor(PATIENCE);
+
   const provider = 'https://auth.example.org/account/';
   await devices
     .context()

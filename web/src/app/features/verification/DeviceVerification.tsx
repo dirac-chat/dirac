@@ -91,8 +91,12 @@ function Emojis({ verification }: { verification: Verification }) {
  * the account's devices says so, for the keys the verification compared. A
  * device gone since, or one that took its ID with other keys, is not the
  * one verified. Mounted only then, so that the devices are read only while
- * the outcome needs them.
+ * the outcome needs them. A check that has not settled within
+ * `OUTCOME_SETTLING_MS` (a row that stays unverified, keys still in conflict,
+ * a list that does not come back) says it could not check.
  */
+const OUTCOME_SETTLING_MS = 30_000;
+
 function OtherDeviceOutcome({
   account,
   deviceId,
@@ -108,6 +112,11 @@ function OtherDeviceOutcome({
   const ready = useStreamStatus('devices', {}, account) === 'ready' && list?.status === 'ready';
   const row = ready ? list.devices.find((device) => device.deviceId === deviceId) : undefined;
   const sameKeys = deviceKey !== undefined && row?.ed25519Key === deviceKey;
+  const [overdue, setOverdue] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setOverdue(true), OUTCOME_SETTLING_MS);
+    return () => clearTimeout(timer);
+  }, []);
   if (row && sameKeys && deviceVerification(row) === true) {
     return (
       <>
@@ -117,7 +126,12 @@ function OtherDeviceOutcome({
   }
   const otherKeys = row?.ed25519Key !== undefined && row.ed25519Key !== deviceKey;
   const failed =
-    list?.status === 'error' || (ready && !row) || otherKeys || row?.verificationError === true;
+    overdue ||
+    list?.status === 'error' ||
+    (ready && !row) ||
+    otherKeys ||
+    row?.hasKeys === false ||
+    row?.verificationError === true;
   return (
     <span role="status">
       {failed ? 'Could not check whether ' : 'Checking that '}
