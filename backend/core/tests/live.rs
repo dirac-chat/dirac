@@ -14327,6 +14327,395 @@ async fn a_deleted_message_takes_its_edit_out_of_the_room_preview() {
     let _ = std::fs::remove_dir_all(&other_dir);
 }
 
+/// A thread's latest reply never reads as an edit that was deleted, though
+/// a copy of the reply with the edit bundled stays on the device (paged in
+/// from history, or kept with its root): whether the deletion came after the
+/// device held the edit or before it saw it, when the list is opened again
+/// (it starts with no deletion seen) and after a restart. A deletion of the
+/// reply that waits to be sent hides the reply and its edit at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_edit_stays_out_of_the_thread_list() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let dir = data_dir("thread-deleted-edit");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Deleted edits").await;
+    let thread = |root_id: &str| Focus::Thread {
+        root_id: root_id.to_owned(),
+    };
+    let raw = async |ui: &mut Ui, method: &str, path: String, body: Option<Value>| {
+        ui.request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body,
+            },
+        )
+        .await
+    };
+    let edit = async |ui: &mut Ui, target: &str, text: &str, txn: &str| {
+        let sent = raw(
+            ui,
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-{txn}"),
+            Some(json!({
+                "msgtype": "m.text",
+                "body": format!("* {text}"),
+                "m.new_content": { "msgtype": "m.text", "body": text },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+            })),
+        )
+        .await;
+        sent["event_id"].as_str().expect("the edit's ID").to_owned()
+    };
+    let (late_root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "deleted after").await;
+    let (late_reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        thread(&late_root),
+        "the answer as sent",
+    )
+    .await;
+    let late_edit = edit(
+        &mut ui,
+        &late_reply,
+        "the answer, edited",
+        "deleted-edit-late",
+    )
+    .await;
+    let (early_root, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "deleted before").await;
+    let (early_reply, _) = say_in(
+        &mut ui,
+        &me,
+        &room_id,
+        thread(&early_root),
+        "the other answer as sent",
+    )
+    .await;
+    let early_edit = edit(
+        &mut ui,
+        &early_reply,
+        "the other answer, edited",
+        "deleted-edit-early",
+    )
+    .await;
+    // Each reply with its edit bundled, as a homeserver gave it while the
+    // edit stood.
+    let mut bundles = BTreeMap::new();
+    for (reply, edit_id) in [(&late_reply, &late_edit), (&early_reply, &early_edit)] {
+        let event = raw(
+            &mut ui,
+            "GET",
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{edit_id}"),
+            None,
+        )
+        .await;
+        bundles.insert(reply.clone(), event);
+    }
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{early_edit}/deleted-edit-early-gone"),
+        Some(json!({})),
+    )
+    .await;
+    // More messages than a device's first sync brings, so that the new
+    // device pages the threads in from history.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    for index in 0..40 {
+        ui.request::<p::TimelineSend>(
+            Some(&me),
+            SendParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                content: json!({ "msgtype": "m.text", "body": format!("filler {index}") }),
+                event_type: None,
+                reply_to: None,
+                txn_id: None,
+            },
+        )
+        .await;
+    }
+    ui.wait(timeline, "the fillers sent", |r| {
+        messages(&r.list)
+            .iter()
+            .find(|(item, text)| *text == "filler 39" && item["eventId"].as_str().is_some())
+            .map(|_| ())
+    })
+    .await;
+    ui.unsubscribe(timeline);
+
+    // The pages of history carry each reply with its edit bundled, also the
+    // edit deleted already (a copy kept from before the deletion). Deletions
+    // the new device sends wait while `hold` is set.
+    let bundles = Arc::new(bundles);
+    let hold = Arc::new(AtomicBool::new(false));
+    let held = hold.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.path.ends_with("/messages") {
+            let bundles = bundles.clone();
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some(chunk) = body.get_mut("chunk").and_then(Value::as_array_mut) {
+                    for event in chunk {
+                        if let Some(edit) =
+                            event["event_id"].as_str().and_then(|id| bundles.get(id))
+                            && event.pointer("/unsigned/m.relations/m.replace").is_none()
+                        {
+                            event["unsigned"]["m.relations"]["m.replace"] = edit.clone();
+                        }
+                    }
+                }
+                (status, body)
+            }))
+        } else if seen.method == "PUT" && seen.path.contains("/redact/") && held.load(SeqCst) {
+            let held = held.clone();
+            Verdict::Wait(Box::pin(async move {
+                while held.load(SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Verdict::Forward
+            }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let new_dir = data_dir("thread-deleted-edit-new");
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    let me_again = login(&mut new, &proxy.url, &accounts[2]).await;
+    let rooms = new.subscribe::<p::Rooms>(Some(&me_again), Empty {}).await;
+    new.wait(rooms, "the room on the new device", |r| {
+        r.keyed.get(&room_id).map(|_| ())
+    })
+    .await;
+    new.unsubscribe(rooms);
+    let history = new
+        .subscribe::<p::Timeline>(Some(&me_again), live_timeline(&room_id))
+        .await;
+    for _ in 0..5 {
+        let page = new
+            .request::<p::TimelinePaginate>(
+                Some(&me_again),
+                PaginateParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    show_hidden: false,
+                    dir: Direction::Back,
+                    count: 100,
+                },
+            )
+            .await;
+        if page.reached_end {
+            break;
+        }
+    }
+    new.wait(history, "the history paged in", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, text)| *text == "deleted after")
+            .then_some(())
+    })
+    .await;
+    new.unsubscribe(history);
+    assert!(proxy.count("/messages") > 0, "the history was paged in");
+
+    let latest_of = |r: &Replica, root: &str| -> Option<String> {
+        summary_text(&r.keyed.get(root)?["latest"]).map(str::to_owned)
+    };
+    let threads = new
+        .subscribe::<p::Threads>(
+            Some(&me_again),
+            RoomParams {
+                room_id: room_id.clone(),
+            },
+        )
+        .await;
+    new.wait(threads, "the edit the device holds", |r| {
+        (latest_of(r, &late_root).as_deref() == Some("the answer, edited")).then_some(())
+    })
+    .await;
+    new.wait(threads, "the edit deleted before the device saw it", |r| {
+        (latest_of(r, &early_root).as_deref() == Some("the other answer as sent")).then_some(())
+    })
+    .await;
+
+    // The edit is deleted while the device holds it.
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{late_edit}/deleted-edit-late-gone"),
+        Some(json!({})),
+    )
+    .await;
+    new.wait(threads, "the reply as before its deleted edit", |r| {
+        (latest_of(r, &late_root).as_deref() == Some("the answer as sent")).then_some(())
+    })
+    .await;
+    new.unsubscribe(threads);
+
+    // Opened again, and after a restart, the list starts with no deletion
+    // seen: neither edit may come back, also once the homeserver's list of
+    // threads answered.
+    let reopened = async |new: &mut Ui, when: &str| {
+        let threads = new
+            .subscribe::<p::Threads>(
+                Some(&me_again),
+                RoomParams {
+                    room_id: room_id.clone(),
+                },
+            )
+            .await;
+        let asked = proxy.count("/threads");
+        let check = |r: &Replica| {
+            for (root, edited) in [
+                (&late_root, "the answer, edited"),
+                (&early_root, "the other answer, edited"),
+            ] {
+                assert_ne!(
+                    latest_of(r, root).as_deref(),
+                    Some(edited),
+                    "{when}: a deleted edit came back"
+                );
+            }
+        };
+        check(new.replica(threads));
+        new.wait(threads, "both replies as sent", |r| {
+            check(r);
+            (latest_of(r, &late_root).as_deref() == Some("the answer as sent")
+                && latest_of(r, &early_root).as_deref() == Some("the other answer as sent")
+                && proxy.count("/threads") > asked)
+                .then_some(())
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        check(new.replica(threads));
+        threads
+    };
+    let threads = reopened(&mut new, "reopened").await;
+    new.unsubscribe(threads);
+    drop(new);
+    new_backend.shutdown().await;
+    drop(new_backend);
+    let new_backend = start(&new_dir).await;
+    let mut new = Ui::connect(&new_backend);
+    let restored = new.subscribe::<p::Accounts>(None, Empty {}).await;
+    new.wait(restored, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|a| a["account"] == me_again.as_str() && a["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    let threads = reopened(&mut new, "after a restart").await;
+
+    // A deletion of the latest reply, edited, waiting to be sent: the
+    // thread reads as its reply before, never as the deleted one or its
+    // edit, while the deletion waits and once it went out.
+    let (later_reply, _) =
+        say_in(&mut ui, &me, &room_id, thread(&late_root), "a later answer").await;
+    edit(
+        &mut ui,
+        &later_reply,
+        "a later answer, edited",
+        "deleted-edit-later",
+    )
+    .await;
+    new.wait(threads, "the later reply, edited", |r| {
+        (latest_of(r, &late_root).as_deref() == Some("a later answer, edited")).then_some(())
+    })
+    .await;
+    let in_thread = new
+        .subscribe::<p::Timeline>(
+            Some(&me_again),
+            TimelineParams {
+                room_id: room_id.clone(),
+                focus: thread(&late_root),
+                show_hidden: false,
+            },
+        )
+        .await;
+    let item_id = new
+        .wait(in_thread, "the later reply in the thread", |r| {
+            messages(&r.list)
+                .iter()
+                .find(|(item, _)| item["eventId"] == later_reply.as_str())
+                .and_then(|(item, _)| item["id"].as_str())
+                .map(str::to_owned)
+        })
+        .await;
+    hold.store(true, SeqCst);
+    new.request::<p::TimelineRedact>(
+        Some(&me_again),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: thread(&late_root),
+            show_hidden: false,
+            item_id,
+            reason: None,
+        },
+    )
+    .await;
+    let not_later = |r: &Replica| {
+        let shown = latest_of(r, &late_root);
+        assert!(
+            !shown
+                .as_deref()
+                .is_some_and(|text| text.starts_with("a later answer"))
+                || !r.keyed.contains_key(&late_root),
+            "the reply waiting for its deletion was shown: {shown:?}"
+        );
+    };
+    new.wait(threads, "the reply before the one being deleted", |r| {
+        (latest_of(r, &late_root).as_deref() == Some("the answer as sent")).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    not_later(new.replica(threads));
+    hold.store(false, SeqCst);
+    let gone = std::time::Instant::now();
+    loop {
+        let event = raw(
+            &mut ui,
+            "GET",
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{later_reply}"),
+            None,
+        )
+        .await;
+        if event.pointer("/unsigned/redacted_because").is_some() {
+            break;
+        }
+        assert!(gone.elapsed() < PATIENCE, "the deletion never went out");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    not_later(new.replica(threads));
+    assert_eq!(
+        latest_of(new.replica(threads), &late_root).as_deref(),
+        Some("the answer as sent")
+    );
+
+    new.unsubscribe(in_thread);
+    drop(ui);
+    drop(new);
+    backend.shutdown().await;
+    new_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&new_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn thread_counts_add_up_to_the_room() {
     let Some((homeserver, accounts)) = live() else {

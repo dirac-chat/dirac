@@ -12,7 +12,7 @@
 //! thread's replies) is asked for beside the stream, which goes on showing
 //! and following what it has meanwhile.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use dirac_protocol::{
     BackendError,
@@ -26,10 +26,14 @@ use matrix_sdk::{
     deserialized_responses::TimelineEvent,
     event_cache::{RoomEventCache, RoomEventCacheUpdate},
     room::{IncludeRelations, ListThreadsOptions, RelationsOptions},
-    ruma::{EventId, OwnedEventId, UInt, api::Direction, events::relation::RelationType},
+    ruma::{
+        EventId, OwnedEventId, OwnedTransactionId, UInt, api::Direction,
+        events::relation::RelationType,
+    },
+    send_queue::{LocalEcho, LocalEchoContent, RoomSendQueueUpdate},
 };
 use serde_json::{Value, json};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
@@ -426,7 +430,24 @@ async fn edits_for(
         .iter()
         .filter(|edit| relation(edit).is_some_and(|relation| relation.event_id == id))
         .cloned();
-    edits_with_bundled(event, held.into_iter().chain(fetched).collect(), gone)
+    let mut edits = edits_with_bundled(event, held.into_iter().chain(fetched).collect(), gone);
+    // A bundled edit is as old as the copy of the event it came with (a
+    // root's summary kept in the event cache, a reply fetched long ago): the
+    // device's own copy of the edit says whether it was removed since.
+    if let Some(bundled) = event
+        .pointer("/unsigned/m.relations/m.replace")
+        .and_then(event_id_of)
+        && cache
+            .find_event(&bundled)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|copy| raw_value(copy.raw()))
+            .is_some_and(|copy| removed(&copy))
+    {
+        edits.retain(|edit| event_id_of(edit).as_ref() != Some(&bundled));
+    }
+    edits
 }
 
 /// Works out what the list shows for a thread, from the event cache and
@@ -627,6 +648,27 @@ async fn thread_unread(active: &Active, room: &Room) -> BTreeMap<OwnedEventId, T
         .collect()
 }
 
+/// The deletions the room's send queue holds, by transaction.
+fn queued_deletions(echoes: Vec<LocalEcho>) -> HashMap<OwnedTransactionId, OwnedEventId> {
+    echoes
+        .into_iter()
+        .filter_map(|echo| match echo.content {
+            LocalEchoContent::Redaction { redacts, .. } => Some((echo.transaction_id, redacts)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Follows the room's send queue: `None` once it cannot be followed.
+async fn queue_update(
+    updates: &mut Option<broadcast::Receiver<RoomSendQueueUpdate>>,
+) -> std::result::Result<RoomSendQueueUpdate, RecvError> {
+    match updates {
+        Some(updates) => updates.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
 impl Active {
     pub(super) async fn threads_stream(&self, params: RoomParams, emitter: &Emitter) -> Result<()> {
         let room = self.room(&params.room_id)?;
@@ -652,14 +694,29 @@ impl Active {
         let mut threads: BTreeMap<OwnedEventId, Known> = BTreeMap::new();
         // Replies known to be removed, also where the copy at hand is older.
         let mut gone: HashSet<OwnedEventId> = HashSet::new();
+        // Deletions waiting in the send queue: what they delete reads as
+        // removed until they are canceled.
+        let (mut queued, mut queue_updates) = match room.send_queue().subscribe().await {
+            Ok((echoes, updates)) => (queued_deletions(echoes), Some(updates)),
+            Err(error) => {
+                tracing::warn!(%error, "could not follow the room's send queue");
+                (HashMap::new(), None)
+            }
+        };
+        let hidden = |gone: &HashSet<OwnedEventId>, queued: &HashMap<_, OwnedEventId>| {
+            let mut hidden = gone.clone();
+            hidden.extend(queued.values().cloned());
+            hidden
+        };
         // What is asked of the homeserver, beside the stream.
         let mut asked = FuturesUnordered::new();
         let mut jobs = vec![Job::List];
         for (root, reply) in held_threads(&cache).await {
             learn(threads.entry(root).or_default(), reply);
         }
+        let removed_now = hidden(&gone, &queued);
         for (root_id, known) in threads.iter_mut() {
-            refresh(&room, &cache, root_id, known, &gone, &mut jobs).await;
+            refresh(&room, &cache, root_id, known, &removed_now, &mut jobs).await;
         }
         // What is unread, thread by thread, from the room's own count:
         // looked at again whenever the room's count may have changed.
@@ -672,7 +729,7 @@ impl Active {
 
         loop {
             for job in jobs.drain(..) {
-                asked.push(fetch(room.clone(), gone.clone(), job));
+                asked.push(fetch(room.clone(), hidden(&gone, &queued), job));
             }
             let mut changes = Changes::default();
             // What the events change; a touch of the room (a sync, keys)
@@ -702,6 +759,38 @@ impl Active {
                 Some(fetched) = asked.next(), if !asked.is_empty() => {
                     take_fetched(fetched, &mut threads, &mut changes, room.room_id());
                 }
+                update = queue_update(&mut queue_updates) => match update {
+                    Ok(RoomSendQueueUpdate::NewLocalEvent(LocalEcho {
+                        transaction_id,
+                        content: LocalEchoContent::Redaction { redacts, .. },
+                    })) => {
+                        changes.dirty.extend(owner(&threads, &redacts));
+                        queued.insert(transaction_id, redacts);
+                    }
+                    // What a canceled deletion hid is no longer shown
+                    // anywhere the list could name it: every thread is
+                    // looked at again.
+                    Ok(RoomSendQueueUpdate::CancelledLocalEvent { transaction_id }) => {
+                        if queued.remove(&transaction_id).is_some() {
+                            changes.dirty.extend(threads.keys().cloned());
+                        }
+                    }
+                    // Sent: removed for good, also before the sync says so.
+                    Ok(RoomSendQueueUpdate::SentEvent { transaction_id, .. }) => {
+                        if let Some(id) = queued.remove(&transaction_id) {
+                            gone.insert(id);
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(RecvError::Lagged(_)) => {
+                        if let Ok((echoes, updates)) = room.send_queue().subscribe().await {
+                            queued = queued_deletions(echoes);
+                            queue_updates = Some(updates);
+                        }
+                        changes.dirty.extend(threads.keys().cloned());
+                    }
+                    Err(RecvError::Closed) => queue_updates = None,
+                },
             }
             // Changes come in bursts; one look covers a burst.
             while let Some(update) = futures_util::FutureExt::now_or_never(updates.recv()) {
@@ -735,9 +824,10 @@ impl Active {
                 continue;
             }
             let dirty_was_empty = dirty.is_empty();
+            let removed_now = hidden(&gone, &queued);
             for root_id in dirty {
                 let known = threads.entry(root_id.clone()).or_default();
-                refresh(&room, &cache, &root_id, known, &gone, &mut jobs).await;
+                refresh(&room, &cache, &root_id, known, &removed_now, &mut jobs).await;
             }
             // A reply that came, went or became readable can change what is
             // unread before the room is touched.
@@ -937,4 +1027,119 @@ fn unreadable(threads: &BTreeMap<OwnedEventId, Known>) -> Vec<OwnedEventId> {
         })
         .map(|(root, _)| root.clone())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use matrix_sdk::{
+        config::SyncSettings,
+        ruma::{EventId, room_id},
+        test_utils::mocks::MatrixMockServer,
+    };
+    use serde_json::{Value, json};
+
+    use super::{Known, edits_for, summary};
+
+    fn message(id: &str, ts: u64, content: Value) -> Value {
+        json!({
+            "type": "m.room.message", "event_id": id,
+            "sender": "@writer:example.org", "origin_server_ts": ts, "content": content,
+        })
+    }
+
+    fn redaction(id: &str, ts: u64, target: &str) -> Value {
+        json!({
+            "type": "m.room.redaction", "event_id": id,
+            "sender": "@writer:example.org", "origin_server_ts": ts,
+            "redacts": target, "content": { "redacts": target },
+        })
+    }
+
+    /// A reply's bundled edit is as old as the copy it came with: once the
+    /// device holds the edit as removed, reopening the list (which starts
+    /// with no removal seen) shows the reply as it was before the edit.
+    #[tokio::test]
+    async fn a_bundled_edit_the_device_holds_as_removed_is_not_shown() {
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        for (batch, removed_first) in [("after", false), ("before", true)] {
+            let (reply_id, edit_id) = (format!("$reply-{batch}"), format!("$edit-{batch}"));
+            let reply = message(
+                &reply_id,
+                2,
+                json!({
+                    "msgtype": "m.text", "body": "the answer as sent",
+                    "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+                }),
+            );
+            let edit = message(
+                &edit_id,
+                3,
+                json!({
+                    "msgtype": "m.text", "body": "* the answer, edited",
+                    "m.new_content": { "msgtype": "m.text", "body": "the answer, edited" },
+                    "m.relates_to": { "rel_type": "m.replace", "event_id": reply_id },
+                }),
+            );
+            let removal = redaction(&format!("$redaction-{batch}"), 4, &edit_id);
+            // The deletion of the edit arrives after the edit, or before the
+            // device sees the edit, which the homeserver then gives removed.
+            let events = if removed_first {
+                let mut removed = message(&edit_id, 3, json!({}));
+                removed["unsigned"]["redacted_because"] = removal.clone();
+                json!([reply, removal, removed])
+            } else {
+                json!([reply, edit, removal])
+            };
+            server
+                .mock_sync()
+                .ok_json(json!({
+                    "next_batch": batch,
+                    "rooms": { "join": { room_id: { "timeline": { "events": events } } } }
+                }))
+                .mock_once()
+                .mount()
+                .await;
+            client.sync_once(SyncSettings::default()).await.unwrap();
+            let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+            let held = cache
+                .find_event(&EventId::parse(&edit_id).unwrap())
+                .await
+                .unwrap()
+                .expect("the device holds the edit");
+            assert!(
+                crate::util::raw_value(held.raw()).is_some_and(|json| super::removed(&json)),
+                "{batch}: the device holds the edit as removed"
+            );
+
+            // The reply as an older copy gave it, with its edit bundled.
+            let mut stale = reply.clone();
+            stale["unsigned"]["m.relations"]["m.replace"] = edit.clone();
+            let edits = edits_for(
+                &cache,
+                &EventId::parse("$root").unwrap(),
+                &stale,
+                &EventId::parse(&reply_id).unwrap(),
+                true,
+                &mut Known::default(),
+                &HashSet::new(),
+                &mut Vec::new(),
+            )
+            .await;
+            let shown = summary(&stale, &edits);
+            assert!(
+                matches!(
+                    &shown.body,
+                    dirac_protocol::timeline::EventBody::Message { content, .. }
+                        if content["body"] == "the answer as sent"
+                ),
+                "{batch}: the removed edit is not shown: {:?}",
+                shown.body
+            );
+        }
+    }
 }
