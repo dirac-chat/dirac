@@ -1390,6 +1390,10 @@ impl Hub {
         if outcome.is_err() {
             // Shown as unfinished, for the user to try again.
             self.app.cleanup_running(slot, false);
+        } else {
+            // The account worker may go away. Keep retrying any removal of
+            // its revoked index from the hub while the app runs.
+            retry_search_cleanup(slot);
         }
         if let Some(wiping) = self.wiping.borrow_mut().remove(slot) {
             for joined in wiping.joined {

@@ -241,16 +241,17 @@ const indexKept = (page, slot) =>
           if (name === s || name.startsWith(prefix)) return true;
         }
         return false;
-      } catch {
-        return false;
+      } catch (error) {
+        if (error.name === 'NotFoundError') return false;
+        throw error;
       }
     },
     [slot, `~${hex(slot)}.`]
   );
 
 /** Waits for every search index of an account's slot to be deleted. */
-const indexGone = async (page, slot) => {
-  const deadline = Date.now() + 5_000;
+const indexGone = async (page, slot, patience = 5_000) => {
+  const deadline = Date.now() + patience;
   while (await indexKept(page, slot)) {
     if (Date.now() > deadline) throw new Error(`the search index of ${slot} is still there`);
     await page.waitForTimeout(100);
@@ -1058,13 +1059,48 @@ try {
   });
   assert.equal(givenUp.header, '-----BEGIN MEGOLM SESSION DATA-----');
 
-  // Removing an account takes it out of every tab's list, and its stores
-  // with it.
+  const lockHolder = await context.newPage();
+  await lockHolder.goto(`${base}/manifest.json`);
+  const pollUntil = async (what, check) => {
+    const giveUp = Date.now() + PATIENCE;
+    for (;;) {
+      const value = await check();
+      if (value) return value;
+      if (Date.now() > giveUp) throw new Error(`timed out waiting for ${what}`);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  };
+  const queueIndexLock = (lock) =>
+    lockHolder.evaluate(async (name) => {
+      window.indexLockGranted = undefined;
+      navigator.locks.request(
+        name,
+        () =>
+          new Promise((release) => {
+            window.indexLockGranted = Date.now();
+            window.releaseIndexLock = release;
+          })
+      );
+      const { pending } = await navigator.locks.query();
+      return pending.find((l) => l.name === name)?.clientId;
+    }, lock);
+
+  // Removal revokes Bob's index when it answers, even if a hung worker and
+  // an occupied directory lock keep the files around.
   const bobSlot = slotOf(await until(second, reloaded, 'the slots', () => true), bob);
-  // Bob's index worker goes on answering its pings, but its call to delete
-  // the private file system's directory never settles: the removal still
-  // ends, the directory is removed from the account's side, and the worker
-  // is ended without a new one opening the location again.
+  await until(
+    second,
+    await open(second, 'searchIndex', {}, bob),
+    "Bob's index to open",
+    (s) => s.value && !s.value.unavailable
+  );
+  const bobDirectories = await loginDirectories(second, bobSlot);
+  assert.equal(bobDirectories.length, 1);
+  const bobIndex = `.dirac-search/${bobDirectories[0]}`;
+  const bobKey = `search-key/${bobIndex}`;
+  const bobMarker = `search-deleting/${bobIndex}`;
+  assert.ok(await appValue(second, bobKey), "Bob's index has a key before removal");
+  assert.ok(await queueIndexLock(`dirac-search-index:${bobIndex}`));
   const hungWorker = await second.evaluateHandle(
     (slot) => globalThis.diracIndexWorkers.get(slot),
     bobSlot
@@ -1074,11 +1110,26 @@ try {
   await request(second, 'accounts.remove', { account: bob });
   const hungRemoveMs = Date.now() - removeAsked;
   assert.ok(hungRemoveMs < 40_000, `a removal behind a hung deletion took ${hungRemoveMs} ms`);
+  assert.equal(await appValue(second, bobKey), null, 'the key survived removal');
+  assert.equal(await appValue(second, `session/${bobSlot}`), null, 'the session survived removal');
+  assert.equal(await appValue(second, bobMarker), '1', 'the pending deletion was not recorded');
+  assert.equal(await indexKept(second, bobSlot), true, 'the lock must keep the revoked files');
+
+  // Hold through the first deletion attempts, including the hung worker's
+  // 10 s deadline and the next 10 s wait for the directory lock. Once
+  // released, the running app has another turn to finish the deletion.
+  await lockHolder.waitForFunction(() => window.indexLockGranted !== undefined);
+  await lockHolder.waitForTimeout(22_000);
+  const releasedAt = Date.now();
+  await lockHolder.evaluate(() => window.releaseIndexLock());
+  await indexGone(second, bobSlot, 20_000);
+  const indexRemovalMs = Date.now() - releasedAt;
+  await pollUntil(
+    'the completed deletion record to clear',
+    async () => (await appValue(second, bobMarker)) === null
+  );
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
   await storesGone(second, bobSlot);
-  await indexGone(second, bobSlot);
-  await second.waitForTimeout(5_000);
-  await indexGone(second, bobSlot);
   assert.equal(
     await second.evaluate(
       ([slot, worker]) => globalThis.diracIndexWorkers.get(slot) === worker,
@@ -1104,31 +1155,8 @@ try {
   assert.equal(aliceDirectories.length, 1, JSON.stringify(aliceDirectories));
   const aliceIndex = `.dirac-search/${aliceDirectories[0]}`;
   const aliceLock = `dirac-search-index:${aliceIndex}`;
-  const lockHolder = await context.newPage();
-  await lockHolder.goto(`${base}/manifest.json`);
-  const holderClient = await lockHolder.evaluate(async (name) => {
-    window.indexLockGranted = undefined;
-    navigator.locks.request(
-      name,
-      () =>
-        new Promise((release) => {
-          window.indexLockGranted = Date.now();
-          window.releaseIndexLock = release;
-        })
-    );
-    const { pending } = await navigator.locks.query();
-    return pending.find((l) => l.name === name)?.clientId;
-  }, aliceLock);
+  const holderClient = await queueIndexLock(aliceLock);
   assert.ok(holderClient, 'the page did not queue for the lock behind the open index');
-  const pollUntil = async (what, check) => {
-    const giveUp = Date.now() + PATIENCE;
-    for (;;) {
-      const value = await check();
-      if (value) return value;
-      if (Date.now() > giveUp) throw new Error(`timed out waiting for ${what}`);
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  };
   // The tab reloads, and the page takes the lock its index worker let go.
   // The new index worker waits its own patience for it (20 s), and finds
   // the index busy: not failed, and not a worker that hangs, which the tab
@@ -1774,6 +1802,8 @@ try {
       twoTabs: true,
       reload: true,
       remove: true,
+      hungRemoveMs,
+      indexRemovalMs,
       loginAgainMs,
       carolAgainMs,
       removeMs,

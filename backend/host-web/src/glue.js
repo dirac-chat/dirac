@@ -555,6 +555,8 @@ const INDEX_DESTROY_DEADLINE_MS = 10_000;
 // How long a directory whose files are still held is tried again.
 const INDEX_REMOVE_WITHIN_MS = 20_000;
 const INDEX_REMOVE_PAUSE_MS = 500;
+const INDEX_CLEANUP_PAUSE_MS = 1_000;
+const INDEX_CLEANUP_MAX_PAUSE_MS = 10_000;
 
 const pause = (ms) =>
   new Promise((resolve) => {
@@ -769,11 +771,16 @@ function retireIndex(slot, dir) {
   const channel = new BroadcastChannel('dirac-search-revoked');
   channel.postMessage({ slot, dir });
   channel.close();
-  void indexDestroy(dir, LOCK + dir, false).catch(reportCleanup);
+  void indexDestroy(dir, LOCK + dir, false).catch((error) => {
+    reportCleanup(error);
+    retrySearchCleanup(slot);
+  });
 }
 
 function reportCleanup(error) {
-  console.warn('Could not finish search index cleanup. Dirac will retry on a later start.', error);
+  if (!String(error).includes('unavailable:noStorage')) {
+    console.warn('Could not finish search index cleanup.', error);
+  }
 }
 
 function slotOf(dir) {
@@ -822,7 +829,19 @@ async function cleanupIndexes(slot) {
     dirs.add(`${ROOT}/${key.slice(OLD_CLEANUP.length)}`);
   }
   // An older build or a crash could have left a directory without a record.
-  for (const name of await indexDirectories(ROOT)) dirs.add(`${ROOT}/${name}`);
+  // Still process recorded retirements if listing directories fails.
+  let scanFailed = false;
+  try {
+    const names = await withDeadline(
+      indexDirectories(ROOT),
+      3 * STORAGE_STEP_MS,
+      'listing search indexes'
+    );
+    for (const name of names) dirs.add(`${ROOT}/${name}`);
+  } catch (error) {
+    scanFailed = !String(error).includes('unavailable:noStorage');
+    reportCleanup(error);
+  }
   const failed = new Set();
   await Promise.all([...dirs].map(async (dir) => {
     const owner = slotOf(dir);
@@ -849,7 +868,7 @@ async function cleanupIndexes(slot) {
   // listed is for the hub to finish pruning on its next start.
   for (const key of keys.filter((name) => name.startsWith(ABANDONED))) {
     const owner = key.slice(ABANDONED.length);
-    if (failed.has(owner) || (slot && owner !== slot)) continue;
+    if (scanFailed || failed.has(owner) || (slot && owner !== slot)) continue;
     await withStore('readwrite', (store) => {
       const read = store.get('registry');
       read.onsuccess = () => {
@@ -861,12 +880,36 @@ async function cleanupIndexes(slot) {
       return read;
     });
   }
+  return scanFailed || failed.size > 0;
 }
 
-// Run separately from sign-in, sign-out and hub startup. A refusal to
-// access OPFS leaves the records intact for the next start.
+// One cleanup loop per slot (or the startup sweep). A request received
+// while a scan is in flight asks for another scan, since that scan may
+// have read the keys before the new retirement was recorded.
+const searchCleanup = new Map();
+
 export function retrySearchCleanup(slot = '') {
-  void cleanupIndexes(slot).catch((error) => {
-    if (!String(error).includes('unavailable:noStorage')) reportCleanup(error);
-  });
+  if (searchCleanup.has(slot)) {
+    searchCleanup.set(slot, true);
+    return;
+  }
+  void (async () => {
+    let delay = INDEX_CLEANUP_PAUSE_MS;
+    do {
+      searchCleanup.set(slot, false);
+      let failed;
+      try {
+        failed = await cleanupIndexes(slot);
+      } catch (error) {
+        reportCleanup(error);
+        failed = true;
+      }
+      if (failed) {
+        searchCleanup.set(slot, true);
+        await pause(delay);
+        delay = Math.min(delay * 2, INDEX_CLEANUP_MAX_PAUSE_MS);
+      } else delay = INDEX_CLEANUP_PAUSE_MS;
+    } while (searchCleanup.get(slot));
+    searchCleanup.delete(slot);
+  })();
 }
