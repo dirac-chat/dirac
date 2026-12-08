@@ -29,7 +29,7 @@ const browser = engines[browserName]
   : await chromium.launch({ channel: browserName, headless: true });
 
 const PATIENCE = { timeout: 60_000 };
-// REPLY_FETCH_ONLY=limit,context,redaction,mismatch,missing,pinned,pinned-old,reload
+// REPLY_FETCH_ONLY=limit,context,redaction,mismatch,competing,missing,pinned,pinned-old,reload
 // runs only those steps; so does the same list in `tmp/reply-fetch-only`.
 const onlyFile = new URL('../tmp/reply-fetch-only', import.meta.url);
 const only = (
@@ -104,6 +104,8 @@ const run = async () => {
   // A message pinned before more than the pinned timeline loads (see the
   // "pinned-old" step).
   const oldPin = await friend.send(room, 'Old pinned words');
+  // A message two views quote at once (see the "competing" step).
+  const shared = await friend.send(room, 'Shared question');
   let latest;
   let filler;
   const fillers = [];
@@ -125,6 +127,7 @@ const run = async () => {
     answers.push(await answer(`Answer ${index}`, question(index)));
   }
   // A reply to an event the homeserver does not have.
+  const sharedAnswer = await answer('Shared answer', shared);
   const nowhere = `$${'N'.repeat(43)}`;
   latest = await answer('Answer to nothing', nowhere);
   await me.readUpTo(room, latest);
@@ -159,6 +162,11 @@ const run = async () => {
   // deleted, then given as it was.
   const stale = holdRequests();
   rules.set(question(8), { held: () => stale.pending });
+  // The shared question: its answer is held until the "competing" step,
+  // and the answer is pinned from the start.
+  await friend.setState(room, 'm.room.pinned_events', '', { pinned: [sharedAnswer] });
+  const sharedHold = holdRequests();
+  rules.set(shared, { held: () => sharedHold.pending });
   // Question 9: answered with another message.
   rules.set(question(9), {
     event: async () => ({
@@ -291,6 +299,25 @@ const run = async () => {
     assert.ok(!(await text(line(9))).includes('Not the one asked for'));
   }
 
+  if (runs('competing')) {
+    // Two views show a reply to one message: the timeline, and the pinned
+    // answer's card. The fetch they share goes on when one of them closes,
+    // and is not made again.
+    const sharedLine = row('Shared answer').locator(`button[data-event-id="${shared}"]`);
+    await eventually(async () => requestsFor(shared).length >= 1, PATIENCE);
+    await page.getByRole('button', { name: 'Pinned messages' }).click();
+    const card = page.getByTestId('pin-menu').locator(`button[data-event-id="${shared}"]`);
+    await card.waitFor(PATIENCE);
+    assert.equal((await text(card)).trim(), '', 'the card waits for the same fetch');
+    await page.keyboard.press('Escape');
+    sharedHold.release();
+    await sharedLine.getByText('Shared question').waitFor(PATIENCE);
+    assert.equal(requestsFor(shared).length, 1, 'the shared message was fetched once');
+    await page.getByRole('button', { name: 'Pinned messages' }).click();
+    await card.getByText('Shared question').waitFor(PATIENCE);
+    await page.keyboard.press('Escape');
+  } else sharedHold.release();
+
   if (runs('missing')) {
     // Only a message the homeserver does not have is shown as failed.
     await row('Answer to nothing')
@@ -403,6 +430,7 @@ try {
       contextAfterRefusal: true,
       deletedDuringFetch: true,
       otherEventRefused: true,
+      sharedByTwoViews: true,
       pinnedDeletion: true,
       olderPinDeletedWhileRead: true,
       afterReload: true,
