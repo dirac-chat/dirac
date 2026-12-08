@@ -154,9 +154,11 @@ struct Kept {
 pub(crate) struct Pushes {
     host: Arc<dyn Host>,
     slot: String,
-    /// Held while a push fetches, or a clear goes out, one at a time; with
-    /// the client that fetches, made for the first.
-    turn: tokio::sync::Mutex<Option<Arc<NotificationClient>>>,
+    /// The client that fetches pushed events, made for the first; pushes
+    /// use it at once, each on its own.
+    client: tokio::sync::OnceCell<Arc<NotificationClient>>,
+    /// The pushes under way, in the order they were handed over.
+    order: Arc<Order>,
     read_elsewhere: broadcast::Sender<ReadElsewhere>,
     seq: AtomicU64,
     /// Events that could not be read, to judge again once they can.
@@ -195,7 +197,8 @@ impl Pushes {
         Self {
             host,
             slot,
-            turn: Default::default(),
+            client: Default::default(),
+            order: Default::default(),
             // A clear can take down an event in each room it leaves.
             read_elsewhere: broadcast::channel(256).0,
             seq: AtomicU64::new(0),
@@ -483,6 +486,97 @@ fn refused(error: &matrix_sdk::Error) -> bool {
         .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))
 }
 
+/// The account's pushes under way, in the order they were handed over.
+/// Pushes are fetched at once, each on its own, so that a slow one (a key
+/// that does not come, a homeserver slow to answer) holds up no other; what
+/// they publish keeps the order where it matters: an event's notification
+/// waits for those of its room handed over before it, and for every clear
+/// before it; a clear waits for every push before it, so that it closes
+/// what they told.
+#[derive(Default)]
+pub(crate) struct Order {
+    state: Mutex<OrderState>,
+    changed: tokio::sync::Notify,
+}
+
+#[derive(Default)]
+struct OrderState {
+    next: u64,
+    /// The room of each push under way, none for a clear.
+    under_way: std::collections::BTreeMap<u64, Option<OwnedRoomId>>,
+}
+
+/// A push's place in its account's `Order`, given up when dropped.
+pub(crate) struct Place {
+    order: Arc<Order>,
+    seq: u64,
+    room: Option<OwnedRoomId>,
+}
+
+impl Order {
+    /// The place of a push handed over now: of an event of `room`, or with
+    /// none, a clear.
+    pub(crate) fn admit(self: &Arc<Self>, room: Option<OwnedRoomId>) -> Place {
+        let mut state = self.state.lock().unwrap();
+        let seq = state.next;
+        state.next += 1;
+        state.under_way.insert(seq, room.clone());
+        Place {
+            order: self.clone(),
+            seq,
+            room,
+        }
+    }
+
+    /// Whether a push before `place` that it must wait for is under way.
+    fn ahead(&self, place: &Place) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .under_way
+            .range(..place.seq)
+            .any(|(_, room)| match (&place.room, room) {
+                (None, _) | (_, None) => true,
+                (Some(mine), Some(theirs)) => mine == theirs,
+            })
+    }
+}
+
+impl Place {
+    /// Waits until no push before this one that it must wait for is under
+    /// way, or the deadline; says whether its turn came.
+    pub(crate) async fn turn(&self, deadline: Option<Instant>) -> bool {
+        loop {
+            let changed = self.order.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if !self.order.ahead(self) {
+                return true;
+            }
+            match deadline {
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline
+                        || matrix_sdk::timeout::timeout(changed, deadline - now)
+                            .await
+                            .is_err()
+                    {
+                        return !self.order.ahead(self);
+                    }
+                }
+                None => changed.await,
+            }
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.order.state.lock().unwrap().under_way.remove(&self.seq);
+        self.order.changed.notify_waiters();
+    }
+}
+
 fn failed(code: ErrorCode, what: &str) -> PushOutcome {
     PushOutcome::Failed(BackendError::new(code, what))
 }
@@ -572,17 +666,27 @@ impl Active {
         let Some(Ok(room_id)) = push.room_id.as_deref().map(OwnedRoomId::try_from) else {
             return failed(ErrorCode::BadRequest, "a push for an event names its room");
         };
-        if let Some(outcome) = self.told_already(&event_id, &room_id, deadline).await {
+        let place = self.pushes.order.admit(Some(room_id.clone()));
+        if let Some(outcome) = self
+            .told_already(&event_id, &room_id, &place, deadline)
+            .await
+        {
             return outcome;
         }
         // Kept unread: a key may have come since.
         if let Some(kept) = self.pushes.kept(&event_id) {
+            if !place.turn(Some(deadline)).await {
+                return failed(ErrorCode::Timeout, "the push did not get its turn in time");
+            }
             if read_again(self, &kept).await {
                 self.pushes
                     .forget_unread(std::slice::from_ref(&event_id))
                     .await;
             }
-            if let Some(outcome) = self.told_already(&event_id, &room_id, deadline).await {
+            if let Some(outcome) = self
+                .told_already(&event_id, &room_id, &place, deadline)
+                .await
+            {
                 return outcome;
             }
             return PushOutcome::Nothing;
@@ -605,7 +709,10 @@ impl Active {
                     told.was_told(&event_id) || told.judged.contains(&event_id)
                 })
                 .await;
-            if let Some(outcome) = self.told_already(&event_id, &room_id, deadline).await {
+            if let Some(outcome) = self
+                .told_already(&event_id, &room_id, &place, deadline)
+                .await
+            {
                 return outcome;
             }
             if self.told.lock().unwrap().judged.contains(&event_id) {
@@ -619,8 +726,9 @@ impl Active {
         let active = self.clone();
         let room = room_id.clone();
         let event = event_id.clone();
+        // The push keeps its place until the fetch ends.
         self.tasks.spawn_tracked(async move {
-            let _ = sender.send(active.fetch_pushed(&room, &event).await);
+            let _ = sender.send(active.fetch_pushed(&room, &event, &place).await);
         });
         let remaining = deadline.saturating_duration_since(Instant::now());
         match matrix_sdk::timeout::timeout(answer, remaining).await {
@@ -647,6 +755,7 @@ impl Active {
         &self,
         id: &OwnedEventId,
         room_id: &OwnedRoomId,
+        place: &Place,
         deadline: Instant,
     ) -> Option<PushOutcome> {
         if self.pushes.acked_event(id.as_str()) {
@@ -664,6 +773,13 @@ impl Active {
         };
         if redacted {
             return Some(self.withdraw_confirmed(room_id, id, deadline).await);
+        }
+        // After the pushes of its room before it.
+        if !place.turn(Some(deadline)).await {
+            return Some(failed(
+                ErrorCode::Timeout,
+                "the push did not get its turn in time",
+            ));
         }
         let room_id = room_id.clone();
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -703,8 +819,7 @@ impl Active {
             return Ok(Replayed::Withdraw);
         }
         // One at a time with the fetches and clears.
-        let mut turn = self.pushes.turn.lock().await;
-        let (raw, info, room, fresh) = match self.fetch_fresh(&mut turn, room_id, id).await {
+        let (raw, info, room, fresh) = match self.fetch_fresh(room_id, id).await {
             Fresh::Event {
                 raw,
                 info,
@@ -823,15 +938,13 @@ impl Active {
             })?;
             Ok(Replayed::Told)
         };
-        let published = match &cache {
+        match &cache {
             Some((cache, _handles)) => cache
                 .with_current_event(id, publish)
                 .await
                 .map_err(|_| failed(ErrorCode::Internal, "could not check the cached event"))?,
             None => publish(None),
-        };
-        drop(turn);
-        published
+        }
     }
 
     /// Takes down what was told of an event that is owed nothing any more,
@@ -911,12 +1024,11 @@ impl Active {
     /// taken out of it. The judgment is the homeserver's own receipts and
     /// order of events, fetched now.
     async fn clear(self: &Arc<Self>, deadline: Instant) -> PushOutcome {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        // After the fetches under way, which come first.
-        let Ok(mut turn) = matrix_sdk::timeout::timeout(self.pushes.turn.lock(), remaining).await
-        else {
+        // After the pushes handed over before it, which it closes.
+        let place = self.pushes.order.admit(None);
+        if !place.turn(Some(deadline)).await {
             return failed(ErrorCode::Timeout, "the clear did not get its turn in time");
-        };
+        }
         // What this device told and may show: told in this run or an
         // earlier one (a count can come late across a restart), and told
         // unread.
@@ -953,7 +1065,7 @@ impl Active {
             HashSet::new()
         } else {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            match matrix_sdk::timeout::timeout(self.unread_of(&mut turn, &shown), remaining).await {
+            match matrix_sdk::timeout::timeout(self.unread_of(&shown), remaining).await {
                 Ok(unread) => unread,
                 Err(_) => {
                     return failed(
@@ -995,7 +1107,7 @@ impl Active {
         };
         let read: Vec<OwnedEventId> = read.into_iter().collect();
         self.pushes.forget_unread(&read).await;
-        drop(turn);
+        drop(place);
         let acked = self
             .pushes
             .until(deadline, || {
@@ -1018,13 +1130,9 @@ impl Active {
     /// Which of these events are still unread, as the homeserver has the
     /// account's receipts now. One that cannot be checked counts as unread:
     /// a clear never takes down what may be unread.
-    async fn unread_of(
-        &self,
-        turn: &mut Option<Arc<NotificationClient>>,
-        shown: &[(OwnedRoomId, OwnedEventId)],
-    ) -> HashSet<OwnedEventId> {
+    async fn unread_of(&self, shown: &[(OwnedRoomId, OwnedEventId)]) -> HashSet<OwnedEventId> {
         let all = || shown.iter().map(|(_, id)| id.clone()).collect();
-        let Ok(client) = notification_client(self, turn).await else {
+        let Ok(client) = notification_client(self).await else {
             return all();
         };
         let mut requests: Vec<NotificationItemsRequest> = Vec::new();
@@ -1087,13 +1195,17 @@ impl Active {
         self: &Arc<Self>,
         room_id: &OwnedRoomId,
         event_id: &OwnedEventId,
+        place: &Place,
     ) -> Fetched {
-        let mut turn = self.pushes.turn.lock().await;
         // Told by the sync, or an earlier push, while this one waited.
         if self.told.lock().unwrap().was_told(event_id) {
             return Fetched::Told;
         }
-        let (raw, info, room, fresh) = match self.fetch_fresh(&mut turn, room_id, event_id).await {
+        let fresh = self.fetch_fresh(room_id, event_id).await;
+        // Judged and told in the order the pushes of the room were handed
+        // over: after those before it, which fetched at the same time.
+        place.turn(None).await;
+        let (raw, info, room, fresh) = match fresh {
             Fresh::Event {
                 raw,
                 info,
@@ -1155,7 +1267,6 @@ impl Active {
                 shown: telling == Some(Telling::Sent),
             };
             self.pushes.keep_unread(kept.clone()).await;
-            drop(turn);
             if read_again(self, &kept).await {
                 self.pushes
                     .forget_unread(std::slice::from_ref(event_id))
@@ -1200,13 +1311,8 @@ impl Active {
     /// Fetches an event with the notification client, whose small sync
     /// also brings the room's newest events, its account data and the
     /// account's receipts there, as they are now on the homeserver.
-    async fn fetch_fresh(
-        &self,
-        turn: &mut Option<Arc<NotificationClient>>,
-        room_id: &OwnedRoomId,
-        event_id: &OwnedEventId,
-    ) -> Fresh {
-        let client = match notification_client(self, turn).await {
+    async fn fetch_fresh(&self, room_id: &OwnedRoomId, event_id: &OwnedEventId) -> Fresh {
+        let client = match notification_client(self).await {
             Ok(client) => client,
             Err(outcome) => return Fresh::Failed(outcome),
         };
@@ -1336,25 +1442,25 @@ fn fetched_of(telling: Option<Telling>, told: bool) -> Fetched {
     }
 }
 
-/// The client that fetches pushed events, made for the first, held with
-/// the turn.
-async fn notification_client(
-    active: &Active,
-    turn: &mut Option<Arc<NotificationClient>>,
-) -> Result<Arc<NotificationClient>, PushOutcome> {
-    if let Some(client) = &*turn {
-        return Ok(client.clone());
-    }
-    let setup = NotificationProcessSetup::SingleProcess {
-        sync_service: active.sync.clone(),
-    };
-    match NotificationClient::new(active.client.clone(), setup).await {
-        Ok(client) => {
+/// The client that fetches pushed events, made for the first, used by
+/// every push at once.
+async fn notification_client(active: &Active) -> Result<Arc<NotificationClient>, PushOutcome> {
+    let made = active
+        .pushes
+        .client
+        .get_or_try_init(|| async {
+            let setup = NotificationProcessSetup::SingleProcess {
+                sync_service: active.sync.clone(),
+            };
+            let client = NotificationClient::new(active.client.clone(), setup).await?;
             // This device's rules decide, not the homeserver's.
-            let client = Arc::new(client.with_push_rules_filter(false));
-            *turn = Some(client.clone());
-            Ok(client)
-        }
+            Ok::<_, matrix_sdk_ui::notification_client::Error>(Arc::new(
+                client.with_push_rules_filter(false),
+            ))
+        })
+        .await;
+    match made {
+        Ok(client) => Ok(client.clone()),
         Err(error) => {
             tracing::warn!("could not set up the notification client");
             tracing::debug!(%error, "the notification client");
@@ -1393,12 +1499,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
     }
     // Fetched again, never decrypted from what was kept: what the event is
     // now (redacted, say) decides.
-    let fetch = async {
-        let mut turn = active.pushes.turn.lock().await;
-        active
-            .fetch_fresh(&mut turn, &kept.room_id, &kept.event_id)
-            .await
-    };
+    let fetch = active.fetch_fresh(&kept.room_id, &kept.event_id);
     let fetched = matrix_sdk::timeout::timeout(fetch, REFETCH_PATIENCE).await;
     let take_down = || {
         if settle(active, &kept.event_id) || kept.shown {
@@ -1578,7 +1679,12 @@ mod tests {
             let room_id = room_id.to_owned();
             tokio::spawn(async move {
                 active
-                    .told_already(&id, &room_id, Instant::now() + Duration::from_secs(10))
+                    .told_already(
+                        &id,
+                        &room_id,
+                        &active.pushes.order.admit(None),
+                        Instant::now() + Duration::from_secs(10),
+                    )
                     .await
             })
         };
@@ -1701,12 +1807,10 @@ mod tests {
             })
             })
             .await;
-        let mut turn = None;
         // Never joined here, and the homeserver says the account is not in
         // it: nothing is owed, and the push holds nothing behind it.
         let fresh = active
             .fetch_fresh(
-                &mut turn,
                 &OwnedRoomId::try_from("!elsewhere:example.org").unwrap(),
                 &OwnedEventId::try_from("$elsewhere").unwrap(),
             )
@@ -1716,7 +1820,6 @@ mod tests {
         // sync: the push is tried again.
         let fresh = active
             .fetch_fresh(
-                &mut turn,
                 &OwnedRoomId::try_from("!new:example.org").unwrap(),
                 &OwnedEventId::try_from("$unknown-yet").unwrap(),
             )
@@ -1798,6 +1901,7 @@ mod tests {
             .told_already(
                 &ids[0],
                 &room_id.to_owned(),
+                &active.pushes.order.admit(None),
                 Instant::now() + Duration::from_secs(2),
             )
             .await;
@@ -1822,6 +1926,7 @@ mod tests {
             .told_already(
                 &ids[2],
                 &room_id.to_owned(),
+                &active.pushes.order.admit(None),
                 Instant::now() + Duration::from_secs(10),
             )
             .await;
@@ -1833,6 +1938,40 @@ mod tests {
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Pushes of different rooms never wait on each other; those of one
+    /// room publish in the order they came, after any clear before them;
+    /// a clear waits for every push before it.
+    #[tokio::test]
+    async fn pushes_keep_their_order_only_where_it_matters() {
+        let order = Arc::new(Order::default());
+        let porch = room_id!("!porch:example.org").to_owned();
+        let annex = room_id!("!annex:example.org").to_owned();
+        let soon = || Some(Instant::now() + Duration::from_millis(50));
+        let first = order.admit(Some(porch.clone()));
+        let other = order.admit(Some(annex.clone()));
+        let second = order.admit(Some(porch.clone()));
+        assert!(first.turn(soon()).await);
+        assert!(other.turn(soon()).await, "another room waited");
+        assert!(
+            !second.turn(soon()).await,
+            "a later push of the room went first"
+        );
+        let clear = order.admit(None);
+        let after = order.admit(Some(annex.clone()));
+        assert!(!clear.turn(soon()).await);
+        assert!(
+            !after.turn(soon()).await,
+            "a push went before the clear before it"
+        );
+        drop(first);
+        assert!(second.turn(soon()).await);
+        assert!(!clear.turn(soon()).await);
+        let waiting = tokio::spawn(async move { clear.turn(None).await });
+        drop((other, second));
+        assert!(waiting.await.unwrap());
+        assert!(after.turn(soon()).await);
     }
 
     const ROOM: &str = "!push:example.org";
@@ -1925,6 +2064,7 @@ mod tests {
             .told_already(
                 &first,
                 &room_id!("!push:example.org").to_owned(),
+                &active.pushes.order.admit(None),
                 Instant::now() + Duration::from_secs(2),
             )
             .await;
@@ -2006,6 +2146,7 @@ mod tests {
             .told_already(
                 &event_id!("$edit").to_owned(),
                 &room_id!("!push:example.org").to_owned(),
+                &active.pushes.order.admit(None),
                 Instant::now() + Duration::from_secs(3),
             )
             .await;
@@ -2154,6 +2295,7 @@ mod tests {
             .told_already(
                 &remote_id,
                 &room_id.to_owned(),
+                &active.pushes.order.admit(None),
                 Instant::now() + Duration::from_secs(3),
             )
             .await;

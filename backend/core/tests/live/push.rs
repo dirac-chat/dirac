@@ -2736,3 +2736,93 @@ async fn a_pushed_message_whose_key_came_earlier_in_the_run_keeps_its_text() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A push whose event waits for a key that does not come holds up no push
+/// of another room: each is fetched at once, and told as soon as it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_push_holds_up_no_other_room() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    // Fay's first device, and Kim, who writes.
+    let first_dir = data_dir("push-slow-first");
+    let first = start(&first_dir).await;
+    let mut first_ui = Ui::connect(&first);
+    let fay = login(&mut first_ui, &homeserver, &accounts[9]).await;
+    let kim = login(&mut first_ui, &homeserver, &accounts[4]).await;
+    let mut request = encrypted();
+    request["name"] = json!("Vault");
+    request["invite"] = json!([fay.as_str()]);
+    let vault = first_ui
+        .request::<p::RoomCreate>(Some(&kim), CreateRoomParams { request })
+        .await
+        .room_id;
+    join(&mut first_ui, &fay, &vault).await;
+    let yard = first_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Yard", "invite": [fay.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut first_ui, &fay, &yard).await;
+    // Sent before Fay's second device exists: its key never reaches it.
+    let sealed = send(&mut first_ui, &kim, &vault, text("behind the third brick")).await;
+
+    let second_dir = data_dir("push-slow-second");
+    let (second, second_host) = start_with_host(&second_dir).await;
+    let mut ui = Ui::connect(&second);
+    assert_eq!(login(&mut ui, &homeserver, &accounts[9]).await, fay);
+    ui.request::<p::NotificationsSetRules>(Some(&fay), every_message())
+        .await;
+    set_token(&mut ui, &fay, &key).await;
+    let tag = kept_tag(&mut ui, &second_host, &fay).await;
+    until_sync(&mut ui, &fay, "running").await;
+    let mut n = notifier(&mut ui, &fay).await;
+    second.set_background(true);
+    until_sync(&mut ui, &fay, "idle").await;
+    let plain = send(&mut first_ui, &kim, &yard, text("the gate is open")).await;
+
+    // Both handed over at once, the slow one first.
+    let started = std::time::Instant::now();
+    let slow = {
+        let (backend, push) = (second.clone(), pushed(&tag, &vault, &sealed));
+        tokio::spawn(async move { (backend.push(push).await, started.elapsed()) })
+    };
+    let quick = {
+        let (backend, push) = (second.clone(), pushed(&tag, &yard, &plain));
+        tokio::spawn(async move { (backend.push(push).await, started.elapsed()) })
+    };
+    while !(slow.is_finished() && quick.is_finished()) {
+        ui.pump(std::time::Duration::from_millis(50)).await;
+        n.ack(&mut ui).await;
+    }
+    let (slow, slow_took) = slow.await.unwrap();
+    let (quick, quick_took) = quick.await.unwrap();
+    eprintln!("the push of a missing key took {slow_took:?}, the plain one {quick_took:?}");
+    assert_eq!(slow, PushOutcome::Notified);
+    assert_eq!(quick, PushOutcome::Notified);
+    assert!(
+        quick_took + std::time::Duration::from_secs(2) < slow_took,
+        "the plain push waited for the slow one: {quick_took:?} against {slow_took:?}"
+    );
+    let shown = told(ui.replica(n.told), &[vault.as_str(), yard.as_str()]);
+    assert!(
+        shown.contains(&sealed) && shown.contains(&plain),
+        "{shown:?}"
+    );
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    second.shutdown().await;
+    drop(first_ui);
+    first.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
