@@ -143,7 +143,8 @@ struct FetchFailure {
     /// asked for no history at all until the wait is over.
     limited: bool,
     /// The homeserver, or something in front of it, refused the request
-    /// itself (400).
+    /// itself (400), or handed out the same page again: asked for again
+    /// as it is, it will most likely be refused again.
     refused: bool,
 }
 
@@ -156,6 +157,15 @@ impl From<String> for FetchFailure {
             refused: false,
         }
     }
+}
+
+/// When a page the homeserver refused (`FetchFailure::refused`) is asked
+/// for again: sooner than another failure's, five seconds doubling up to
+/// forty, as it costs one answer, and a few refusals in a row start its
+/// job again from the room's newest event (`Op::JobFailed`).
+fn refused_retry_at(now: u64, failures: u32, wait_ms: Option<u64>) -> u64 {
+    let pause = 5_000u64 << failures.saturating_sub(1).min(3);
+    now + pause.max(wait_ms.unwrap_or(0))
 }
 
 /// Holds every history request back while the homeserver limits the rate:
@@ -2472,34 +2482,121 @@ async fn recover(active: Arc<Active>) {
     .await;
 }
 
-/// How far a lost page asked for from a room's newest event is looked for
-/// again: as many pages back as it takes to reach what was before it, at
-/// most this many.
-const RECOVER_PAGES: usize = 50;
+/// How many refusals in a row of a lost page asked for again end the
+/// asking: the room's history is walked from its newest event instead
+/// (`targets::Rescan`), which a refusal from something in front of the
+/// homeserver only makes take longer.
+const RECOVER_REFUSALS: u32 = 5;
 
-/// The longest pause between two tries of a lost page the homeserver
-/// refused (400).
-const RECOVER_REFUSED_PAUSE: Duration = Duration::from_secs(15 * 60);
+/// The longest pause between two tries of a lost page.
+const RECOVER_LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
-/// How much a homeserver's clock may be off, for a lost page asked for
-/// from a room's newest event.
+/// How much a homeserver's clock may be off, for a walk that stands for a
+/// lost page (`targets::Rescan`).
 const RECOVER_SKEW_MS: u64 = 10 * 60 * 1000;
 
+/// What one step of finding a lost page again did.
+enum Recovered {
+    /// What the page says was redacted, to record in its place.
+    Done(Vec<String>),
+    /// The walk standing for it read a page and goes on.
+    More,
+}
+
 /// Asks for one lost page again until what it says was redacted is
-/// recorded in its place (`recover`).
+/// recorded in its place (`recover`). A page with a token, or a fetch of
+/// the SDK's that names its place (a token, an event), is asked for again
+/// as it was. One from the room's newest event is found by a walk from the
+/// newest event now, past what it held (`targets::Rescan`): through the
+/// room's history for a page of the index's, through the fetch's own list
+/// for one of the SDK's. One that the homeserver refused
+/// [`RECOVER_REFUSALS`] times in a row, or whose request is not known, is
+/// found by a walk through the room's history from its newest event past
+/// every event the index keeps of the room, and through what deleted
+/// them. The room stays held, and its index kept, until then.
 async fn recover_page(active: &Active, lost: targets::LostPage) {
+    let targets = &active.search.targets;
+    let mut walk = match targets.rescan(lost.seq).await {
+        Ok(Some(walk))
+            if walk.room_id == lost.room_id
+                && walk.token == lost.token
+                && walk.origin == lost.path =>
+        {
+            Some(walk)
+        }
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!(%error, room = %lost.room_id, "could not read where finding a lost page of history got to; it starts again");
+            None
+        }
+    };
+    let mut refusals = 0;
+    if walk.is_none() {
+        match lost.path.as_deref().map(replay_kind) {
+            None if lost.token.is_none() => {
+                walk = Some(targets::Rescan {
+                    room_id: lost.room_id.clone(),
+                    token: None,
+                    origin: None,
+                    endpoint: None,
+                    from: None,
+                    before: lost.at,
+                    need: PAGE_LIMIT,
+                    seen: 0,
+                });
+            }
+            None | Some(ReplayKind::Again) => {}
+            Some(ReplayKind::Newest { need }) => {
+                walk = Some(targets::Rescan {
+                    room_id: lost.room_id.clone(),
+                    token: None,
+                    origin: lost.path.clone(),
+                    endpoint: lost.path.clone(),
+                    from: None,
+                    before: lost.at,
+                    need,
+                    seen: 0,
+                });
+            }
+            // Walked through the room's history, as one refused.
+            Some(ReplayKind::Unknown) => refusals = RECOVER_REFUSALS,
+        }
+    }
     let mut pause = Duration::from_secs(1);
-    let mut longest = Duration::from_secs(60);
     loop {
-        match recover_once(active, &lost).await {
-            Ok(redacted) => {
-                match active
-                    .search
-                    .targets
+        if refusals >= RECOVER_REFUSALS {
+            match start_walk(active, &lost, walk.take()).await {
+                Some(started) => {
+                    if let Err(error) = targets.set_rescan(lost.seq, Some(&started)).await {
+                        tracing::debug!(%error, "could not keep where finding a lost page got to");
+                    }
+                    walk = Some(started);
+                    (pause, refusals) = (Duration::from_secs(1), 0);
+                }
+                None => {
+                    refusals = RECOVER_REFUSALS;
+                    sleep(pause).await;
+                    pause = (pause * 2).min(RECOVER_LONGEST_PAUSE);
+                    continue;
+                }
+            }
+        }
+        let step = match &mut walk {
+            None => replay_page(active, &lost).await.map(Recovered::Done),
+            Some(walk) => walk_page(active, walk).await,
+        };
+        match step {
+            Ok(Recovered::Done(redacted)) => {
+                match targets
                     .recovered(lost.seq, &lost.room_id, Some(redacted))
                     .await
                 {
                     Ok(()) => {
+                        if walk.is_some()
+                            && let Err(error) = targets.set_rescan(lost.seq, None).await
+                        {
+                            tracing::debug!(%error, "could not delete where finding a lost page got to");
+                        }
                         active.search.wake.notify_one();
                         return;
                     }
@@ -2508,65 +2605,308 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                     }
                 }
             }
-            // Whatever the homeserver answers, the room stays held and its
-            // index kept, and the page is asked for again: a refusal (400)
-            // can come from something in front of the homeserver as well,
-            // and only for a while; then it is asked for less often.
+            Ok(Recovered::More) => {
+                (pause, refusals) = (Duration::from_secs(1), 0);
+                if let Some(walk) = &walk
+                    && let Err(error) = targets.set_rescan(lost.seq, Some(walk)).await
+                {
+                    tracing::debug!(%error, "could not keep where finding a lost page got to");
+                }
+                sleep(PAGE_PAUSE).await;
+                continue;
+            }
             Err(failure) => {
                 if let Some(wait) = failure.as_ref().and_then(|f| f.wait_ms) {
                     pause = pause.max(Duration::from_millis(wait));
                 }
                 if failure.as_ref().is_some_and(|f| f.refused) {
-                    longest = RECOVER_REFUSED_PAUSE;
+                    refusals += 1;
+                    if refusals >= RECOVER_REFUSALS {
+                        tracing::info!(room = %lost.room_id, "a lost page of history is refused: the room's history is read again from its newest event");
+                        continue;
+                    }
                 }
                 tracing::info!(room = %lost.room_id, error = ?failure.map(|f| f.message), "could not ask again for a page of history a stop left; trying again");
             }
         }
         sleep(pause).await;
-        pause = (pause * 2).min(longest);
+        pause = (pause * 2).min(RECOVER_LONGEST_PAUSE);
     }
 }
 
-/// One try of [`recover_page`]: what the lost page says was redacted, or
+/// How a lost fetch of the SDK's is asked for again, by its request.
+#[derive(Debug, PartialEq)]
+enum ReplayKind {
+    /// As it was: it names its place, a token or an event.
+    Again,
+    /// A list paged back from the newest event, which has moved since:
+    /// walked from the newest event now, past `need` events sent before it
+    /// was asked for.
+    Newest { need: u32 },
+    /// Not known.
+    Unknown,
+}
+
+/// See [`ReplayKind`]. A list asked for without a limit is walked past as
+/// many events as a homeserver hands out at most.
+fn replay_kind(path: &str) -> ReplayKind {
+    let Ok(url) = url::Url::parse(&format!("https://homeserver.invalid{path}")) else {
+        return ReplayKind::Unknown;
+    };
+    if path.is_empty() || !url.path().starts_with("/_matrix/") {
+        return ReplayKind::Unknown;
+    }
+    let query = |key: &str| {
+        url.query_pairs()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value.into_owned())
+    };
+    let listed = url.path().ends_with("/messages")
+        || url.path().ends_with("/threads")
+        || url.path().contains("/relations/");
+    if !listed || query("from").is_some() || query("dir").as_deref() == Some("f") {
+        return ReplayKind::Again;
+    }
+    let need = query("limit")
+        .and_then(|limit| limit.parse::<u32>().ok())
+        .unwrap_or(PAGE_LIMIT)
+        .clamp(1, 1000);
+    ReplayKind::Newest { need }
+}
+
+/// The walk from the room's newest event that stands for `lost` once
+/// asking for it, or for where its walk got to, was refused: a walk going
+/// on starts again from the newest event; one that begins goes through the
+/// room's history past every event the index keeps of the room. `None`
+/// while the index cannot say what it keeps.
+async fn start_walk(
+    active: &Active,
+    lost: &targets::LostPage,
+    walk: Option<targets::Rescan>,
+) -> Option<targets::Rescan> {
+    if let Some(walk) = walk {
+        return Some(targets::Rescan {
+            from: None,
+            seen: 0,
+            ..walk
+        });
+    }
+    let oldest = match active
+        .search
+        .run(Op::Oldest {
+            room_id: lost.room_id.clone(),
+        })
+        .await
+    {
+        Ok(Reply::Oldest(oldest)) => oldest,
+        _ => return None,
+    };
+    Some(targets::Rescan {
+        room_id: lost.room_id.clone(),
+        token: lost.token.clone(),
+        origin: lost.path.clone(),
+        endpoint: None,
+        from: None,
+        // Nothing kept: nothing a deletion could still take.
+        before: oldest.map_or(u64::MAX, |oldest| oldest.min(lost.at)),
+        need: 1,
+        seen: 0,
+    })
+}
+
+/// The lost page asked for again as it was: what it says was redacted, or
 /// why it could not be asked for (`None` while the account is not in the
 /// room, which keeps it held).
-async fn recover_once(
+async fn replay_page(
     active: &Active,
     lost: &targets::LostPage,
 ) -> std::result::Result<Vec<String>, Option<FetchFailure>> {
-    let Some(room) = active.client.get_room(&update_room_id(&lost.room_id)) else {
-        return Err(None);
+    let room = joined_room(active, &lost.room_id)?;
+    if let Some(path) = &lost.path {
+        let answer = get_listed(active, path, None).await?;
+        return Ok(read_answer_targets(active, &room, &answer)
+            .await
+            .into_iter()
+            .collect());
+    }
+    let response = page_of(&active.client, room.room_id(), lost.token.clone())
+        .await
+        .map_err(Some)?;
+    let (_, found) = page_targets(active, &room, &response.chunk).await;
+    Ok(found.into_iter().collect())
+}
+
+/// One page of a walk standing for a lost page (`targets::Rescan`): its
+/// targets are recorded before the walk moves on.
+async fn walk_page(
+    active: &Active,
+    walk: &mut targets::Rescan,
+) -> std::result::Result<Recovered, Option<FetchFailure>> {
+    let room = joined_room(active, &walk.room_id)?;
+    let (found, next, times) = match &walk.endpoint {
+        Some(path) => {
+            let answer = get_listed(active, path, walk.from.as_deref()).await?;
+            let next = ["end", "next_batch"]
+                .iter()
+                .find_map(|key| answer.get(*key).and_then(Value::as_str))
+                .map(str::to_owned);
+            let times: Vec<u64> = answer
+                .get("chunk")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(latest_time)
+                .collect();
+            let found = read_answer_targets(active, &room, &answer).await;
+            (found, next, times)
+        }
+        None => {
+            let response = page_of(&active.client, room.room_id(), walk.from.clone())
+                .await
+                .map_err(Some)?;
+            let times = response
+                .chunk
+                .iter()
+                .map(|event| {
+                    event
+                        .get_field::<u64>("origin_server_ts")
+                        .ok()
+                        .flatten()
+                        .unwrap_or(u64::MAX)
+                })
+                .collect();
+            let (_, found) = page_targets(active, &room, &response.chunk).await;
+            (found, response.end, times)
+        }
     };
+    if next.is_some() && next == walk.from {
+        return Err(Some(FetchFailure {
+            refused: true,
+            ..FetchFailure::from("The homeserver gave the same page of history again.".to_owned())
+        }));
+    }
+    active
+        .search
+        .targets
+        .record_many(&[(walk.room_id.clone(), found.into_iter().collect())])
+        .await
+        .map_err(|error| Some(FetchFailure::from(error)))?;
+    let older = times
+        .into_iter()
+        .filter(|ts| ts.saturating_add(RECOVER_SKEW_MS) < walk.before)
+        .count();
+    walk.seen = walk
+        .seen
+        .saturating_add(u32::try_from(older).unwrap_or(u32::MAX));
+    if walk.seen >= walk.need || next.is_none() {
+        return Ok(Recovered::Done(Vec::new()));
+    }
+    walk.from = next;
+    Ok(Recovered::More)
+}
+
+/// The room `room_id` while the account is in it.
+fn joined_room(active: &Active, room_id: &str) -> std::result::Result<Room, Option<FetchFailure>> {
+    let room = active
+        .client
+        .get_room(&update_room_id(room_id))
+        .ok_or(None)?;
     if not_there(Some(&room)).is_some() {
         return Err(None);
     }
-    let mut redacted = Vec::new();
-    let mut token = lost.token.clone();
-    for _ in 0..RECOVER_PAGES {
-        let from_newest = lost.token.is_none();
-        let response = page_of(&active.client, room.room_id(), token.clone())
-            .await
-            .map_err(Some)?;
-        let (_, found) = page_targets(active, &room, &response.chunk).await;
-        redacted.extend(found);
-        // A page from the room's newest event is found again among the
-        // pages back from the newest event now, down to the first that
-        // reaches before it was asked for.
-        let reached = !from_newest
-            || response.end.is_none()
-            || response.chunk.iter().any(|event| {
-                event
-                    .get_field::<u64>("origin_server_ts")
-                    .ok()
-                    .flatten()
-                    .is_some_and(|ts| ts.saturating_add(RECOVER_SKEW_MS) < lost.at)
-            });
-        if reached {
-            return Ok(redacted);
-        }
-        token = response.end;
+    Ok(room)
+}
+
+/// When an event of a list was last added to: its own time, or that of
+/// the latest event of its thread, which orders a list of threads; the
+/// latest of them. An event with no time counts as new.
+fn latest_time(event: &Value) -> u64 {
+    let own = event.get("origin_server_ts").and_then(Value::as_u64);
+    let thread = event
+        .pointer("/unsigned/m.relations/m.thread/latest_event/origin_server_ts")
+        .and_then(Value::as_u64);
+    match (own, thread) {
+        (Some(own), thread) => own.max(thread.unwrap_or(0)),
+        (None, _) => u64::MAX,
     }
-    Ok(redacted)
+}
+
+/// Asks the homeserver for `path` (a path and query), from `from` where
+/// given in place of the query's own, as the account, once.
+async fn get_listed(
+    active: &Active,
+    path: &str,
+    from: Option<&str>,
+) -> std::result::Result<Value, Option<FetchFailure>> {
+    let url = url::Url::parse(&format!("https://homeserver.invalid{path}"))
+        .map_err(|_| Some(FetchFailure::from("The request cannot be read.".to_owned())))?;
+    let mut query: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(key, _)| from.is_none() || key != "from")
+        .map(|(key, value)| (key.into_owned(), value.into_owned()))
+        .collect();
+    if let Some(from) = from {
+        query.push(("from".to_owned(), from.to_owned()));
+    }
+    let sent = active.send_raw(
+        matrix_sdk::reqwest::Method::GET,
+        url.path(),
+        Some(&query),
+        None,
+    );
+    let answer = matrix_sdk::timeout::timeout(sent, PAGE_DEADLINE)
+        .await
+        .map_err(|_| {
+            Some(FetchFailure::from(
+                "The homeserver did not answer in time.".to_owned(),
+            ))
+        })?;
+    answer.map_err(|error| {
+        let status = error.matrix.as_ref().map(|m| m.status);
+        Some(FetchFailure {
+            limited: error
+                .matrix
+                .as_ref()
+                .is_some_and(|m| m.status == 429 || m.errcode == "M_LIMIT_EXCEEDED"),
+            wait_ms: error
+                .matrix
+                .as_ref()
+                .and_then(|m| m.retry_after_ms)
+                .map(u64::from),
+            // What names an event that is no longer there is refused too.
+            refused: matches!(status, Some(400 | 404)),
+            message: error.message,
+        })
+    })
+}
+
+/// What the events of an answer about `room` say was redacted
+/// ([`answer_targets`]), as they came and, where encrypted, as they
+/// decrypt.
+async fn read_answer_targets(
+    active: &Active,
+    room: &Room,
+    answer: &Value,
+) -> std::collections::BTreeSet<String> {
+    let rules = room.clone_info().room_version_rules_or_default().redaction;
+    let mut found: std::collections::BTreeSet<String> = answer_targets(answer, &rules)
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+    let sealed: Vec<Raw<AnyTimelineEvent>> = answer_events(answer)
+        .into_iter()
+        .filter(|event| is_sealed(event))
+        .filter_map(|event| serde_json::value::to_raw_value(event).ok())
+        .map(Raw::from_json)
+        .collect();
+    if !sealed.is_empty() {
+        for (_, change) in read_page(active, room, &sealed).await {
+            if let Some(Change::Redaction { event_id, .. }) = change {
+                found.insert(event_id);
+            }
+        }
+    }
+    found
 }
 
 /// Moves the revision whenever the SDK says the account's membership of a
@@ -3306,7 +3646,12 @@ async fn fetch(active: &Active, job: &Job) -> std::result::Result<(), FetchFailu
     } else {
         None
     };
-    let walked = walk(job, page, response.end)?;
+    // A homeserver that hands out the same page again will not move past
+    // it: as a token it refuses.
+    let walked = walk(job, page, response.end).map_err(|message| FetchFailure {
+        refused: true,
+        ..FetchFailure::from(message)
+    })?;
     let progress = match job {
         Job::Back { .. } => Progress::Back {
             room_id: room_id.clone(),
@@ -3426,7 +3771,10 @@ async fn history(active: Arc<Active>) {
                 failures.remove(&room_id);
             }
             Err(FetchFailure {
-                message, wait_ms, ..
+                message,
+                wait_ms,
+                refused,
+                ..
             }) => {
                 let count = failures.entry(room_id.clone()).or_default();
                 *count += 1;
@@ -3436,7 +3784,16 @@ async fn history(active: Arc<Active>) {
                     .change(Op::JobFailed {
                         room_id,
                         error: message,
-                        retry_at: retry_at(now_ms(), count, wait_ms),
+                        retry_at: if refused {
+                            refused_retry_at(now_ms(), count, wait_ms)
+                        } else {
+                            retry_at(now_ms(), count, wait_ms)
+                        },
+                        refused,
+                        gap: match &job {
+                            Job::Gap { id, .. } => Some(*id),
+                            Job::Back { .. } => None,
+                        },
                     })
                     .await;
                 if recorded.is_err() {
@@ -4848,6 +5205,12 @@ mod tests {
                         .split(['?', '&'])
                         .any(|part| part == "from=s2")
                     {
+                        // Past the page, the room's first event, for the
+                        // walk that finds a page from the newest event
+                        // again.
+                        if restarted.load(Ordering::SeqCst) && step != "written" {
+                            return Some((200, json!({ "chunk": [], "start": "s2" })));
+                        }
                         // Keep the checkpoint at s2 without replaying the
                         // first page's deletions as a second page.
                         return Some((
@@ -5128,6 +5491,461 @@ mod tests {
         }
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A page of history lost to a stop that cannot be asked for again as
+    /// it was is found by a walk from the room's newest event, which lets
+    /// the room go only past what the page held, or past every event the
+    /// index keeps of the room: a page from the newest event whose room
+    /// gained many pages meanwhile, or an event sent since with an old time;
+    /// a page whose token the homeserver refuses for good, the walk going on
+    /// from where it got to after another stop.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lost_page_is_found_again_past_what_it_held() {
+        lost_page_found_again(Lost::Grown).await;
+        lost_page_found_again(Lost::OldTime).await;
+        lost_page_found_again(Lost::Refused).await;
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Lost {
+        /// From the newest event; sixty pages came since.
+        Grown,
+        /// From the newest event; an event since has the oldest time.
+        OldTime,
+        /// From a token the homeserver refuses after the stop.
+        Refused,
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    async fn lost_page_found_again(case: Lost) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use matrix_sdk::ruma::RoomId;
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let now = now_ms();
+        let event = |id: &str, ts: u64| {
+            json!({
+                "type": "m.room.message", "event_id": id, "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": ts,
+                "content": { "msgtype": "m.text", "body": format!("zqxwalked {id}") },
+            })
+        };
+        let redaction = json!({
+            "type": "m.room.redaction", "event_id": "$r", "room_id": HALL,
+            "sender": "@other:example.org", "origin_server_ts": 5,
+            "redacts": "$old", "content": { "redacts": "$old" },
+        });
+        // The page the stop lost, and the room as it is after.
+        let lost_page = json!({
+            "chunk": [redaction, event("$m", 1)], "start": "s1", "end": "s2",
+        });
+        let restarted = Arc::new(AtomicBool::new(false));
+        let refusals = Arc::new(AtomicUsize::new(0));
+        let hold_walk = Arc::new(AtomicBool::new(case == Lost::Refused));
+        let held_walk = Arc::new(AtomicBool::new(false));
+        let froms = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let (restarted, refusals) = (restarted.clone(), refusals.clone());
+            let (hold_walk, held_walk, froms) =
+                (hold_walk.clone(), held_walk.clone(), froms.clone());
+            move |received| {
+                let path = received.path.as_str();
+                if received.method == "POST" && path.contains("/join") {
+                    return Some((200, json!({ "room_id": HALL })));
+                }
+                if received.method != "GET" || !path.ends_with("/messages") {
+                    return None;
+                }
+                let from = received
+                    .target
+                    .split_once('?')
+                    .and_then(|(_, query)| {
+                        url::form_urlencoded::parse(query.as_bytes())
+                            .find(|(key, _)| key == "from")
+                            .map(|(_, value)| value.into_owned())
+                    })
+                    .unwrap_or_default();
+                if !restarted.load(Ordering::SeqCst) {
+                    return Some((200, lost_page.clone()));
+                }
+                froms.lock().unwrap().push(from.clone());
+                let empty = json!({ "chunk": [], "start": from });
+                Some(match (case, from.as_str()) {
+                    (Lost::Refused, "t-dead") => {
+                        refusals.fetch_add(1, Ordering::SeqCst);
+                        (
+                            400,
+                            json!({ "errcode": "M_INVALID_PARAM", "error": "Invalid token" }),
+                        )
+                    }
+                    (Lost::Refused, "") => (
+                        200,
+                        json!({
+                            "chunk": [redaction, event("$new", now)], "start": "w0", "end": "w1",
+                        }),
+                    ),
+                    (Lost::Refused, "w1") => {
+                        if hold_walk.load(Ordering::SeqCst) {
+                            held_walk.store(true, Ordering::SeqCst);
+                            while hold_walk.load(Ordering::SeqCst) {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                        }
+                        (
+                            200,
+                            json!({ "chunk": [event("$older", 1)], "start": "w1", "end": "w2" }),
+                        )
+                    }
+                    (Lost::Grown | Lost::OldTime, "") => {
+                        let first = if case == Lost::OldTime {
+                            event("$forged", 0)
+                        } else {
+                            event("$n0", now)
+                        };
+                        (200, json!({ "chunk": [first], "start": "n0", "end": "n1" }))
+                    }
+                    (Lost::Grown | Lost::OldTime, from) if from.starts_with('n') => {
+                        let n: u32 = from[1..].parse().unwrap();
+                        if n <= 60 {
+                            (
+                                200,
+                                json!({
+                                    "chunk": [event(&format!("$n{n}"), now)],
+                                    "start": from,
+                                    "end": format!("n{}", n + 1),
+                                }),
+                            )
+                        } else {
+                            (200, lost_page.clone())
+                        }
+                    }
+                    _ => (200, empty),
+                })
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        said("$old", HALL, "zqxsecret"),
+                        said("$keep", HALL, "zqxkept")
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    active.search.seen(),
+                    None,
+                )
+                .await
+        );
+        let job = Job::Back {
+            room_id: HALL.to_owned(),
+            token: (case == Lost::Refused).then(|| "t-dead".to_owned()),
+            epoch: 0,
+        };
+        let reached = Arc::new(Notify::new());
+        *active.search.stop_fetch_at.lock().unwrap() = Some(("answered", reached.clone()));
+        let fetching = tokio::spawn({
+            let (active, job) = (active.clone(), job.clone());
+            async move {
+                let _ = fetch(&active, &job).await;
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(20), reached.notified())
+            .await
+            .expect("the page was answered");
+        fetching.abort();
+        let _ = fetching.await;
+        drop(active);
+
+        let what = format!("{case:?}");
+        let held = |active: &Active| {
+            active
+                .search
+                .targets
+                .pending_rooms()
+                .is_none_or(|pending| pending.contains(HALL))
+        };
+        restarted.store(true, Ordering::SeqCst);
+        let (mut account, mut active) = crate::account::auth::tests::restarted(account, &dir).await;
+        active.search.known_for_tests().await;
+        assert!(held(&active), "{what}: not held at the start");
+        if case == Lost::Refused {
+            // Refused a few times, then walked from the newest event; the
+            // app stops with the walk's second page on its way.
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            while !held_walk.load(Ordering::SeqCst) {
+                assert!(tokio::time::Instant::now() < deadline, "{what}: not walked");
+                assert!(held(&active), "{what}: let go while refused");
+                sleep(Duration::from_millis(25)).await;
+            }
+            assert_eq!(refusals.load(Ordering::SeqCst), RECOVER_REFUSALS as usize);
+            froms.lock().unwrap().clear();
+            (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+            hold_walk.store(false, Ordering::SeqCst);
+            active.search.known_for_tests().await;
+            assert!(held(&active), "{what}: not held after the second stop");
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while held(&active) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what}: the room stayed held, asked from {:?}",
+                froms.lock().unwrap()
+            );
+            sleep(Duration::from_millis(25)).await;
+        }
+        let known = active
+            .search_known_redacted(HALL, vec!["$old".to_owned()])
+            .await
+            .unwrap_or_default();
+        assert!(
+            known.contains("$old"),
+            "{what}: let go before the page's deletion"
+        );
+        assert_eq!(
+            count_of(&active.search, &[HALL], "zqxsecret").await,
+            0,
+            "{what}"
+        );
+        assert_eq!(
+            count_of(&active.search, &[HALL], "zqxkept").await,
+            1,
+            "{what}"
+        );
+        let froms = froms.lock().unwrap().clone();
+        match case {
+            Lost::Refused => {
+                // Gone on from where it got to, never asking for the
+                // refused page again.
+                assert_eq!(froms.first().map(String::as_str), Some("w1"), "{froms:?}");
+                assert!(!froms.iter().any(|from| from == "t-dead"), "{froms:?}");
+                assert_eq!(refusals.load(Ordering::SeqCst), RECOVER_REFUSALS as usize);
+            }
+            Lost::Grown | Lost::OldTime => {
+                assert!(froms.iter().any(|from| from == "s2"), "{what}: {froms:?}");
+            }
+        }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fetch of the SDK's stopped with its answer on the way leaves its
+    /// room held at the next start, its index kept, until it was asked for
+    /// again and what that says was deleted is recorded; one the homeserver
+    /// refuses is stood for by a walk through the room's history.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fetch_of_the_sdk_s_stopped_on_its_way_is_asked_for_again() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use matrix_sdk::ruma::{RoomId, event_id, uint};
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let restarted = Arc::new(AtomicBool::new(false));
+        let (context_asked, event_asked) =
+            (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let redaction = |id: &str, of: &str| {
+            json!({
+                "type": "m.room.redaction", "event_id": id, "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 5,
+                "redacts": of, "content": { "redacts": of },
+            })
+        };
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in({
+            let restarted = restarted.clone();
+            let (context_asked, event_asked) = (context_asked.clone(), event_asked.clone());
+            move |received| {
+                let path = received.path.as_str();
+                if received.method == "POST" && path.contains("/join") {
+                    return Some((200, json!({ "room_id": HALL })));
+                }
+                if received.method != "GET" {
+                    return None;
+                }
+                let again = restarted.load(Ordering::SeqCst);
+                if path.contains("/context/") {
+                    context_asked.fetch_add(1, Ordering::SeqCst);
+                    while !restarted.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    if !again {
+                        return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "gone" })));
+                    }
+                    assert!(received.target.contains("limit=2"), "{}", received.target);
+                    return Some((
+                        200,
+                        json!({
+                            "event": {
+                                "type": "m.room.message", "event_id": "$center", "room_id": HALL,
+                                "sender": "@other:example.org", "origin_server_ts": 4,
+                                "content": { "msgtype": "m.text", "body": "center" },
+                            },
+                            "events_before": [redaction("$r1", "$old1")],
+                            "events_after": [], "state": [],
+                        }),
+                    ));
+                }
+                if path.contains("/event/") {
+                    event_asked.fetch_add(1, Ordering::SeqCst);
+                    while !restarted.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    return Some((404, json!({ "errcode": "M_NOT_FOUND", "error": "gone" })));
+                }
+                if path.ends_with("/messages") && again {
+                    // The room's history, for the event refused.
+                    return Some((
+                        200,
+                        json!({ "chunk": [redaction("$r2", "$old2")], "start": "s0" }),
+                    ));
+                }
+                None
+            }
+        })
+        .await;
+        let hall = RoomId::parse(HALL).unwrap();
+        active.client.join_room_by_id(&hall).await.expect("joined");
+        active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        assert!(
+            active
+                .search
+                .apply(
+                    vec![
+                        said("$old1", HALL, "zqxfirst"),
+                        said("$old2", HALL, "zqxsecond"),
+                        said("$keep", HALL, "zqxkept"),
+                    ],
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    active.search.seen(),
+                    None,
+                )
+                .await
+        );
+        // Both are on their way when the app stops.
+        let room = active.client.get_room(&hall).unwrap();
+        let fetching = tokio::spawn({
+            let room = room.clone();
+            async move {
+                let _ = futures_util::join!(
+                    room.event_with_context(event_id!("$center"), false, uint!(2), None),
+                    room.event(event_id!("$gone"), None),
+                );
+            }
+        });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while context_asked.load(Ordering::SeqCst) == 0 || event_asked.load(Ordering::SeqCst) == 0 {
+            assert!(tokio::time::Instant::now() < deadline, "not asked for");
+            sleep(Duration::from_millis(10)).await;
+        }
+        fetching.abort();
+        let _ = fetching.await;
+        drop((room, active));
+
+        let held = |active: &Active| {
+            active
+                .search
+                .targets
+                .pending_rooms()
+                .is_none_or(|pending| pending.contains(HALL))
+        };
+        restarted.store(true, Ordering::SeqCst);
+        let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
+        active.search.known_for_tests().await;
+        assert!(held(&active), "not held at the start");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while held(&active) {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the room stayed held"
+            );
+            sleep(Duration::from_millis(25)).await;
+        }
+        let known = active
+            .search_known_redacted(HALL, vec!["$old1".to_owned(), "$old2".to_owned()])
+            .await
+            .unwrap_or_default();
+        assert_eq!(
+            known.len(),
+            2,
+            "let go before the fetches' deletions: {known:?}"
+        );
+        assert_eq!(count_of(&active.search, &[HALL], "zqxfirst").await, 0);
+        assert_eq!(count_of(&active.search, &[HALL], "zqxsecond").await, 0);
+        assert_eq!(count_of(&active.search, &[HALL], "zqxkept").await, 1);
+        assert_eq!(
+            context_asked.load(Ordering::SeqCst),
+            2,
+            "asked for again once"
+        );
+        assert_eq!(
+            event_asked.load(Ordering::SeqCst),
+            1 + RECOVER_REFUSALS as usize,
+            "refused, then given up"
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_lost_fetch_is_asked_for_again_by_what_its_request_names() {
+        let room = "/_matrix/client/v3/rooms/!r:x";
+        for (path, kind) in [
+            (format!("{room}/event/$e"), ReplayKind::Again),
+            (format!("{room}/context/$e?limit=5"), ReplayKind::Again),
+            (
+                format!("{room}/messages?from=t1&dir=b&limit=20"),
+                ReplayKind::Again,
+            ),
+            (format!("{room}/messages?dir=f&limit=20"), ReplayKind::Again),
+            (
+                format!("{room}/messages?dir=b&limit=20"),
+                ReplayKind::Newest { need: 20 },
+            ),
+            (
+                "/_matrix/client/v1/rooms/!r:x/relations/$root/m.thread?dir=b".to_owned(),
+                ReplayKind::Newest { need: PAGE_LIMIT },
+            ),
+            (
+                "/_matrix/client/v1/rooms/!r:x/relations/$root?from=n&dir=b".to_owned(),
+                ReplayKind::Again,
+            ),
+            (
+                "/_matrix/client/v1/rooms/!r:x/threads?limit=3".to_owned(),
+                ReplayKind::Newest { need: 3 },
+            ),
+            (String::new(), ReplayKind::Unknown),
+            ("rooms/!r:x/event".to_owned(), ReplayKind::Unknown),
+        ] {
+            assert_eq!(replay_kind(&path), kind, "{path}");
+        }
+        // A thread is as new as its latest event.
+        let root = serde_json::json!({
+            "origin_server_ts": 1,
+            "unsigned": { "m.relations": { "m.thread": { "latest_event": {
+                "origin_server_ts": 9,
+            } } } },
+        });
+        assert_eq!(latest_time(&root), 9);
+        assert_eq!(latest_time(&serde_json::json!({})), u64::MAX);
     }
 
     /// An index that exists but cannot answer now may know an event

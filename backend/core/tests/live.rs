@@ -23096,6 +23096,272 @@ async fn stopping_while_history_is_fetched_keeps_the_room_index() {
     backend.shutdown().await;
 }
 
+/// The homeserver refuses, for good, the token the search index was asking
+/// for the next page of a room's history with, while the app stops with
+/// that page on its way. The next start holds the room, keeping its index,
+/// asks for the page a few times, then reads the room's history again from
+/// its newest event instead, and lets the room go; the walk back starts
+/// again from the newest event too. Every message ends up indexed once,
+/// and the room's history is complete.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_event() {
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+    const TOTAL: u64 = 350;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 15, "this test needs a fifteenth account");
+    let account = &accounts[14];
+    let room_id = logbook(&homeserver, account, "Refused logbook", TOTAL).await;
+
+    // Before the stop: each page of the index's names, as where the next
+    // one starts, a token of the proxy's own, which the homeserver never
+    // hands out, and the first page asked for from such a token never comes
+    // back. After the stop: that token is refused, everything else goes
+    // through as the homeserver answers it.
+    let dead = Arc::new(std::sync::Mutex::new(None::<String>));
+    let phase = Arc::new(AtomicU8::new(0));
+    let (hung, refused, made) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let proxy = Proxy::start(&homeserver, {
+        let (dead, phase) = (dead.clone(), phase.clone());
+        let (hung, refused, made) = (hung.clone(), refused.clone(), made.clone());
+        // Only this test's backend talks to this proxy, and only the index
+        // asks for pages of a hundred.
+        move |request| {
+            if request.method != "GET"
+                || !request.path.ends_with("/messages")
+                || !request.query.contains("limit=100")
+            {
+                return Verdict::Forward;
+            }
+            let from = url::form_urlencoded::parse(request.query.as_bytes())
+                .find(|(key, _)| key == "from")
+                .map(|(_, value)| value.into_owned());
+            if phase.load(Ordering::SeqCst) == 1 {
+                if from.is_some() && from == *dead.lock().unwrap() {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                    return Verdict::Answer(
+                        400,
+                        json!({ "errcode": "M_INVALID_PARAM", "error": "Invalid token" }),
+                    );
+                }
+                return Verdict::Forward;
+            }
+            if let Some(from) = from.filter(|from| from.starts_with("dirac-dead-")) {
+                *dead.lock().unwrap() = Some(from);
+                hung.fetch_add(1, Ordering::SeqCst);
+                return Verdict::Hang;
+            }
+            let made = made.clone();
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if body["end"].is_string() {
+                    let n = made.fetch_add(1, Ordering::SeqCst);
+                    body["end"] = json!(format!("dirac-dead-{n}"));
+                }
+                (status, body)
+            }))
+        }
+    })
+    .await;
+    let dir = data_dir("search-refused");
+    let mut backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, account).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.unsubscribe(rooms);
+    let index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    stored_index_choice(&mut ui, &me, true).await;
+    ui.wait(index, "the index to be on", |r| {
+        (r.value.get("unavailable").is_none_or(Value::is_null)
+            && r.value["settled"] == true
+            && r.value["enabled"] == true)
+            .then_some(())
+    })
+    .await;
+    pick_for_search(&mut ui, &me, &room_id).await;
+    let (before, _) = ui
+        .until_within(
+            std::time::Duration::from_secs(120),
+            "a page that goes on from another to be on its way",
+            |ui| {
+                room_indexed(&ui.replica(index).value, &room_id)
+                    .filter(|_| hung.load(Ordering::SeqCst) > 0)
+            },
+        )
+        .await;
+    let in_room = p::search::SearchFilter {
+        rooms: vec![room_id.clone()],
+        terms: "logbook".to_owned(),
+        ..Default::default()
+    };
+    assert_eq!(
+        indexed_count(&mut ui, &me, &in_room).await,
+        before,
+        "searched before the stop"
+    );
+
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+    phase.store(1, Ordering::SeqCst);
+    backend = start(&dir).await;
+    ui = Ui::connect(&backend);
+    let index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    // Held while the lost page is asked for, its index kept.
+    let (kept, _) = ui
+        .wait(index, "the index to open again", |r| {
+            room_indexed(&r.value, &room_id)
+        })
+        .await;
+    assert!(
+        kept >= before,
+        "the stop lost the room's index: {kept} < {before}"
+    );
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while refused.load(Ordering::SeqCst) < 3 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the lost page was not asked for again"
+        );
+        assert_eq!(
+            indexed_count(&mut ui, &me, &in_room).await,
+            0,
+            "searched while its lost page was not found again"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    // Then let go, the history complete, each message once.
+    let said = std::cell::Cell::new(std::time::Instant::now());
+    let (messages, _) = ui
+        .until_within(
+            std::time::Duration::from_secs(400),
+            "the room's history to be complete",
+            |ui| {
+                let state = &ui.replica(index).value;
+                if said.get().elapsed() > std::time::Duration::from_secs(30) {
+                    said.set(std::time::Instant::now());
+                    let room = state["rooms"]
+                        .as_array()
+                        .and_then(|rooms| rooms.iter().find(|room| room["roomId"] == room_id));
+                    eprintln!(
+                        "refused {} times so far; the room: {room:?}",
+                        refused.load(Ordering::SeqCst)
+                    );
+                }
+                room_indexed(state, &room_id).filter(|(_, complete)| *complete)
+            },
+        )
+        .await;
+    assert_eq!(messages, TOTAL);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    while indexed_count(&mut ui, &me, &in_room).await != TOTAL {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the room stayed held"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let refusals = refused.load(Ordering::SeqCst);
+    assert!(
+        refusals >= 5,
+        "the refused page was given up after {refusals} tries"
+    );
+    eprintln!("the refused page was asked for {refusals} times in all");
+    backend.shutdown().await;
+}
+
+/// How many messages a search for `filter` counts, as the UI would ask.
+async fn indexed_count(ui: &mut Ui, account: &str, filter: &p::search::SearchFilter) -> u64 {
+    ui.request::<p::SearchCount>(Some(account), filter.clone())
+        .await
+        .count
+}
+
+/// Writes a new encrypted room of `total` messages ("<name> entry <n>") as
+/// another device of `account`, a rate limit waited out: its ID.
+async fn logbook(homeserver: &str, account: &TestAccount, name: &str, total: u64) -> String {
+    let http = matrix_sdk::reqwest::Client::new();
+    let call =
+        |method: matrix_sdk::reqwest::Method, path: String, token: Option<&str>, body: Value| {
+            let mut request = http
+                .request(method, format!("{homeserver}/_matrix/client/v3{path}"))
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+            if let Some(token) = token {
+                request = request.bearer_auth(token);
+            }
+            async move {
+                loop {
+                    let answer = request.try_clone().unwrap().send().await.unwrap();
+                    let status = answer.status().as_u16();
+                    let body: Value = serde_json::from_slice(&answer.bytes().await.unwrap())
+                        .unwrap_or(Value::Null);
+                    if status == 429 {
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    assert_eq!(status, 200, "{path}: {body}");
+                    return body;
+                }
+            }
+        };
+    let session = call(
+        matrix_sdk::reqwest::Method::POST,
+        "/login".to_owned(),
+        None,
+        json!({
+            "type": "m.login.password",
+            "identifier": { "type": "m.id.user", "user": account.user },
+            "password": account.password,
+        }),
+    )
+    .await;
+    let token = session["access_token"].as_str().unwrap().to_owned();
+    let created = call(
+        matrix_sdk::reqwest::Method::POST,
+        "/createRoom".to_owned(),
+        Some(&token),
+        json!({
+            "name": name,
+            "preset": "private_chat",
+            "initial_state": [{
+                "type": "m.room.encryption", "state_key": "",
+                "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+            }],
+        }),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().unwrap().to_owned();
+    let run = dirac_core::util::random_id();
+    for first in (1..=total).step_by(25) {
+        futures_util::future::join_all((first..(first + 25).min(total + 1)).map(|n| {
+            call(
+                matrix_sdk::reqwest::Method::PUT,
+                format!(
+                    "/rooms/{}/send/m.room.message/logbook-{run}-{n}",
+                    urlencoding(&room_id)
+                ),
+                Some(&token),
+                json!({ "msgtype": "m.text", "body": format!("{name} entry {n}") }),
+            )
+        }))
+        .await;
+    }
+    room_id
+}
+
 fn urlencoding(text: &str) -> String {
     text.bytes()
         .map(|byte| match byte {

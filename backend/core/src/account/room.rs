@@ -1528,9 +1528,11 @@ impl Active {
         let request = get_room_event::v3::Request::new(room.room_id().to_owned(), found.clone());
         // Written down as the SDK's own fetches are: a deletion the copy
         // fetched now is the first to tell is not lost if the app stops.
+        let replay = room.redaction_replay(&request).await;
         let fetched = room
             .capture_redaction_targets(
                 "event",
+                replay,
                 std::future::IntoFuture::into_future(self.client.send(request)),
                 |response, rules, out| targets_of_json(response.event.json(), rules, out),
             )

@@ -186,6 +186,18 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
         Ok(())
     }
 
+    /// Where the walk that finds the lost page `seq` again got to
+    /// (`Rescan`), as an earlier run kept it; `None` where none was kept.
+    async fn rescan(&self, _seq: u64) -> Result<Option<Rescan>, String> {
+        Ok(None)
+    }
+
+    /// Keeps where the walk that finds the lost page `seq` again got to,
+    /// or, with `None`, that it is done with.
+    async fn set_rescan(&self, _seq: u64, _rescan: Option<&Rescan>) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Records the targets the fetch begun as `intent` brought, then lets
     /// go of the intent.
     async fn finish_fetch(
@@ -274,6 +286,46 @@ pub(crate) struct LostPage {
     pub(crate) token: Option<String>,
     /// When it was asked for, in milliseconds since the epoch.
     pub(crate) at: u64,
+    /// For a fetch of the SDK's, not a page of the index's own: its `GET`
+    /// request's path and query (`FetchReplay`), empty where it is not
+    /// known.
+    pub(crate) path: Option<String>,
+}
+
+/// A walk from a room's newest event that stands for a lost page that
+/// cannot be asked for again as it was: one asked for from the room's
+/// newest event, which has moved since, or one whose token the homeserver
+/// refuses. It reads the room's history (or the lost fetch's own list,
+/// `endpoint`) back from its newest event, each page's targets recorded as
+/// it goes, until it is past `need` events sent before `before`, or at the
+/// first. Kept with the page's
+/// intent (`TargetStore::set_rescan`), so that a stop goes on from where it
+/// got to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Rescan {
+    /// The lost page it stands for: its room, where it started, and the
+    /// request of a fetch of the SDK's (`LostPage::path`).
+    pub(crate) room_id: String,
+    pub(crate) token: Option<String>,
+    #[serde(default)]
+    pub(crate) origin: Option<String>,
+    /// The `GET` request whose pages it reads, from its newest one on:
+    /// the lost fetch's own, where that pages back from the newest event
+    /// itself; `None` for the room's history (`/messages`).
+    #[serde(default)]
+    pub(crate) endpoint: Option<String>,
+    /// Where the walk goes on; `None` at the room's newest event.
+    pub(crate) from: Option<String>,
+    /// In milliseconds since the epoch.
+    pub(crate) before: u64,
+    pub(crate) need: u32,
+    /// How many events sent before `before` it went past.
+    pub(crate) seen: u32,
+}
+
+/// Where the walk standing for a lost page is kept (`Rescan`).
+fn rescan_key(seq: u64) -> Vec<u8> {
+    format!("dirac.search.rescan.{seq}").into_bytes()
 }
 
 /// How a page of history is asked for again (`SdkTargets::begin_fetch`),
@@ -948,20 +1000,38 @@ impl TargetStore for SdkTargets {
     }
 
     async fn lost_pages(&self) -> Result<Vec<LostPage>, String> {
+        use matrix_sdk_base::store::redaction_targets::FetchReplay;
         let lost = self.sdk.lost().await.map_err(|e| e.to_string())?;
         Ok(lost
             .into_iter()
-            .filter(|lost| lost.operation == HISTORY)
             .map(|lost| {
-                // One that cannot be read is asked for from the newest
-                // event, as of now, as far back as it takes.
-                let replay = serde_json::from_str::<Replay>(&lost.replay)
-                    .unwrap_or(Replay { from: None, at: 0 });
-                LostPage {
-                    seq: lost.seq,
-                    room_id: lost.room_id.to_string(),
-                    token: replay.from,
-                    at: replay.at,
+                if lost.operation == HISTORY {
+                    // One that cannot be read is asked for from the newest
+                    // event, as of now, as far back as it takes.
+                    let replay = serde_json::from_str::<Replay>(&lost.replay)
+                        .unwrap_or(Replay { from: None, at: 0 });
+                    LostPage {
+                        seq: lost.seq,
+                        room_id: lost.room_id.to_string(),
+                        token: replay.from,
+                        at: replay.at,
+                        path: None,
+                    }
+                } else {
+                    // One that cannot be read stands for nothing known:
+                    // the room's whole history is read again.
+                    let replay =
+                        serde_json::from_str::<FetchReplay>(&lost.replay).unwrap_or(FetchReplay {
+                            path: String::new(),
+                            at: 0,
+                        });
+                    LostPage {
+                        seq: lost.seq,
+                        room_id: lost.room_id.to_string(),
+                        token: None,
+                        at: replay.at,
+                        path: Some(replay.path),
+                    }
                 }
             })
             .collect())
@@ -996,6 +1066,32 @@ impl TargetStore for SdkTargets {
         }
         let _writing = Box::pin(self.write_lock()).await?;
         self.sdk.record(write).await.map_err(|e| e.to_string())
+    }
+
+    async fn rescan(&self, seq: u64) -> Result<Option<Rescan>, String> {
+        let kept = self
+            .client
+            .state_store()
+            .get_custom_value(&rescan_key(seq))
+            .await
+            .map_err(|e| e.to_string())?;
+        // One that cannot be read starts again from the newest event.
+        Ok(kept.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+    }
+
+    async fn set_rescan(&self, seq: u64, rescan: Option<&Rescan>) -> Result<(), String> {
+        let store = self.client.state_store();
+        match rescan {
+            Some(rescan) => store
+                .set_custom_value(&rescan_key(seq), serde_json::to_vec(rescan).unwrap())
+                .await
+                .map(|_| ()),
+            None => store
+                .remove_custom_value(&rescan_key(seq))
+                .await
+                .map(|_| ()),
+        }
+        .map_err(|e| e.to_string())
     }
 
     async fn finish_fetch(

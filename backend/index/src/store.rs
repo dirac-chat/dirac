@@ -28,8 +28,8 @@ use serde_json::json;
 
 use crate::{
     model::{
-        Body, Change, Choice, Edit, Head, Job, Message, MessageKind, Op, Progress, Reaction, Reply,
-        Sealed,
+        Body, Change, Choice, Edit, Head, Job, Message, MessageKind, Op, Progress,
+        REFUSALS_BEFORE_RESTART, Reaction, Reply, Sealed,
     },
     text,
 };
@@ -512,14 +512,13 @@ impl Index {
                 room_id,
                 error,
                 retry_at,
+                refused,
+                gap,
             } => {
-                self.conn.execute(
-                    "UPDATE rooms SET failures = failures + 1, error = ?2, retry_at = ?3 \
-                     WHERE room_id = ?1 AND retry_at <> ?3",
-                    params![room_id, error, retry_at as i64],
-                )?;
+                self.job_failed(&room_id, &error, retry_at, refused, gap)?;
                 Reply::Done
             }
+            Op::Oldest { room_id } => Reply::Oldest(self.oldest(&room_id)?),
             Op::SealedOf {
                 session_ids,
                 after,
@@ -783,6 +782,7 @@ impl Index {
                 done,
                 ..
             }) => {
+                tx.execute("DELETE FROM meta WHERE key = ?1", [refused_key(room_id)])?;
                 tx.execute(
                     "UPDATE rooms SET back_token = ?2, back_state = ?3, failures = 0, \
                      error = NULL, retry_at = 0, \
@@ -805,6 +805,7 @@ impl Index {
                     )?;
                 }
                 if let Some(room) = room {
+                    tx.execute("DELETE FROM meta WHERE key = ?1", [refused_key(&room)])?;
                     tx.execute(
                         "UPDATE rooms SET failures = 0, error = NULL, retry_at = 0, \
                          turn = (SELECT COALESCE(MAX(turn), 0) + 1 FROM rooms) \
@@ -1098,6 +1099,69 @@ impl Index {
         self.next_epoch()?;
         self.finish_removal(true)?;
         Ok(cut)
+    }
+
+    /// See [`Op::JobFailed`]. The refusals in a row are counted per room
+    /// (`refused:<room>` in `meta`), and the count ends with any page the
+    /// room's history writes.
+    fn job_failed(
+        &mut self,
+        room_id: &str,
+        error: &str,
+        retry_at: u64,
+        refused: bool,
+        gap: Option<i64>,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        let counted = tx.execute(
+            "UPDATE rooms SET failures = failures + 1, error = ?2, retry_at = ?3 \
+             WHERE room_id = ?1 AND retry_at <> ?3",
+            params![room_id, error, retry_at as i64],
+        )? > 0;
+        if counted && refused {
+            let key = refused_key(room_id);
+            let refusals = number_in(&tx, &key)? + 1;
+            if refusals >= REFUSALS_BEFORE_RESTART {
+                match gap {
+                    Some(id) => {
+                        tx.execute(
+                            "UPDATE gaps SET token = NULL WHERE id = ?1 AND room_id = ?2",
+                            params![id, room_id],
+                        )?;
+                    }
+                    None => {
+                        tx.execute(
+                            "UPDATE rooms SET back_token = NULL WHERE room_id = ?1 \
+                             AND back_state < 2",
+                            [room_id],
+                        )?;
+                    }
+                }
+                tx.execute(
+                    "UPDATE rooms SET failures = 0, error = NULL, retry_at = 0 WHERE room_id = ?1",
+                    [room_id],
+                )?;
+                tx.execute("DELETE FROM meta WHERE key = ?1", [&key])?;
+            } else {
+                set_meta_in(&tx, &key, &refusals.to_string())?;
+            }
+        }
+        tx.commit()
+    }
+
+    /// See [`Op::Oldest`].
+    fn oldest(&self, room_id: &str) -> Result<Option<u64>> {
+        self.conn
+            .query_row(
+                "SELECT MIN(ts) FROM (\
+                 SELECT MIN(ts) AS ts FROM messages WHERE room_id = ?1 \
+                 UNION ALL SELECT MIN(ts) FROM edits WHERE room_id = ?1 \
+                 UNION ALL SELECT MIN(ts) FROM reactions WHERE room_id = ?1 \
+                 UNION ALL SELECT MIN(ts) FROM sealed WHERE room_id = ?1)",
+                [room_id],
+                |r| r.get::<_, Option<i64>>(0),
+            )
+            .map(|ts| ts.map(|ts| ts.max(0) as u64))
     }
 
     fn next_job(&self, now: u64) -> Result<Option<Job>> {
@@ -1903,6 +1967,12 @@ fn insert_gap(tx: &Transaction<'_>, room_id: &str, token: Option<&str>) -> Resul
     Ok(())
 }
 
+/// Where the refusals in a row of a room's history are counted
+/// (`Op::JobFailed`).
+fn refused_key(room_id: &str) -> String {
+    format!("refused:{room_id}")
+}
+
 fn is_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
     tx.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM redacted WHERE event_id = ?1 AND room_id = ?2)",
@@ -2495,6 +2565,7 @@ fn purge(tx: &Transaction<'_>, room_id: &str, tombstones: bool) -> Result<()> {
     if tombstones {
         tx.execute("DELETE FROM redacted WHERE room_id = ?1", [room_id])?;
     }
+    tx.execute("DELETE FROM meta WHERE key = ?1", [refused_key(room_id)])?;
     rebuild_emoji(tx)?;
     Ok(())
 }

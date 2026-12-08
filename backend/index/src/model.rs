@@ -339,13 +339,29 @@ pub enum Op {
     NextJob {
         now: u64,
     },
-    /// A job failed; its room is tried again at `retry_at`.
     /// A job failed and is tried again at `retry_at`. The same report twice
-    /// counts once.
+    /// counts once. With `refused`, the homeserver refused the page itself
+    /// (its token, most likely): after [`REFUSALS_BEFORE_RESTART`] such
+    /// reports in a row, the job starts again from the room's newest event
+    /// at once, the stretch to fill (`gap`) or the walk back, keeping what
+    /// the index has: what is fetched again is there already, and goes in
+    /// once.
     JobFailed {
         room_id: String,
         error: String,
         retry_at: u64,
+        #[serde(default)]
+        refused: bool,
+        /// The stretch the failed job was filling; `None` for the walk
+        /// back.
+        #[serde(default)]
+        gap: Option<i64>,
+    },
+    /// The time of the oldest event the index keeps anything of in
+    /// `room_id`, a message, an edit, a reaction or one waiting for its
+    /// key: `Reply::Oldest`.
+    Oldest {
+        room_id: String,
     },
     /// The sealed events of these sessions, a page at a time: `limit` at
     /// most, after the event ID `after`.
@@ -399,4 +415,10 @@ pub enum Reply {
     Strings(Vec<String>),
     Emoji(Vec<EmojiAlias>),
     Hit(Option<SearchHit>),
+    /// A time, `None` where there is none.
+    Oldest(Option<u64>),
 }
+
+/// How many refusals of a job's page in a row start the job again from the
+/// room's newest event (`Op::JobFailed`).
+pub const REFUSALS_BEFORE_RESTART: u64 = 5;

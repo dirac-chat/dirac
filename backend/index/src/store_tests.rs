@@ -880,6 +880,8 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
             room_id: ROOM.to_owned(),
             error: "timeout".to_owned(),
             retry_at: 100,
+            refused: false,
+            gap: None,
         })
         .unwrap();
     assert_eq!(index.next_job(50).unwrap(), None);
@@ -1236,6 +1238,8 @@ fn a_request_asked_twice_counts_once() {
             room_id: ROOM.to_owned(),
             error: "no".to_owned(),
             retry_at: 2000,
+            refused: false,
+            gap: None,
         },
     ] {
         index.handle(op.clone()).unwrap();
@@ -2585,4 +2589,174 @@ fn an_index_of_the_last_schema_keeps_what_it_holds() {
     assert_eq!(find(&index, filter("zqxwhileoff")), Vec::<String>::new());
     drop(index);
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A page the homeserver refuses again and again (a token it no longer
+/// takes) is not asked for forever: after a few refusals in a row the walk
+/// back, or the stretch to fill, starts again from the room's newest event,
+/// with everything the index has kept, and fetched again goes in once.
+#[test]
+fn a_refused_page_starts_its_job_again_from_the_newest_event() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    let back = |token: &str| Progress::Back {
+        room_id: ROOM.to_owned(),
+        token: Some(token.to_owned()),
+        done: false,
+        epoch: 1,
+    };
+    index
+        .apply(
+            &[
+                Change::Message(message("$9", ROOM, ALICE, 9_000, "zqxnewest")),
+                Change::Message(message("$5", ROOM, ALICE, 5_000, "zqxolder")),
+                Change::Redaction {
+                    room_id: ROOM.to_owned(),
+                    event_id: "$7".to_owned(),
+                },
+            ],
+            &[Head {
+                room_id: ROOM.to_owned(),
+                event_id: "$9".to_owned(),
+                ts: 9_000,
+            }],
+            Some(&back("dead")),
+        )
+        .unwrap();
+    let refused = |index: &mut Index, at: u64, gap: Option<i64>| {
+        index
+            .handle(Op::JobFailed {
+                room_id: ROOM.to_owned(),
+                error: "refused".to_owned(),
+                retry_at: at,
+                refused: true,
+                gap,
+            })
+            .unwrap();
+    };
+    let back_token = |index: &Index| index_room(index).progress.back_token;
+    // Other failures and a report given twice count nothing; a page
+    // written in between starts the count again.
+    index
+        .handle(Op::JobFailed {
+            room_id: ROOM.to_owned(),
+            error: "timeout".to_owned(),
+            retry_at: 10,
+            refused: false,
+            gap: None,
+        })
+        .unwrap();
+    for at in 11..11 + REFUSALS_BEFORE_RESTART - 1 {
+        refused(&mut index, at, None);
+        refused(&mut index, at, None);
+    }
+    assert_eq!(back_token(&index).as_deref(), Some("dead"));
+    index.apply(&[], &[], Some(&back("dead"))).unwrap();
+    for at in 100..100 + REFUSALS_BEFORE_RESTART - 1 {
+        refused(&mut index, at, None);
+    }
+    assert_eq!(back_token(&index).as_deref(), Some("dead"));
+    assert_eq!(index.next_job(50).unwrap(), None, "waits for its retry");
+    refused(&mut index, 200, None);
+    // From the newest event, at once, the room's index as it was.
+    assert_eq!(back_token(&index), None);
+    assert_eq!(
+        index.next_job(0).unwrap(),
+        Some(Job::Back {
+            room_id: ROOM.to_owned(),
+            token: None,
+            epoch: 1,
+        })
+    );
+    assert_eq!(index_room(&index).history, HistoryState::Fetching);
+    assert_eq!(index_room(&index).messages, 2);
+    // Its pages come again: nothing twice, nothing deleted back.
+    index
+        .apply(
+            &[
+                Change::Message(message("$9", ROOM, ALICE, 9_000, "zqxnewest")),
+                Change::Message(message("$7", ROOM, ALICE, 7_000, "zqxdeleted")),
+                Change::Message(message("$5", ROOM, ALICE, 5_000, "zqxolder")),
+            ],
+            &[],
+            Some(&back("t2")),
+        )
+        .unwrap();
+    assert_eq!(index_room(&index).messages, 2);
+    assert_eq!(find(&index, filter("zqxnewest")), ids(&["$9"]));
+    assert!(find(&index, filter("zqxdeleted")).is_empty());
+
+    // A stretch to fill whose token is refused starts from the newest
+    // event, back to the same head.
+    index.add_gap(ROOM, Some("gone")).unwrap();
+    let Some(Job::Gap { id, token, .. }) = index.next_job(0).unwrap() else {
+        panic!("a stretch to fill");
+    };
+    assert_eq!(token.as_deref(), Some("gone"));
+    for at in 300..300 + REFUSALS_BEFORE_RESTART {
+        refused(&mut index, at, Some(id));
+    }
+    let Some(Job::Gap {
+        id: again,
+        token,
+        stop_event,
+        ..
+    }) = index.next_job(0).unwrap()
+    else {
+        panic!("the stretch to fill");
+    };
+    assert_eq!((again, token, stop_event.as_str()), (id, None, "$9"));
+    assert_eq!(
+        back_token(&index).as_deref(),
+        Some("t2"),
+        "the walk back stays"
+    );
+}
+
+#[test]
+fn the_oldest_event_kept_counts_every_kind() {
+    let mut index = Index::in_memory().unwrap();
+    assert_eq!(index.oldest(ROOM).unwrap(), None);
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$m", ROOM, ALICE, 5_000, "hi")),
+            Change::Message(message("$o", OTHER, ALICE, 1, "other room")),
+        ],
+    );
+    assert_eq!(index.oldest(ROOM).unwrap(), Some(5_000));
+    apply(
+        &mut index,
+        vec![Change::Edit(edit(
+            "$e",
+            "$absent",
+            ALICE,
+            4_000,
+            "early edit",
+        ))],
+    );
+    assert_eq!(index.oldest(ROOM).unwrap(), Some(4_000));
+    apply(
+        &mut index,
+        vec![Change::Reaction(reaction("$r", "$m", BOB, 3_000, "👍"))],
+    );
+    assert_eq!(index.oldest(ROOM).unwrap(), Some(3_000));
+    apply(
+        &mut index,
+        vec![Change::Sealed(Sealed {
+            event_id: "$s".to_owned(),
+            room_id: ROOM.to_owned(),
+            session_id: "session".to_owned(),
+            ts: 2_000,
+            raw: "{}".to_owned(),
+        })],
+    );
+    assert_eq!(
+        index
+            .handle(Op::Oldest {
+                room_id: ROOM.to_owned()
+            })
+            .unwrap(),
+        Reply::Oldest(Some(2_000))
+    );
 }
