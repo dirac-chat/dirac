@@ -17633,11 +17633,15 @@ async fn unread_counts_outlast_a_restart_offline() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 4, "this test needs four accounts");
+    assert!(
+        accounts.len() >= 24,
+        "this test needs its own unread accounts"
+    );
+    let (reader, sender) = (&accounts[22], &accounts[23]);
     let friend_dir = data_dir("kept-friend");
     let friend_backend = start(&friend_dir).await;
     let mut there = Ui::connect(&friend_backend);
-    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let friend = login(&mut there, &homeserver, sender).await;
 
     let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let proxy = Proxy::start(&homeserver, {
@@ -17657,7 +17661,7 @@ async fn unread_counts_outlast_a_restart_offline() {
     let dir = data_dir("kept");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let me = login(&mut ui, &proxy.url, reader).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     let room_id = there
         .request::<p::RoomCreate>(
@@ -17686,6 +17690,8 @@ async fn unread_counts_outlast_a_restart_offline() {
     .await;
 
     // Six messages and two mentions.
+    let room = matrix_sdk::ruma::RoomId::parse(&room_id).unwrap();
+    let written = dirac_core::test_hooks::hold_after_unread_count(&room, 8, 2);
     let mut last = String::new();
     for index in 0..8 {
         let mut content = json!({ "msgtype": "m.text", "body": format!("kept {index}") });
@@ -17712,14 +17718,13 @@ async fn unread_counts_outlast_a_restart_offline() {
             unread_of(r, &room_id).filter(|unread| unread.0 == 8 && unread.2 == 2)
         })
         .await;
-    // Long enough for the record to be written.
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    tokio::time::timeout(PATIENCE, written.reached)
+        .await
+        .expect("the eight-message record is written")
+        .expect("the save is held");
 
-    // Read on this device: the SDK stores the receipt, and the writer is
-    // held right before the record of the room read.
-    let held = dirac_core::test_hooks::hold_unread_record(
-        &matrix_sdk::ruma::RoomId::parse(&room_id).unwrap(),
-    );
+    // The SDK stores the receipt while the checkpoint writer stays at the
+    // last unread record.
     let _: Value = ui
         .request::<p::RawRequest>(
             Some(&me),
@@ -17735,12 +17740,8 @@ async fn unread_counts_outlast_a_restart_offline() {
         (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
     })
     .await;
-    tokio::time::timeout(PATIENCE, held.reached)
-        .await
-        .expect("the writer reaches the record")
-        .expect("the hold is there");
-    // The device ends there; the writer never goes on.
-    let never = held.go_on;
+    // The device ends before the writer can record the read.
+    let never = written.go_on;
     drop(ui);
     tokio::time::timeout(PATIENCE, backend.shutdown())
         .await
@@ -17797,11 +17798,15 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 4, "this test needs four accounts");
+    assert!(
+        accounts.len() >= 26,
+        "this test needs its own unread accounts"
+    );
+    let (reader, sender) = (&accounts[24], &accounts[25]);
     let friend_dir = data_dir("stale-friend");
     let friend_backend = start(&friend_dir).await;
     let mut there = Ui::connect(&friend_backend);
-    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let friend = login(&mut there, &homeserver, sender).await;
 
     let syncs_down = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let proxy = Proxy::start(&homeserver, {
@@ -17822,7 +17827,7 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
     let dir = data_dir("stale");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let me = login(&mut ui, &proxy.url, reader).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     let room_id = there
         .request::<p::RoomCreate>(
@@ -17862,6 +17867,8 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
         )
         .await
     };
+    let room = matrix_sdk::ruma::RoomId::parse(&room_id).unwrap();
+    let written = dirac_core::test_hooks::hold_after_unread_count(&room, 2, 2);
     let mut mentions = Vec::new();
     for (index, body) in ["the read one", "the secret one"].iter().enumerate() {
         let sent = raw(
@@ -17882,14 +17889,13 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
             unread_of(r, &room_id).filter(|unread| unread.0 == 2 && unread.2 == 2)
         })
         .await;
-    // Long enough for the record to be written.
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    tokio::time::timeout(PATIENCE, written.reached)
+        .await
+        .expect("the two-mention record is written")
+        .expect("the save is held");
 
-    // The SDK stores a receipt for the first and the redaction of the
-    // second; the writer is held right before the record of it.
-    let held = dirac_core::test_hooks::hold_unread_record(
-        &matrix_sdk::ruma::RoomId::parse(&room_id).unwrap(),
-    );
+    // The SDK stores a receipt for the first and the redaction of the second
+    // while the checkpoint writer stays at the last unread record.
     let _: Value = raw(
         &mut ui,
         &me,
@@ -17910,11 +17916,7 @@ async fn a_restored_record_brings_back_no_row_read_or_redacted_since() {
         (unread_of(r, &room_id)? == (0, 0, 0, false)).then_some(())
     })
     .await;
-    tokio::time::timeout(PATIENCE, held.reached)
-        .await
-        .expect("the writer reaches the record")
-        .expect("the hold is there");
-    let never = held.go_on;
+    let never = written.go_on;
     drop(ui);
     tokio::time::timeout(PATIENCE, backend.shutdown())
         .await
@@ -18238,19 +18240,23 @@ async fn unread_counts_follow_the_rules() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 4, "this test needs four accounts");
+    assert!(
+        accounts.len() >= 22,
+        "this test needs its own unread accounts"
+    );
+    let (reader, sender) = (&accounts[20], &accounts[21]);
 
     // The friend writes from a device of their own, which stays up while the
     // account's device is switched off.
     let friend_dir = data_dir("unread-friend");
     let friend_backend = start(&friend_dir).await;
     let mut there = Ui::connect(&friend_backend);
-    let friend = login(&mut there, &homeserver, &accounts[3]).await;
+    let friend = login(&mut there, &homeserver, sender).await;
 
     let dir = data_dir("unread");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let me = login(&mut ui, &homeserver, &accounts[2]).await;
+    let me = login(&mut ui, &homeserver, reader).await;
     let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
 
     let create = |name: &str| CreateRoomParams {
@@ -18745,7 +18751,7 @@ async fn unread_counts_follow_the_rules() {
     let new_dir = data_dir("unread-new");
     let new_backend = start(&new_dir).await;
     let mut new = Ui::connect(&new_backend);
-    login(&mut new, &homeserver, &accounts[2]).await;
+    login(&mut new, &homeserver, reader).await;
     let new_rooms = new.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
     new.wait(new_rooms, "the room to be unread on the new device", |r| {
         (unread_of(r, &pier)?.0 > 0).then_some(())

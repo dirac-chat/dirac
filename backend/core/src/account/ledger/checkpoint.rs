@@ -579,6 +579,20 @@ impl Checkpoint {
                     tracing::warn!(%room_id, %error, "keeping the room's unread state failed");
                     written = false;
                     self.queue.lock().unwrap().entry(room_id).or_insert(record);
+                    continue;
+                }
+                #[cfg(feature = "test-hooks")]
+                if crate::test_hooks::waiting_for_unread_count(&room_id)
+                    && let Some(record) = record.as_deref().and_then(Record::decode)
+                {
+                    // These fixtures use plain rooms. Their counts combine
+                    // held events with the homeserver's residual counts.
+                    crate::test_hooks::unread_record_written(
+                        &room_id,
+                        record.counts.0.saturating_add(record.unknown.0),
+                        record.counts.2.saturating_add(record.unknown.1),
+                    )
+                    .await;
                 }
             }
             if !written {
