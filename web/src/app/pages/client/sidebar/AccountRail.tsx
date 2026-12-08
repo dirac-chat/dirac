@@ -240,6 +240,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
   // change while the account's own copy catches up with every write.
   const [written, setWritten] = useState<InCinnySpacesContent>();
   const writes = useRef(0);
+  const writeChain = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     if (writes.current === 0) setWritten(undefined);
   }, [streamed]);
@@ -293,11 +294,16 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
           const next = sidebarContent(content, sidebarItemWithout(overview.items, spaceId));
           setWritten(next);
           writes.current += 1;
-          command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next })
-            .catch(() => setWritten(undefined))
-            .finally(() => {
-              writes.current -= 1;
-            });
+          // One save at a time for this account, in the order of the clicks:
+          // two saves on their way at once can reach the homeserver in the
+          // other order, and the earlier order would bring a space back.
+          writeChain.current = writeChain.current.then(() =>
+            command('account.setData', { type: AccountDataEvent.CinnySpaces, content: next })
+              .catch(() => setWritten(undefined))
+              .finally(() => {
+                writes.current -= 1;
+              })
+          );
         },
     invite: () => openThen(spaceId, () => requestInvite({ roomId: spaceId })),
     settings: () => openThen(spaceId, () => openSpaceSettings(spaceId)),

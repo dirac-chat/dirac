@@ -9,6 +9,7 @@ export function installSwitchControls() {
   let history;
   Reflect.set(window, 'switchHold', (key) => holds.add(key));
   Reflect.set(window, 'switchPending', (key) => queued.has(key));
+  Reflect.set(window, 'switchHeldCount', (key) => queued.get(key)?.length ?? 0);
   Reflect.set(window, 'switchRelease', (key) => {
     holds.delete(key);
     queued.get(key)?.forEach((send) => send());

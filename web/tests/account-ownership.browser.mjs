@@ -313,7 +313,9 @@ const run = async (context, page) => {
 
     // Unpin: taken off that account's rail at once, as that account, without
     // leaving the one on the screen; a second Unpin while the first is on
-    // its way builds on it, and both stay off.
+    // its way builds on it, and both stay off. The second save is not even
+    // sent while the first is on its way: two saves at once could reach the
+    // homeserver in the other order, and the first would bring a space back.
     await openAs(a.userId);
     await page.evaluate(() => Reflect.get(window, 'switchHold')('account.setData'));
     await tileOf(b, porch).click({ button: 'right', ...PATIENCE });
@@ -322,6 +324,12 @@ const run = async (context, page) => {
     await tileOf(b, deck).click({ button: 'right', ...PATIENCE });
     await page.getByRole('button', { name: 'Unpin', exact: true }).click(PATIENCE);
     await tileOf(b, deck).waitFor({ state: 'detached', ...PATIENCE });
+    await page.waitForTimeout(1500);
+    assert.equal(
+      await page.evaluate(() => Reflect.get(window, 'switchHeldCount')('account.setData')),
+      1,
+      'the second save went out while the first was on its way'
+    );
     await page.evaluate(() => Reflect.get(window, 'switchRelease')('account.setData'));
     await until(async () => {
       const order = await b.getAccountData('in.cinny.spaces');
