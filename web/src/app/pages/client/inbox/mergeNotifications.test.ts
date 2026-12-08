@@ -8,6 +8,7 @@ import {
   mergeNotifications,
   notifiedSource,
   sourceKey,
+  withoutIgnored,
   withoutUnchecked,
 } from './mergeNotifications';
 
@@ -146,4 +147,17 @@ test("this device's rows of a room that changed since they were listed wait", ()
   const at = new Map([['!room:example.org', 1]]);
   assert.equal(listedSince(local, at, new Map([['!room:example.org', 1]])).length, 1);
   assert.equal(listedSince(local, at, new Map([['!room:example.org', 2]])).length, 0);
+});
+
+test('rows of a sender the account ignores leave, whoever listed them', () => {
+  const ignoredRow = {
+    ...row('$b', 20),
+    event: { event_id: '$b', type: 'm.room.message', sender: '@b:example.org', content: {} },
+  };
+  const rows = [row('$a', 10), ignoredRow];
+  assert.deepEqual(
+    withoutIgnored(rows, new Set(['@b:example.org'])).map((r) => r.ts),
+    [10]
+  );
+  assert.equal(withoutIgnored(rows, new Set()), rows);
 });

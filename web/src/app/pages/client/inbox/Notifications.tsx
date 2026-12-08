@@ -31,9 +31,11 @@ import {
   mergeNotifications,
   notifiedSource,
   sourceKey,
+  withoutIgnored,
   withoutUnchecked,
 } from './mergeNotifications';
 import { nextNotificationCursor } from './pagination';
+import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
 
 const PAGE_SIZE = 30;
 
@@ -131,6 +133,8 @@ export function Notifications() {
     [roomSnapshots]
   );
   const mDirects = useAtomValue(mDirectAtom);
+  const ignoredUsers = useIgnoredUsers();
+  const ignored = useMemo(() => new Set(ignoredUsers), [ignoredUsers]);
   const { navigateRoom } = useRoomNavigate();
   const markAsRead = useMarkAsRead();
   const screenSize = useScreenSizeContext();
@@ -246,13 +250,16 @@ export function Notifications() {
     const listedLocal = local ? listedSince(local.rows, local.listedAt, listedNow) : [];
     const own = listedLocal.filter((notification) => rooms.has(notification.roomId));
     return groupByRoom(
-      mergeNotifications(
-        markReadSince(withoutUnchecked(server, unchecked), read),
-        own,
-        onlyHighlights
+      withoutIgnored(
+        mergeNotifications(
+          markReadSince(withoutUnchecked(server, unchecked), read),
+          own,
+          onlyHighlights
+        ),
+        ignored
       )
     );
-  }, [server, read, unchecked, local, rooms, onlyHighlights, listedNow]);
+  }, [server, read, unchecked, local, rooms, onlyHighlights, listedNow, ignored]);
 
   const virtualizer = useVirtualizer({
     count: groups.length,

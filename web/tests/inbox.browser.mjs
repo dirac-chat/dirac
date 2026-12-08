@@ -704,6 +704,56 @@ const checkNoEmptyFlash = async (me, friend) => {
   await page.evaluate(() => Reflect.set(window, 'emptyFlashFrames', undefined));
 };
 
+// A mention from someone the account then ignores, on another device,
+// leaves the list as the ignore list arrives, and stays gone.
+const checkIgnoredSender = async (me, other) => {
+  const room = await other.createRoom({ name: 'Boathouse', preset: 'public_chat' });
+  await me.join(room);
+  const said = await other.sendEvent(room, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Come and see the new boat',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  listNotifications = async (from) => {
+    if (from) return { body: { notifications: [] } };
+    const events = (await other.latest(room, 10)).filter((event) => event.event_id === said);
+    return {
+      body: {
+        notifications: events.map((event) => ({
+          room_id: room,
+          ts: event.origin_server_ts,
+          event,
+          read: false,
+        })),
+      },
+    };
+  };
+  await page.getByTestId('home-tab').click();
+  await navRow(page, room).waitFor(PATIENCE);
+  await openHomeNotifications(page);
+  const list = page.getByTestId('inbox-notifications');
+  await list.waitFor(PATIENCE);
+  const row = roomGroup(list, room).locator(
+    `[data-testid="search-result"][data-event-id="${said}"]`,
+  );
+  await eventually(
+    async () => {
+      if ((await row.count()) > 0) return true;
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      return false;
+    },
+    { ...PATIENCE, every: 3000 },
+  );
+  const before = (await me.getAccountData('m.ignored_user_list').catch(() => null)) ?? {};
+  await me.setAccountData('m.ignored_user_list', {
+    ignored_users: { ...(before.ignored_users ?? {}), [other.userId]: {} },
+  });
+  await row.waitFor({ state: 'detached', ...PATIENCE });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await delay(3000);
+  assert.equal(await row.count(), 0, 'the ignored sender came back');
+};
+
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -812,6 +862,7 @@ const run = async () => {
   await checkLocalReceipts(me, friend);
   if (neighbor) await checkSharedInviter(me, neighbor);
   await checkNoEmptyFlash(me, friend);
+  if (accounts.length > 3) await checkIgnoredSender(me, await device(homeserver, accounts[3]));
   assert.deepEqual(errors, []);
 };
 
@@ -840,6 +891,7 @@ try {
       scrollToTop: true,
       sharedInviter: accounts.length > 2,
       noEmptyFlash: true,
+      ignoredSender: accounts.length > 3,
     }),
   );
 } finally {

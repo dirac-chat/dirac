@@ -160,3 +160,25 @@ export const listedSince = (
   local.filter(
     (notification) => listedAt.get(notification.roomId) === listedNow.get(notification.roomId)
   );
+
+/** Who sent the event a notification is about. */
+const senderOf = (notification: ListedNotification): string | undefined => {
+  const event = notification.event as { sender?: unknown } | null;
+  return typeof event?.sender === 'string' ? event.sender : undefined;
+};
+
+/**
+ * The rows without those of senders the account ignores: a row listed
+ * before the sender was ignored, by the homeserver or this device, goes
+ * as soon as the ignore list says so.
+ */
+export const withoutIgnored = (
+  rows: ListedNotification[],
+  ignored: ReadonlySet<string>
+): ListedNotification[] =>
+  ignored.size === 0
+    ? rows
+    : rows.filter((notification) => {
+        const sender = senderOf(notification);
+        return !sender || !ignored.has(sender);
+      });
