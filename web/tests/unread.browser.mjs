@@ -532,6 +532,8 @@ const run = async () => {
   await kept.close();
   kept = await keptDevice.newPage();
   kept.on('pageerror', (error) => errors.push(error.message));
+  const keptConsole = [];
+  kept.on('console', (message) => keptConsole.push(`${message.type()}: ${message.text()}`));
   await kept.goto(`${base}/#/home/`);
   await kept.locator(`[data-room-id="${porch}"]`).waitFor(PATIENCE);
   await away(kept);
@@ -556,7 +558,14 @@ const run = async () => {
   await kept.waitForTimeout(6000);
   assert.deepEqual(receipts(), [], 'no receipt on the say of a kept count');
   cut.syncDown = false;
-  await eventually(async () => receipts().length > 0, PATIENCE);
+  await eventually(async () => receipts().length > 0, PATIENCE).catch(async (error) => {
+    // Seen once on Continuwuity and not again: what the device asked for
+    // and what its page said, for the next time.
+    console.log(`SEEN:\n${cut.seen.slice(-40).join('\n')}`);
+    console.log(`KEPT CONSOLE:\n${keptConsole.slice(-40).join('\n')}`);
+    console.log(`KEPT VIEW: ${(await kept.locator('body').innerText()).slice(0, 2000)}`);
+    throw error;
+  });
 
   // A room read by its receipt to its end, with the fully-read marker far
   // above: its kept count is nothing. More comes while the device is off.
