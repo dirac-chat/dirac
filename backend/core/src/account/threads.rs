@@ -435,17 +435,12 @@ async fn edits_for(
     let mut edits = edits_with_bundled(event, held.into_iter().chain(fetched).collect(), gone);
     // A bundled edit is as old as the copy of the event it came with (a
     // root's summary kept in the event cache, a reply fetched long ago): the
-    // device's own copy of the edit says whether it was removed since.
+    // event cache says whether the edit was removed since, also where it
+    // never held the edit itself.
     if let Some(bundled) = event
         .pointer("/unsigned/m.relations/m.replace")
         .and_then(event_id_of)
-        && cache
-            .find_event(&bundled)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|copy| raw_value(copy.raw()))
-            .is_some_and(|copy| removed(&copy))
+        && cache.knows_deleted(&bundled).await.unwrap_or(false)
     {
         edits.retain(|edit| event_id_of(edit).as_ref() != Some(&bundled));
     }
@@ -1156,6 +1151,71 @@ mod tests {
                 shown.body
             );
         }
+
+        // An edit the device never held, kept only inside a copy of the reply
+        // from before (a cache an earlier version wrote), whose deletion the
+        // sync brings: the deletion is kept without a copy, and the bundled
+        // edit is not shown.
+        let reply = message(
+            "$reply-never",
+            5,
+            json!({
+                "msgtype": "m.text", "body": "the answer as sent",
+                "m.relates_to": { "rel_type": "m.thread", "event_id": "$root" },
+            }),
+        );
+        let mut stale = reply.clone();
+        stale["unsigned"]["m.relations"]["m.replace"] = message(
+            "$edit-never",
+            6,
+            json!({
+                "msgtype": "m.text", "body": "* the answer, edited",
+                "m.new_content": { "msgtype": "m.text", "body": "the answer, edited" },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": "$reply-never" },
+            }),
+        );
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "never",
+                "rooms": { "join": { room_id: { "timeline": { "events": [
+                    reply, redaction("$redaction-never", 7, "$edit-never"),
+                ] } } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        let (cache, _handles) = crate::util::room_event_cache(&room).await.unwrap();
+        assert!(
+            cache
+                .find_event(&EventId::parse("$edit-never").unwrap())
+                .await
+                .unwrap()
+                .is_none(),
+            "the device never held the edit"
+        );
+        let edits = edits_for(
+            &cache,
+            &EventId::parse("$root").unwrap(),
+            &stale,
+            &EventId::parse("$reply-never").unwrap(),
+            true,
+            &mut Known::default(),
+            &HashSet::new(),
+            &mut Vec::new(),
+        )
+        .await;
+        let shown = summary(&stale, &edits);
+        assert!(
+            matches!(
+                &shown.body,
+                dirac_protocol::timeline::EventBody::Message { content, .. }
+                    if content["body"] == "the answer as sent"
+            ),
+            "never held: the removed edit is not shown: {:?}",
+            shown.body
+        );
     }
 
     /// A deletion learned elsewhere than the sync replaces copies in every
