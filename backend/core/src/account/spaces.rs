@@ -198,17 +198,43 @@ impl Active {
                 })
             });
 
+        // Where each room is read up to, and whether it is marked unread,
+        // is taken now, for all of them, before any is written: the writes
+        // go a few at a time and wait out the homeserver's rate limits, and
+        // a message that arrives meanwhile was not there when the user asked,
+        // nor was a mark set meanwhile on another device. (A room marked
+        // unread when asked has its mark cleared, whatever another device did
+        // with it since: the homeserver cannot compare it before the write.)
+        let chosen = |rooms: Vec<String>| async move {
+            stream::iter(rooms)
+                .map(|room_id| async move {
+                    let (target, marked) = match self.room(&room_id) {
+                        Ok(room) => (read_target(&room, None).await, room.is_marked_unread()),
+                        Err(_) => (None, false),
+                    };
+                    (room_id, target, marked)
+                })
+                .buffered(8)
+                .collect::<Vec<_>>()
+                .await
+        };
+        let unread = chosen(unread).await;
+        let remaining = chosen(remaining).await;
         let mut failed = Vec::new();
         for rooms in [unread, remaining] {
             let batch_failures: Vec<_> = stream::iter(rooms)
-                .map(|room_id| async move {
+                .map(|(room_id, target, marked)| async move {
                     let result = self
-                        .mark_room_read_with(
+                        .write_room_read(
+                            &room_id,
+                            target,
                             MarkRoomReadParams {
                                 room_id: room_id.clone(),
                                 private: params.private,
                                 main_only: true,
-                                keep_marked_unread: false,
+                                // Marked unread since, on another device: the
+                                // newer wish stands.
+                                keep_marked_unread: !marked,
                             },
                             Some(writes),
                         )
@@ -239,8 +265,21 @@ impl Active {
             true => None,
             false => Some(self.book.get(&room, &self.rules()).await.notifying),
         };
-        if let Some(mut target) = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await
-        {
+        let target = read_target(&room, notifying.as_deref().map(Vec::as_slice)).await;
+        let room_id = params.room_id.clone();
+        self.write_room_read(&room_id, target, params, batch).await
+    }
+
+    /// Writes a room's read up to `target`, chosen when the user asked.
+    async fn write_room_read(
+        &self,
+        room_id: &str,
+        target: Option<OwnedEventId>,
+        params: MarkRoomReadParams,
+        batch: Option<&ReadBatch>,
+    ) -> Result<()> {
+        let room = self.room(room_id)?;
+        if let Some(mut target) = target {
             let mut turn = self.read_turn(room.room_id()).await;
             if batch.is_none() {
                 target = self.keep_room_read_position(&room, target).await;

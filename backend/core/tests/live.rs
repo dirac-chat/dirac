@@ -38,9 +38,9 @@ use dirac_core::protocol::{
     profile::{SetAvatarParams, SetDisplayNameParams},
     rooms::{
         AccountDataParams, CreateRoomParams, EventAtParams, GetStateParams, GetStatesParams,
-        JoinParams, ListAccountDataParams, MarkRoomReadParams, MemberActionParams, MemberParams,
-        RoomParams, RoomStateParams, SetAccountDataParams, SetStateParams, TypingParams,
-        UserParams, WarmParams,
+        JoinParams, ListAccountDataParams, MarkRoomReadParams, MarkRoomsReadParams,
+        MemberActionParams, MemberParams, RoomParams, RoomStateParams, SetAccountDataParams,
+        SetStateParams, TypingParams, UserParams, WarmParams,
     },
     timeline::{
         CancelEditParams, Direction, EditParams, Focus, ItemParams, MarkReadParams, PaginateParams,
@@ -28297,5 +28297,197 @@ async fn an_automatic_read_writes_what_was_seen_and_no_more() {
         unread_of(ui.replica(rooms), &room_id).map(|u| u.0),
         Some(0),
         "the room reopened as unread"
+    );
+}
+
+/// Marking several rooms as read at once reads each up to what it held when
+/// the user asked: the writes go a few at a time, and a message that comes
+/// into a room while it waits for its turn stays unread, as does a mark of
+/// the room as unread that another device set meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn rooms_marked_read_together_stop_at_what_was_there() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 6, "this test needs six accounts");
+    // Every read marker request waits at the proxy until the gate opens.
+    let (gate, opened) = tokio::sync::watch::channel(false);
+    let held = Arc::new(AtomicUsize::new(0));
+    let holding = held.clone();
+    // Every read marker request, in order: (path, body).
+    let written = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+    let record = written.clone();
+    let proxy = Proxy::start(&homeserver, move |request| {
+        if request.path.ends_with("/read_markers") {
+            record
+                .lock()
+                .unwrap()
+                .push((request.path.to_owned(), request.body.clone()));
+        }
+        if !request.path.ends_with("/read_markers") || *opened.borrow() {
+            return Verdict::Forward;
+        }
+        holding.fetch_add(1, Ordering::SeqCst);
+        let mut opened = opened.clone();
+        Verdict::Wait(Box::pin(async move {
+            let _ = opened.wait_for(|open| *open).await;
+            Verdict::Forward
+        }))
+    })
+    .await;
+    let friend_backend = start(&data_dir("together-friend")).await;
+    let mut there = Ui::connect(&friend_backend);
+    let friend = login(&mut there, &homeserver, &accounts[5]).await;
+    let backend = start(&data_dir("together")).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[4]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let mut room_ids = Vec::new();
+    let mut firsts = Vec::new();
+    for index in 0..6 {
+        let room_id = there
+            .request::<p::RoomCreate>(
+                Some(&friend),
+                CreateRoomParams {
+                    request: json!({
+                        "name": format!("Together {index}"),
+                        "invite": [me],
+                        "preset": "private_chat",
+                    }),
+                },
+            )
+            .await
+            .room_id;
+        ui.wait(rooms, "the invitation", |r| {
+            r.keyed.get(&room_id).map(|_| ())
+        })
+        .await;
+        ui.request::<p::RoomJoin>(
+            Some(&me),
+            JoinParams {
+                id_or_alias: room_id.clone(),
+                via: Vec::new(),
+            },
+        )
+        .await;
+        let sent = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-together-{index}"
+                    ),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": "before" })),
+                },
+            )
+            .await;
+        firsts.push(sent["event_id"].as_str().unwrap().to_owned());
+        room_ids.push(room_id);
+    }
+    // Each room holds its message: a count can come before the message does.
+    for (room_id, first) in room_ids.iter().zip(&firsts) {
+        ui.wait(rooms, "one unread message, held", |r| {
+            (unread_of(r, room_id)?.0 == 1 && r.keyed.get(room_id)?["latest"]["eventId"] == **first)
+                .then_some(())
+        })
+        .await;
+    }
+    let last = room_ids.last().unwrap().clone();
+    let watch_backend = &backend;
+    let mut watching = Ui::connect(watch_backend);
+    let watched = watching.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    let marked = ui.request::<p::RoomsMarkRead>(
+        Some(&me),
+        MarkRoomsReadParams {
+            room_ids: room_ids.clone(),
+            private: false,
+        },
+    );
+    let meanwhile = async {
+        // The first writes wait at the proxy; the last room waits its turn.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while held.load(Ordering::SeqCst) < 4 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the writes never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let late = there
+            .request::<p::RawRequest>(
+                Some(&friend),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{last}/send/m.room.message/test-raw-together-late"
+                    ),
+                    query: None,
+                    body: Some(json!({ "msgtype": "m.text", "body": "after" })),
+                },
+            )
+            .await;
+        watching
+            .wait(watched, "the late message", |r| {
+                (unread_of(r, &last)?.0 == 2).then_some(())
+            })
+            .await;
+        // Another device marks the room unread meanwhile: that stands too.
+        watching
+            .request::<p::RawRequest>(
+                Some(&me),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/user/{me}/rooms/{last}/account_data/m.marked_unread"
+                    ),
+                    query: None,
+                    body: Some(json!({ "unread": true })),
+                },
+            )
+            .await;
+        watching
+            .wait(watched, "the room marked unread", |r| {
+                (r.keyed.get(&last)?["unread"]["markedUnread"] == true).then_some(())
+            })
+            .await;
+        gate.send_replace(true);
+        late["event_id"].as_str().unwrap().to_owned()
+    };
+    let (failed, late) = tokio::join!(marked, meanwhile);
+    assert!(failed.is_empty(), "{failed:?}");
+    let marker: Value = ui
+        .request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/user/{me}/rooms/{last}/account_data/m.fully_read"
+                ),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        marker["event_id"],
+        firsts.last().unwrap().as_str(),
+        "the late message is {late}; the writes were {:?}",
+        written.lock().unwrap()
+    );
+    ui.wait(rooms, "the late message still unread", |r| {
+        (unread_of(r, &last)?.0 == 1).then_some(())
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert_eq!(unread_of(ui.replica(rooms), &last).map(|u| u.0), Some(1));
+    assert_eq!(
+        ui.replica(rooms).keyed[&last]["unread"]["markedUnread"],
+        true,
+        "the mark set meanwhile was cleared"
     );
 }

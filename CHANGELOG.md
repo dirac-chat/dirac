@@ -102,6 +102,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room is marked as read only up to the newest message that was on screen: one that arrives as you open the room, or just as you look away, stays unread until it is shown.
 - Reading a room no longer marks the replies in its unopened threads as read; Mark as Read and Escape still read everything.
 - Escape pressed in a dialog no longer marks the room behind it as read.
+- Marking several rooms as read at once leaves a message that arrives while it works unread.
+- Escape that closes the message box's suggestions, or ends an edit, no longer marks the room as read.
+- Mark as Read next to Jump to Unread keeps the offer up when the homeserver refuses the read, and a thread whose read was refused is read on the next try.
+- Marking several rooms as read at once leaves unread a message that arrives while it works, and a room you mark as unread on another device meanwhile.
 - A room is not marked as read while a dialog, the image viewer or the room list covers its newest message, or while only part of that message is in view.
 - Red buttons such as Delete and Logout are easier to read in the dark theme.
 - A mention shows the person's name as soon as Dirac knows it, also when the room's members load after the message is shown.
