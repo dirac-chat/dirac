@@ -531,6 +531,33 @@ const run = async (page) => {
   await current('the numbers');
   await closeViewer.click();
   await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+  // At phone width the viewer's buttons stand side by side on the screen,
+  // none over another.
+  const roomSize = page.viewportSize();
+  await page.setViewportSize({ width: 360, height: 780 });
+  await image.click();
+  await page.getByRole('button', { name: 'Zoom In' }).waitFor(PATIENCE);
+  assert.deepEqual(
+    await closeViewer.evaluate((close) => {
+      const header = close.closest('header') ?? close.parentElement.parentElement;
+      const boxes = [...header.querySelectorAll('button')]
+        .map((button) => [button.getAttribute('aria-label'), button.getBoundingClientRect()])
+        .filter(([, box]) => box.width > 0);
+      const problems = [];
+      boxes.forEach(([name, box], at) => {
+        if (box.left < 0 || box.right > window.innerWidth) problems.push(`${name} off the screen`);
+        boxes.slice(at + 1).forEach(([other, next]) => {
+          if (box.left < next.right - 0.5 && next.left < box.right - 0.5)
+            problems.push(`${name} over ${other}`);
+        });
+      });
+      return problems;
+    }),
+    []
+  );
+  await closeViewer.click();
+  await closeViewer.waitFor({ state: 'detached', ...PATIENCE });
+  await page.setViewportSize(roomSize);
 
   // Pictures someone sends one after another show side by side in one
   // message, each with its own menu, and open in the same viewer.

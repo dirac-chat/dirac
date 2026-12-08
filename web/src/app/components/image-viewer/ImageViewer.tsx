@@ -1484,7 +1484,16 @@ export const ImageViewer = as<'div', ImageViewerProps>(
         >
           {compactControls ? (
             <>
-              <Box grow="Yes" basis="No" alignItems="Center" gap="200">
+              {/* The sides share the room beside the zoom controls but never
+                  take less than their own buttons: at phone width the right
+                  side's three would otherwise slide over the zoom controls. */}
+              <Box
+                grow="Yes"
+                basis="No"
+                alignItems="Center"
+                gap="200"
+                style={{ minWidth: 'max-content' }}
+              >
                 <IconButton
                   size="400"
                   radii="300"
@@ -1528,7 +1537,14 @@ export const ImageViewer = as<'div', ImageViewerProps>(
                   <Icon size="100" src={Icons.Plus} />
                 </IconButton>
               </Box>
-              <Box grow="Yes" basis="No" alignItems="Center" justifyContent="End" gap="200">
+              <Box
+                grow="Yes"
+                basis="No"
+                alignItems="Center"
+                justifyContent="End"
+                gap="200"
+                style={{ minWidth: 'max-content' }}
+              >
                 <IconButton
                   variant={showThumbnailGallery ? 'Secondary' : 'SurfaceVariant'}
                   outlined={showThumbnailGallery}

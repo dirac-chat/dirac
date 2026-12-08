@@ -41,6 +41,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - On a phone, the room list beside the rail no longer shifts sideways out of place, and a room slid aside lets go of the keyboard.
 - The desktop app's window appears in your theme also on a start where the app has no record of it yet, such as a dark theme chosen on a light system, instead of opening light first.
+- On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button.
 - Message search leaves out messages from people you ignore, including when it counts results.
 - Nothing shows the name or words of someone you ignore where a message is quoted or previewed: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results show nothing of them, also after a reload. All of it shows again once you stop ignoring them.
 - A message search result that answers another message shows the message it answers above it.
