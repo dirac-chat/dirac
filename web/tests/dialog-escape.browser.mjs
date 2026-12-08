@@ -258,8 +258,14 @@ try {
   }
   await page.setViewportSize({ width: 1280, height: 860 });
 
-  // An Escape that cancels an input method's composition belongs to it: the
-  // dialog stays and keeps what was typed. A plain Escape then closes it.
+  // Escape never throws away what was typed: from a field the user typed
+  // into, the dialog stays with the text (the field may clear a selection or
+  // its own list there); with the focus out of the field, Escape closes it.
+  const leaveField = () =>
+    page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+  // An Escape that cancels an input method's composition belongs to it too.
   await openRoom();
   await cases.Report();
   const reason = page.locator('#portalContainer input[name="reasonInput"]');
@@ -276,10 +282,14 @@ try {
   await pause(SETTLE);
   assert.equal(await reason.inputValue(), 'Spam with a long reason', 'composition Escape kept');
   await page.keyboard.press('Escape');
-  await eventually(async () => (await overlays()) === 0, 'Report closes on a plain Escape');
-  results['composition Escape'] = 'kept the dialog and its text';
+  await pause(SETTLE);
+  assert.equal(await reason.inputValue(), 'Spam with a long reason', 'a plain Escape kept it');
+  await leaveField();
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await overlays()) === 0, 'Report closes from outside the field');
+  results['typed Report reason'] = 'kept through composition and plain Escapes';
 
-  // A field's open suggestions close first, the dialog with the next Escape.
+  // A field's open suggestions close first; the typed text stays.
   await openRoom();
   await fromMenu('Invite');
   const userId = page.locator('input[name="userIdInput"]');
@@ -295,8 +305,93 @@ try {
   await pause(SETTLE);
   assert.ok((await overlays()) > 0, 'the first Escape closed the suggestions only');
   await page.keyboard.press('Escape');
-  await eventually(async () => (await overlays()) === 0, 'Invite closes on the second Escape');
-  results['Invite suggestions'] = 'suggestions, then the dialog';
+  await pause(SETTLE);
+  assert.equal(await userId.inputValue(), contact.userId.slice(1, 8), 'the typed ID was kept');
+  await leaveField();
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await overlays()) === 0, 'Invite closes from outside the field');
+  results['Invite suggestions'] = 'suggestions closed, typed text kept';
+
+  // The editors with unsaved text: Escape with part of the text selected
+  // keeps Settings and the text.
+  const editors = {
+    'room topic': {
+      open: async () => {
+        await openRoom();
+        await fromMenu('Room Settings');
+        await edit();
+      },
+      field: 'textarea[name="topicTextArea"]',
+    },
+    'display name': {
+      open: async () => {
+        await page
+          .getByTestId('client-rail')
+          .getByRole('button', { name: 'Settings' })
+          .last()
+          .click();
+        await page
+          .locator('#portalContainer')
+          .getByText('Account', { exact: true })
+          .first()
+          .click();
+      },
+      field: 'input[name="displayNameInput"]',
+    },
+    'room state editor': {
+      open: async () => {
+        await openRoom();
+        await fromMenu('Room Settings');
+        const settings = page.locator('#portalContainer');
+        await settings.getByText('Developer Tools', { exact: true }).first().click();
+        const enable = settings.getByRole('switch', { name: 'Enable Developer Tools' });
+        await enable.waitFor(PATIENCE);
+        if ((await enable.getAttribute('aria-checked')) !== 'true') await enable.click();
+        await settings.getByRole('button', { name: 'Expand', exact: true }).first().click();
+        await settings.getByText('m.room.name', { exact: true }).first().click();
+        await settings.locator('#m\\.room\\.name').getByRole('button', { name: 'Default' }).click();
+        await settings.getByRole('button', { name: 'Edit', exact: true }).click();
+      },
+      field: 'textarea[name="contentTextArea"]',
+    },
+  };
+  for (const [name, editor] of Object.entries(editors)) {
+    // eslint-disable-next-line no-await-in-loop
+    await editor.open();
+    const field = page.locator(editor.field);
+    // eslint-disable-next-line no-await-in-loop
+    await field.waitFor(PATIENCE);
+    // eslint-disable-next-line no-await-in-loop
+    await field.click();
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('End');
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.type(' unsaved words');
+    // eslint-disable-next-line no-await-in-loop
+    const typed = await field.inputValue();
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Shift+ArrowLeft');
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Shift+ArrowLeft');
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Escape');
+    // eslint-disable-next-line no-await-in-loop
+    await pause(SETTLE);
+    // eslint-disable-next-line no-await-in-loop
+    assert.ok((await overlays()) > 0, `${name}: Escape closed Settings`);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await field.inputValue(), typed, `${name}: Escape threw the text away`);
+    // eslint-disable-next-line no-await-in-loop
+    await leaveField();
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Escape');
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(
+      async () => (await overlays()) === 0,
+      `${name}: closes from outside the field`
+    );
+    results[name] = 'kept with its unsaved text';
+  }
   await controls('releaseReads');
 
   assert.deepEqual(errors, []);
