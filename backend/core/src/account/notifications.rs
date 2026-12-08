@@ -343,12 +343,10 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                         current
                     };
                     let notification = match notice(&active, &room, &event).await {
-                        Some(notification)
-                            if edits_deleted(&active, room.room_id(), &notification).await =>
-                        {
-                            None
+                        Some(notification) => {
+                            edit_checked(&active, room.room_id(), notification).await
                         }
-                        notification => notification,
+                        None => None,
                     };
                     // On the device's list before it goes out.
                     if let Some(notification) = &notification {
@@ -405,9 +403,9 @@ async fn tell_unread(
     event: &TimelineEvent,
     notification: Notification,
 ) -> Option<Telling> {
-    if edits_deleted(active, room.room_id(), &notification).await {
+    let Some(notification) = edit_checked(active, room.room_id(), notification).await else {
         return Some(Telling::Removed);
-    }
+    };
     // On the device's list before it goes out: a process that ends after
     // it is told knows of it in the next run.
     let id = event.event_id().map(ToOwned::to_owned);
@@ -461,15 +459,18 @@ pub(crate) async fn edited_deleted(
             return Ok(false);
         }
     }
-    if active
-        .search_known_redacted(room_id.as_str(), vec![target.to_string()])
-        .await
-        .is_some_and(|gone| gone.contains(target.as_str()))
-    {
-        return Ok(true);
-    }
-    if !ask {
-        return Ok(false);
+    // The index's record, with the deletions still waiting to go into it;
+    // `None` while it cannot say (opening, or a room it must repair).
+    let ids = vec![target.to_string()];
+    let indexed = match active.client.get_room(room_id) {
+        Some(room) => super::search::known_redacted(&active.search, &room, ids).await,
+        None => active.search_known_redacted(room_id.as_str(), ids).await,
+    };
+    match &indexed {
+        Some(gone) if gone.contains(target.as_str()) => return Ok(true),
+        Some(_) if !ask => return Ok(false),
+        None if !ask => return Err(()),
+        _ => {}
     }
     let request = get_room_event::v3::Request::new(room_id.to_owned(), target.to_owned());
     match active
@@ -494,11 +495,14 @@ pub(crate) async fn edited_deleted(
             }
             Ok(deleted)
         }
-        // Not the account's to see: the edit says what it says.
+        // Not the account's to see, and the index knows of no deletion:
+        // the edit says what it says. Unknown to the index too, nothing
+        // can say.
         Err(error)
-            if error
-                .as_client_api_error()
-                .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
+            if indexed.is_some()
+                && error
+                    .as_client_api_error()
+                    .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
         {
             Ok(false)
         }
@@ -506,15 +510,26 @@ pub(crate) async fn edited_deleted(
     }
 }
 
-/// Whether a notification is of an edit of a message deleted
-/// (`edited_deleted`, the homeserver asked); not when it cannot say.
-async fn edits_deleted(active: &Active, room_id: &RoomId, notification: &Notification) -> bool {
-    match super::unread::edited(&notification.content) {
-        Some(target) => matches!(
-            edited_deleted(active, room_id, &target, true).await,
-            Ok(true)
-        ),
-        None => false,
+/// A notification of the sync, checked for an edit of a message deleted
+/// (`edited_deleted`, the homeserver asked): `None` for one. Where nothing
+/// can say, it is told without what the edit says, which may be what a
+/// deleted message said.
+async fn edit_checked(
+    active: &Active,
+    room_id: &RoomId,
+    mut notification: Notification,
+) -> Option<Notification> {
+    let Some(target) = super::unread::edited(&notification.content) else {
+        return Some(notification);
+    };
+    match edited_deleted(active, room_id, &target, true).await {
+        Ok(true) => None,
+        Ok(false) => Some(notification),
+        Err(()) => {
+            notification.content = serde_json::json!({});
+            notification.matched = None;
+            Some(notification)
+        }
     }
 }
 

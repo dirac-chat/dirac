@@ -538,7 +538,7 @@ pub(crate) struct SearchIndex {
     known_between: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     /// For tests: the index's look-up of what it knows deleted fails.
     #[cfg(test)]
-    tombstones_fail: std::sync::atomic::AtomicBool,
+    pub(crate) tombstones_fail: std::sync::atomic::AtomicBool,
 }
 
 /// Who an index is for: the account's user ID and this device. A login

@@ -34,7 +34,7 @@ use std::{
     collections::{BTreeSet, HashSet},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -193,6 +193,13 @@ pub(crate) struct Pushes {
     posted: Mutex<Vec<Posted>>,
     /// Whether an earlier run's list was taken in.
     posted_loaded: tokio::sync::Mutex<bool>,
+    /// Whether `posted` holds what an earlier run listed: set under its
+    /// lock, as it is taken in.
+    posted_in: AtomicBool,
+    /// The events deleted before an earlier run's list was taken in, to
+    /// mark what it lists of them, and of their edits, once it is
+    /// (`mark_deleted`). Locked after `posted`.
+    deleted_early: Mutex<Vec<OwnedEventId>>,
     /// Woken when `posted` changed, to write it.
     posted_changed: tokio::sync::Notify,
     /// Woken when an event told was deleted, to take it down.
@@ -237,6 +244,8 @@ impl Pushes {
             invites: Default::default(),
             posted: Default::default(),
             posted_loaded: Default::default(),
+            posted_in: AtomicBool::new(false),
+            deleted_early: Default::default(),
             posted_changed: Default::default(),
             withdrawn: Default::default(),
             posted_gen: AtomicU64::new(0),
@@ -276,10 +285,17 @@ impl Pushes {
     /// Marks what was told of the edits of `id`, and with `itself` of `id`,
     /// deleted: taken down until a notifier acknowledges that
     /// (`withdrawn_task`), in this run or a later one. Says whether `id`
-    /// itself is listed.
-    fn mark_deleted(&self, id: &EventId, itself: bool) -> bool {
+    /// itself is listed. Before an earlier run's list is taken in, nothing
+    /// is known not to be listed: `id` is listed deleted (with `itself`),
+    /// and what the earlier list holds of it and of its edits is marked as
+    /// it comes in.
+    fn mark_deleted(&self, room_id: &RoomId, id: &EventId, itself: bool) -> bool {
         let (listed, changed) = {
             let mut posted = self.posted.lock().unwrap();
+            let taken_in = self.posted_in.load(Ordering::SeqCst);
+            if !taken_in {
+                self.deleted_early.lock().unwrap().push(id.to_owned());
+            }
             let mut listed = false;
             let mut changed = false;
             for p in posted.iter_mut() {
@@ -289,10 +305,20 @@ impl Pushes {
                     changed = true;
                 }
             }
+            if !taken_in && itself && !listed {
+                posted.push(Posted {
+                    room_id: room_id.to_owned(),
+                    event_id: id.to_owned(),
+                    edits: None,
+                    deleted: true,
+                });
+                changed = true;
+            }
             if changed {
                 trim_posted(&mut posted);
             }
-            (listed, changed)
+            // Not taken in yet: taken down at once too, whatever the list.
+            (listed && taken_in, changed)
         };
         if changed {
             self.posted_gen.fetch_add(1, Ordering::SeqCst);
@@ -387,7 +413,19 @@ impl Pushes {
                     None => posted.push(p),
                 }
             }
+            // Deleted before it came in: what it lists of them, and of
+            // their edits, is owed a take-down too.
+            let early = std::mem::take(&mut *self.deleted_early.lock().unwrap());
+            for p in posted.iter_mut() {
+                if early
+                    .iter()
+                    .any(|id| *id == p.event_id || p.edits.as_ref() == Some(id))
+                {
+                    p.deleted = true;
+                }
+            }
             trim_posted(&mut posted);
+            self.posted_in.store(true, Ordering::SeqCst);
         }
         *loaded = true;
         self.posted_gen.fetch_add(1, Ordering::SeqCst);
@@ -870,7 +908,7 @@ impl Active {
             told.redacted.contains(id)
         };
         if redacted {
-            self.withdraw_edits_of_deleted(id);
+            self.withdraw_edits_of_deleted(room_id, id);
             return Some(self.withdraw_confirmed(room_id, id, deadline).await);
         }
         // After the pushes of its room before it.
@@ -1357,7 +1395,7 @@ impl Active {
             Fresh::Redacted => {
                 self.told.lock().unwrap().redacted.insert(event_id.clone());
                 // What was told of its edits goes with it.
-                self.withdraw_edits_of_deleted(event_id);
+                self.withdraw_edits_of_deleted(room_id, event_id);
                 if let Fetched::Failed(outcome) =
                     self.pushed_event_redacted(room_id, event_id).await
                 {
@@ -1652,15 +1690,15 @@ impl Active {
     /// whichever run told it: those listed again and again, until a notifier
     /// acknowledges it (`withdrawn_task`); the event, not listed, once.
     pub(super) fn withdraw_deleted(&self, room_id: &RoomId, id: &EventId) {
-        if !self.pushes.mark_deleted(id, true) {
+        if !self.pushes.mark_deleted(room_id, id, true) {
             self.send_take_down(Some(room_id.to_string()), Some(id.to_string()));
         }
     }
 
     /// `withdraw_deleted` for the edits of a deleted event, which a push
     /// takes down itself (`withdraw_confirmed`).
-    fn withdraw_edits_of_deleted(&self, id: &EventId) {
-        self.pushes.mark_deleted(id, false);
+    fn withdraw_edits_of_deleted(&self, room_id: &RoomId, id: &EventId) {
+        self.pushes.mark_deleted(room_id, id, false);
     }
 
     /// Takes down notifications: of an event, of a room, or with neither,
@@ -2616,6 +2654,111 @@ mod tests {
                 .map(|gone| gone.contains("$gone")),
             Some(true)
         );
+
+        account.shutdown().await;
+        drop((account, active, cache, handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A deletion that comes before the list of an earlier run is taken in,
+    /// before its first read or after one that failed, marks what that list
+    /// holds of the message and of its edits once it is: nothing is taken
+    /// as not told meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deletion_before_the_list_is_taken_in_marks_what_the_list_holds() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let posted = |id: &str, edits: Option<&str>| Posted {
+            room_id: OwnedRoomId::try_from(ROOM).unwrap(),
+            event_id: OwnedEventId::try_from(id).unwrap(),
+            edits: edits.map(|e| OwnedEventId::try_from(e).unwrap()),
+            deleted: false,
+        };
+        let earlier = vec![
+            posted("$a", None),
+            posted("$e", Some("$m")),
+            posted("$b", None),
+        ];
+        for (failed_first, slot) in [(false, "early-before"), (true, "early-after")] {
+            let name: String = posted_key(slot)
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let file = dir.join("values").join(format!("{name}.json"));
+            let _ = std::fs::remove_file(&file);
+            // Unreadable for now: a directory where the file goes.
+            std::fs::create_dir_all(&file).unwrap();
+            let pushes = Pushes::new(active.pushes.host.clone(), slot.to_owned());
+            if failed_first {
+                assert!(!pushes.load_posted().await);
+            }
+            let room = room_id!("!push:example.org");
+            // Not known either way: taken down at once too.
+            assert!(!pushes.mark_deleted(room, event_id!("$a"), true));
+            assert!(!pushes.mark_deleted(room, event_id!("$m"), true));
+            if !failed_first {
+                assert!(!pushes.load_posted().await);
+            }
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::write(&file, serde_json::to_string(&earlier).unwrap()).unwrap();
+            assert!(pushes.load_posted().await);
+            let mut owed: Vec<String> = pushes
+                .owed_withdrawals()
+                .into_iter()
+                .map(|p| p.event_id.to_string())
+                .collect();
+            owed.sort();
+            assert_eq!(owed, ["$a", "$e", "$m"], "failed first: {failed_first}");
+            // Taken in: one not listed is known not to be.
+            assert!(!pushes.mark_deleted(room, event_id!("$z"), true));
+            assert!(!pushes.owed_withdrawals().iter().any(|p| p.event_id == "$z"));
+            assert!(pushes.mark_deleted(room, event_id!("$b"), true));
+        }
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Where nothing can say whether the message an edit edits was deleted
+    /// (the index cannot answer, the homeserver will not show it), the edit
+    /// is told without what it says; the index answering, a message the
+    /// homeserver will not show leaves the edit as it is.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_edit_is_told_without_its_text_while_nothing_can_say_its_message_was_deleted() {
+        let (account, active, dir, cache, handles) = in_room(|_| None).await;
+        let mut feed = active.notifications.subscribe();
+        let me = active.user_id.to_string();
+        let room = room_id!("!push:example.org");
+        use super::super::notifications::edited_deleted;
+        active
+            .search
+            .tombstones_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            edited_deleted(&active, room, event_id!("$unseen"), true).await,
+            Err(())
+        );
+        assert_eq!(
+            edited_deleted(&active, room, event_id!("$unseen"), false).await,
+            Err(())
+        );
+        cache_and_announce(&active, &batch(vec![edit_of("$edit-1", "$unseen", &me)])).await;
+        let told = feed.try_recv().expect("a mention is still told");
+        assert_eq!(told.event_id, "$edit-1");
+        assert_eq!(told.content, json!({}), "told what the edit says");
+        assert!(told.matched.is_none());
+
+        active
+            .search
+            .tombstones_fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(
+            edited_deleted(&active, room, event_id!("$unseen"), true).await,
+            Ok(false)
+        );
+        cache_and_announce(&active, &batch(vec![edit_of("$edit-2", "$unseen", &me)])).await;
+        let told = feed.try_recv().expect("the edit was not told");
+        assert_eq!(told.event_id, "$edit-2");
+        assert_eq!(told.content["m.new_content"]["body"], "the code is 4711");
 
         account.shutdown().await;
         drop((account, active, cache, handles));
