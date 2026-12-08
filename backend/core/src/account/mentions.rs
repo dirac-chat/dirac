@@ -138,6 +138,11 @@ pub(super) fn redacted(event: &Value) -> bool {
 /// cached, bundled or in a page. `None` when it reads as sent, and when the
 /// message itself was redacted: nothing of it is left to read.
 pub(super) fn latest_content(original: &Value, edits: &[Value]) -> Option<Value> {
+    latest_edit(original, edits).map(|(_, content)| content)
+}
+
+/// Like `latest_content`, with the ID of the edit it comes from.
+pub(super) fn latest_edit(original: &Value, edits: &[Value]) -> Option<(String, Value)> {
     if redacted(original) {
         return None;
     }
@@ -162,7 +167,7 @@ pub(super) fn latest_content(original: &Value, edits: &[Value]) -> Option<Value>
                 .cmp(&ts(b))
                 .then_with(|| a["event_id"].as_str().cmp(&b["event_id"].as_str()))
         })
-        .map(|(_, content)| content.clone())
+        .and_then(|(edit, content)| Some((edit["event_id"].as_str()?.to_owned(), content.clone())))
 }
 
 /// The edit the homeserver bundles with an event, decrypted when it is

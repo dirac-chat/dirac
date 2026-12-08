@@ -53,6 +53,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Message search leaves out messages from people you ignore, including when it counts results.
 - Nothing shows the name or words of someone you ignore where a message is quoted or previewed: a reply to them reads "Failed to load message" whether or not the room shows their message, and pinned messages, a room's thread list, Notifications and search results show nothing of them, also after a reload. All of it shows again once you stop ignoring them.
 - A message search result that answers another message shows the message it answers above it.
+- The quote above a reply drops an edit of the quoted message once that edit is deleted, and quotes of a room's messages are no longer loaded or shown after you leave it.
+- In a room with many pinned messages, an older pinned message that is deleted or edited while Pinned Messages is open shows the change, also when it was being loaded at that moment.
 - Search results show each sender's current room name and picture.
 - Sender portraits in the room timeline update when people change their profile pictures.
 - Unencrypted search shows an edited message only when its current text matches.

@@ -53,6 +53,7 @@ use matrix_sdk::{
             relation::RelationType,
             room::{
                 encrypted::OriginalSyncRoomEncryptedEvent,
+                member::{MembershipState, SyncRoomMemberEvent},
                 message::{Relation, SyncRoomMessageEvent},
                 redaction::SyncRoomRedactionEvent,
             },
@@ -118,6 +119,8 @@ enum Shown {
 
 struct Entry {
     shown: Shown,
+    /// The edit what is shown reads after.
+    edit: Option<OwnedEventId>,
     /// The event as fetched, while it cannot be decrypted.
     sealed: Option<TimelineEvent>,
     /// The timelines that show a reply to it.
@@ -139,6 +142,7 @@ impl Entry {
     fn new(used: u64) -> Self {
         Self {
             shown: Shown::Loading,
+            edit: None,
             sealed: None,
             waiters: 0,
             running: None,
@@ -379,6 +383,8 @@ impl Replies {
 enum Outcome {
     Ready {
         summary: Box<EventSummary>,
+        /// The edit it reads after.
+        edit: Option<OwnedEventId>,
         /// The event, while it cannot be decrypted.
         sealed: Option<TimelineEvent>,
     },
@@ -402,6 +408,8 @@ enum Heard {
         room_id: OwnedRoomId,
         event_id: OwnedEventId,
     },
+    /// The account left the room, or joined it again.
+    Membership { room_id: OwnedRoomId, joined: bool },
 }
 
 type Fetch =
@@ -479,16 +487,17 @@ async fn work(
 /// Listens to the redactions and edits of the account's rooms.
 fn listen(client: &Client, heard: mpsc::UnboundedSender<Heard>) -> Vec<EventHandlerHandle> {
     let redactions = heard.clone();
+    let heard_membership = heard.clone();
     let redaction = client.add_event_handler(move |event: SyncRoomRedactionEvent, room: Room| {
         let heard = redactions.clone();
         async move {
-            if let SyncRoomRedactionEvent::Original(event) = event
-                && let Some(event_id) = event.content.redacts.clone().or(event.redacts.clone())
-            {
+            let rules = room.clone_info().room_version_rules_or_default().redaction;
+            if let Some(event_id) = event.redacts(&rules) {
+                let reason = event.as_original().and_then(|e| e.content.reason.clone());
                 let _ = heard.send(Heard::Redacted {
                     room_id: room.room_id().to_owned(),
-                    event_id,
-                    reason: event.content.reason.clone(),
+                    event_id: event_id.to_owned(),
+                    reason,
                 });
             }
         }
@@ -506,7 +515,22 @@ fn listen(client: &Client, heard: mpsc::UnboundedSender<Heard>) -> Vec<EventHand
             }
         }
     });
-    vec![redaction, edit]
+    let me = client.user_id().map(ToOwned::to_owned);
+    let memberships = heard_membership;
+    let membership = client.add_event_handler(move |event: SyncRoomMemberEvent, room: Room| {
+        let heard = memberships.clone();
+        let me = me.clone();
+        async move {
+            if Some(event.state_key()) == me.as_ref() {
+                let joined = *event.membership() == MembershipState::Join;
+                let _ = heard.send(Heard::Membership {
+                    room_id: room.room_id().to_owned(),
+                    joined,
+                });
+            }
+        }
+    });
+    vec![redaction, edit, membership]
 }
 
 /// Starts the fetches there is room for. Returns when the next waiting one
@@ -595,15 +619,20 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
         Outcome::Ready {
             sealed: Some(sealed),
             summary,
+            edit,
         } if keys_since(inner, &target) => match client.get_room(&target.0) {
             Some(room) => resolve(&room, me, &target.1, Some(sealed)).await,
             None => Outcome::Ready {
                 summary,
+                edit,
                 sealed: None,
             },
         },
         outcome => outcome,
     };
+    let left = client
+        .get_room(&target.0)
+        .is_some_and(|room| room.state() != RoomState::Joined);
     let mut state = inner.state.lock().unwrap();
     let now = Instant::now();
     let mut paused = None;
@@ -613,14 +642,20 @@ async fn finish(inner: &Inner, client: &Client, me: &UserId, target: Target, out
     let Some(running) = entry.running.take() else {
         return;
     };
+    // Left meanwhile: nothing it brought is shown (see `Heard::Membership`).
+    if left {
+        return;
+    }
     let before = entry.shown.clone();
     let mut again = running.outdated;
     match outcome {
         Outcome::Ready { .. } if running.outdated => {}
         Outcome::Ready {
             mut summary,
+            edit,
             sealed,
         } => {
+            entry.edit = edit;
             if let Some(reason) = &entry.redacted {
                 summary.body = EventBody::Redacted {
                     reason: reason.clone(),
@@ -748,6 +783,34 @@ fn hear(inner: &Inner, heard: Heard) {
             event_id,
             reason,
         } => {
+            // The edit a quote reads after, deleted: the quote is read again.
+            let edited: Vec<Target> = state
+                .entries
+                .iter()
+                .filter(|((room, _), entry)| {
+                    *room == room_id && entry.edit.as_deref() == Some(&*event_id)
+                })
+                .map(|(target, _)| target.clone())
+                .collect();
+            for target in edited {
+                let entry = state.entries.get_mut(&target).expect("listed above");
+                entry.edit = None;
+                let requeue = match &mut entry.running {
+                    Some(running) => {
+                        running.outdated = true;
+                        false
+                    }
+                    None if entry.waiters > 0 => true,
+                    None => {
+                        entry.resolved_at = None;
+                        false
+                    }
+                };
+                if requeue {
+                    state.push_front(&target);
+                }
+                inner.wake.notify_one();
+            }
             let target = (room_id, event_id);
             let Some(entry) = state.entries.get_mut(&target) else {
                 return;
@@ -763,6 +826,43 @@ fn hear(inner: &Inner, heard: Heard) {
             };
             drop(state);
             if changed {
+                let _ = inner.changed.send(target);
+            }
+        }
+        Heard::Membership { room_id, joined } => {
+            let targets: Vec<Target> = state
+                .entries
+                .keys()
+                .filter(|(room, _)| *room == room_id)
+                .cloned()
+                .collect();
+            let mut withdrawn = Vec::new();
+            for target in targets {
+                if joined {
+                    if state.entries[&target].waiters > 0 {
+                        state.push_front(&target);
+                    }
+                    continue;
+                }
+                // Left: what was fetched of its messages is not shown, and no
+                // fetch of them goes on.
+                let entry = state.entries.get_mut(&target).expect("listed above");
+                if let Some(running) = entry.running.take() {
+                    running.abort.abort();
+                }
+                entry.sealed = None;
+                entry.edit = None;
+                entry.resolved_at = None;
+                if entry.shown != Shown::Loading {
+                    entry.shown = Shown::Loading;
+                    withdrawn.push(target);
+                }
+            }
+            drop(state);
+            if joined {
+                inner.wake.notify_one();
+            }
+            for target in withdrawn {
                 let _ = inner.changed.send(target);
             }
         }
@@ -831,10 +931,14 @@ async fn resolve(
     {
         copies.push(bundled);
     }
-    let shown = super::mentions::latest_content(&raw, &copies);
+    let (edit, shown) = match super::mentions::latest_edit(&raw, &copies) {
+        Some((edit, content)) => (EventId::parse(edit).ok(), Some(content)),
+        None => (None, None),
+    };
     match super::timeline::summary_of(room, me, event, shown).await {
         Some(summary) => Outcome::Ready {
             summary: Box::new(summary),
+            edit,
             sealed,
         },
         None => Outcome::Gone,
@@ -867,7 +971,7 @@ pub(super) async fn load(
     match room.event(event_id, config).await {
         Ok(event) => Ok((event, Vec::new())),
         // Without the members of a large room: one event is wanted.
-        Err(error) if refused(&error) => match room
+        Err(error) if refused(&error) && room.state() == RoomState::Joined => match room
             .event_with_context(event_id, true, uint!(0), config)
             .await
         {
@@ -1034,6 +1138,7 @@ mod tests {
             target(),
             Outcome::Ready {
                 summary: summary("the words"),
+                edit: None,
                 sealed: None,
             },
         )
@@ -1076,6 +1181,7 @@ mod tests {
             target(),
             Outcome::Ready {
                 summary: summary("the words"),
+                edit: None,
                 sealed: None,
             },
         )
@@ -1140,6 +1246,7 @@ mod tests {
             target(),
             Outcome::Ready {
                 summary: summary("the words"),
+                edit: None,
                 sealed: None,
             },
         )
@@ -1162,6 +1269,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_deletion_of_the_edit_a_quote_reads_after_reads_it_again() {
+        let (replies, _interest, _) = running();
+        let me = user_id!("@me:example.org");
+        finish(
+            &replies.inner,
+            &offline_client().await,
+            me,
+            target(),
+            Outcome::Ready {
+                summary: summary("the edited words"),
+                edit: Some(event_id!("$edit").to_owned()),
+                sealed: None,
+            },
+        )
+        .await;
+        assert!(replies.inner.state.lock().unwrap().queue.is_empty());
+        hear(
+            &replies.inner,
+            Heard::Redacted {
+                room_id: target().0,
+                event_id: event_id!("$edit").to_owned(),
+                reason: None,
+            },
+        );
+        let state = replies.inner.state.lock().unwrap();
+        assert_eq!(state.queue.front(), Some(&target()));
+        // The message itself is not deleted.
+        assert!(state.entries[&target()].redacted.is_none());
+    }
+
+    #[tokio::test]
+    async fn leaving_the_room_withdraws_its_quotes_and_ends_their_fetches() {
+        let (replies, _interest, abort) = running();
+        hear(
+            &replies.inner,
+            Heard::Membership {
+                room_id: target().0,
+                joined: false,
+            },
+        );
+        assert!(abort.is_aborted());
+        // A quote shown before is withdrawn too.
+        {
+            let mut state = replies.inner.state.lock().unwrap();
+            let entry = state.entries.get_mut(&target()).unwrap();
+            entry.shown = Shown::Ready(summary("the words"));
+        }
+        let mut changed = replies.subscribe();
+        hear(
+            &replies.inner,
+            Heard::Membership {
+                room_id: target().0,
+                joined: false,
+            },
+        );
+        assert_eq!(changed.try_recv().unwrap(), target());
+        assert_eq!(shown(&replies), Embedded::Loading);
+        // Joined again, it is fetched again.
+        hear(
+            &replies.inner,
+            Heard::Membership {
+                room_id: target().0,
+                joined: true,
+            },
+        );
+        assert_eq!(
+            replies.inner.state.lock().unwrap().queue.front(),
+            Some(&target())
+        );
+    }
+
+    #[tokio::test]
     async fn an_edit_heard_during_a_fetch_fetches_it_again() {
         let (replies, _interest, _) = running();
         let (room_id, event_id) = target();
@@ -1174,6 +1353,7 @@ mod tests {
             target(),
             Outcome::Ready {
                 summary: summary("before the edit"),
+                edit: None,
                 sealed: None,
             },
         )
@@ -1244,6 +1424,7 @@ mod tests {
             target(),
             Outcome::Ready {
                 summary: summary("sealed"),
+                edit: None,
                 sealed: Some(sealed),
             },
         )
