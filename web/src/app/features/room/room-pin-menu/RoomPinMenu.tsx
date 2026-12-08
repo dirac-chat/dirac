@@ -26,7 +26,13 @@ import { SequenceCard } from '../../../components/sequence-card';
 import { VirtualTile } from '../../../components/virtualizer';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { ContainerColor } from '../../../styles/ContainerColor.css';
-import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useStreamList,
+  useStreamStatus,
+  useStreamValue,
+} from '../../../../backend/hooks';
 import { EventItem, Focus } from '../../../../backend/protocol.gen';
 import { useRoomNavigate } from '../../../hooks/useRoomNavigate';
 import { useIgnoredUsers } from '../../../hooks/useIgnoredUsers';
@@ -143,14 +149,19 @@ export const RoomPinMenu = forwardRef<HTMLDivElement, RoomPinMenuProps>(
     }, [items]);
     // The latest pin comes first.
     const newestFirst = useMemo(() => Array.from(pinnedEventIds).reverse(), [pinnedEventIds]);
-    // Pins the timeline did not load, read on their own while the menu is open,
-    // and read again when the users the account ignores change: nothing of
-    // theirs is shown, all of it again once they are no longer ignored.
+    // Pins the timeline did not load, read on their own while the menu is open.
+    // They are read again when a message of the room is deleted or edited
+    // (the pin, or the message it answers, may be one), also while a read is
+    // under way, and when the users the account ignores change: nothing of
+    // theirs is shown, all of it again once they are no longer ignored. A
+    // card keeps what it shows until its new read is in.
     const ignoredKey = useIgnoredUsers().join('\n');
+    const eventChanges = useStreamValue('eventChanges', { roomId }, account);
+    const changesKey = eventChanges ? `${eventChanges.seq}:${eventChanges.missed}` : '';
     const reader = useMemo(
       () => pinnedReader((eventId: string) => command('event.item', { roomId, eventId })),
       // eslint-disable-next-line react-hooks/exhaustive-deps
-      [command, roomId, ignoredKey]
+      [command, roomId, ignoredKey, changesKey]
     );
     useEffect(() => () => reader.close(), [reader]);
 

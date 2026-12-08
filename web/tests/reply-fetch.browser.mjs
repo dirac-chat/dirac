@@ -29,7 +29,7 @@ const browser = engines[browserName]
   : await chromium.launch({ channel: browserName, headless: true });
 
 const PATIENCE = { timeout: 60_000 };
-// REPLY_FETCH_ONLY=limit,context,redaction,mismatch,missing,pinned,reload
+// REPLY_FETCH_ONLY=limit,context,redaction,mismatch,missing,pinned,pinned-old,reload
 // runs only those steps; so does the same list in `tmp/reply-fetch-only`.
 const onlyFile = new URL('../tmp/reply-fetch-only', import.meta.url);
 const only = (
@@ -41,6 +41,8 @@ const only = (
 const runs = (step) => only.length === 0 || only.includes(step);
 const LIMITED = 6;
 const FILLERS = 150;
+// How many of the newest pins the pinned timeline loads (the SDK's default).
+const PINNED_LOADED = 128;
 const FAILED = 'Failed to load message';
 const DELETED = 'This message has been deleted';
 // What a rate limit asks the app to wait, longer than its own first pause.
@@ -99,12 +101,17 @@ const run = async () => {
   }
   const question = (index) => questions[index - 1];
   // Far more than the room shows when it opens.
+  // A message pinned before more than the pinned timeline loads (see the
+  // "pinned-old" step).
+  const oldPin = await friend.send(room, 'Old pinned words');
   let latest;
   let filler;
+  const fillers = [];
   for (let index = 1; index <= FILLERS; index += 1) {
     // eslint-disable-next-line no-await-in-loop
     latest = await friend.send(room, `filler ${index}`);
     filler ??= latest;
+    fillers.push(latest);
   }
   const answer = (body, eventId) =>
     friend.sendEvent(room, 'm.room.message', {
@@ -306,6 +313,48 @@ const run = async () => {
     await page.keyboard.press('Escape');
   }
 
+  if (runs('pinned-old')) {
+    // A pin older than all the pinned timeline loads is read on its own; its
+    // message deleted while that read is held shows deleted, never its words.
+    const held = holdRequests();
+    rules.set(oldPin, { held: () => held.pending });
+    await friend.setState(room, 'm.room.pinned_events', '', {
+      pinned: [oldPin, ...fillers.slice(-PINNED_LOADED)],
+    });
+    await page.getByRole('button', { name: 'Pinned messages' }).click();
+    const menu = page.getByTestId('pin-menu');
+    await menu.getByText(`filler ${FILLERS}`, { exact: true }).waitFor(PATIENCE);
+    // The oldest pin is the last card: scrolled to until it is asked for.
+    await eventually(async () => {
+      await menu.hover();
+      await page.mouse.wheel(0, 4000);
+      return requestsFor(oldPin).length >= 1;
+    }, PATIENCE);
+    await friend.put(
+      `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(oldPin)}/${Date.now()}`,
+      {}
+    );
+    await friend.send(room, 'After the pinned deletion');
+    await timeline.getByText('After the pinned deletion', { exact: true }).waitFor(PATIENCE);
+    held.release();
+    await eventually(async () => {
+      await page.mouse.wheel(0, 4000);
+      return (await menu.getByText(DELETED).count()) > 0;
+    }, PATIENCE);
+    for (let look = 0; look < 15; look += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(
+        // eslint-disable-next-line no-await-in-loop
+        await menu.getByText('Old pinned words', { exact: true }).count(),
+        0,
+        'a pinned message deleted while it was read never shows its words'
+      );
+      // eslint-disable-next-line no-await-in-loop
+      await delay(200);
+    }
+    await page.keyboard.press('Escape');
+  }
+
   if (runs('reload')) {
     // Again after a reload, with the homeserver turning fetches down again.
     const before = requests.length;
@@ -355,6 +404,7 @@ try {
       deletedDuringFetch: true,
       otherEventRefused: true,
       pinnedDeletion: true,
+      olderPinDeletedWhileRead: true,
       afterReload: true,
       missingFails: true,
     })
