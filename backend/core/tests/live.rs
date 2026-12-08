@@ -3,8 +3,9 @@
 //! They run only when `DIRAC_TEST_HOMESERVER` and `DIRAC_TEST_ACCOUNTS` are
 //! set (see `backend/README.md`), with accounts made for the purpose: most
 //! tests create rooms and devices and never clean them up. The presence
-//! tests, and the test of a removed account, have accounts of their own
-//! (`PRESENCE_ACCOUNTS`) and leave them as they found them.
+//! tests and the test of a removed account reserve `PRESENCE_ACCOUNTS` and
+//! leave them as they found them. The key export and backup restore tests
+//! each use a dedicated account, including when both run together.
 
 // The SDK's futures nest deeply; matrix-sdk itself raises the limit too.
 #![recursion_limit = "256"]
@@ -3206,9 +3207,8 @@ async fn each_key_backup_is_restored_once_by_itself() {
         return;
     };
     let account = accounts
-        .get(15)
-        .expect("this test needs a sixteenth account");
-    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+        .get(17)
+        .expect("the eighteenth account is reserved for the backup restore test");
 
     // The first device holds the identity and recovery and writes in an
     // encrypted room; then it stops, so that no device can hand the room's
@@ -19977,8 +19977,9 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    assert!(accounts.len() >= 8, "this test needs eight accounts");
-    let account = &accounts[7];
+    let account = accounts
+        .get(16)
+        .expect("the seventeenth account is reserved for the export and identity reset test");
     const PASSPHRASE: &str = "copper kettle on the porch";
 
     // One device writes in an encrypted room and exports its keys: into the
@@ -19991,6 +19992,16 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
         .expect("backend starts");
     let mut first = Ui::connect(&first_backend);
     let heidi = login(&mut first, &homeserver, account).await;
+    let first_session = first
+        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
+        .await;
+    first
+        .wait(
+            first_session,
+            "the first device to hold the new identity",
+            |r| (r.value["verified"] == true).then_some(()),
+        )
+        .await;
     let room_id = diary(&mut first, &heidi).await;
 
     let no_passphrase = first
@@ -20043,9 +20054,6 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
         .request::<p::CryptoEnableRecovery>(Some(&heidi), EnableRecoveryParams { passphrase: None })
         .await
         .recovery_key;
-    let first_session = first
-        .subscribe::<p::SessionStream>(Some(&heidi), Empty {})
-        .await;
     let settled = |r: &support::Replica| {
         (r.value["recovery"] == "enabled" && r.value["verified"] == true).then_some(())
     };
