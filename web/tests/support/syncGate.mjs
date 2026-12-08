@@ -125,11 +125,14 @@ export const syncGate = async (
       }
       const request = http.request(
         target,
-        { method: incoming.method, headers: {
+        {
+          method: incoming.method,
+          headers: {
             ...incoming.headers,
             host: target.host,
             ...(!encryption && mapRoomSync ? { 'accept-encoding': 'identity' } : {}),
-          } },
+          },
+        },
         (response) => {
           if (outgoing.headersSent) return;
           if (!encryption && !mapRoomSync) {
@@ -192,5 +195,7 @@ export const syncGate = async (
     server.closeAllConnections();
     server.close();
   };
+  /** Cuts off requests already on their way. Pair with refuseRequest. */
+  gate.disconnect = () => server.closeAllConnections();
   return gate;
 };

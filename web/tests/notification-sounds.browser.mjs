@@ -2,8 +2,9 @@
 // plays for a message or an invitation that arrives while the app is open,
 // once, and never for what was there before: not when the app starts or the
 // page is reloaded with unread mentions and an invitation waiting, not when
-// the connection comes back, not when the rail's account picture opens Home
-// or its Notifications, and not when another account is opened. It needs
+// the connection comes back with an offline mention and DM, not when the
+// rail's account picture opens Home or its Notifications, and not when
+// another account is opened. It needs
 // what the `app` suite needs, and four accounts.
 //
 // The page's sounds are replaced by a recorder that counts what it is asked
@@ -40,7 +41,9 @@ const cases = [];
 const clockOffsets = new Map();
 const skewedEvents = new Set();
 let roomSyncHold;
+let disconnected = false;
 const gate = await syncGate(homeserver, {
+  refuseRequest: () => (disconnected ? 'Test connection is down' : undefined),
   waitForRoomSync: () => {
     if (roomSyncHold) roomSyncHold.started = true;
     return roomSyncHold?.wait.pending;
@@ -86,7 +89,7 @@ const seedMentions = async (who, friend, count, label) => {
   return rooms;
 };
 
-const run = async (context, page) => {
+const run = async (page) => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
   const second = await device(homeserver, accounts[2]);
@@ -166,10 +169,31 @@ const run = async (context, page) => {
   await page.locator(`[data-room-id="${rooms[rooms.length - 1]}"]`).waitFor(PATIENCE);
   await endCase('a reload', 15_000);
 
-  await context.setOffline(true);
-  await page.waitForTimeout(20_000);
-  await context.setOffline(false);
+  disconnected = true;
+  gate.disconnect();
+  await page.getByText(/^Connection Lost!/).waitFor(PATIENCE);
+  const offlineMention = await friend.sendEvent(rooms[7], 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Mention sent while disconnected',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  const offlineDm = await friend.send(chat, 'Direct message sent while disconnected');
+  disconnected = false;
   await endCase('the connection coming back', 15_000);
+  for (const [room, body] of [
+    [rooms[7], 'Mention sent while disconnected'],
+    [chat, 'Direct message sent while disconnected'],
+  ]) {
+    await page.goto(`${base}/#/home/${encodeURIComponent(room)}/`);
+    await page.getByTestId('timeline').getByText(body, { exact: true }).waitFor(PATIENCE);
+  }
+  assert.deepEqual(
+    await page.evaluate(
+      (tags) => window.testNotifications.filter((tag) => tags.includes(tag)),
+      [`${me.userId}:${offlineMention}`, `${me.userId}:${offlineDm}`]
+    ),
+    []
+  );
 
   // A message that arrives now is announced, once.
   await page.locator(`[data-room-id="${rooms[10]}"]`).first().click();
@@ -220,9 +244,11 @@ const run = async (context, page) => {
       hold.wait.release();
     }
     await eventually(() => skewedEvents.has(event), PATIENCE);
-    await eventually(async () => page.evaluate(
-      (tag) => window.testNotifications.includes(tag), `${me.userId}:${event}`
-    ), PATIENCE);
+    await eventually(
+      async () =>
+        page.evaluate((tag) => window.testNotifications.includes(tag), `${me.userId}:${event}`),
+      PATIENCE
+    );
     await endCase(`a new mention in ${name}`, 3000);
     await page.evaluate(() => {
       delete document.hasFocus;
@@ -308,7 +334,7 @@ try {
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => consoleLines.push(`${message.type()}: ${message.text()}`));
   try {
-    await run(context, page);
+    await run(page);
   } catch (error) {
     const text = await page.evaluate(() => document.body.innerText).catch(() => '');
     const lines = consoleLines.filter((line) => !line.includes('externalized')).slice(-15);
