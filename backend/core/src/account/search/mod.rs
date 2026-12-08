@@ -3379,11 +3379,15 @@ fn answer_targets(
     found
 }
 
-/// How many waiting redaction targets a reader looks through for the event
-/// it shows (`Active::as_known_here`): more than the SDK keeps, its targets
-/// and one invalidation for each room together (`targets::CAP`), so all of
-/// them.
-const WAITING_LOOKUP: usize = 10 * targets::CAP;
+/// How many waiting redaction targets a reader asks for at first, for the
+/// event it shows (`Active::as_known_here`): as many again, ten times over,
+/// while the answer is full, up to [`WAITING_LOOKUP_MAX`]. Asked for all at
+/// once, every message a page showed in the browser took seconds.
+const WAITING_LOOKUP: usize = 10_000;
+
+/// More than the SDK keeps, its targets and one invalidation for each room
+/// together (`targets::CAP`): all of them.
+const WAITING_LOOKUP_MAX: usize = 10 * targets::CAP;
 
 /// `raw`, an event of `room`, as its redaction leaves it, by the room's
 /// rules; with the envelope only where those cannot be applied to it.
@@ -3510,11 +3514,17 @@ async fn waiting_targets(
     ids: &[String],
 ) -> Option<HashSet<String>> {
     use matrix_sdk_base::store::redaction_targets::RedactionTargetKind;
-    let targets = match client.redaction_targets().read(WAITING_LOOKUP).await {
-        Ok(targets) => targets,
-        Err(error) => {
-            tracing::warn!(%error, "could not read the redactions waiting for the search index");
-            return None;
+    let mut limit = WAITING_LOOKUP;
+    let targets = loop {
+        match client.redaction_targets().read(limit).await {
+            Ok(targets) if targets.len() < limit => break targets,
+            // Some may not have been read.
+            Ok(_) if limit < WAITING_LOOKUP_MAX => limit = (limit * 10).min(WAITING_LOOKUP_MAX),
+            Ok(_) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the redactions waiting for the search index");
+                return None;
+            }
         }
     };
     let mut known = HashSet::new();
