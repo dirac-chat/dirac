@@ -428,6 +428,19 @@ pub(super) async fn notice_with(
     event: &TimelineEvent,
     info: Option<&EncryptionInfo>,
 ) -> Option<Notification> {
+    notice_by(active, room, event, info, &active.client).await
+}
+
+/// `notice_with`, with the account's push rules as `rules_from` holds them
+/// (a push's small sync has them as they are now): a room another app muted
+/// there notifies about nothing, also before the page takes the mute in.
+pub(super) async fn notice_by(
+    active: &Active,
+    room: &Room,
+    event: &TimelineEvent,
+    info: Option<&EncryptionInfo>,
+    rules_from: &matrix_sdk::Client,
+) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     // The creation of a room makes it unread, but tells the user nothing.
     if parsed.sender == active.user_id
@@ -440,6 +453,9 @@ pub(super) async fn notice_with(
         return None;
     }
     if !eligible(active, room, &parsed.sender).await {
+        return None;
+    }
+    if muted_on_homeserver(rules_from, room.room_id()).await {
         return None;
     }
     // A reply in a thread belongs to the thread, not to the room, unless it
@@ -591,7 +607,7 @@ impl<T: Clone + Eq + std::hash::Hash> Recent<T> {
 pub(crate) struct Told {
     /// Events a notification went out for, the newest.
     told: Recent<OwnedEventId>,
-    /// Those of `told` that went out unread, as `notice_unreadable` has
+    /// Those of `told` that went out unread, as `notice_unreadable_by` has
     /// them.
     unread: Recent<OwnedEventId>,
     /// History the sync took in quietly. A push for one of these events
@@ -684,6 +700,7 @@ pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) 
     if told.told.contains(&id) && (!readable || !told.unread.contains(&id)) {
         return Telling::Already;
     }
+    let notification_room = notification.room_id.clone();
     // Under the lock, so that two tellings of one event never both go out.
     if active.notifications.send(notification.clone()).is_err() {
         return Telling::Nobody;
@@ -696,9 +713,12 @@ pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) 
     if readable {
         told.unread.remove(&id);
     } else {
-        told.unread.insert(id);
+        told.unread.insert(id.clone());
     }
     drop(told);
+    if let Ok(room_id) = OwnedRoomId::try_from(notification_room.as_str()) {
+        active.pushes.note_posted(room_id, id);
+    }
     active.pushes.wake();
     Telling::Sent
 }
@@ -716,14 +736,19 @@ pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
 /// What to tell the user about an event this device cannot read yet: that
 /// its sender sent something, where a message the event says nothing more
 /// of would notify by the rules, at that level. Whether it mentions the
-/// user is not known, so it never pings.
-pub(super) async fn notice_unreadable(
+/// user is not known, so it never pings. With the push rules as
+/// `rules_from` holds them (`notice_by`).
+pub(super) async fn notice_unreadable_by(
     active: &Active,
     room: &Room,
     event: &TimelineEvent,
+    rules_from: &matrix_sdk::Client,
 ) -> Option<Notification> {
     let parsed: Event = event.raw().deserialize_as_unchecked().ok()?;
     if parsed.sender == active.user_id || parsed.event_type != ENCRYPTED {
+        return None;
+    }
+    if muted_on_homeserver(rules_from, room.room_id()).await {
         return None;
     }
     if !eligible(active, room, &parsed.sender).await {
@@ -763,6 +788,29 @@ pub(super) async fn notice_unreadable(
         ts: parsed.origin_server_ts.as_u64(),
         shield: None,
     })
+}
+
+/// Whether the account's push rules, as `client` holds them, mute the room
+/// (`is_mute`): set by this app, or by another one.
+pub(super) async fn muted_on_homeserver(client: &matrix_sdk::Client, room_id: &RoomId) -> bool {
+    let Ok(Some(raw)) = client
+        .account()
+        .account_data_raw(GlobalAccountDataEventType::PushRules)
+        .await
+    else {
+        return false;
+    };
+    let Ok(rules) = raw.deserialize_as::<serde_json::Value>() else {
+        return false;
+    };
+    rules["global"]["override"]
+        .as_array()
+        .and_then(|rules| {
+            rules
+                .iter()
+                .find(|rule| rule["rule_id"] == room_id.as_str())
+        })
+        .is_some_and(|rule| is_mute(rule, room_id.as_str()))
 }
 
 /// Whether an `override` push rule (as `m.push_rules` carries it) is the mute

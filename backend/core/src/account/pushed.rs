@@ -20,7 +20,7 @@
 //! taken from what the notification client fetched.
 //!
 //! An event that cannot be read in time is told as unread, at the level a
-//! message of the room has (`notice_unreadable`), and kept, by its ID, also
+//! message of the room has (`notice_unreadable_by`), and kept, by its ID, also
 //! for the next run: once a key of its room arrives (with a later push, or
 //! the sync), it is fetched again and told with what it says now, which
 //! replaces the first notification; where it does not notify (any more:
@@ -44,7 +44,7 @@ use futures_util::{StreamExt, pin_mut};
 use matrix_sdk::{
     Room, RoomState,
     config::RequestConfig,
-    deserialized_responses::{EncryptionInfo, TimelineEvent, TimelineEventKind},
+    deserialized_responses::{EncryptionInfo, TimelineEvent},
     ruma::{OwnedEventId, OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw, time::Instant},
 };
 use matrix_sdk_ui::{
@@ -60,7 +60,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     ledger::notification_was_read,
-    notifications::{Recent, Telling, is_redacted, notice_unreadable, notice_with, settle, tell},
+    notifications::{Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell},
 };
 use crate::{
     conn::Emitter,
@@ -84,6 +84,24 @@ const ENCRYPTED: &str = "m.room.encrypted";
 /// process ended between two pushes still tells them once readable.
 pub(crate) fn unread_key(slot: &str) -> String {
     format!("push-unread/{slot}")
+}
+
+/// The key the notifications told are listed under, IDs only (never what
+/// they say), so that a clear in a later run of the process still judges
+/// what an earlier one posted.
+pub(crate) fn posted_key(slot: &str) -> String {
+    format!("push-posted/{slot}")
+}
+
+/// How many notifications told are listed, the newest.
+const POSTED_KEPT: usize = 128;
+
+/// A notification told, as listed for later runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Posted {
+    room_id: OwnedRoomId,
+    event_id: OwnedEventId,
 }
 
 /// An event told unread, or kept to judge once it can be read.
@@ -114,6 +132,12 @@ pub(crate) struct Pushes {
     acked: Mutex<(Recent<String>, Recent<u64>)>,
     /// Woken when anything a push may wait on changed.
     wake: tokio::sync::Notify,
+    /// The notifications told, this run's and those an earlier run listed.
+    posted: Mutex<Vec<Posted>>,
+    /// Whether an earlier run's list was taken in.
+    posted_loaded: tokio::sync::Mutex<bool>,
+    /// Woken when `posted` changed, to write it.
+    posted_changed: tokio::sync::Notify,
 }
 
 /// A subscriber that acknowledges, for as long as it is held.
@@ -139,6 +163,79 @@ impl Pushes {
             acknowledgers: Default::default(),
             acked: Default::default(),
             wake: Default::default(),
+            posted: Default::default(),
+            posted_loaded: Default::default(),
+            posted_changed: Default::default(),
+        }
+    }
+
+    /// Lists a notification told, for clears of this run and later ones.
+    pub(crate) fn note_posted(&self, room_id: OwnedRoomId, event_id: OwnedEventId) {
+        {
+            let mut posted = self.posted.lock().unwrap();
+            if posted.iter().any(|p| p.event_id == event_id) {
+                return;
+            }
+            posted.push(Posted { room_id, event_id });
+            let over = posted.len().saturating_sub(POSTED_KEPT);
+            posted.drain(..over);
+        }
+        self.posted_changed.notify_one();
+    }
+
+    /// Takes these events off the list: closed.
+    fn forget_posted(&self, gone: &HashSet<OwnedEventId>) {
+        let changed = {
+            let mut posted = self.posted.lock().unwrap();
+            let before = posted.len();
+            posted.retain(|p| !gone.contains(&p.event_id));
+            posted.len() != before
+        };
+        if changed {
+            self.posted_changed.notify_one();
+        }
+    }
+
+    /// Takes in what an earlier run listed, once.
+    async fn load_posted(&self) {
+        let mut loaded = self.posted_loaded.lock().await;
+        if *loaded {
+            return;
+        }
+        let stored = match self.host.load(&posted_key(&self.slot)).await {
+            Ok(Some(json)) => serde_json::from_str::<Vec<Posted>>(&json).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        {
+            let mut posted = self.posted.lock().unwrap();
+            let mine = std::mem::take(&mut *posted);
+            *posted = stored;
+            for p in mine {
+                if !posted.iter().any(|q| q.event_id == p.event_id) {
+                    posted.push(p);
+                }
+            }
+            let over = posted.len().saturating_sub(POSTED_KEPT);
+            posted.drain(..over);
+        }
+        *loaded = true;
+        self.posted_changed.notify_one();
+    }
+
+    /// Writes the list as it is now, once an earlier run's is taken in.
+    async fn save_posted(&self) {
+        if !*self.posted_loaded.lock().await {
+            return;
+        }
+        let json = serde_json::to_string(&*self.posted.lock().unwrap());
+        let key = posted_key(&self.slot);
+        let saved = match json {
+            Ok(json) if json == "[]" => self.host.remove(&key).await,
+            Ok(json) => self.host.save(&key, &json).await,
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = saved {
+            tracing::warn!(%error, "could not list the notifications told");
         }
     }
 
@@ -504,10 +601,17 @@ impl Active {
             .flatten()
             .as_deref()
             == Some(ENCRYPTED);
+        // The push rules as the small sync brought them: a mute made in
+        // another app counts.
+        let rules_from = fresh
+            .as_ref()
+            .map_or_else(|| self.client.clone(), Room::client);
         let now = if sealed {
-            notice_unreadable(self, &room, &event).await.map(|_| None)
+            notice_unreadable_by(self, &room, &event, &rules_from)
+                .await
+                .map(|_| None)
         } else {
-            notice_with(self, &room, &event, info.as_deref())
+            notice_by(self, &room, &event, info.as_deref(), &rules_from)
                 .await
                 .map(Some)
         };
@@ -623,12 +727,28 @@ impl Active {
         else {
             return failed(ErrorCode::Timeout, "the clear did not get its turn in time");
         };
-        // What this device told and may show: told in this run, and told
-        // unread in this or an earlier one.
+        // What this device told and may show: told in this run or an
+        // earlier one (a count can come late across a restart), and told
+        // unread.
+        self.pushes.load_posted().await;
         let mut shown: Vec<(OwnedRoomId, OwnedEventId)> = self.told.lock().unwrap().shown();
-        for kept in self.pushes.kept_of(|_| true) {
-            if kept.shown && !shown.iter().any(|(_, id)| *id == kept.event_id) {
-                shown.push((kept.room_id, kept.event_id));
+        let earlier: Vec<(OwnedRoomId, OwnedEventId)> = self
+            .pushes
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| (p.room_id.clone(), p.event_id.clone()))
+            .collect();
+        let kept = self
+            .pushes
+            .kept_of(|_| true)
+            .into_iter()
+            .filter(|kept| kept.shown)
+            .map(|kept| (kept.room_id, kept.event_id));
+        for (room, id) in earlier.into_iter().chain(kept) {
+            if !shown.iter().any(|(_, known)| *known == id) {
+                shown.push((room, id));
             }
         }
         let unread = if shown.is_empty() {
@@ -666,6 +786,7 @@ impl Active {
                     .map(|(room, _)| room.clone()),
             );
             told.retire(&read);
+            self.pushes.forget_posted(&read);
             let mut seqs = vec![self.take_down_but(staying.iter().map(ToString::to_string))];
             for (room, id) in &shown {
                 if read.contains(id) && staying.contains(room) {
@@ -793,10 +914,15 @@ impl Active {
             settle(self, event_id);
             return Fetched::Nothing;
         }
+        // The push rules as the small sync brought them: a mute made in
+        // another app counts.
+        let rules_from = fresh
+            .as_ref()
+            .map_or_else(|| self.client.clone(), Room::client);
         if raw.get_field::<String>("type").ok().flatten().as_deref() == Some(ENCRYPTED) {
             // Kept whether it is told now or not: read later, it may mention
             // the user; or a key that came meanwhile reads it now.
-            let telling = notice_unreadable(self, &room, &event)
+            let telling = notice_unreadable_by(self, &room, &event, &rules_from)
                 .await
                 .map(|notification| tell(self, notification, false));
             let kept = Kept {
@@ -814,7 +940,7 @@ impl Active {
             let told = self.told.lock().unwrap().was_told(event_id);
             return fetched_of(telling, told);
         }
-        let telling = notice_with(self, &room, &event, info.as_deref())
+        let telling = notice_by(self, &room, &event, info.as_deref(), &rules_from)
             .await
             .map(|notification| tell(self, notification, true));
         fetched_of(telling, false)
@@ -900,6 +1026,12 @@ impl Active {
     /// Takes down notifications: of an event, of a room, or with neither,
     /// all of the account's. Returns the value's `seq`.
     fn take_down(&self, room_id: Option<String>, event_id: Option<String>) -> u64 {
+        if let Some(id) = event_id
+            .as_deref()
+            .and_then(|id| OwnedEventId::try_from(id).ok())
+        {
+            self.pushes.forget_posted(&HashSet::from([id]));
+        }
         let seq = self.pushes.seq.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.pushes.read_elsewhere.send(ReadElsewhere {
             room_id,
@@ -1000,54 +1132,74 @@ fn room_of(active: &Active, client: &NotificationClient, room_id: &OwnedRoomId) 
 
 /// Fetches a kept event again and tells what it says now, or takes down
 /// what was told of it. Says whether it is settled; false while it still
-/// cannot be read, or fetched, or its room is not known here yet.
+/// cannot be read, or fetched, or its room is not known here yet. Fetched
+/// as a push fetches (`fetch_fresh`): the receipts and push rules are those
+/// the homeserver has now, also while the normal sync is stopped.
 async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
-    let Some(room) = active.client.get_room(&kept.room_id) else {
+    if active.client.get_room(&kept.room_id).is_none() {
         return false;
-    };
+    }
     // Fetched again, never decrypted from what was kept: what the event is
     // now (redacted, say) decides.
-    let fetched = matrix_sdk::timeout::timeout(
-        room.event(&kept.event_id, Some(RequestConfig::short_retry())),
-        REFETCH_PATIENCE,
-    )
-    .await;
-    let Ok(Ok(event)) = fetched else {
-        return false;
+    let fetch = async {
+        let mut turn = active.pushes.turn.lock().await;
+        active
+            .fetch_fresh(&mut turn, &kept.room_id, &kept.event_id)
+            .await
     };
-    // Taken back meanwhile: nothing is told of it, whatever its key.
-    if is_redacted(&event) || notification_was_read(&room, &event, None).await {
+    let fetched = matrix_sdk::timeout::timeout(fetch, REFETCH_PATIENCE).await;
+    let take_down = || {
         if settle(active, &kept.event_id) || kept.shown {
             active.take_down(
                 Some(kept.room_id.to_string()),
                 Some(kept.event_id.to_string()),
             );
         }
-        return true;
+        true
+    };
+    let (event, info, room, fresh) = match fetched {
+        Ok(Fresh::Event {
+            raw,
+            info,
+            room,
+            fresh,
+        }) => (TimelineEvent::from_plaintext(raw), info, room, fresh),
+        // Taken back meanwhile, its sender ignored, or gone: nothing is
+        // told of it, whatever its key.
+        Ok(Fresh::Redacted | Fresh::FilteredOut | Fresh::Refused) => return take_down(),
+        Ok(Fresh::Invite) => return true,
+        Ok(Fresh::Failed(_)) | Err(_) => return false,
+    };
+    if notification_was_read(&room, &event, fresh.as_ref()).await {
+        return take_down();
     }
-    if matches!(event.kind, TimelineEventKind::UnableToDecrypt { .. })
-        || event
-            .raw()
-            .get_field::<String>("type")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some(ENCRYPTED)
+    if event
+        .raw()
+        .get_field::<String>("type")
+        .ok()
+        .flatten()
+        .as_deref()
+        == Some(ENCRYPTED)
     {
         return false;
     }
-    let info: Option<Arc<EncryptionInfo>> = event.encryption_info().cloned();
-    match notice_with(active, &room, &event, info.as_deref()).await {
+    let rules_from = fresh
+        .as_ref()
+        .map_or_else(|| active.client.clone(), Room::client);
+    match notice_by(active, &room, &event, info.as_deref(), &rules_from).await {
         Some(notification) => !matches!(tell(active, notification, true), Telling::Nobody),
-        None => {
-            if settle(active, &kept.event_id) || kept.shown {
-                active.take_down(
-                    Some(kept.room_id.to_string()),
-                    Some(kept.event_id.to_string()),
-                );
-            }
-            true
-        }
+        None => take_down(),
+    }
+}
+
+/// Keeps the list of notifications told on the device: takes in what an
+/// earlier run listed, then writes it whenever it changes, for as long as
+/// the account runs.
+pub(super) async fn posted_task(active: Arc<Active>) {
+    active.pushes.load_posted().await;
+    loop {
+        active.pushes.save_posted().await;
+        active.pushes.posted_changed.notified().await;
     }
 }
 

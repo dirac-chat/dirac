@@ -910,6 +910,9 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         host.remove(&super::pushed::unread_key(slot))
             .await
             .context("removing the events told unread")?;
+        host.remove(&super::pushed::posted_key(slot))
+            .await
+            .context("removing the notifications told")?;
     }
     drop(writer);
     // Nothing waits for an old client to let go of its files: requests the
@@ -2539,6 +2542,7 @@ impl Inner {
         super::search::start(&active, client.subscribe_to_all_room_updates());
         // Before the sync, which may bring the keys it waits for.
         active.keep(spawn(super::pushed::unread_task(active.clone())));
+        active.keep(spawn(super::pushed::posted_task(active.clone())));
         let mut background = self.background.subscribe();
         if !*background.borrow_and_update() {
             active.sync.start().await;

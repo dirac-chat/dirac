@@ -938,6 +938,17 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     .await;
     // And a message its sender takes back before the key comes.
     let doomed = send(&mut first_ui, &erin, &cellar, text("the code is 1234")).await;
+    // In another room, a message Dave reads on his first device before the
+    // key reaches the second.
+    let mut request = encrypted();
+    request["name"] = json!("Attic");
+    request["invite"] = json!([dave.as_str()]);
+    let attic = first_ui
+        .request::<p::RoomCreate>(Some(&erin), CreateRoomParams { request })
+        .await
+        .room_id;
+    join(&mut first_ui, &dave, &attic).await;
+    let read_first = send(&mut first_ui, &erin, &attic, text("read it upstairs")).await;
 
     // Dave's second device, where encrypted rooms notify.
     let second_dir = data_dir("push-unread-second");
@@ -1005,6 +1016,32 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
         told(ui.replica(told_here), &[cellar.as_str()]),
         [secret.clone(), aside.clone(), doomed.clone()]
     );
+    assert_eq!(
+        push_through(
+            &second,
+            &mut ui,
+            &mut [&mut dave_n],
+            pushed(&dave_tag, &attic, &read_first)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    // Read on the first device, with a receipt alone.
+    first_ui
+        .request::<p::RawRequest>(
+            Some(&dave),
+            RawRequestParams {
+                method: "POST".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{}/receipt/m.read/{}",
+                    enc(&attic),
+                    enc(&read_first)
+                ),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
     first_ui
         .request::<p::RawRequest>(
             Some(&erin),
@@ -1068,16 +1105,24 @@ async fn an_event_without_its_key_is_told_unread_then_replaced() {
     })
     .await;
     // The reply, read, tells nothing of its own; the message taken back is
-    // not told at all: both are taken down.
-    for gone in [&aside, &doomed] {
+    // not told at all; the one read elsewhere meanwhile neither: all are
+    // taken down.
+    for (room, gone) in [(&cellar, &aside), (&cellar, &doomed), (&attic, &read_first)] {
         ui.wait(taken_down, "the notification taken down", |r| {
             r.values
                 .iter()
-                .any(|v| v["roomId"] == cellar.as_str() && v["eventId"] == gone.as_str())
+                .any(|v| v["roomId"] == room.as_str() && v["eventId"] == gone.as_str())
                 .then_some(())
         })
         .await;
     }
+    assert!(
+        !ui.replica(told_here)
+            .values
+            .iter()
+            .any(|v| v["eventId"] == read_first.as_str() && v["type"] == "m.room.message"),
+        "a message read elsewhere was told once its key came"
+    );
     assert_eq!(
         told(ui.replica(told_here), &[cellar.as_str()]),
         std::slice::from_ref(&secret)
@@ -1707,6 +1752,49 @@ async fn a_push_is_judged_by_what_was_read_since() {
     ui.request::<p::NotificationsSetRules>(Some(&rae), every_message())
         .await;
 
+    // Muted in another app, on the homeserver alone: the device's rules
+    // still say every message notifies, but a push tells nothing.
+    let mute_path = format!(
+        "/_matrix/client/v3/pushrules/global/override/{}",
+        enc(&room)
+    );
+    ui.request::<p::RawRequest>(
+        Some(&rae),
+        RawRequestParams {
+            method: "PUT".to_owned(),
+            path: mute_path.clone(),
+            query: None,
+            body: Some(json!({
+                "actions": [],
+                "conditions": [{ "kind": "event_match", "key": "room_id", "pattern": room }],
+            })),
+        },
+    )
+    .await;
+    let muted_elsewhere = send(&mut sender_ui, &kim, &room, text("muted elsewhere")).await;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &muted_elsewhere)
+        )
+        .await,
+        PushOutcome::Nothing,
+        "a room muted in another app"
+    );
+    assert_eq!(times_told(&ui, &n, &muted_elsewhere), 0);
+    ui.request::<p::RawRequest>(
+        Some(&rae),
+        RawRequestParams {
+            method: "DELETE".to_owned(),
+            path: mute_path,
+            query: None,
+            body: None,
+        },
+    )
+    .await;
+
     // The app runs: a message is told and read elsewhere, a newer one is
     // told, and only then does the count of zero of the first read come.
     backend.set_background(false);
@@ -1743,6 +1831,117 @@ async fn a_push_is_judged_by_what_was_read_since() {
     assert!(
         taken_down(&ui, &n, &read_live),
         "the message read was not taken out"
+    );
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
+/// A count of zero that comes late, after the process ended and started
+/// again: what the earlier run told and is still unread stays, what is
+/// read goes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_clear_after_a_restart_keeps_what_an_earlier_run_told() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-late-clear");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let ola = login(&mut ui, &homeserver, &accounts[5]).await;
+    let sender_dir = data_dir("push-late-clear-sender");
+    let sender_backend = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender_backend);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let room = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Porch", "invite": [ola.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut ui, &ola, &room).await;
+    ui.request::<p::NotificationsSetRules>(Some(&ola), every_message())
+        .await;
+    set_token(&mut ui, &ola, &key).await;
+    let tag = kept_tag(&mut ui, &host, &ola).await;
+    let mut n = notifier(&mut ui, &ola).await;
+    until_sync(&mut ui, &ola, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &ola, "idle").await;
+
+    let read = send(&mut sender_ui, &kim, &room, text("read before the count")).await;
+    let unread = send(&mut sender_ui, &kim, &room, text("still unread")).await;
+    for id in [&read, &unread] {
+        assert_eq!(
+            push_through(&backend, &mut ui, &mut [&mut n], pushed(&tag, &room, id)).await,
+            PushOutcome::Notified
+        );
+    }
+    // Read on another device up to the first only.
+    ui.request::<p::RawRequest>(
+        Some(&ola),
+        RawRequestParams {
+            method: "POST".to_owned(),
+            path: format!(
+                "/_matrix/client/v3/rooms/{}/receipt/m.read/{}",
+                enc(&room),
+                enc(&read)
+            ),
+            query: None,
+            body: Some(json!({})),
+        },
+    )
+    .await;
+    ui.pump(std::time::Duration::from_secs(1)).await;
+
+    // The process ends; the next starts for the late count.
+    drop(ui);
+    backend.shutdown().await;
+    let backend = Backend::start_with_background(host.clone(), true)
+        .await
+        .expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let mut n = notifier(&mut ui, &ola).await;
+    let clear = Push {
+        tag: tag.clone(),
+        room_id: None,
+        event_id: None,
+        unread: Some(0),
+        high_priority: false,
+    };
+    assert_eq!(
+        push_through(&backend, &mut ui, &mut [&mut n], clear).await,
+        PushOutcome::Cleared
+    );
+    let clears = ui.replica(n.clears).values.clone();
+    eprintln!("clears: {clears:?}");
+    let whole: Vec<&Value> = clears
+        .iter()
+        .filter(|v| v.is_object() && v["roomId"].is_null())
+        .collect();
+    assert_eq!(whole.len(), 1, "{clears:?}");
+    assert_eq!(whole[0]["unreadRooms"], json!([room]), "its room stays");
+    assert!(
+        clears
+            .iter()
+            .any(|v| v["roomId"] == room.as_str() && v["eventId"] == read.as_str()),
+        "the message read was not taken out"
+    );
+    assert!(
+        !clears.iter().any(|v| v["eventId"] == unread.as_str()),
+        "the unread message was taken down"
     );
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
