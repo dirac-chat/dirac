@@ -2,6 +2,7 @@ import { CompactEmoji, fromUnicodeToHexcode } from 'emojibase';
 import emojisData from 'emojibase-data/en/compact.json';
 import joypixels from 'emojibase-data/en/shortcodes/joypixels.json';
 import emojibase from 'emojibase-data/en/shortcodes/emojibase.json';
+import emojiVersions from 'emojibase-data/versions/emoji.json';
 
 export type IEmoji = CompactEmoji & {
   shortcode: string;
@@ -65,6 +66,20 @@ export const getShortcodeFor = (hexcode: string): string | undefined => {
 
 export const getHexcodeForEmoji = fromUnicodeToHexcode;
 
+/**
+ * The newest emoji release the bundled font draws (`Twemoji.Mozilla.v15.1.0`,
+ * `src/index.css`). Emoji the data knows from later releases would show as
+ * a box with their code, so the board leaves them out, skin tones included.
+ */
+const FONT_EMOJI_VERSION = 15.1;
+const undrawable = new Set(
+  Object.entries(emojiVersions as Record<string, string[]>)
+    .filter(([version]) => Number(version) > FONT_EMOJI_VERSION)
+    .flatMap(([, hexcodes]) => hexcodes)
+);
+/** Whether the bundled font draws the emoji (by its hexcode). */
+export const isDrawnEmoji = (hexcode: string): boolean => !undrawable.has(hexcode);
+
 export const emojiGroups: IEmojiGroup[] = [
   {
     id: EmojiGroupId.People,
@@ -126,7 +141,11 @@ function getGroupIndex(emoji: IEmoji): number | undefined {
   return undefined;
 }
 
-emojisData.forEach((emoji) => {
+emojisData.forEach((data) => {
+  if (!isDrawnEmoji(data.hexcode)) return;
+  const emoji = data.skins
+    ? { ...data, skins: data.skins.filter((skin) => isDrawnEmoji(skin.hexcode)) }
+    : data;
   const myShortCodes = getShortcodesFor(emoji.hexcode);
   if (!myShortCodes) return;
   if (Array.isArray(myShortCodes) && myShortCodes.length === 0) return;

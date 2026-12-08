@@ -62,3 +62,29 @@ test('the backend checks that it learns every emoji the picker offers', () => {
   );
   assert.deepEqual(listed.split('\n').filter(Boolean), offered);
 });
+
+test('the board offers only emoji the bundled Twemoji 15.1 font draws', () => {
+  const versions = JSON.parse(
+    readFileSync(
+      new URL('../../../node_modules/emojibase-data/versions/emoji.json', import.meta.url),
+      'utf8'
+    )
+  ) as Record<string, string[]>;
+  const newer = new Set(
+    Object.entries(versions)
+      .filter(([version]) => Number(version) > 15.1)
+      .flatMap(([, hexcodes]) => hexcodes)
+  );
+  const offered = emojis.flatMap((emoji) => [
+    emoji.hexcode,
+    ...(emoji.skins ?? []).map((skin) => skin.hexcode),
+  ]);
+  assert.deepEqual(
+    offered.filter((hexcode) => newer.has(hexcode)),
+    []
+  );
+  // U+1FAEB (Emoji 16 and later) drew as a box with its code.
+  assert.ok(!offered.includes('1FAEB'));
+  // Emoji 15.1 is still offered.
+  assert.ok(offered.includes('1F9D1-200D-1F9D1-200D-1F9D2'));
+});
