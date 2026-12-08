@@ -797,6 +797,15 @@ pub fn handle_window_event(window: &Window, event: &WindowEvent) {
         return;
     }
 
+    // The tray's mark is drawn for the taskbar's light or dark ground.
+    #[cfg(target_os = "windows")]
+    if let WindowEvent::ThemeChanged(_) = event {
+        let (unread, ping) = *SHOWN_BADGE.lock().unwrap();
+        if let Err(err) = apply_unread_badge(window.app_handle(), unread, ping) {
+            eprintln!("failed to redraw the tray icon: {err}");
+        }
+    }
+
     let Some(state) = window.app_handle().try_state::<DesktopState>() else {
         return;
     };
@@ -1636,7 +1645,15 @@ fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
 /// variant plus a Unity launcher count where the launcher supports it. Muted
 /// rooms are already filtered out on the web side, so this honors the user's
 /// notification settings.
+/// The last unread state shown, drawn again when Windows changes its theme.
+#[cfg(target_os = "windows")]
+static SHOWN_BADGE: Mutex<(bool, u32)> = Mutex::new((false, 0));
+
 fn apply_unread_badge(app: &AppHandle, unread: bool, ping: u32) -> tauri::Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        *SHOWN_BADGE.lock().unwrap() = (unread, ping);
+    }
     if let Ok(window) = main_window(app) {
         #[cfg(target_os = "macos")]
         {
@@ -1675,47 +1692,84 @@ fn apply_unread_badge(app: &AppHandle, unread: bool, ping: u32) -> tauri::Result
         }
     }
 
-    // Tray-icon variant: the one indicator every platform can show. Windows and
-    // Linux render the dot in full color. macOS menu-bar icons are template
-    // images (recolored to match the light/dark menu bar), so the dot shows
-    // there as a monochrome badge while the colored dock badge above carries the
-    // red/count distinction. The macOS assets use clean alpha-only silhouettes
-    // and detached status marks so template rendering stays legible at 18pt.
+    // Tray-icon variant: the one indicator every platform can show.
     if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        let icon = if ping > 0 {
-            #[cfg(target_os = "macos")]
-            {
-                Some(tauri::include_image!("icons/tray-macos-ping.png"))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Some(tauri::include_image!("icons/tray-ping.png"))
-            }
-        } else if unread {
-            #[cfg(target_os = "macos")]
-            {
-                Some(tauri::include_image!("icons/tray-macos-unread.png"))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                Some(tauri::include_image!("icons/tray-unread.png"))
-            }
-        } else {
-            #[cfg(target_os = "macos")]
-            {
-                Some(tauri::include_image!("icons/tray-macos.png"))
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                app.default_window_icon().cloned()
-            }
-        };
+        let icon = tray_icon(app, unread, ping);
         tray.set_icon(icon)?;
         #[cfg(target_os = "macos")]
         tray.set_icon_as_template(true)?;
     }
 
     Ok(())
+}
+
+/// The tray's picture for the unread state: the mark with a gray dot for
+/// unread messages, a red one for mentions. macOS menu-bar icons are template
+/// images, recolored to match the light or dark menu bar, so the dot shows
+/// there as a monochrome badge while the colored dock badge carries the
+/// red/count distinction. Windows says whether its taskbar is light or dark,
+/// and the mark is drawn for that ground. A Linux panel's color cannot be
+/// known, so there the mark comes on its own white field, as the app icon.
+fn tray_icon(app: &AppHandle, unread: bool, ping: u32) -> Option<tauri::image::Image<'_>> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        Some(if ping > 0 {
+            tauri::include_image!("icons/tray-macos-ping.png")
+        } else if unread {
+            tauri::include_image!("icons/tray-macos-unread.png")
+        } else {
+            tauri::include_image!("icons/tray-macos.png")
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        Some(match (ping > 0, unread, taskbar_is_light()) {
+            (true, _, true) => tauri::include_image!("icons/tray-ping-light.png"),
+            (true, _, false) => tauri::include_image!("icons/tray-ping-dark.png"),
+            (false, true, true) => tauri::include_image!("icons/tray-unread-light.png"),
+            (false, true, false) => tauri::include_image!("icons/tray-unread-dark.png"),
+            (false, false, true) => tauri::include_image!("icons/tray-light.png"),
+            (false, false, false) => tauri::include_image!("icons/tray-dark.png"),
+        })
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if ping > 0 {
+            Some(tauri::include_image!("icons/tray-ping.png"))
+        } else if unread {
+            Some(tauri::include_image!("icons/tray-unread.png"))
+        } else {
+            app.default_window_icon().cloned()
+        }
+    }
+}
+
+/// Whether the Windows taskbar is drawn light ("Choose your default Windows
+/// mode" in the color settings). Dark when the setting cannot be read, as
+/// Windows draws it by default.
+#[cfg(target_os = "windows")]
+fn taskbar_is_light() -> bool {
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let mut value: u32 = 0;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: the value is a DWORD (RRF_RT_REG_DWORD refuses anything else)
+    // and `value` has room for exactly the `size` bytes given.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+            w!("SystemUsesLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok() && value == 1
 }
 
 fn setup_tray(
@@ -1796,16 +1850,12 @@ fn build_tray(
         .show_menu_on_left_click(false)
         .tooltip("Dirac");
 
+    if let Some(icon) = tray_icon(app_handle, false, 0) {
+        tray_builder = tray_builder.icon(icon);
+    }
     #[cfg(target_os = "macos")]
     {
-        tray_builder = tray_builder
-            .icon(tauri::include_image!("icons/tray-macos.png"))
-            .icon_as_template(true);
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    if let Some(icon) = app.default_window_icon().cloned() {
-        tray_builder = tray_builder.icon(icon);
+        tray_builder = tray_builder.icon_as_template(true);
     }
 
     tray_builder.build(app_handle)?;

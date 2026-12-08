@@ -18,7 +18,21 @@ fn main() {
     // These images are embedded in the executable by include_image!. Cargo does
     // not otherwise notice PNG-only edits, which can leave stale tray artwork in
     // a newly packaged app.
-    println!("cargo:rerun-if-changed=icons/tray-macos.png");
-    println!("cargo:rerun-if-changed=icons/tray-macos-unread.png");
-    println!("cargo:rerun-if-changed=icons/tray-macos-ping.png");
+    for icon in [
+        "tray-macos",
+        "tray-macos-unread",
+        "tray-macos-ping",
+        "tray-light",
+        "tray-dark",
+        "tray-unread-light",
+        "tray-unread-dark",
+        "tray-ping-light",
+        "tray-ping-dark",
+        "tray-unread",
+        "tray-ping",
+        "overlay-unread",
+        "overlay-ping",
+    ] {
+        println!("cargo:rerun-if-changed=icons/{icon}.png");
+    }
 }
