@@ -181,6 +181,27 @@ try {
     results[name] = hasField ? 'closed from its field' : 'closed';
   }
 
+  // An Escape that cancels an input method's composition belongs to it: the
+  // dialog stays and keeps what was typed. A plain Escape then closes it.
+  await openRoom();
+  await cases.Report();
+  const reason = page.locator('#portalContainer input[name="reasonInput"]');
+  await reason.waitFor(PATIENCE);
+  await reason.fill('Spam with a long reason');
+  await reason.evaluate((field) => {
+    field.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', isComposing: true, bubbles: true })
+    );
+    const late = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true });
+    Object.defineProperty(late, 'keyCode', { value: 229 });
+    field.dispatchEvent(late);
+  });
+  await pause(SETTLE);
+  assert.equal(await reason.inputValue(), 'Spam with a long reason', 'composition Escape kept');
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await overlays()) === 0, 'Report closes on a plain Escape');
+  results['composition Escape'] = 'kept the dialog and its text';
+
   // A field's open suggestions close first, the dialog with the next Escape.
   await openRoom();
   await fromMenu('Invite');
