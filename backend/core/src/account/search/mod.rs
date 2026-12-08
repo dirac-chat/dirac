@@ -519,6 +519,16 @@ pub(crate) struct SearchIndex {
     /// stops, and what is told once it got there.
     #[cfg(test)]
     stop_fetch_at: Mutex<Option<(&'static str, Arc<Notify>)>>,
+    /// For tests: held, the drainer applies nothing (`drain_targets`).
+    #[cfg(test)]
+    drain_held: tokio::sync::RwLock<()>,
+    /// For tests: a reader (`Active::as_known_here`) tells the first and
+    /// waits for the second between its two look-ups.
+    #[cfg(test)]
+    known_between: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    /// For tests: the index's look-up of what it knows deleted fails.
+    #[cfg(test)]
+    tombstones_fail: std::sync::atomic::AtomicBool,
 }
 
 /// Who an index is for: the account's user ID and this device. A login
@@ -591,6 +601,12 @@ impl SearchIndex {
             queue_told: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             stop_fetch_at: Mutex::new(None),
+            #[cfg(test)]
+            drain_held: tokio::sync::RwLock::new(()),
+            #[cfg(test)]
+            known_between: Mutex::new(None),
+            #[cfg(test)]
+            tombstones_fail: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1135,6 +1151,8 @@ impl SearchIndex {
         if matches!(self.transport, Transport::None) {
             return self.drain_targets_without_index().await;
         }
+        #[cfg(test)]
+        let _held = self.drain_held.read().await;
         loop {
             let targets = match self.targets.read(TARGETS_BATCH).await {
                 Ok(targets) => targets,
@@ -1659,7 +1677,11 @@ impl Active {
     /// hold it, which may not know yet what the search index knows
     /// redacted, or what a redaction target waiting for it names: the event
     /// as its redaction leaves it, or without the edit bundled with it,
-    /// where one of them does. Unchanged where nothing is known.
+    /// where one of them does. Unchanged where nothing is known. Where it
+    /// cannot be told what is known (the index does not answer, a target
+    /// names the whole room, the index applied an invalidation of it), the
+    /// homeserver's copy, or, failing that, the event as its redaction
+    /// would leave it: nothing says the copy here may be shown.
     pub(crate) async fn as_known_here(&self, room: &matrix_sdk::Room, raw: Value) -> Value {
         known_here(&self.search, room, raw).await
     }
@@ -1735,27 +1757,12 @@ impl Active {
     }
 
     /// What an answer of the homeserver about `room` says was redacted, in
-    /// any event it holds, bundled ones included, written down as the
-    /// index's targets before the answer is shown.
+    /// the events it holds where the endpoint puts them, bundled ones
+    /// included, written down as the index's targets before the answer is
+    /// shown.
     pub(crate) async fn search_saw_answer(&self, room: &matrix_sdk::Room, answer: &Value) {
         let rules = room.clone_info().room_version_rules_or_default().redaction;
-        let mut found = std::collections::BTreeSet::new();
-        let mut stack = vec![answer];
-        while let Some(value) = stack.pop() {
-            match value {
-                Value::Object(object) => {
-                    if object.get("event_id").is_some_and(Value::is_string)
-                        && object.get("type").is_some_and(Value::is_string)
-                        && let Ok(raw) = serde_json::value::to_raw_value(value)
-                    {
-                        targets_of_json(&raw, &rules, &mut found);
-                    }
-                    stack.extend(object.values());
-                }
-                Value::Array(items) => stack.extend(items),
-                _ => {}
-            }
-        }
+        let found = answer_targets(answer, &rules);
         self.search_deleted_seen(
             room.room_id().as_str(),
             found.into_iter().map(|id| id.to_string()),
@@ -2983,9 +2990,60 @@ async fn page_of(
         })
 }
 
+/// The events an answer about a room holds where the client-server API
+/// puts them: the answer itself as one event or a list of them, and its
+/// `chunk`, `state`, `events_before`, `events_after`, `event` and
+/// `original_event`. What an event carries in its own content is the
+/// sender's, never evidence of a deletion: an object there shaped like a
+/// redaction says nothing.
+fn answer_events(answer: &Value) -> Vec<&Value> {
+    let is_event = |value: &Value| {
+        value.get("event_id").is_some_and(Value::is_string)
+            && value.get("type").is_some_and(Value::is_string)
+    };
+    let mut events = Vec::new();
+    match answer {
+        Value::Array(items) => events.extend(items.iter().filter(|item| is_event(item))),
+        Value::Object(object) => {
+            if is_event(answer) {
+                events.push(answer);
+            }
+            for key in ["chunk", "state", "events_before", "events_after"] {
+                if let Some(items) = object.get(key).and_then(Value::as_array) {
+                    events.extend(items.iter().filter(|item| is_event(item)));
+                }
+            }
+            for key in ["event", "original_event"] {
+                if let Some(event) = object.get(key).filter(|event| is_event(event)) {
+                    events.push(event);
+                }
+            }
+        }
+        _ => {}
+    }
+    events
+}
+
+/// What the events of an answer about a room say was redacted
+/// ([`answer_events`]), their server bundles included.
+fn answer_targets(
+    answer: &Value,
+    rules: &matrix_sdk::ruma::room_version_rules::RedactionRules,
+) -> std::collections::BTreeSet<matrix_sdk::ruma::OwnedEventId> {
+    let mut found = std::collections::BTreeSet::new();
+    for event in answer_events(answer) {
+        if let Ok(raw) = serde_json::value::to_raw_value(event) {
+            targets_of_json(&raw, rules, &mut found);
+        }
+    }
+    found
+}
+
 /// How many waiting redaction targets a reader looks through for the event
-/// it shows (`Active::as_known_here`).
-const WAITING_LOOKUP: usize = 10_000;
+/// it shows (`Active::as_known_here`): more than the SDK keeps, its targets
+/// and one invalidation for each room together (`targets::CAP`), so all of
+/// them.
+const WAITING_LOOKUP: usize = 10 * targets::CAP;
 
 /// `raw`, an event of `room`, as its redaction leaves it, by the room's
 /// rules; with the envelope only where those cannot be applied to it.
@@ -3008,7 +3066,9 @@ pub(crate) async fn known_here(search: &SearchIndex, room: &matrix_sdk::Room, ra
         .and_then(Value::as_str)
         .map(str::to_owned);
     let ids: Vec<String> = std::iter::once(id.clone()).chain(edit.clone()).collect();
-    let known = known_redacted(search, room, ids).await.unwrap_or_default();
+    let Some(known) = known_redacted(search, room, ids).await else {
+        return homeserver_copy(room, &id, raw).await;
+    };
     if known.contains(&id) {
         return redacted_form(room, raw);
     }
@@ -3025,8 +3085,15 @@ pub(crate) async fn known_here(search: &SearchIndex, room: &matrix_sdk::Room, ra
 }
 
 /// Which of `ids` of `room` this device knows redacted beyond the SDK's
-/// copies: what the search index knows, and what a redaction target waiting
-/// for it names. `None` when the index cannot say now.
+/// copies: what a redaction target waiting for the index names, and what
+/// the index knows. `None` where that cannot be told: the index does not
+/// answer, the targets cannot be read, one names the whole room or
+/// everything, or the index applied an invalidation of the room, whose
+/// deletions are not known one by one. The targets waiting are read first,
+/// then the index: the drainer applies a target to the index before it
+/// lets go of it, so one that left the targets after they were read is in
+/// the index when it is read. A room not withheld when the targets would
+/// be read has none waiting.
 pub(crate) async fn known_redacted(
     search: &SearchIndex,
     room: &matrix_sdk::Room,
@@ -3036,51 +3103,94 @@ pub(crate) async fn known_redacted(
         return Some(HashSet::new());
     }
     let room_id = room.room_id().as_str();
-    let op = Op::Redacted {
-        room_id: room_id.to_owned(),
-        event_ids: ids.clone(),
-    };
-    let mut known = tombstones(search.run(op).await);
+    let mut known = HashSet::new();
     if search
         .targets
         .pending_rooms()
         .is_none_or(|pending| pending.contains(room_id))
     {
-        let waiting = waiting_targets(&room.client(), room.room_id(), &ids).await;
-        if let Some(known) = known.as_mut() {
-            known.extend(waiting);
-        } else if !waiting.is_empty() {
-            known = Some(waiting);
+        known.extend(waiting_targets(&room.client(), room.room_id(), &ids).await?);
+    }
+    #[cfg(test)]
+    {
+        let between = search.known_between.lock().unwrap().take();
+        if let Some((reached, resume)) = between {
+            reached.notify_one();
+            resume.notified().await;
+        }
+        if search
+            .tombstones_fail
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return None;
         }
     }
-    known
+    let op = Op::Redacted {
+        room_id: room_id.to_owned(),
+        event_ids: ids,
+    };
+    known.extend(tombstones(search.run(op).await)?);
+    let invalidated = Op::Invalidated {
+        room_id: room_id.to_owned(),
+    };
+    match search.run(invalidated).await {
+        Ok(Reply::Count(0)) | Err(IndexError::Unavailable(IndexUnavailable::NoStorage)) => {}
+        _ => return None,
+    }
+    Some(known)
+}
+
+/// The homeserver's copy of `id`, for a reader that cannot be told whether
+/// `raw`, the copy here, was redacted: what the fetch says was redacted is
+/// written down for the index as any fetch's is. `raw` as its redaction
+/// would leave it where there is no such copy.
+async fn homeserver_copy(room: &matrix_sdk::Room, id: &str, raw: Value) -> Value {
+    let fetched = match matrix_sdk::ruma::EventId::parse(id) {
+        Ok(event_id) => room
+            .event(
+                &event_id,
+                Some(super::auth::at_once().timeout(Duration::from_secs(10))),
+            )
+            .await
+            .ok(),
+        Err(_) => None,
+    };
+    match fetched.and_then(|event| raw_value(event.raw())) {
+        Some(fresh) if fresh.get("event_id").and_then(Value::as_str) == Some(id) => fresh,
+        _ => redacted_form(room, raw),
+    }
 }
 
 /// Which of `ids` of `room_id` a redaction target waiting for the index
-/// names, as far as the first `WAITING_LOOKUP` targets go.
+/// names, all of them read; `None` where that cannot be told: they cannot
+/// be read, or one names the whole room, or everything.
 async fn waiting_targets(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
     ids: &[String],
-) -> HashSet<String> {
+) -> Option<HashSet<String>> {
     use matrix_sdk_base::store::redaction_targets::RedactionTargetKind;
-    match client.redaction_targets().read(WAITING_LOOKUP).await {
-        Ok(targets) => targets
-            .into_iter()
-            .filter_map(|target| match (target.room_id, target.kind) {
-                (Some(room), RedactionTargetKind::Event(id))
-                    if room == room_id && ids.iter().any(|wanted| wanted == id.as_str()) =>
-                {
-                    Some(id.to_string())
-                }
-                _ => None,
-            })
-            .collect(),
+    let targets = match client.redaction_targets().read(WAITING_LOOKUP).await {
+        Ok(targets) => targets,
         Err(error) => {
             tracing::warn!(%error, "could not read the redactions waiting for the search index");
-            HashSet::new()
+            return None;
+        }
+    };
+    let mut known = HashSet::new();
+    for target in targets {
+        match (target.room_id, target.kind) {
+            (_, RedactionTargetKind::Everything) => return None,
+            (Some(room), RedactionTargetKind::Room) if room == room_id => return None,
+            (Some(room), RedactionTargetKind::Event(id))
+                if room == room_id && ids.iter().any(|wanted| wanted == id.as_str()) =>
+            {
+                known.insert(id.to_string());
+            }
+            _ => {}
         }
     }
+    Some(known)
 }
 
 fn redacted_form(room: &matrix_sdk::Room, raw: Value) -> Value {
@@ -3568,6 +3678,65 @@ mod tests {
                 _ => unreachable!(),
             })
             .collect()
+    }
+
+    /// Only the events an endpoint returns tell of a deletion: an object
+    /// a sender put in a message's content or a state event's, shaped like
+    /// a redaction or a redacted copy, names nothing deleted.
+    #[test]
+    fn an_answer_tells_of_deletions_only_in_its_events() {
+        use matrix_sdk::ruma::room_version_rules::RoomVersionRules;
+        use serde_json::json;
+        let rules = RoomVersionRules::V11.redaction;
+        let planted = json!({
+            "type": "m.room.redaction", "event_id": "$fake", "sender": "@a:x",
+            "origin_server_ts": 1, "redacts": "$victim", "content": { "redacts": "$victim" },
+        });
+        let copied = json!({
+            "type": "m.room.message", "event_id": "$victim", "sender": "@a:x",
+            "origin_server_ts": 1, "content": {},
+            "unsigned": { "redacted_because": { "type": "m.room.redaction" } },
+        });
+        let carrier = |id: &str| {
+            json!({
+                "type": "m.room.message", "event_id": id, "sender": "@b:x",
+                "origin_server_ts": 2,
+                "content": { "msgtype": "m.text", "body": "see", "org.example.quote": planted,
+                    "nested": { "list": [copied] } },
+            })
+        };
+        let state = json!({
+            "type": "org.example.widget", "event_id": "$s", "state_key": "", "sender": "@b:x",
+            "origin_server_ts": 2, "content": { "copy": planted },
+        });
+        for answer in [
+            json!({ "chunk": [carrier("$c1")], "state": [state], "end": "t" }),
+            json!({ "event": carrier("$c2"), "events_before": [carrier("$c3")],
+                "events_after": [], "state": [state] }),
+            carrier("$c4"),
+            json!([state]),
+            json!({ "custom": [planted, copied], "rooms": [{ "children_state": [planted] }] }),
+        ] {
+            assert!(answer_targets(&answer, &rules).is_empty(), "{answer}");
+        }
+
+        // What the endpoint returns as events does.
+        let real = json!({
+            "chunk": [planted, copied, json!({
+                "type": "m.room.message", "event_id": "$orig", "sender": "@a:x",
+                "origin_server_ts": 1, "content": { "body": "hi" },
+                "unsigned": { "m.relations": { "m.replace": {
+                    "type": "m.room.message", "event_id": "$edit", "sender": "@a:x",
+                    "origin_server_ts": 2, "content": {},
+                    "unsigned": { "redacted_because": {} },
+                } } },
+            })],
+        });
+        let ids: Vec<String> = answer_targets(&real, &rules)
+            .into_iter()
+            .map(|id| id.to_string())
+            .collect();
+        assert_eq!(ids, ["$edit", "$victim"]);
     }
 
     #[test]
@@ -5228,6 +5397,214 @@ mod tests {
                 "{when}: the deleted message is an item: {item:?}"
             );
         }
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A reader of a copy held here never shows it while it cannot be told
+    /// that it was not deleted: a deletion that moves from the waiting
+    /// targets into the index between the reader's two look-ups, one past
+    /// the first ten thousand targets waiting, a look-up of the index that
+    /// fails, a target naming the whole room. Where it cannot be told, the
+    /// homeserver's copy is shown, or nothing of the copy here.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_copy_held_here_is_shown_only_where_it_is_known_not_deleted() {
+        use dirac_protocol::timeline::EventParams;
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::{OwnedRoomId, RoomId, room_id},
+        };
+        use matrix_sdk_base::{
+            event_cache::store::EventCacheStoreLockState,
+            store::redaction_targets::RedactionTargetsWrite,
+        };
+        use serde_json::json;
+
+        const HALL: &str = "!hall:example.org";
+        let answer_fresh = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fresh = answer_fresh.clone();
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            let path = received.path.as_str();
+            if received.method == "POST" && path.contains("/join") {
+                Some((200, json!({ "room_id": HALL })))
+            } else if received.method == "GET" && path.contains("/event/") {
+                // The homeserver's copy: deleted.
+                fresh.load(std::sync::atomic::Ordering::SeqCst).then(|| {
+                    let id = path.rsplit('/').next().unwrap().replace("%24", "$");
+                    (
+                        200,
+                        json!({
+                            "type": "m.room.message", "event_id": id, "room_id": HALL,
+                            "sender": "@other:example.org", "origin_server_ts": 1,
+                            "content": {},
+                            "unsigned": { "redacted_because": {
+                                "type": "m.room.redaction", "event_id": "$gone",
+                                "sender": "@other:example.org", "origin_server_ts": 2,
+                                "redacts": id, "content": { "redacts": id },
+                            } },
+                        }),
+                    )
+                })
+            } else {
+                None
+            }
+        })
+        .await;
+        active
+            .client
+            .join_room_by_id(&RoomId::parse(HALL).unwrap())
+            .await
+            .expect("joined");
+        active.search.known_for_tests().await;
+        active.search.change(Op::SetEnabled(true)).await.unwrap();
+        let ids = ["$m1", "$m2", "$m3", "$m4", "$m5"];
+        {
+            let store = match active.client.event_cache_store().lock().await.unwrap() {
+                EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                    store
+                }
+            };
+            for id in ids {
+                let copy = json!({
+                    "type": "m.room.message", "event_id": id, "room_id": HALL,
+                    "sender": "@other:example.org", "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": format!("zqxsecret {id}") },
+                });
+                store
+                    .save_event(
+                        room_id!("!hall:example.org"),
+                        TimelineEvent::from_plaintext(
+                            Raw::from_json_string(copy.to_string()).unwrap(),
+                        ),
+                    )
+                    .await
+                    .unwrap();
+            }
+        }
+        let raw = |event_id: &'static str| {
+            let active = active.clone();
+            async move {
+                active
+                    .event_raw(EventParams {
+                        room_id: HALL.to_owned(),
+                        event_id: event_id.to_owned(),
+                        fresh: false,
+                    })
+                    .await
+                    // Not there at all: nothing shown either.
+                    .unwrap_or(Value::Null)
+            }
+        };
+        let hidden = |shown: &Value| !shown.to_string().contains("zqxsecret");
+        let hall: OwnedRoomId = HALL.try_into().unwrap();
+        let record = |write: RedactionTargetsWrite| {
+            let active = active.clone();
+            async move {
+                active
+                    .client
+                    .redaction_targets()
+                    .record(write)
+                    .await
+                    .unwrap();
+            }
+        };
+        let event_write = |room: &OwnedRoomId, ids: &[String]| {
+            let mut write = RedactionTargetsWrite::default();
+            write
+                .events
+                .entry(room.clone())
+                .or_default()
+                .extend(ids.iter().map(|id| id.as_str().try_into().unwrap()));
+            write
+        };
+        let applied = |id: &'static str| {
+            let active = active.clone();
+            async move {
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+                while !active
+                    .search_known_redacted(HALL, vec![id.to_owned()])
+                    .await
+                    .is_some_and(|known| known.contains(id))
+                    || active
+                        .search
+                        .targets
+                        .pending_rooms()
+                        .is_none_or(|pending| pending.contains(HALL))
+                {
+                    assert!(tokio::time::Instant::now() < deadline, "{id} not applied");
+                    sleep(Duration::from_millis(25)).await;
+                }
+            }
+        };
+        assert!(!hidden(&raw("$m1").await), "this device's copy");
+
+        // The deletion of $m1 waits, the drainer held, while the reader
+        // makes its first look-up; then it is applied and let go of, and
+        // the reader makes its second.
+        let held = active.search.drain_held.write().await;
+        record(event_write(&hall, &["$m1".to_owned()])).await;
+        let (reached, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        *active.search.known_between.lock().unwrap() = Some((reached.clone(), resume.clone()));
+        let reader = tokio::spawn(raw("$m1"));
+        reached.notified().await;
+        drop(held);
+        applied("$m1").await;
+        resume.notify_one();
+        let shown = reader.await.unwrap();
+        assert!(hidden(&shown), "moving into the index: {shown}");
+
+        // Past the first ten thousand targets waiting.
+        let held = active.search.drain_held.write().await;
+        let other: OwnedRoomId = "!other:example.org".try_into().unwrap();
+        let many: Vec<String> = (0..10_001).map(|n| format!("$o{n}")).collect();
+        record(event_write(&other, &many)).await;
+        record(event_write(&hall, &["$m2".to_owned()])).await;
+        let shown = raw("$m2").await;
+        assert!(hidden(&shown), "past the first targets: {shown}");
+        drop(held);
+        applied("$m2").await;
+
+        // The index cannot say: the homeserver's copy, or nothing.
+        active
+            .search
+            .tombstones_fail
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let shown = raw("$m3").await;
+        assert!(
+            hidden(&shown),
+            "the index failed, no homeserver copy: {shown}"
+        );
+        answer_fresh.store(true, std::sync::atomic::Ordering::SeqCst);
+        let shown = raw("$m3").await;
+        assert!(
+            hidden(&shown) && shown["unsigned"]["redacted_because"].is_object(),
+            "the index failed: the homeserver's copy: {shown}"
+        );
+        active
+            .search
+            .tombstones_fail
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        answer_fresh.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // A target naming the whole room.
+        let held = active.search.drain_held.write().await;
+        let mut write = RedactionTargetsWrite::default();
+        write.rooms.insert(hall.clone());
+        record(write).await;
+        let shown = raw("$m4").await;
+        assert!(hidden(&shown), "the room's target: {shown}");
+        drop(held);
+
+        // Nothing known of $m5 once the room's target was applied: still
+        // not this device's copy, as the invalidation's deletions are not
+        // known one by one.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while active.search_repaired(HALL).await != Some(true) {
+            assert!(tokio::time::Instant::now() < deadline, "not invalidated");
+            sleep(Duration::from_millis(25)).await;
+        }
+        let shown = raw("$m5").await;
+        assert!(hidden(&shown), "after the room's invalidation: {shown}");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
