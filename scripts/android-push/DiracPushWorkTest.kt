@@ -55,6 +55,28 @@ class DiracPushWorkTest {
     }
 
     @Test
+    fun aRecordThatCannotBeReadForNowIsKeptAndReadAgain() = runBlocking {
+        val path = folder.newFolder()
+        val store = DiracPendingPushes(path)
+        val owed = store.add(event("first", 1))
+        val healthy = store.add(event("second", 2))
+        val file = File(path, owed.key)
+        // A read error that is not the record's own (here: no permission).
+        assertTrue(file.setReadable(false))
+        val reopened = DiracPendingPushes(path)
+        val handled = mutableListOf<DiracPendingPush>()
+        DiracPushDrain.drain(reopened, { 10_000 }) { item, _ -> handled.add(item); true }
+        assertEquals(listOf(healthy), handled)
+        assertTrue("kept: it is still owed", file.exists())
+        assertEquals(0, reopened.removedAtLoad)
+        assertTrue(reopened.hasPending())
+        assertTrue(file.setReadable(true))
+        DiracPushDrain.drain(reopened, { 10_000 }) { item, _ -> handled.add(item); true }
+        assertEquals(listOf(healthy, owed), handled)
+        assertFalse(reopened.hasPending())
+    }
+
+    @Test
     fun drainsThirtyInOrderAndKeepsSingleAccountSequential() = runBlocking {
         val store = DiracPendingPushes(folder.newFolder())
         repeat(30) { store.record(event("account", it), true, it.toLong()) }

@@ -2,9 +2,11 @@ package chat.dirac
 
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.UTFDataFormatException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.util.TreeMap
@@ -38,8 +40,10 @@ internal class DiracPendingPushes(private val directory: File) {
     private var accounts: MutableMap<String, TreeMap<String, DiracPendingPush>>? = null
     // Keys with the backend now, whoever handed them over.
     private val handing = mutableSetOf<String>()
+    // Record files that could not be read yet (not corrupt): still owed.
+    private val unreadable = mutableSetOf<String>()
 
-    /** Records that could not be read or were left half written, removed at load. */
+    /** Records cut short or garbled, or left half written, removed at load. */
     var removedAtLoad = 0
         private set
 
@@ -90,7 +94,7 @@ internal class DiracPendingPushes(private val directory: File) {
     }
 
     @Synchronized
-    fun hasPending(): Boolean = loaded().isNotEmpty()
+    fun hasPending(): Boolean = loaded().isNotEmpty() || unreadable.isNotEmpty()
 
     @Synchronized
     fun size(): Int = loaded().values.sumOf { it.size }
@@ -138,24 +142,15 @@ internal class DiracPendingPushes(private val directory: File) {
     private fun recordFile(push: DiracPendingPush) = File(directory, push.key)
 
     private fun loaded(): MutableMap<String, TreeMap<String, DiracPendingPush>> {
-        accounts?.let { return it }
+        accounts?.let { found ->
+            // Records a read error kept out: tried again at every use.
+            if (unreadable.isNotEmpty()) unreadable.toList().forEach { load(File(directory, it), found) }
+            return found
+        }
         val found = mutableMapOf<String, TreeMap<String, DiracPendingPush>>()
         directory.listFiles()?.forEach { file ->
             when {
-                file.name.matches(recordName) -> {
-                    val push = try {
-                        read(file)
-                    } catch (_: IOException) {
-                        null
-                    }
-                    if (push != null) {
-                        found.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
-                        sequence = maxOf(sequence, file.name.substringBefore('-').toLong())
-                    } else if (file.delete()) {
-                        // Unreadable: nothing could ever hand it over.
-                        removedAtLoad += 1
-                    }
-                }
+                file.name.matches(recordName) -> load(file, found)
                 // Written by a process that stopped before renaming it: the
                 // push it held was never confirmed as recorded.
                 file.name.endsWith(".tmp") -> if (file.delete()) removedAtLoad += 1
@@ -165,16 +160,44 @@ internal class DiracPendingPushes(private val directory: File) {
         return found
     }
 
+    private fun load(file: File, into: MutableMap<String, TreeMap<String, DiracPendingPush>>) {
+        val push = try {
+            read(file)
+        } catch (_: CorruptRecord) {
+            // Cut short or garbled: nothing could ever hand it over. A record
+            // is renamed into place whole, so only a failing disk does this.
+            unreadable.remove(file.name)
+            if (file.delete()) removedAtLoad += 1
+            return
+        } catch (_: IOException) {
+            // Perhaps for now only (the file is renamed into place whole):
+            // kept, and read again later.
+            if (file.exists()) unreadable.add(file.name) else unreadable.remove(file.name)
+            return
+        }
+        unreadable.remove(file.name)
+        into.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
+        sequence = maxOf(sequence, file.name.substringBefore('-').toLong())
+    }
+
+    private class CorruptRecord : IOException()
+
     private fun read(file: File): DiracPendingPush =
         DataInputStream(file.inputStream().buffered()).use { data ->
-            val payload = DiracPushPayload(
-                data.readUTF(), data.readUTF().ifEmpty { null }, data.readUTF().ifEmpty { null },
-                data.readInt().takeUnless { it == -1 },
-            )
-            val push = DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong())
-            data.readInt()
-            if (payload.tag.isBlank()) throw IOException("a record without an account tag")
-            push
+            try {
+                val payload = DiracPushPayload(
+                    data.readUTF(), data.readUTF().ifEmpty { null }, data.readUTF().ifEmpty { null },
+                    data.readInt().takeUnless { it == -1 },
+                )
+                val push = DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong())
+                data.readInt()
+                if (payload.tag.isBlank() || data.read() != -1) throw CorruptRecord()
+                push
+            } catch (_: EOFException) {
+                throw CorruptRecord()
+            } catch (_: UTFDataFormatException) {
+                throw CorruptRecord()
+            }
         }
 
     private companion object {
