@@ -14513,16 +14513,21 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
     ui.unsubscribe(timeline);
 
     // The pages of history carry each reply with its edit bundled, also the
-    // edit deleted already (a copy kept from before the deletion). Deletions
-    // the new device sends wait while `hold` is set.
+    // edit deleted already (a copy kept from before the deletion), and leave
+    // out the edit that stands, as a gap in a sync would: the device holds
+    // it only inside its reply. Deletions the new device sends wait while
+    // `hold` is set.
     let bundles = Arc::new(bundles);
+    let skipped = late_edit.clone();
     let hold = Arc::new(AtomicBool::new(false));
     let held = hold.clone();
     let proxy = Proxy::start(&homeserver, move |seen| {
         if seen.path.ends_with("/messages") {
             let bundles = bundles.clone();
+            let skipped = skipped.clone();
             Verdict::Edit(Box::new(move |status, mut body| {
                 if let Some(chunk) = body.get_mut("chunk").and_then(Value::as_array_mut) {
+                    chunk.retain(|event| event["event_id"] != skipped.as_str());
                     for event in chunk {
                         if let Some(edit) =
                             event["event_id"].as_str().and_then(|id| bundles.get(id))
@@ -14657,6 +14662,60 @@ async fn a_deleted_edit_stays_out_of_the_thread_list() {
         .await;
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
         check(new.replica(threads));
+        // The thread itself, and the summary under its root, also read as
+        // the reply before its deleted edit.
+        for (root, edited, as_sent) in [
+            (&late_root, "the answer, edited", "the answer as sent"),
+            (
+                &early_root,
+                "the other answer, edited",
+                "the other answer as sent",
+            ),
+        ] {
+            let in_thread = new
+                .subscribe::<p::Timeline>(
+                    Some(&me_again),
+                    TimelineParams {
+                        room_id: room_id.clone(),
+                        focus: thread(root),
+                        show_hidden: false,
+                    },
+                )
+                .await;
+            new.request::<p::TimelinePaginate>(
+                Some(&me_again),
+                PaginateParams {
+                    room_id: room_id.clone(),
+                    focus: thread(root),
+                    show_hidden: false,
+                    dir: Direction::Back,
+                    count: 50,
+                },
+            )
+            .await;
+            new.wait(in_thread, "the reply in its thread", |r| {
+                let texts: Vec<&str> = messages(&r.list).iter().map(|(_, text)| *text).collect();
+                assert!(
+                    !texts.contains(&edited),
+                    "{when}: the thread showed a deleted edit"
+                );
+                texts.contains(&as_sent).then_some(())
+            })
+            .await;
+            new.unsubscribe(in_thread);
+        }
+        let live = new
+            .subscribe::<p::Timeline>(Some(&me_again), live_timeline(&room_id))
+            .await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        for item in &new.replica(live).list {
+            let latest = summary_text(&item["threadSummary"]["latest"]["event"]);
+            assert!(
+                !latest.is_some_and(|text| text.ends_with("edited")),
+                "{when}: a thread's summary showed a deleted edit: {latest:?}"
+            );
+        }
+        new.unsubscribe(live);
         threads
     };
     let threads = reopened(&mut new, "reopened").await;

@@ -100,6 +100,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A message decrypted with a room key that was later replaced by a different one no longer takes on the new key's verified shield, shields stay current in timelines opened at a message, and a room preview ignores an unencrypted edit of an encrypted message.
 - A deleted verification request no longer starts a verification when its key arrives late.
 - A deleted message no longer comes back from what Dirac stored when it learned of the deletion from somewhere other than the room's live updates, such as a notification, a search or a jump to a message, also after a restart.
+- An opened thread never shows the text of a deleted edit, also after a restart.
 - Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
 - Account and space pictures stay visible on the rail when you switch accounts.
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
