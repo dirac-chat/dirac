@@ -11,7 +11,7 @@ on:
       mode:
         description: Desktop smoke, focused media, or the macOS bundle
         type: choice
-        options: [smoke, media, mac-smoke, mac-bundle]
+        options: [smoke, media, confirm-alpha2, mac-smoke, mac-bundle]
         default: smoke
 
 permissions:
@@ -59,7 +59,7 @@ jobs:
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
         env:
-          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || 'windows,macos,linux' }}
+          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || inputs.mode == 'confirm-alpha2' && 'windows,macos,linux,windowsalpha' || 'windows,macos,linux' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
@@ -120,11 +120,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || '["windows","macos","linux"]') }}
+        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || inputs.mode == 'confirm-alpha2' && '["windows","macos","linux","windowsalpha"]' || '["windows","macos","linux"]') }}
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
-      SMOKE_MEDIA_ONLY: ${{ inputs.mode == 'media' }}
+      SMOKE_MEDIA_ONLY: ${{ inputs.mode == 'media' || matrix.platform == 'windowsalpha' }}
     steps:
       - name: Set smoke paths
         shell: bash
@@ -188,19 +188,32 @@ jobs:
           name: desktop-smoke-wasm-${{ github.run_attempt }}
           path: web/backend-pkg
       - name: Build the NSIS installer
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && matrix.platform != 'windowsalpha'
         env:
           NODE_OPTIONS: --max_old_space_size=4096
         run: |
           npm run tauri build -- --config scripts/desktop-smoke/tauri.conf.json --bundles nsis
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Download the published Windows alpha.1 installer
+        if: matrix.platform == 'windowsalpha'
+        run: |
+          $uri = 'https://github.com/dirac-chat/dirac/releases/download/v2.0.0-alpha.1/Dirac_x64-setup.exe'
+          $installer = Join-Path $env:RUNNER_TEMP 'Dirac-alpha1-setup.exe'
+          Invoke-WebRequest $uri -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne 'c30d910143a4133480e163b5f2a9e94d5fbd0ffb709842ecee67a0dd3e319a1c') {
+            throw 'The downloaded installer differs from the published alpha.1 asset'
+          }
+          "SMOKE_INSTALLER=$installer" >> $env:GITHUB_ENV
       - name: Install the Windows smoke bundle
         if: runner.os == 'Windows'
         timeout-minutes: 5
         run: |
-          $built = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
-          if ($built.Count -ne 1) { throw 'Expected one NSIS installer' }
-          $installer = $built[0].FullName
+          $installer = $env:SMOKE_INSTALLER
+          if (!$installer) {
+            $built = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+            if ($built.Count -ne 1) { throw 'Expected one NSIS installer' }
+            $installer = $built[0].FullName
+          }
           $dir = Join-Path $env:RUNNER_TEMP 'Dirac-smoke'
           $setup = Start-Process $installer -ArgumentList "/S /D=$dir" -PassThru
           if (!$setup.WaitForExit(180000)) { Stop-Process -Id $setup.Id; throw 'NSIS installation timed out' }

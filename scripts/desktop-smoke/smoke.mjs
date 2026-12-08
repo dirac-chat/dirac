@@ -10,6 +10,7 @@ import { mediaDimensions } from './media-probe.mjs';
 import { findControl, resetFixtureSession } from './controls.mjs';
 
 const platform = { win32: 'windows', darwin: 'macos', linux: 'linux' }[process.platform];
+const fixtureLane = process.env.SMOKE_PLATFORM ?? platform;
 const mac = platform === 'macos';
 const windowsDebug = platform === 'windows' ? process.env.SMOKE_WEBVIEW2_PORT : undefined;
 const port = process.env.SMOKE_DRIVER_URL ?? 'http://127.0.0.1:4444';
@@ -299,7 +300,7 @@ async function prepareMacDiscovery() {
 }
 
 async function progress(path = '', method = 'GET') {
-  const url = `${fixture.url}/lease/${platform}${path}`;
+  const url = `${fixture.url}/lease/${fixtureLane}${path}`;
   const reply = await fetch(url, {
     method, headers: { authorization: `Bearer ${fixture.lease}` },
     signal: AbortSignal.timeout(8_000),
