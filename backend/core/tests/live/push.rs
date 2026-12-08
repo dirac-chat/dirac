@@ -2563,3 +2563,176 @@ async fn a_cold_start_decrypts_a_message_from_another_client() {
     backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A message whose room key reached this device earlier in the same run
+/// (here with the push of an earlier message): the notification sync
+/// decrypts it itself, and it is still told with its text and no warning,
+/// not as one sent in clear into an encrypted room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_message_whose_key_came_earlier_in_the_run_keeps_its_text() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-key-earlier");
+    let (backend, host) = start_with_host(&dir).await;
+    // The other client and its identity first, as a contact's exist.
+    let other = super::sdk_client(&homeserver, &accounts[13]).await;
+    // A first identity is taken without the password on the test
+    // homeservers; a later one asks for it.
+    if other
+        .encryption()
+        .reset_cross_signing()
+        .await
+        .expect("the identity is made")
+        .is_some()
+    {
+        super::reset_identity_on(&other, &accounts[13].password).await;
+    }
+    super::send_outgoing(&other).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[12]).await;
+    set_token(&mut ui, &me, &key).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let created = {
+        use matrix_sdk::ruma::{
+            OwnedUserId,
+            api::client::room::{
+                Visibility,
+                create_room::v3::{Request, RoomPreset},
+            },
+            serde::Raw,
+        };
+        let mut request = Request::new();
+        request.preset = Some(RoomPreset::TrustedPrivateChat);
+        request.visibility = Visibility::Private;
+        request.is_direct = true;
+        request.invite = vec![OwnedUserId::try_from(me.as_str()).expect("a user ID")];
+        request.initial_state = vec![
+            Raw::from_json_string(
+                json!({ "type": "m.room.encryption", "state_key": "",
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" } })
+                .to_string(),
+            )
+            .expect("a state event"),
+        ];
+        other.create_room(request).await.expect("the room")
+    };
+    let room = created.room_id().to_string();
+    join(&mut ui, &me, &room).await;
+    ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    other
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .expect("a sync");
+    // Two messages in one session: handling the first push brings the
+    // room key to this device, so the notification sync of the second push
+    // decrypts that one itself.
+    let send = |body: &'static str| {
+        let room = other.get_room(created.room_id()).expect("the room");
+        async move {
+            room.send(
+                matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(body),
+            )
+            .await
+            .expect("sent")
+            .response
+            .event_id
+            .to_string()
+        }
+    };
+    let first = send("the key comes with this one").await;
+    let event = send("the shed is open").await;
+
+    let backend = Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
+        .await
+        .expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let mut n = notifier(&mut ui, &me).await;
+    let told = n.told;
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &first)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    let outcome = push_through(
+        &backend,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &room, &event),
+    )
+    .await;
+    assert_eq!(outcome, PushOutcome::Notified);
+    ui.wait(
+        told,
+        "the second message, decrypted, without a warning",
+        |r| {
+            let n = &r.value;
+            eprintln!(
+                "told: type {} shield {} shows {}",
+                n["type"],
+                n["shield"],
+                shows(n, "the shed is open")
+            );
+            (n["eventId"] == event.as_str()
+                && n["shield"].is_null()
+                && shows(n, "the shed is open"))
+            .then_some(())
+        },
+    )
+    .await;
+
+    // One sent in clear into the encrypted room is still withheld, with
+    // the shield the timeline shows.
+    let clear = {
+        use matrix_sdk::ruma::{
+            TransactionId, api::client::message::send_message_event::v3::Request,
+            events::room::message::RoomMessageEventContent,
+        };
+        other
+            .send(
+                Request::new(
+                    created.room_id().to_owned(),
+                    TransactionId::new(),
+                    &RoomMessageEventContent::text_plain("sent in clear"),
+                )
+                .expect("a request"),
+            )
+            .await
+            .expect("sent in clear")
+            .event_id
+            .to_string()
+    };
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &room, &clear)
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    ui.wait(n.told, "the message sent in clear, withheld", |r| {
+        let n = &r.value;
+        (n["eventId"] == clear.as_str() && !n["shield"].is_null() && n["content"] == json!({}))
+            .then_some(())
+    })
+    .await;
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

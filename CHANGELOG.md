@@ -80,6 +80,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Homeservers can retry Android notifications when delivery to one device temporarily fails in a request for several devices.
 - Homeservers can remove Android push registrations that the gateway cannot use.
 - Android notifies you about a message that arrived while Dirac was reconnecting its notifications, instead of missing it.
+- On Android, an encrypted message that arrives while Dirac is closed shows its text in the notification, also when its key reached the phone a moment earlier.
 - On Android, a notification that cannot be fetched while your homeserver is unreachable is kept, however long that lasts, and shown once the homeserver answers; it no longer holds up your other accounts, and repeated pushes of one message no longer pile up on the phone.
 - On Android, when more messages arrive for an account than Android can show while your homeserver is unreachable, Dirac keeps the newest and, once the homeserver answers, shows whatever is still unread from the rest; the waiting notifications take little room on the phone.
 - Android shows a notification only for messages you have not read: a late push of a message you read on another device shows nothing, also when you read a later message there, a retried notification goes away once you read its message or mute its room, and a late "all read" from your homeserver leaves the notifications of messages that arrived after it. Server clocks no longer decide what counts as read.
