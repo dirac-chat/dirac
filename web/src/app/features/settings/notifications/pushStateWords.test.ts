@@ -9,16 +9,33 @@ test('a set pusher says that messages, not invitations, come while Dirac is clos
   });
 });
 
-test('a refused device is tried again while Dirac runs, not only at its next start', () => {
-  const { text, problem } = pushStateWords('failed', 'HTTP 400 M_INVALID_PARAM');
+test('a device the homeserver could not reach is tried again while Dirac runs', () => {
+  const unreachable = { code: 'network' as const, message: 'setting the pusher: Network' };
+  assert.deepEqual(pushStateWords('failed', unreachable), {
+    text: 'Arrive only while Dirac runs: the homeserver did not take this device (setting the pusher: Network). Dirac keeps trying.',
+    problem: true,
+  });
+  const busy = {
+    code: 'matrix' as const,
+    message: 'setting the pusher: HTTP 503 M_UNKNOWN',
+    matrix: { errcode: 'M_UNKNOWN', status: 503 },
+  };
+  assert.match(pushStateWords('failed', busy).text, /Dirac keeps trying\.$/);
+});
+
+test('a device the homeserver refused is tried again at the next start, not before', () => {
+  const refused = {
+    code: 'matrix' as const,
+    message: 'setting the pusher: HTTP 400 M_INVALID_PARAM',
+    matrix: { errcode: 'M_INVALID_PARAM', status: 400 },
+  };
   assert.equal(
-    text,
-    'Arrive only while Dirac runs: the homeserver did not take this device (HTTP 400 M_INVALID_PARAM). Dirac keeps trying.'
+    pushStateWords('failed', refused).text,
+    'Arrive only while Dirac runs: the homeserver did not take this device (setting the pusher: HTTP 400 M_INVALID_PARAM). Dirac tries again at its next start.'
   );
-  assert.equal(problem, true);
   assert.equal(
     pushStateWords('failed').text,
-    'Arrive only while Dirac runs: the homeserver did not take this device. Dirac keeps trying.'
+    'Arrive only while Dirac runs: the homeserver did not take this device. Dirac tries again at its next start.'
   );
 });
 

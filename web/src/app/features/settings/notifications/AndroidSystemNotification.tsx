@@ -63,7 +63,7 @@ function PushState({ summary }: { summary: AccountSummary }) {
   // Not known (yet, or on this build): nothing is said.
   if (!push || status === 'ended') return null;
   const name = summary.displayName || summary.userId || summary.account;
-  const words = pushStateWords(push.pusher, push.error?.message);
+  const words = pushStateWords(push.pusher, push.error);
   const description = words.problem ? (
     <Text as="span" style={{ color: color.Critical.Main }} size="T200">
       {words.text}
