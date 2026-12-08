@@ -237,3 +237,75 @@ test('reads the departed sender of an old hit when the leave has no previous pro
   const [group] = await withStoredProfiles(command, groups);
   assert.deepEqual(group.items[0].context.profile_info, { [sender]: previous });
 });
+
+test('keeps the name and portrait the search supplied when no member event can be read', async () => {
+  const sender = '@ines:example.org';
+  const supplied = { displayname: 'Ines Varga', avatar_url: 'mxc://example.org/portrait' };
+  const asked: string[] = [];
+  const command = (async (method: string) => {
+    asked.push(method);
+    // The stored state cannot be read, and the homeserver's answer fails.
+    throw new Error(method === 'room.getState' ? 'unavailable' : 'the request failed');
+  }) as unknown as RunCommand;
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: message(sender, { body: 'the rope is short' }),
+          context: { events_before: [], events_after: [], profile_info: { [sender]: supplied } },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  assert.deepEqual(asked, ['room.getState', 'raw.request']);
+  assert.deepEqual(group.items[0].context.profile_info, { [sender]: supplied });
+});
+
+test('keeps what the search supplied for a departed sender whose earlier profile cannot be read', async () => {
+  const sender = '@marta:example.org';
+  const supplied = { displayname: 'Marta Quill', avatar_url: 'mxc://example.org/portrait' };
+  const command = (async (method: string) => {
+    if (method === 'room.getState') return [{ content: { membership: 'leave' } }];
+    throw new Error('the context request failed');
+  }) as unknown as RunCommand;
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: message(sender, { body: 'the rope is short' }),
+          context: { events_before: [], events_after: [], profile_info: { [sender]: supplied } },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  assert.deepEqual(group.items[0].context.profile_info, { [sender]: supplied });
+});
+
+test('names a departed sender at each hit as they were then', async () => {
+  const sender = '@marta:example.org';
+  const before = { displayname: 'Marta Quill' };
+  const after = { displayname: 'Marta Quill', avatar_url: 'mxc://example.org/later-portrait' };
+  const command = (async (method: string, params: { path?: string }) => {
+    if (method === 'room.getState') return [{ content: { membership: 'leave' } }];
+    const atLater = (params.path ?? '').includes(encodeURIComponent('$later'));
+    return {
+      state: [{ type: 'm.room.member', state_key: sender, content: atLater ? after : before }],
+    };
+  }) as unknown as RunCommand;
+  const hit = (id: string) => ({
+    rank: 0,
+    event: { ...message(sender, { body: id }), event_id: `$${id}` },
+    context: { events_before: [], events_after: [], profile_info: {} },
+  });
+  const [group] = await withStoredProfiles(command, [
+    { roomId: ROOM, items: [hit('earlier'), hit('later')] },
+  ]);
+  assert.deepEqual(group.items[0].context.profile_info, { [sender]: before });
+  assert.deepEqual(group.items[1].context.profile_info, { [sender]: after });
+});

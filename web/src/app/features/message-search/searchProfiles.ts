@@ -34,7 +34,8 @@ type MemberEvent = {
 type MemberRead = {
   stored: Promise<MemberContent | undefined>;
   fetched?: Promise<MemberContent | undefined>;
-  historical?: Promise<MemberContent | undefined>;
+  /** By the event of a hit: the member as they were when they sent it. */
+  historical: Map<string, Promise<MemberContent | undefined>>;
 };
 
 const departed = (content?: MemberContent) =>
@@ -97,6 +98,7 @@ export const withStoredProfiles = async (
       stored: command('room.getState', { roomId, type: StateEvent.RoomMember, stateKey: userId })
         .then(([event]) => memberContent(event as MemberEvent | undefined))
         .catch(() => undefined),
+      historical: new Map(),
     };
     memberReads.set(key, read);
     return read;
@@ -119,7 +121,11 @@ export const withStoredProfiles = async (
           .flatMap((item) => mentionedUsers(item.event))
           .filter((id) => !knownNames.has(id)),
       ]);
-      const found = new Map<string, SearchProfile>();
+      // Each user's profile as the room has it now; `partial` where only a
+      // departure was known, whose missing fields the hit's own keep.
+      const found = new Map<string, { profile: SearchProfile; partial: boolean }>();
+      // A departed sender as they were at each of their hits, by its event.
+      const atHit = new Map<string, { profile: SearchProfile; partial: boolean }>();
       await Promise.all(
         [...wanted].map(async (userId) => {
           const sender = senders.get(userId);
@@ -133,26 +139,38 @@ export const withStoredProfiles = async (
             ).catch(() => undefined);
           }
           const content = stored ?? (sender ? await member.fetched : undefined);
-          let historical: MemberContent | undefined;
-          if (sender && departed(content) && (!content?.avatar_url || !content.displayname)) {
-            member.historical ??= readHistoricalMember(
-              command,
-              group.roomId,
-              sender.event_id,
-              userId
+          // No member event could be read: what the homeserver's search
+          // supplied stays, rather than nothing.
+          if (!content) return;
+          const profileOf = (historical?: MemberContent) => {
+            const displayname = content.displayname || historical?.displayname;
+            const avatarUrl = content.avatar_url || historical?.avatar_url;
+            const profile: SearchProfile = {};
+            if (typeof displayname === 'string' && displayname) {
+              profile.displayname = displayname;
+            }
+            if (sender && typeof avatarUrl === 'string' && avatarUrl) {
+              profile.avatar_url = avatarUrl;
+            }
+            return { profile, partial: departed(content) && !historical };
+          };
+          if (sender && departed(content) && (!content.avatar_url || !content.displayname)) {
+            // Each hit as its sender was when they sent it: their profile
+            // can have changed between two hits.
+            const hits = group.items.filter((item) => item.event.sender === userId);
+            await Promise.all(
+              hits.map(async ({ event }) => {
+                let read = member.historical.get(event.event_id);
+                if (!read) {
+                  read = readHistoricalMember(command, group.roomId, event.event_id, userId);
+                  member.historical.set(event.event_id, read);
+                }
+                atHit.set(event.event_id, profileOf(await read));
+              })
             );
-            historical = await member.historical;
           }
-          const displayname = content?.displayname || historical?.displayname;
-          const avatarUrl = content?.avatar_url || historical?.avatar_url;
-          const profile: SearchProfile = {};
-          if (typeof displayname === 'string' && displayname) {
-            profile.displayname = displayname;
-          }
-          if (sender && typeof avatarUrl === 'string' && avatarUrl) {
-            profile.avatar_url = avatarUrl;
-          }
-          if (sender || profile.displayname) found.set(userId, profile);
+          const current = profileOf();
+          if (sender || current.profile.displayname) found.set(userId, current);
         })
       );
       if (found.size === 0) return group;
@@ -161,8 +179,12 @@ export const withStoredProfiles = async (
         items: group.items.map((item) => {
           const profiles = { ...item.context.profile_info };
           new Set([...Object.keys(profiles), ...named(item)]).forEach((userId) => {
-            const profile = found.get(userId);
-            if (profile) profiles[userId] = profile;
+            const current =
+              (userId === item.event.sender && atHit.get(item.event.event_id)) || found.get(userId);
+            if (!current) return;
+            profiles[userId] = current.partial
+              ? { ...profiles[userId], ...current.profile }
+              : current.profile;
           });
           return { ...item, context: { ...item.context, profile_info: profiles } };
         }),

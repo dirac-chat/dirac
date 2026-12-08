@@ -23,7 +23,7 @@ import {
 } from 'folds';
 import { useAtomValue } from 'jotai';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import type { InfiniteData } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import { PageHero, PageHeroEmpty, PageHeroSection } from '../../components/page';
@@ -37,7 +37,7 @@ import {
   useStreamItem,
   useStreamValue,
 } from '../../../backend/hooks';
-import { searchCountKey, searchKey } from './searchKeys';
+import { searchKey } from './searchKeys';
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { useSetting } from '../../state/hooks/settings';
 import { settingsAtom } from '../../state/settings';
@@ -53,12 +53,13 @@ import { RoomSettingsPage } from '../../state/roomSettings';
 import { Settings, SettingsPages } from '../settings';
 import {
   MessageSearchParams,
+  historyFilling,
   indexFilter,
+  resultCountText,
   SearchOrderBy,
   SearchOrderOldest,
   SearchResult,
   useMessageSearch,
-  useMessageSearchCount,
 } from './useMessageSearch';
 import {
   ENCRYPTED_SEARCH_DISABLED_REASON,
@@ -79,6 +80,35 @@ const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
 
 type SearchMode = 'unencrypted' | 'encrypted';
+
+/** How soon a search that found nothing while history comes in is asked again. */
+const FILLING_RECHECK_MS = 3_000;
+
+/**
+ * What a search that found nothing says: not final while the index is
+ * still updating, or while Dirac still fetches older messages of a room
+ * searched (`filling`).
+ */
+function noResultsText(withheld: boolean, filling: boolean, term?: string): React.ReactNode {
+  if (withheld) return 'The search index is still updating.';
+  const still = 'Dirac is still fetching older messages, and more results can appear.';
+  if (filling) {
+    return term ? (
+      <>
+        No results so far for <b>{`"${term}"`}</b>. {still}
+      </>
+    ) : (
+      `No results so far for the selected filters. ${still}`
+    );
+  }
+  return term ? (
+    <>
+      No results found for <b>{`"${term}"`}</b>
+    </>
+  ) : (
+    'No results found for the selected filters.'
+  );
+}
 
 type RoomKind = { encrypted: boolean; isSpace: boolean };
 
@@ -336,11 +366,10 @@ export function MessageSearch({
   scrollRef,
 }: MessageSearchProps) {
   const account = useAccount();
-  const ignored = useStreamValue(
-    'accountData',
-    { type: 'm.ignored_user_list' },
-    account
-  ) as IgnoredUserListContent | null | undefined;
+  const ignored = useStreamValue('accountData', { type: 'm.ignored_user_list' }, account) as
+    | IgnoredUserListContent
+    | null
+    | undefined;
   const ignoredSenders = useMemo(() => Object.keys(ignored?.ignored_users ?? {}).sort(), [ignored]);
   const roomStore = useRooms();
   const roomKinds = useRoomKinds();
@@ -539,7 +568,6 @@ export function MessageSearch({
     [msgSearchParams]
   );
   const searchMessages = useMessageSearch(msgSearchParams);
-  const searchCount = useMessageSearchCount(msgSearchParams);
   // Results are kept per login, and, from this device's index, under the
   // stamp of its state (`stampKey`): what was found before something left
   // what may be shown, or in another session, is never shown again, here
@@ -576,6 +604,8 @@ export function MessageSearch({
     isFetchingNextPage,
     isRefetchError,
     isFetchedAfterMount,
+    isFetching,
+    dataUpdatedAt,
     refetch,
   } = useInfiniteQuery({
     enabled: searchEnabled,
@@ -606,41 +636,14 @@ export function MessageSearch({
   const waitingForPublicSearch =
     searchMode === 'unencrypted' && !isFetchedAfterMount && searchStatus === 'success';
   const status = waitingForPublicSearch ? 'pending' : searchStatus;
-  const countResults = searchMode === 'unencrypted' ? ignoredSenders.length > 0 : showResultCount;
-  const {
-    data: totalResultCount,
-    status: totalCountStatus,
-    error: totalCountError,
-    refetch: refetchCount,
-  } = useQuery({
-    enabled: countResults && searchEnabled && status === 'success',
-    queryKey: searchCountKey(
-      account,
-      slot,
-      searchStamp,
-      msgSearchParams.kind,
-      msgSearchParams.term,
-      msgSearchParams.order,
-      msgSearchParams.rooms,
-      msgSearchParams.senders,
-      ignoredSenders,
-      msgSearchParams.mentionedUserIds,
-      msgSearchParams.domains,
-      msgSearchParams.reactions,
-      msgSearchParams.mentionedUser,
-      msgSearchParams.mentionedRoom,
-      msgSearchParams.hasTypes,
-      msgSearchParams.afterTs,
-      msgSearchParams.beforeTs
-    ),
-    queryFn: ({ signal }) => searchCount(signal),
-  });
-
   // What a refresh that failed would have replaced is not shown either, nor
   // anything while the search cannot run.
   const data = isRefetchError || !searchEnabled || waitingForPublicSearch ? undefined : found;
+  // The groups shown: a room no longer in the room list shows none.
   const groups = useMemo(() => {
-    const all = data?.pages.flatMap((result) => result.groups) ?? [];
+    const all = (data?.pages.flatMap((result) => result.groups) ?? []).filter(({ roomId }) =>
+      roomKinds.has(roomId)
+    );
     if (searchMode === 'encrypted') return all;
     const seen = new Set<string>();
     return all
@@ -653,27 +656,46 @@ export function MessageSearch({
         }),
       }))
       .filter(({ items }) => items.length > 0);
-  }, [data, searchMode]);
+  }, [data, searchMode, roomKinds]);
   const queryClient = useQueryClient();
-  usePublicSearchChanges(account, slot, searchMode === 'unencrypted' ? groups : [], (changed) => {
-    queryClient.setQueriesData<InfiniteData<SearchResult, string>>(
-      { queryKey: searchKey(account, slot, '0', 'unencrypted') },
-      (cached) =>
-        cached && {
-          ...cached,
-          pages: cached.pages.map((page) => ({
-            ...page,
-            groups: unchangedSearchGroups(page.groups, changed),
-          })),
-        }
+  // Per room, the change up to which the public search checked what it shows.
+  const publicSeen = useMemo(() => {
+    const seen = new Map<string, number>();
+    if (searchMode !== 'unencrypted') return seen;
+    data?.pages.forEach((page) =>
+      Object.entries(page.seen ?? {}).forEach(([roomId, seq]) =>
+        seen.set(roomId, Math.min(seq, seen.get(roomId) ?? seq))
+      )
     );
-    refetch().then((result) => {
-      if (result.isSuccess && countResults) refetchCount();
-    });
-  });
-  const unencryptedTotalCount = data?.pages[0]?.totalCount;
-  const displayedTotalCount =
-    searchMode === 'unencrypted' && !countResults ? unencryptedTotalCount : totalResultCount;
+    return seen;
+  }, [data, searchMode]);
+  usePublicSearchChanges(
+    account,
+    slot,
+    searchMode === 'unencrypted' ? groups : [],
+    publicSeen,
+    (changed) => {
+      queryClient.setQueriesData<InfiniteData<SearchResult, string>>(
+        { queryKey: searchKey(account, slot, '0', 'unencrypted') },
+        (cached) =>
+          cached && {
+            ...cached,
+            pages: cached.pages.map((page) => ({
+              ...page,
+              groups: unchangedSearchGroups(page.groups, changed),
+            })),
+          }
+      );
+      refetch();
+    }
+  );
+  // The rows on screen. While Dirac still fetches the history of a room
+  // searched, or more pages can load, more can come: the count says so.
+  const shownRows = groups.reduce((rows, group) => rows + group.items.length, 0);
+  const dataFilling = searchMode === 'encrypted' && !!data?.pages.some((page) => page.filling);
+  const filling = searchMode === 'encrypted' && historyFilling(indexState, msgSearchParams.rooms);
+  const moreCanLoad = !!hasNextPage || dataFilling;
+  const showCount = data !== undefined && (searchMode === 'unencrypted' || showResultCount);
   const highlights = useMemo(() => {
     const mixed = data?.pages.flatMap((result) => result.highlights);
     return Array.from(new Set(mixed));
@@ -706,14 +728,10 @@ export function MessageSearch({
   });
   const vItems = virtualizer.getVirtualItems();
 
-  const latestSearch = useRef(msgSearchParams);
-  latestSearch.current = msgSearchParams;
   const handleSearch = (term: string) => {
     if (term === searchPathSearchParams.term) {
-      refetch().then((result) => {
-        if (result.isSuccess && latestSearch.current === msgSearchParams && countResults)
-          refetchCount();
-      });
+      // A search still loading goes on: asking again would start it over.
+      refetch({ cancelRefetch: false });
       return;
     }
     setSearchParams((prevParams) => {
@@ -882,12 +900,13 @@ export function MessageSearch({
     if (
       lastGroupIndex > -1 &&
       lastGroupIndex === lastVItemIndex &&
-      !isFetchingNextPage &&
+      // Not while the pages are read again: the next page would cancel that.
+      !isFetching &&
       hasNextPage
     ) {
       fetchNextPage();
     }
-  }, [lastVItemIndex, lastGroupIndex, fetchNextPage, isFetchingNextPage, hasNextPage]);
+  }, [lastVItemIndex, lastGroupIndex, fetchNextPage, isFetching, hasNextPage]);
 
   useEffect(() => {
     encryptedRefreshRetryKeyRef.current = undefined;
@@ -901,10 +920,30 @@ export function MessageSearch({
     const before = wasIndexReady.current;
     wasIndexReady.current = indexReady;
     if (!indexReady || before || searchMode !== 'encrypted' || status !== 'error') return;
-    refetch().then((result) => {
-      if (result.isSuccess && showResultCount) refetchCount();
-    });
-  }, [indexReady, searchMode, status, refetch, refetchCount, showResultCount]);
+    refetch();
+  }, [indexReady, searchMode, status, refetch]);
+
+  // Read while Dirac still fetched the history of a room searched: read
+  // again once it is done. What was shown stays until the new page is in.
+  useEffect(() => {
+    if (!dataFilling || filling || isFetching) return;
+    refetch();
+  }, [dataFilling, filling, isFetching, refetch, dataUpdatedAt]);
+
+  // Nothing found yet while history comes in: asked again as the rooms
+  // searched gain messages, a few seconds apart.
+  const searchedMessages =
+    searchMode === 'encrypted' && filling
+      ? (indexState?.rooms ?? [])
+          .filter(({ roomId }) => msgSearchParams.rooms.includes(roomId))
+          .reduce((sum, room) => sum + room.messages, 0)
+      : 0;
+  const emptyWhileFilling = dataFilling && filling && groups.length === 0 && status === 'success';
+  useEffect(() => {
+    if (!emptyWhileFilling) return undefined;
+    const timer = setTimeout(() => refetch(), FILLING_RECHECK_MS);
+    return () => clearTimeout(timer);
+  }, [emptyWhileFilling, searchedMessages, refetch]);
 
   // An encrypted search that found nothing is tried once more when the sync
   // comes up: the index may have been filled in the meantime.
@@ -1182,22 +1221,9 @@ export function MessageSearch({
               <Text size="H5">
                 {msgSearchParams.term ? `Results for "${msgSearchParams.term}"` : 'Results'}
               </Text>
-              {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'pending' && (
-                <Box alignItems="Center" gap="100">
-                  <Spinner size="100" variant="Secondary" />
-                  <Text size="T200" priority="300">
-                    Counting results...
-                  </Text>
-                </Box>
-              )}
-              {typeof displayedTotalCount === 'number' && (
-                <Text size="T200" priority="300">
-                  {`${displayedTotalCount} total result${displayedTotalCount === 1 ? '' : 's'}`}
-                </Text>
-              )}
-              {searchMode === 'encrypted' && showResultCount && totalCountStatus === 'error' && (
-                <Text size="T200" priority="300">
-                  {(totalCountError as Error)?.message ?? 'Unable to count results.'}
+              {showCount && (shownRows > 0 || !moreCanLoad) && (
+                <Text size="T200" priority="300" data-testid="search-result-count">
+                  {resultCountText(shownRows, moreCanLoad)}
                 </Text>
               )}
             </Box>
@@ -1224,16 +1250,8 @@ export function MessageSearch({
             gap="200"
           >
             <Icon size="200" src={Icons.Info} />
-            <Text>
-              {roomsWithheld ? (
-                'The search index is still updating.'
-              ) : msgSearchParams.term ? (
-                <>
-                  No results found for <b>{`"${msgSearchParams.term}"`}</b>
-                </>
-              ) : (
-                'No results found for the selected filters.'
-              )}
+            <Text data-testid="search-no-results">
+              {noResultsText(roomsWithheld, dataFilling, msgSearchParams.term)}
             </Text>
           </Box>
         )}

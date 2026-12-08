@@ -937,6 +937,11 @@ try {
   await second.reload();
   await second.waitForFunction(() => window.backendHarness !== undefined);
   const unreadableState = await open(second, 'searchIndex', {}, alice);
+  // The app hands every account its stored choice to index when it starts,
+  // which a remade index takes; the index cannot take it now.
+  await request(second, 'search.setIndexing', { enabled: true, onlyIfUnset: true }, alice).catch(
+    () => undefined
+  );
   await until(
     second,
     unreadableState,
@@ -977,7 +982,10 @@ try {
     'gulls',
     'the unreadable index made again',
     (found) => found.includes('gulls along the pier')
-  );
+  ).catch(async (error) => {
+    const state = (await until(second, unreadableState, 'the index state', () => true)).value;
+    throw new Error(`${error.message}; index ${JSON.stringify(state)}`);
+  });
 
   // Both sessions are still available after the reload.
   let reloaded = await open(second, 'accounts', {});

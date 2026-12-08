@@ -6,6 +6,7 @@
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { loadedResults, scrollResultsToEnd } from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, say } from './support/homeserver.mjs';
 import { syncGate } from './support/syncGate.mjs';
 
@@ -151,7 +152,7 @@ const run = async () => {
   let holdBackfetch = false;
   let backfetchRequested = false;
   let redactionRequested = false;
-  const history = pauseRequest();
+  let history = pauseRequest();
   const redaction = pauseRequest();
   const roomPath = `/rooms/${vault}/`;
   gate = await syncGate(homeserver, {
@@ -320,11 +321,58 @@ const run = async () => {
   console.log(`Sampled ${readings.length} room index states during backfetch`);
   await settings.close();
 
+  // The count is the rows loaded, with a plus while more pages can load: it
+  // never goes down, and once the last page is in it is the rows on screen.
+  const counts = await first.evaluateHandle(() => {
+    const seen = [];
+    const sample = () => {
+      const text = document.querySelector('[data-testid="search-result-count"]')?.textContent;
+      const rows = document.querySelectorAll('[data-testid="search-result"]').length;
+      const last = seen.at(-1);
+      if (text && (last?.text !== text || last?.rows !== rows)) seen.push({ text, rows });
+    };
+    const observer = new MutationObserver(sample);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return { seen, observer };
+  });
+  await openSearch(first, 'archived');
+  // Eleven pages, each loaded as the list is scrolled to its end.
+  await eventually(
+    async () => {
+      await scrollResultsToEnd(first);
+      return (
+        (await first.getByTestId('search-result-count').textContent()) ===
+        `${archivedMessages} total results`
+      );
+    },
+    { timeout: 240_000, every: 500 }
+  );
+  assert.equal((await loadedResults(first)).length, archivedMessages);
+  const seenCounts = await counts.evaluate(({ seen, observer }) => {
+    observer.disconnect();
+    return seen;
+  });
+  await counts.dispose();
+  let before = 0;
+  seenCounts.forEach(({ text, rows }) => {
+    const shown = Number.parseInt(text, 10);
+    assert.ok(shown >= before, `the count went down: ${JSON.stringify(seenCounts)}`);
+    before = shown;
+    // The list draws only the groups near the screen: never more rows
+    // than the count, which counts every row loaded.
+    assert.match(text, /^\d+(\+ total results| total results?)$/);
+    assert.ok(shown >= rows, `more rows than the count: ${JSON.stringify(seenCounts)}`);
+  });
+  assert.ok(
+    seenCounts.some(({ text }) => text.includes('+')),
+    `no count said more could load: ${JSON.stringify(seenCounts)}`
+  );
+
   // A second device opens the account's recovery from the prompt its
   // sign-in opens. Its index starts empty: the messages were sent before it
   // existed. Its first sync brings them too, and once it is verified their
   // keys come from the backup, but they are the room's history all the same.
-  const second = await newDevice();
+  const second = await newDevice(gate.url);
   const verify = second.getByTestId('recovery-dialog');
   await verify.getByTestId('verify-later').waitFor(PATIENCE);
   await verify.locator('input[name="keyInput"]').fill(recoveryKey);
@@ -344,7 +392,13 @@ const run = async () => {
   assert.equal(await results(second).count(), 0);
 
   // The room is picked for indexing in the settings, and its history is
-  // fetched, decrypted with the keys from the backup, and indexed.
+  // fetched, decrypted with the keys from the backup, and indexed. While its
+  // first page is held, a search that finds nothing does not say so as if
+  // it were final, and the results replace that without a final "No
+  // results found" in between.
+  history = pauseRequest();
+  backfetchRequested = false;
+  holdBackfetch = true;
   await second.getByTestId('account-tab').click();
   await second.getByRole('button', { name: 'Search', exact: true }).click();
   await second.getByText('Index a Room', { exact: true }).click(PATIENCE);
@@ -353,6 +407,42 @@ const run = async () => {
   await picker.waitFor({ state: 'detached', ...PATIENCE });
   await second.getByText('Vault', { exact: true }).first().waitFor(PATIENCE);
   await second.keyboard.press('Escape');
+  await eventually(() => backfetchRequested, PATIENCE);
+  const noResults = second.getByTestId('search-no-results');
+  await eventually(async () => {
+    await second.locator('input[name="searchInput"]').press('Enter');
+    await second.waitForTimeout(1_000);
+    return (await noResults.textContent().catch(() => ''))?.startsWith('No results so far');
+  }, PATIENCE);
+  assert.equal(
+    await noResults.textContent(),
+    'No results so far for "lantern". Dirac is still fetching older messages, and more results can appear.'
+  );
+  await second.getByText('0 total results', { exact: true }).waitFor({ state: 'detached' });
+  const said = await second.evaluateHandle(() => {
+    const seen = [];
+    const observer = new MutationObserver(() => {
+      const text = document.querySelector('[data-testid="search-no-results"]')?.textContent;
+      if (text && seen.at(-1) !== text) seen.push(text);
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return { seen, observer };
+  });
+  holdBackfetch = false;
+  history.release();
+  // Without asking again: the search reads the index again as it fills.
+  await eventually(async () => (await results(second).count()) === 2, PATIENCE);
+  await second.getByText('2 total results', { exact: true }).waitFor(PATIENCE);
+  const saidTexts = await said.evaluate(({ seen, observer }) => {
+    observer.disconnect();
+    return seen;
+  });
+  await said.dispose();
+  assert.deepEqual(
+    saidTexts.filter((text) => !text.startsWith('No results so far')),
+    [],
+    JSON.stringify(saidTexts)
+  );
   await eventuallyFinds(second, 2);
 
   // A message that arrives now is indexed on both devices.
@@ -386,8 +476,99 @@ const run = async () => {
   await doomed.waitFor({ state: 'detached', ...PATIENCE });
   await eventually(async () => (await results(first).count()) === 2, PATIENCE);
   assert.equal(await results(first).filter({ hasText: 'Another lantern' }).count(), 0);
-
   assert.deepEqual(errors, []);
+
+  // The suite breaks the index's worker through what only a development
+  // build gives it.
+  if (!(await second.evaluate(() => globalThis.diracIndexWorkers !== undefined))) return;
+
+  // An index that cannot be started is kept, and the search says so: it
+  // names a reload, never a reset, and comes back by itself with what the
+  // index had once a worker starts.
+  await openSearch(second, 'lantern');
+  await eventuallyFinds(second, 2);
+  await second.evaluate(() => {
+    globalThis.diracIndexBreakOnStart = true;
+    globalThis.diracIndexWorkers.forEach((worker) => worker.postMessage({ t: 'crash' }));
+  });
+  await second
+    .getByText(
+      'Encrypted search is unavailable in this window right now: Dirac could not start the search index. Your index is kept. Reload Dirac to try again.',
+      { exact: true }
+    )
+    .waitFor(PATIENCE);
+  assert.equal(await second.getByText(/reset the index/i).count(), 0);
+  assert.equal(await second.locator('input[name="searchInput"]').count(), 0);
+  await second.evaluate(() => {
+    globalThis.diracIndexBreakOnStart = false;
+  });
+  await second.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  await eventuallyFinds(second, 2);
+  indexState = 'recovered';
+
+  // An index whose file this login's key does not open cannot be read,
+  // however often it is tried: the search says so and names the reset. The
+  // reset, in the settings, starts a new index, which knows no room to
+  // fetch the history of until one is picked again.
+  await second.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const opening = indexedDB.open('dirac-app', 1);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const transaction = database.transaction('values', 'readwrite');
+          const values = transaction.objectStore('values');
+          const keys = values.getAllKeys();
+          keys.onsuccess = () => {
+            const names = keys.result.filter(
+              (name) => typeof name === 'string' && name.startsWith('search-key/')
+            );
+            if (names.length !== 1) transaction.abort();
+            else values.put(crypto.getRandomValues(new Uint8Array(32)), names[0]);
+          };
+          transaction.oncomplete = () => {
+            database.close();
+            resolve(undefined);
+          };
+          transaction.onabort = () => {
+            database.close();
+            reject(transaction.error ?? new Error('not one index key'));
+          };
+        };
+      })
+  );
+  await second.reload();
+  await second
+    .getByText(
+      /^Dirac could not read the search index for encrypted rooms\. Reload Dirac to try again\. If this message stays, reset the index under Settings > Search;/
+    )
+    .waitFor(PATIENCE);
+  assert.equal(await second.getByText(/Your index is kept/).count(), 0);
+  // It stays so: longer than a worker may go without a word.
+  await second.waitForTimeout(13_000);
+  await second.getByText(/^Dirac could not read the search index for encrypted rooms\./).waitFor();
+  await second.getByRole('button', { name: 'Open Search Settings', exact: true }).click();
+  await second.getByText('The Search Index Cannot Be Opened', { exact: true }).waitFor(PATIENCE);
+  await second.getByRole('button', { name: 'Delete and Make Again', exact: true }).click();
+  await second
+    .getByText('The Search Index Cannot Be Opened', { exact: true })
+    .waitFor({ state: 'detached', ...PATIENCE });
+  await second.getByText('No rooms have been indexed on this device yet.').waitFor(PATIENCE);
+  await second.getByText('Index a Room', { exact: true }).click(PATIENCE);
+  const again = second.getByTestId('index-room-picker');
+  await again.locator(`[data-room-id="${vault}"]`).click(PATIENCE);
+  await again.waitFor({ state: 'detached', ...PATIENCE });
+  await second.keyboard.press('Escape');
+  await second.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  await eventuallyFinds(second, 2);
+  indexState = 'remade';
+
+  // The worker broken on purpose is the one error there may be.
+  assert.deepEqual(
+    errors.filter((error) => !error.includes('broken on purpose by a test')),
+    []
+  );
 };
 
 try {
@@ -409,7 +590,7 @@ try {
   }
   console.log(
     JSON.stringify(
-      indexState === 'available'
+      indexState !== 'unavailable'
         ? {
             browser: browserName,
             index: indexState,
@@ -417,6 +598,10 @@ try {
             history: true,
             open: true,
             deletedLeaves: true,
+            countLoaded: true,
+            notFinalWhileFetching: true,
+            notStartedIsKept: indexState !== 'available',
+            unreadableIsReset: indexState === 'remade',
           }
         : { browser: browserName, index: indexState }
     )

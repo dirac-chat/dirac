@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RunCommand } from '../../../backend/hooks';
 import type { EventItem } from '../../../backend/protocol.gen';
-import { countPublicSearch, readPublicSearchPage } from './publicSearch';
-import type { ServerSearchPage } from './publicSearch';
+import { BackendError } from '../../../backend/client';
+import { currentTextMatches, readPublicSearchPage, recheckPublicHits } from './publicSearch';
+import type { ChangeWatch, ServerSearchPage } from './publicSearch';
+import type { ResultGroup } from './useMessageSearch';
+import { changesSince, resultChanged, unchangedSearchGroups } from './usePublicSearchChanges';
 
 const kept = (id: string) => ({
   rank: 1,
@@ -79,12 +82,16 @@ test('fills past a homeserver page made entirely of ignored hits and keeps its c
   assert.deepEqual(read, ['', 'second', 'last']);
 });
 
-test('counts only unique visible hits even when the homeserver includes ignored hits in its estimate', async () => {
+test('keeps only unique visible hits when the homeserver includes ignored hits', async () => {
   const { command } = backend({
     '': { count: 99, next_batch: 'last', results: [hidden, kept('first')] },
     last: { results: [kept('first'), kept('second'), hidden] },
   });
-  assert.equal(await countPublicSearch(command, params), 2);
+  const page = await readPublicSearchPage(command, params);
+  assert.deepEqual(
+    page.results?.map(({ result }) => result.event_id),
+    ['$first', '$second']
+  );
 });
 
 test('drops a hit on replaced text and keeps looking past it', async () => {
@@ -101,8 +108,6 @@ test('drops a hit on replaced text and keeps looking past it', async () => {
     page.results?.map(({ result }) => result.event_id),
     ['$tail']
   );
-  assert.equal(page.count, 8);
-  assert.equal(await countPublicSearch(command, params), 1);
 });
 
 test('shows only the current text and original identity for hits on both the original and an edit', async () => {
@@ -146,4 +151,158 @@ test('omits a deleted event even if the homeserver still returns it as a hit', a
     ['$tail']
   );
   assert.equal(page.count, 6);
+});
+
+test('a look-up that keeps failing leaves the hit as the homeserver gave it, not the page failed', async () => {
+  const failing = kept('failing');
+  const tries: Record<string, number> = {};
+  const { command: base } = backend({
+    '': { results: [kept('first'), failing, kept('last')] },
+  });
+  const command = (async (method: string, args: { eventId?: string }) => {
+    if (method === 'event.item' && args.eventId) {
+      tries[args.eventId] = (tries[args.eventId] ?? 0) + 1;
+      if (args.eventId === '$failing') {
+        throw new BackendError({
+          code: 'matrix',
+          message: 'slow down',
+          matrix: { errcode: 'M_LIMIT_EXCEEDED', status: 429, retryAfterMs: 10 },
+        });
+      }
+    }
+    return base(method as never, args as never);
+  }) as unknown as RunCommand;
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  assert.deepEqual(
+    page.results?.map(({ result }) => result.event_id),
+    ['$first', '$failing', '$last']
+  );
+  assert.deepEqual(page.results?.[1], failing);
+  // Tried again before giving up.
+  assert.equal(tries.$failing, 3);
+});
+
+test('a look-up that fails once is tried again and checked', async () => {
+  const stale = kept('stale');
+  let failed = false;
+  const { command: base } = backend(
+    { '': { results: [stale, kept('kept')] } },
+    { $stale: current(stale, 'a sailboat', true) }
+  );
+  const command = (async (method: string, args: { eventId?: string }) => {
+    if (method === 'event.item' && args.eventId === '$stale' && !failed) {
+      failed = true;
+      throw new BackendError({ code: 'network', message: 'the connection dropped' });
+    }
+    return base(method as never, args as never);
+  }) as unknown as RunCommand;
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  assert.deepEqual(
+    page.results?.map(({ result }) => result.event_id),
+    ['$kept']
+  );
+});
+
+test('a hit that shows an edit names the edit, so that its deletion is noticed', async () => {
+  const original = kept('original');
+  const replacement = {
+    ...kept('replacement'),
+    result: {
+      ...kept('replacement').result,
+      content: {
+        body: '* a lighthouse',
+        'm.new_content': { body: 'a lighthouse' },
+        'm.relates_to': { rel_type: 'm.replace', event_id: original.result.event_id },
+      },
+    },
+  };
+  const { command } = backend(
+    { '': { results: [replacement] } },
+    { $original: current(original, 'a lighthouse', true) }
+  );
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  const [hit] = page.results ?? [];
+  assert.equal(hit.result.event_id, '$original');
+  assert.equal(hit.editId, '$replacement');
+  const item = { rank: 1, event: hit.result, context: hit.context ?? {}, editId: hit.editId };
+  const groups = [{ roomId: hit.result.room_id, items: [item] }] as unknown as ResultGroup[];
+  // The deletion names the edit, not the message shown.
+  const room = item.event.room_id;
+  assert.deepEqual(unchangedSearchGroups(groups, new Map([[room, new Set(['$replacement'])]])), []);
+  assert.equal(unchangedSearchGroups(groups, new Map([[room, new Set(['$other'])]])).length, 1);
+});
+
+test('a change the search saw while it checked a page is checked again before it shows', async () => {
+  const { command: base } = backend({ '': { results: [kept('doomed'), kept('kept')] } });
+  let deleted = false;
+  const command = (async (method: string, args: { eventId?: string }) => {
+    if (method === 'event.item' && args.eventId === '$doomed' && deleted) {
+      return { ...current(kept('doomed'), ''), body: { t: 'redacted' } };
+    }
+    return base(method as never, args as never);
+  }) as unknown as RunCommand;
+  let seq = 4;
+  const changed: string[] = [];
+  const watch: ChangeWatch = {
+    open: async () => {},
+    seq: () => seq,
+    since: (_roomId, from) => (seq > from ? new Set(changed) : new Set()),
+    release: () => {},
+  };
+  const searched = { ...params, ignoredSenders: [] };
+  const page = await readPublicSearchPage(command, searched, undefined, undefined, watch);
+  assert.deepEqual(page.since, { '!room:example.org': 4 });
+  // Deleted after its look-up, while the page was named.
+  deleted = true;
+  seq = 5;
+  changed.push('$doomed');
+  const groups: ResultGroup[] = [
+    {
+      roomId: '!room:example.org',
+      items: (page.results ?? []).map((hit) => ({
+        rank: hit.rank,
+        event: hit.result,
+        context: { events_before: [], events_after: [], profile_info: {} },
+      })),
+    },
+  ];
+  const checked = await recheckPublicHits(
+    command,
+    groups,
+    (item, roomId) => resultChanged(item, watch.since(roomId, page.since?.[roomId] ?? 0), true),
+    'lighthouse'
+  );
+  assert.deepEqual(
+    checked.flatMap(({ items }) => items.map(({ event }) => event.event_id)),
+    ['$kept']
+  );
+});
+
+test('changes after a position are named, or all when some were missed', () => {
+  const snapshot = {
+    seq: 7,
+    missed: 2,
+    recent: [5, 6, 7].map((seq) => ({ seq, eventId: `$${seq}` })),
+  };
+  assert.deepEqual(changesSince(snapshot, 7), new Set());
+  assert.deepEqual(changesSince(snapshot, 5), new Set(['$6', '$7']));
+  // Changes before the window, or missed after the position.
+  assert.equal(changesSince(snapshot, 1), 'all');
+  assert.equal(changesSince({ ...snapshot, missed: 6 }, 5), 'all');
+  assert.deepEqual(changesSince(undefined, 3), new Set());
+});
+
+test('an edited text matches as near as the homeserver search would', () => {
+  // Another form of a word, and a word the search takes as a prefix.
+  assert.equal(currentTextMatches('Two lanterns on the pier', 'lantern'), true);
+  assert.equal(currentTextMatches('The lantern was lit', 'lanterns'), true);
+  assert.equal(currentTextMatches('Lighting the lantern', 'lit'), false);
+  assert.equal(currentTextMatches('Lanterns everywhere', 'lant'), true);
+  assert.equal(currentTextMatches('A sailboat', 'lantern'), false);
+  // A quoted phrase: its words in that order, not only somewhere.
+  assert.equal(currentTextMatches('the red lantern is lit', '"red lantern"'), true);
+  assert.equal(currentTextMatches('a lantern, red and old', '"red lantern"'), false);
+  assert.equal(currentTextMatches('a lantern, red and old', 'red lantern'), true);
+  // Unspaced scripts match anywhere.
+  assert.equal(currentTextMatches('灯台の明かり', '明かり'), true);
 });

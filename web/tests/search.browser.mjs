@@ -5,6 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { loadedResults, scrollResultsToEnd } from './support/searchResults.mjs';
 import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -51,7 +52,7 @@ const run = async () => {
       'm.in_reply_to': { event_id: tide },
     },
   });
-  await friend.sendEvent(harbor, 'm.room.message', {
+  const beaconEdit = await friend.sendEvent(harbor, 'm.room.message', {
     msgtype: 'm.text',
     body: '* check the beacon buoy',
     'm.new_content': { msgtype: 'm.text', body: 'check the beacon buoy' },
@@ -71,6 +72,32 @@ const run = async () => {
     'm.mentions': { user_ids: [friend.userId] },
   });
   await friend.send(harbor, 'On my way');
+  // A pack emoji in a message, which this browser has never loaded.
+  const star = await friend.upload(png(64, [230, 180, 40]));
+  await friend.sendEvent(harbor, 'm.room.message', {
+    msgtype: 'm.text',
+    body: ':star: on the mast',
+    format: 'org.matrix.custom.html',
+    formatted_body: `<img data-mx-emoticon src="${star}" alt=":star:" title=":star:" height="32"> on the mast`,
+  });
+  // A room with more matches than one page holds, three of them edited so
+  // that they no longer match: the homeserver still finds and counts those.
+  const logbook = await me.createRoom({ name: 'Logbook', preset: 'public_chat' });
+  const anchors = [];
+  for (let i = 1; i <= 45; i += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    anchors.push(await me.send(logbook, `Dropped anchor at mooring ${i}`));
+  }
+  // eslint-disable-next-line no-restricted-syntax
+  for (const edited of anchors.slice(0, 3)) {
+    // eslint-disable-next-line no-await-in-loop
+    await me.sendEvent(logbook, 'm.room.message', {
+      msgtype: 'm.text',
+      body: '* Raised the line instead',
+      'm.new_content': { msgtype: 'm.text', body: 'Raised the line instead' },
+      'm.relates_to': { rel_type: 'm.replace', event_id: edited },
+    });
+  }
   const pier = await me.createRoom({
     name: 'Pier',
     preset: 'public_chat',
@@ -101,6 +128,18 @@ const run = async () => {
       },
     })
   );
+  // A browser can say it is offline with the homeserver in reach (one on
+  // the local network, a machine without a default route): the suite makes
+  // it say so for one step.
+  await context.addInitScript(() => {
+    const real = Object.getOwnPropertyDescriptor(Navigator.prototype, 'onLine');
+    Object.defineProperty(Navigator.prototype, 'onLine', {
+      configurable: true,
+      get() {
+        return /** @type {any} */ (window).diracTestOffline ? false : real?.get?.call(this);
+      },
+    });
+  });
   page = await context.newPage();
   await keepLinkPreviewsOff(page);
   page.on('pageerror', (error) => errors.push(error.message));
@@ -147,6 +186,30 @@ const run = async () => {
   assert.match(await own.innerText(), /Bring the lantern to the ferry/);
   // The match stands in an element of its own.
   await own.getByText('lantern', { exact: true }).waitFor();
+
+  // A pack emoji shows as its picture, also while the browser says it is
+  // offline and the homeserver answers: not as its shortcode.
+  await page.evaluate(() => {
+    /** @type {any} */ (window).diracTestOffline = true;
+  });
+  await search('mast', harbor);
+  const starImage = groupOf(harbor).locator(`img[data-mxc="${star}"]`);
+  await starImage.waitFor(PATIENCE);
+  await eventually(
+    () => starImage.evaluate((image) => image.complete && image.naturalWidth > 0),
+    PATIENCE
+  );
+  assert.equal(
+    await groupOf(harbor)
+      .getByText(/:star:/)
+      .count(),
+    0
+  );
+  await page.evaluate(() => {
+    /** @type {any} */ (window).diracTestOffline = false;
+  });
+  await search('lantern', harbor);
+  await eventually(async () => (await results.count()) === 2);
 
   // A mentioned user is named in the result as in the timeline, from the
   // first frame the result shows: never the user ID first.
@@ -272,6 +335,79 @@ const run = async () => {
   }, PATIENCE);
   await renamed.locator('img[alt="Marta North"][data-image-loaded]').waitFor(PATIENCE);
 
+  // The count is the rows loaded, with a plus while more can load: it never
+  // goes down as pages load, and once the last page is in it is the number
+  // of rows on screen, not the homeserver's count, which takes in the three
+  // edited matches.
+  const counts = await page.evaluateHandle(() => {
+    const seen = [];
+    const sample = () => {
+      const text = document.querySelector('[data-testid="search-result-count"]')?.textContent;
+      const rows = document.querySelectorAll('[data-testid="search-result"]').length;
+      const last = seen.at(-1);
+      if (text && (last?.text !== text || last?.rows !== rows)) seen.push({ text, rows });
+    };
+    const observer = new MutationObserver(sample);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    return { seen, observer };
+  });
+  await search('anchor', logbook);
+  // The homeserver may still be indexing what was sent: asked again until
+  // it has all of it.
+  // Each new search starts its pages over: it is asked again only once the
+  // pages it loaded reached their end.
+  const countText = page.getByTestId('search-result-count');
+  await eventually(
+    async () => {
+      const ended = await eventually(
+        async () => {
+          await scrollResultsToEnd(page);
+          return !(await countText.textContent().catch(() => '+'))?.includes('+');
+        },
+        { timeout: 30_000, every: 500 }
+      ).then(
+        () => true,
+        () => false
+      );
+      if (ended && (await countText.textContent()) === '42 total results') return true;
+      await page.locator('input[name="searchInput"]').press('Enter');
+      return false;
+    },
+    { timeout: 180_000 }
+  );
+  assert.equal((await loadedResults(page)).length, 42);
+  const seenCounts = await counts.evaluate(({ seen, observer }) => {
+    observer.disconnect();
+    return seen;
+  });
+  await counts.dispose();
+  let before = 0;
+  seenCounts.forEach(({ text, rows }) => {
+    const shown = Number.parseInt(text, 10);
+    assert.ok(shown >= before, `the count went down: ${JSON.stringify(seenCounts)}`);
+    before = shown;
+    // The list draws only the groups near the screen: never more rows
+    // than the count, which counts every row loaded.
+    assert.match(text, /^\d+(\+ total results| total results?)$/);
+    assert.ok(shown >= rows, `more rows than the count: ${JSON.stringify(seenCounts)}`);
+  });
+  assert.ok(
+    seenCounts.some(({ text }) => text.includes('+')),
+    `no count said more could load: ${JSON.stringify(seenCounts)}`
+  );
+
+  // The edit whose text an open result shows is deleted: the result goes,
+  // since what the message says now no longer matches.
+  await search('beacon', harbor);
+  const beaconHit = results.filter({ hasText: 'check the beacon buoy' });
+  await beaconHit.waitFor(PATIENCE);
+  await friend.put(
+    `/rooms/${encodeURIComponent(harbor)}/redact/${encodeURIComponent(beaconEdit)}/delete-edit`,
+    {}
+  );
+  await beaconHit.waitFor({ state: 'detached', timeout: 15_000 });
+  assert.equal(await page.getByText('check the beacon buoy').count(), 0);
+
   // A deletion arrives while the results are open. The row goes away
   // without opening the room or submitting the search again.
   await search('keelhaul', harbor);
@@ -303,7 +439,14 @@ try {
     throw error;
   }
   console.log(
-    JSON.stringify({ browser: browserName, home: true, global: true, space: true, open: true })
+    JSON.stringify({
+      browser: browserName,
+      home: true,
+      global: true,
+      space: true,
+      open: true,
+      count: true,
+    })
   );
 } finally {
   await browser.close();

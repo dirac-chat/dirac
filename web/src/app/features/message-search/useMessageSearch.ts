@@ -1,6 +1,9 @@
 import { useCallback } from 'react';
-import { useCommand } from '../../../backend/hooks';
+import { useAccount, useCommand, useReplica, useSignIn } from '../../../backend/hooks';
+import type { ValueStore } from '../../../backend/replica';
 import type {
+  EventChanges,
+  IndexState,
   ReactionCount,
   SearchFilter,
   SearchHit,
@@ -17,8 +20,9 @@ import {
   useSearchIndexStateRef,
 } from './searchIndex';
 import { withStoredProfiles } from './searchProfiles';
-import { countPublicSearch, readPublicSearchPage } from './publicSearch';
-import type { ServerHit, ServerSearchPage } from './publicSearch';
+import { readPublicSearchPage, recheckPublicHits } from './publicSearch';
+import type { ChangeWatch, ServerHit, ServerSearchPage } from './publicSearch';
+import { changesSince, resultChanged } from './usePublicSearchChanges';
 
 /** The orders a search can be asked for. */
 export const SearchOrderBy = { Recent: 'recent', Rank: 'rank' } as const;
@@ -37,6 +41,10 @@ export type ResultItem = {
   context: SearchContext;
   /** From the device's own index: the reactions it counted, and the latest edit. */
   indexed?: { reactions: ReactionCount[]; editedBy?: string };
+  /** From the homeserver's search: the edit whose text the result shows. */
+  editId?: string;
+  /** Shows the text of a latest edit that is not known by its ID. */
+  edited?: boolean;
 };
 
 export type ResultGroup = {
@@ -48,7 +56,16 @@ export type SearchResult = {
   nextToken?: string;
   highlights: string[];
   groups: ResultGroup[];
-  totalCount?: number;
+  /**
+   * From the device's index: whether Dirac was still fetching the history of
+   * a room searched when the page was read, so that more can come.
+   */
+  filling?: boolean;
+  /**
+   * From the homeserver's search: per room, the change of its events up to
+   * which the page's results were checked (`eventChanges`).
+   */
+  seen?: Record<string, number>;
 };
 
 const groupSearchResult = (results: ServerHit[]): ResultGroup[] => {
@@ -64,6 +81,8 @@ const groupSearchResult = (results: ServerHit[]): ResultGroup[] => {
         events_after: item.context?.events_after ?? [],
         profile_info: item.context?.profile_info ?? {},
       },
+      ...(item.editId ? { editId: item.editId } : {}),
+      ...(item.edited ? { edited: true } : {}),
     };
 
     const lastAddedGroup: ResultGroup | undefined = groups[groups.length - 1];
@@ -85,7 +104,6 @@ const parseSearchResult = (roomEvents: ServerSearchPage): SearchResult => {
     nextToken: roomEvents?.next_batch,
     highlights: roomEvents?.highlights ?? [],
     groups: groupSearchResult(roomEvents?.results ?? []),
-    totalCount: typeof roomEvents.count === 'number' ? roomEvents.count : undefined,
   };
 
   return searchResult;
@@ -163,8 +181,89 @@ const indexOrder = (order?: string): SearchOrder => {
   return 'newest';
 };
 
+/**
+ * Whether Dirac is still fetching the history of one of `rooms` for the
+ * index, or is to try again: until it is done, a search of them can find
+ * more than it does now.
+ */
+export const historyFilling = (state: IndexState | undefined, rooms: string[]): boolean => {
+  if (!state) return false;
+  const searched = new Set(rooms);
+  return state.rooms.some(
+    (room) =>
+      searched.has(room.roomId) && (room.history === 'fetching' || room.history === 'retrying')
+  );
+};
+
+/**
+ * The count of results as the search shows it: the rows loaded, followed by
+ * "+" while more can still load (`more`), so that it never goes down as
+ * pages load and is exact once the end is reached.
+ */
+export const resultCountText = (rows: number, more: boolean): string =>
+  more ? `${rows}+ total results` : `${rows} total result${rows === 1 ? '' : 's'}`;
+
+/** How long a room's changes stay followed after a search read it. */
+const WATCH_LINGER_MS = 30_000;
+/**
+ * How long a search waits for a room's changes to start being followed. A
+ * stream it opened counts from nothing, so a change after it started is
+ * seen either way; the wait only narrows the moment before it started.
+ */
+const WATCH_OPEN_MS = 1_500;
+
+/**
+ * Follows the changes of the rooms a search reads (`eventChanges`), from
+ * before it checks their hits until well after it showed them, for the
+ * results to take in a change that came meanwhile.
+ */
+const useChangeWatch = () => {
+  const replica = useReplica();
+  const account = useAccount();
+  const signIn = useSignIn();
+  return useCallback((): ChangeWatch => {
+    const held = new Map<string, ValueStore<EventChanges>>();
+    return {
+      open: async (roomIds) => {
+        await Promise.all(
+          roomIds
+            .filter((roomId) => !held.has(roomId))
+            .map((roomId) => {
+              const store = replica.store(
+                'eventChanges',
+                { roomId },
+                account,
+                signIn
+              ) as unknown as ValueStore<EventChanges>;
+              held.set(roomId, store);
+              replica.retain(store);
+              if (store.get() !== undefined) return undefined;
+              return new Promise<void>((resolve) => {
+                let stop = () => {};
+                const timer = setTimeout(() => {
+                  stop();
+                  resolve();
+                }, WATCH_OPEN_MS);
+                stop = store.subscribe(() => {
+                  if (store.get() === undefined) return;
+                  clearTimeout(timer);
+                  stop();
+                  resolve();
+                });
+              });
+            })
+        );
+      },
+      seq: (roomId) => held.get(roomId)?.get()?.seq ?? 0,
+      since: (roomId, seq) => changesSince(held.get(roomId)?.get(), seq),
+      release: () => held.forEach((store) => replica.release(store, WATCH_LINGER_MS)),
+    };
+  }, [replica, account, signIn]);
+};
+
 export const useMessageSearch = (params: MessageSearchParams) => {
   const command = useCommand();
+  const changeWatch = useChangeWatch();
   const indexState = useSearchIndexStateRef();
   const {
     kind,
@@ -208,16 +307,36 @@ export const useMessageSearch = (params: MessageSearchParams) => {
       const limit = 20;
 
       if (kind === 'unencrypted') {
-        const page = await readPublicSearchPage(
-          command,
-          { rooms, senders, ignoredSenders, term, order },
-          nextBatch,
-          signal
-        );
-        const result = parseSearchResult(page);
-        result.groups = await withStoredProfiles(command, result.groups);
-        signal?.throwIfAborted();
-        return result;
+        const watch = changeWatch();
+        try {
+          const page = await readPublicSearchPage(
+            command,
+            { rooms, senders, ignoredSenders, term, order },
+            nextBatch,
+            signal,
+            watch
+          );
+          const result = parseSearchResult(page);
+          result.groups = await withStoredProfiles(command, result.groups);
+          signal?.throwIfAborted();
+          // What changed while the page was read and named is read again.
+          const seen: Record<string, number> = {};
+          const checked = page.since ?? {};
+          result.groups.forEach(({ roomId }) => {
+            seen[roomId] = watch.seq(roomId);
+          });
+          result.groups = await recheckPublicHits(
+            command,
+            result.groups,
+            (item, roomId) => resultChanged(item, watch.since(roomId, checked[roomId] ?? 0), true),
+            term ?? ''
+          );
+          signal?.throwIfAborted();
+          result.seen = seen;
+          return result;
+        } finally {
+          watch.release();
+        }
       }
 
       if (!encryptedSearchIndex) {
@@ -227,6 +346,9 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         };
       }
 
+      // Read before the page: a room that finished meanwhile is fetched
+      // again once the state says so.
+      const filling = historyFilling(indexState.current, rooms);
       const page = await command('search.messages', {
         ...indexFilter({
           kind,
@@ -257,12 +379,13 @@ export const useMessageSearch = (params: MessageSearchParams) => {
         nextToken: page.next,
         highlights,
         groups,
-        totalCount: undefined,
+        filling,
       };
     },
     [
       kind,
       command,
+      changeWatch,
       indexState,
       term,
       order,
@@ -283,102 +406,4 @@ export const useMessageSearch = (params: MessageSearchParams) => {
   );
 
   return searchMessages;
-};
-
-export const useMessageSearchCount = (params: MessageSearchParams) => {
-  const command = useCommand();
-  const indexState = useSearchIndexStateRef();
-  const {
-    kind,
-    term,
-    order,
-    rooms,
-    senders,
-    ignoredSenders,
-    mentionedUserIds,
-    domains,
-    reactions,
-    mentionedUser,
-    mentionedRoom,
-    hasTypes,
-    afterTs,
-    beforeTs,
-  } = params;
-  const encryptedSearchIndex = useSearchIndexEnabled();
-  const hasEncryptedFilters =
-    !!mentionedUser ||
-    !!mentionedRoom ||
-    !!(senders && senders.length > 0) ||
-    !!(mentionedUserIds && mentionedUserIds.length > 0) ||
-    !!(domains && domains.length > 0) ||
-    !!(reactions && reactions.predicates.length > 0) ||
-    !!(hasTypes && hasTypes.length > 0) ||
-    typeof afterTs === 'number' ||
-    typeof beforeTs === 'number';
-
-  const searchCount = useCallback(
-    async (signal?: AbortSignal): Promise<number | null> => {
-      if (
-        rooms.length === 0 ||
-        (kind === 'unencrypted' && !term) ||
-        (kind === 'encrypted' && !term && !hasEncryptedFilters)
-      ) {
-        return null;
-      }
-
-      if (kind === 'unencrypted') {
-        return ignoredSenders?.length
-          ? countPublicSearch(command, { rooms, senders, ignoredSenders, term, order }, signal)
-          : null;
-      }
-
-      if (!encryptedSearchIndex) {
-        return null;
-      }
-
-      const count = await command(
-        'search.count',
-        indexFilter({
-          kind,
-          term,
-          rooms,
-          senders,
-          ignoredSenders,
-          mentionedUserIds,
-          domains,
-          reactions,
-          mentionedUser,
-          mentionedRoom,
-          hasTypes,
-          afterTs,
-          beforeTs,
-        })
-      );
-      signal?.throwIfAborted();
-      if (!stampHolds(count.stamp, indexState.current)) throw new StaleSearchReply();
-      return count.count;
-    },
-    [
-      rooms,
-      command,
-      indexState,
-      kind,
-      term,
-      order,
-      hasEncryptedFilters,
-      senders,
-      ignoredSenders,
-      mentionedUserIds,
-      domains,
-      reactions,
-      encryptedSearchIndex,
-      mentionedUser,
-      mentionedRoom,
-      hasTypes,
-      afterTs,
-      beforeTs,
-    ]
-  );
-
-  return searchCount;
 };
