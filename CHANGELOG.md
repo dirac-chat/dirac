@@ -100,7 +100,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - If your device refuses a notification banner or sound, Dirac can try it again if the message is delivered again.
 - Notification history stays consistent across tabs and keeps a full day of deliveries for busy accounts.
 - In a browser, a new message shows one notification and plays one sound across open tabs, including when notification history cannot be saved.
-- A waiting notification stays quiet if you read its message on another device or leave the room before it can appear.
+- A waiting notification stays quiet if you read through its message on another device or leave the room before it can appear, including mentions added by an edit.
 
 ### Changed
 

@@ -489,14 +489,16 @@ const run = async (context, page) => {
   await page.goto(`${base}/#/home/`);
   await page.mouse.move(900, 200);
   const cancelled = [];
-  const checkCancelled = async (room, label, beforeRelease) => {
-    await holdClaim();
-    const before = (await recorded(page)).sounds.length;
-    const eventId = await friend.sendEvent(room, 'm.room.message', {
+  const sendMention = (room, label) =>
+    friend.sendEvent(room, 'm.room.message', {
       msgtype: 'm.text',
       body: `Mention waiting for ${label}`,
       'm.mentions': { user_ids: [me.userId] },
     });
+  const checkCancelled = async (room, label, beforeRelease, send = sendMention) => {
+    await holdClaim();
+    const before = (await recorded(page)).sounds.length;
+    const eventId = await send(room, label);
     await claimWaiting();
     await beforeRelease(eventId);
     await releaseClaim();
@@ -512,12 +514,44 @@ const run = async (context, page) => {
     await me.readUpTo(lounge, eventId);
     await badge.waitFor({ state: 'detached', ...PATIENCE });
   });
+  const original = await friend.send(lounge, 'An editable message');
+  await page.goto(`${base}/#/home/${encodeURIComponent(lounge)}/`);
+  await page
+    .getByTestId('timeline')
+    .getByText('An editable message', { exact: true })
+    .waitFor(PATIENCE);
+  await page.goto(`${base}/#/home/`);
+  const addedMention = {
+    msgtype: 'm.text',
+    body: 'Mention added by an edit',
+    'm.mentions': { user_ids: [me.userId] },
+  };
+  await checkCancelled(
+    lounge,
+    'read through edit',
+    async () => {
+      const badge = page.locator(`[data-room-id="${lounge}"] [data-testid="unread-badge"]`);
+      await badge.waitFor(PATIENCE);
+      const newer = await friend.send(lounge, 'Message after the edit');
+      // A fully-read marker applies to the main timeline, without an unthreaded receipt.
+      await me.post(`/rooms/${encodeURIComponent(lounge)}/read_markers`, { 'm.fully_read': newer });
+      await badge.waitFor({ state: 'detached', ...PATIENCE });
+    },
+    (room) =>
+      friend.sendEvent(room, 'm.room.message', {
+        ...addedMention,
+        body: `* ${addedMention.body}`,
+        'm.new_content': addedMention,
+        'm.relates_to': { rel_type: 'm.replace', event_id: original },
+      })
+  );
   await checkCancelled(doorstep, 'leave', async () => {
     await me.post(`/rooms/${encodeURIComponent(doorstep)}/leave`, {});
     await page.locator(`[data-room-id="${doorstep}"]`).waitFor({ state: 'detached', ...PATIENCE });
   });
   assert.deepEqual(cancelled, [
     { label: 'read', banners: 0, sounds: 0 },
+    { label: 'read through edit', banners: 0, sounds: 0 },
     { label: 'leave', banners: 0, sounds: 0 },
   ]);
 

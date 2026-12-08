@@ -84,6 +84,10 @@ const ENCRYPTED: &str = "m.room.encrypted";
 /// the newest.
 const LOCAL_LISTED: usize = 500;
 
+// A waiting alert's event can have left memory. Check nearby stored chunks
+// for proof of its order without fetching history.
+const DELIVERY_READ_CHUNKS: usize = 32;
+
 /// The fields of an event a notification needs.
 #[derive(serde::Deserialize)]
 struct Event {
@@ -946,7 +950,8 @@ impl Active {
             return false;
         }
         let links = event.as_ref().map(Links::of_event);
-        !notification_id_was_read(&room, &event_id, links.as_ref(), None).await
+        !notification_id_was_read(&room, &event_id, links.as_ref(), None, DELIVERY_READ_CHUNKS)
+            .await
             && room.state() == RoomState::Joined
     }
 

@@ -76,6 +76,7 @@ use tokio::sync::{
 use super::{
     Active,
     matching::{Matcher, Me},
+    placement::{Links, Lives, Placer},
     unread::{
         self, Counted, Counts, Edit, EditMemo, Revision, RoomKind, Rules, Tallied, Tally, Unknown,
         is_join, is_message, is_notice, is_replacement, latest_revision, level_of, peek, pushed,
@@ -307,9 +308,8 @@ impl Reads {
     }
 }
 
-/// Whether the account's receipts or marker cover this notification. An
-/// event missing from the timeline cannot be placed against a different
-/// event, so only a receipt that names it can prove it read.
+/// Whether the account's receipts or marker cover this notification. Use
+/// cached event order, or a receipt that names the event directly.
 pub(super) async fn notification_was_read(
     room: &Room,
     event: &TimelineEvent,
@@ -318,8 +318,8 @@ pub(super) async fn notification_was_read(
     let Some(event_id) = event.event_id() else {
         return false;
     };
-    let links = super::placement::Links::of_event(event);
-    notification_id_was_read(room, event_id, Some(&links), fresh_marker).await
+    let links = Links::of_event(event);
+    notification_id_was_read(room, event_id, Some(&links), fresh_marker, 0).await
 }
 
 /// Also checks an ID after the event's copy has left the cache, when a
@@ -327,30 +327,38 @@ pub(super) async fn notification_was_read(
 pub(super) async fn notification_id_was_read(
     room: &Room,
     event_id: &EventId,
-    links: Option<&super::placement::Links>,
+    links: Option<&Links>,
     fresh_marker: Option<&EventId>,
+    stored_chunks: usize,
 ) -> bool {
     if fresh_marker == Some(event_id) {
         return true;
     }
-    let root = links.and_then(|links| links.thread.as_deref());
-    let read_scope_known = links.is_some_and(|links| links.parent.is_none());
+    let cache = crate::util::room_event_cache(room).await;
+    let scope = match links {
+        Some(links) => notification_placement(links, cache.as_ref().map(|(cache, _)| cache)).await,
+        None => Lives::Nowhere,
+    };
+    let root = match &scope {
+        Lives::Thread(root) => Some(root.as_ref()),
+        _ => None,
+    };
     let reads = Reads::load(room, &root.into_iter().map(ToOwned::to_owned).collect()).await;
     if reads.names(event_id, root) {
         return true;
     }
-    let Some((cache, _handles)) = crate::util::room_event_cache(room).await else {
+    let Some((cache, _handles)) = cache else {
         return false;
     };
     let mut read = false;
     cache
-        .rfind_map_event_in_memory_by(|event| {
+        .rfind_map_event_in_cache_by(stored_chunks, |event| {
             let id = event.event_id()?;
             if id == event_id {
                 return Some(read);
             }
             read |= reads.unthreaded.contains(id)
-                || read_scope_known
+                || scope != Lives::Nowhere
                     && (reads.names(id, root) || (root.is_none() && fresh_marker == Some(id)));
             None
         })
@@ -358,6 +366,25 @@ pub(super) async fn notification_id_was_read(
         .ok()
         .flatten()
         .unwrap_or(false)
+}
+
+/// A pending edit belongs to its original message's timeline, even though
+/// receipts cover the edit according to its own place in the event order.
+async fn notification_placement(links: &Links, cache: Option<&RoomEventCache>) -> Lives {
+    let mut known = HashMap::new();
+    let mut parent = links.parent.clone();
+    while let (Some(cache), Some(id)) = (cache, parent) {
+        if known.contains_key(&id) {
+            break;
+        }
+        let Ok(Some(event)) = cache.find_event(&id).await else {
+            break;
+        };
+        let links = Links::of_event(&event);
+        parent = links.parent.clone();
+        known.insert(id, links);
+    }
+    Placer::new(&known).place(links)
 }
 
 /// What the device knows of an unread message.
