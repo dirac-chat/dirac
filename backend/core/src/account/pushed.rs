@@ -280,6 +280,14 @@ impl Pushes {
     }
 }
 
+/// Whether the homeserver refused the pushed event for good: unknown to it
+/// (404) or not to be seen by the account (403). Anything else may pass.
+fn refused(error: &matrix_sdk::Error) -> bool {
+    error
+        .as_client_api_error()
+        .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404))
+}
+
 fn failed(code: ErrorCode, what: &str) -> PushOutcome {
     PushOutcome::Failed(BackendError::new(code, what))
 }
@@ -434,13 +442,22 @@ impl Active {
                 .and_then(|client| room_of(self, client, room_id)),
         }
         .ok_or_else(|| failed(ErrorCode::NotFound, "the room is not known"))?;
-        let event = room
-            .event(id, Some(RequestConfig::short_retry()))
-            .await
-            .map_err(|error| {
+        let event = match room.event(id, Some(RequestConfig::short_retry())).await {
+            Ok(event) => event,
+            // Gone, or no longer to be seen here: nothing is owed for it,
+            // and kept, the push would hold its account's later ones.
+            Err(error) if refused(&error) => {
+                self.withdraw_retry(room_id, id);
+                return Ok(false);
+            }
+            Err(error) => {
                 tracing::debug!(%error, "could not check a notification retry");
-                failed(ErrorCode::Network, "could not check the pushed event again")
-            })?;
+                return Err(failed(
+                    ErrorCode::Network,
+                    "could not check the pushed event again",
+                ));
+            }
+        };
         if is_redacted(&event) {
             self.withdraw_retry(room_id, id);
             return Ok(false);
@@ -626,6 +643,9 @@ impl Active {
                         let info = event.encryption_info().cloned();
                         (event.into_raw(), info)
                     }
+                    // The homeserver's answer that the event is gone or not
+                    // to be seen (a room left since, say): nothing is owed.
+                    Err(error) if refused(&error) => return Fetched::Nothing,
                     Err(error) => {
                         tracing::debug!(%error, "could not fetch the pushed event");
                         return Fetched::Failed(failed(
@@ -840,6 +860,81 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_event_the_homeserver_refuses_is_owed_nothing() {
+        let room_id = room_id!("!refused:example.org");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
+            if request.method == "POST" && request.path.contains("/join") {
+                Some((200, json!({ "room_id": room_id })))
+            } else if request.method == "GET" && request.path.contains("/event/") {
+                Some(if request.path.ends_with("forbidden") {
+                    (
+                        403,
+                        json!({ "errcode": "M_FORBIDDEN", "error": "not a member" }),
+                    )
+                } else if request.path.ends_with("unreachable") {
+                    (
+                        502,
+                        json!({ "errcode": "M_UNKNOWN", "error": "bad gateway" }),
+                    )
+                } else {
+                    (404, json!({ "errcode": "M_NOT_FOUND", "error": "gone" }))
+                })
+            } else {
+                None
+            }
+        })
+        .await;
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let mut rules = UnreadRules::default();
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let mut feed = active.notifications.subscribe();
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let ids =
+            ["$gone", "$forbidden", "$unreachable"].map(|id| OwnedEventId::try_from(id).unwrap());
+        for id in &ids {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events.push(TimelineEvent::from_plaintext(
+                Raw::from_json_string(
+                    json!({
+                        "event_id": id, "type": "m.room.message", "sender": "@writer:example.org",
+                        "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": "hi" },
+                    })
+                    .to_string(),
+                )
+                .unwrap(),
+            ));
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(room_id.to_owned(), joined);
+            super::super::notifications::announce(&active, &updates).await;
+            feed.try_recv().expect("told, not acknowledged");
+        }
+
+        // Handed over again: the homeserver says the event is gone or not
+        // to be seen. Nothing is owed, and what was told of it goes.
+        for id in &ids[..2] {
+            let outcome = active
+                .told_already(id, Instant::now() + Duration::from_secs(10))
+                .await;
+            assert_eq!(outcome, Some(PushOutcome::Nothing), "{id}");
+            let clear = clears.try_recv().expect("the notification was withdrawn");
+            assert_eq!(clear.event_id.as_deref(), Some(id.as_str()));
+        }
+        // A homeserver that fails for now leaves the push owed.
+        let outcome = active
+            .told_already(&ids[2], Instant::now() + Duration::from_secs(10))
+            .await;
+        assert!(
+            matches!(outcome, Some(PushOutcome::Failed(_))),
+            "{outcome:?}"
+        );
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_push_does_not_replay_a_notification_after_its_event_is_deleted() {
