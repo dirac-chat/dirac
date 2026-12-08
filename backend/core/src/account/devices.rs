@@ -12,6 +12,7 @@ use futures_util::{
     stream::{self, select_all},
 };
 use matrix_sdk::{
+    AuthApi,
     encryption::identities::UserIdentity,
     ruma::{
         DeviceId, OwnedDeviceId, UserId,
@@ -325,18 +326,38 @@ impl Active {
             .with_request_config(super::auth::at_once())
             .await;
         let provider = match answer {
-            Ok(response) => serde_json::from_str::<Value>(response.metadata.json().get())
-                .ok()
-                .and_then(|metadata| provider(&metadata)),
-            Err(error) => {
-                if !error.is_endpoint_not_implemented() {
-                    tracing::debug!(%error, "could not ask for the account management metadata");
-                    return AccountManagement {
-                        unreachable: true,
-                        ..Default::default()
-                    };
-                }
+            Ok(response) => {
+                let provider = serde_json::from_str::<Value>(response.metadata.json().get())
+                    .ok()
+                    .and_then(|metadata| provider(&metadata));
+                *self.known_provider.lock().unwrap() = Some(provider.clone());
+                provider
+            }
+            Err(error) if error.is_endpoint_not_implemented() => {
+                *self.known_provider.lock().unwrap() = Some(None);
                 None
+            }
+            Err(error) => {
+                tracing::debug!(%error, "could not ask for the account management metadata");
+                let known = self.known_provider.lock().unwrap().clone();
+                match known {
+                    // What the homeserver answered last in this session: a
+                    // provider it named keeps its pages through a failure,
+                    // and an answer that named none keeps devices signed out
+                    // here.
+                    Some(known) => known,
+                    // Signed in with the homeserver's own login, which a
+                    // homeserver that delegates its accounts does not offer:
+                    // devices are signed out here, as on a homeserver that
+                    // names no provider.
+                    None if matches!(self.client.auth_api(), Some(AuthApi::Matrix(_))) => None,
+                    None => {
+                        return AccountManagement {
+                            unreachable: true,
+                            ..Default::default()
+                        };
+                    }
+                }
             }
         };
         let Some(provider) = provider else {
@@ -925,7 +946,8 @@ pub(super) async fn own_keys_task(active: Arc<Active>) {
 
 /// The account management of the identity provider the homeserver names:
 /// the address of its pages and the actions it says they take.
-struct Provider {
+#[derive(Clone, Debug)]
+pub(crate) struct Provider {
     base: url::Url,
     actions: Vec<String>,
 }

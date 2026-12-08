@@ -277,6 +277,10 @@ pub(crate) struct Active {
     /// Numbers the account's own-key queries in the order they are sent,
     /// see `Active::ask_own_keys()`.
     pub own_keys_tickets: std::sync::atomic::AtomicU64,
+    /// What the homeserver last answered in this session about the identity
+    /// provider that manages the account's devices (`Some(None)`: none),
+    /// see `Active::account_management()`.
+    pub known_provider: std::sync::Mutex<Option<Option<devices::Provider>>>,
     /// The new recovery key of a reset, while it waits to be kept, for
     /// another window to show, see `crypto.stagedRecoveryKey`.
     pub staged_reset_key: std::sync::Mutex<Option<dirac_protocol::crypto::RecoveryKey>>,

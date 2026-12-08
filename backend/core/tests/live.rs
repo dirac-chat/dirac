@@ -4679,23 +4679,30 @@ async fn the_identity_provider_manages_the_devices() {
         None => assert_eq!(pages(&mut ui).await, (None, None)),
     }
 
-    // None: nothing is offered.
-    gate.answer_auth_metadata(Some((404, json!({ "errcode": "M_UNRECOGNIZED" }))));
+    let management = async |ui: &mut Ui| {
+        ui.request::<p::DevicesAccountManagement>(
+            Some(&me),
+            p::devices::AccountManagementParams {
+                device_ids: vec!["PHONE".to_owned()],
+            },
+        )
+        .await
+    };
+    // None: nothing is offered. (The body carries an `error`, as a Matrix
+    // error must, or the answer is not recognized as one.)
+    gate.answer_auth_metadata(Some((
+        404,
+        json!({ "errcode": "M_UNRECOGNIZED", "error": "Unrecognized request" }),
+    )));
     assert_eq!(pages(&mut ui).await, (None, None));
-    // A denial or a temporary failure leaves the route unresolved.
+    // A denial or a temporary failure after that answer keeps it: devices
+    // are signed out here, not held.
     for (status, code) in [(403, "M_FORBIDDEN"), (503, "M_UNKNOWN")] {
         gate.answer_auth_metadata(Some((status, json!({ "errcode": code }))));
-        let unreachable = ui
-            .request::<p::DevicesAccountManagement>(
-                Some(&me),
-                p::devices::AccountManagementParams {
-                    device_ids: vec!["PHONE".to_owned()],
-                },
-            )
-            .await;
+        let kept = management(&mut ui).await;
         assert!(
-            unreachable.unreachable && unreachable.devices.is_none(),
-            "{unreachable:?}"
+            !kept.unreachable && kept.devices.is_none(),
+            "{status}: {kept:?}"
         );
     }
 
@@ -4779,6 +4786,22 @@ async fn the_identity_provider_manages_the_devices() {
             ),
         )
     );
+    // The provider named keeps its pages through a denial or a failure of
+    // the homeserver's answer: its devices are never signed out here.
+    for (status, code) in [(403, "M_FORBIDDEN"), (503, "M_UNKNOWN")] {
+        gate.answer_auth_metadata(Some((status, json!({ "errcode": code }))));
+        assert_eq!(
+            pages(&mut ui).await,
+            (
+                Some("https://auth.example.org/account/?action=org.matrix.devices_list".to_owned()),
+                Some(
+                    "https://auth.example.org/account/?action=org.matrix.device_delete&device_id=PHONE"
+                        .to_owned()
+                ),
+            ),
+            "{status}"
+        );
+    }
     // A device the homeserver no longer lists gets no removal page.
     phone
         .matrix_auth()
@@ -4791,6 +4814,25 @@ async fn the_identity_provider_manages_the_devices() {
             Some("https://auth.example.org/account/?action=org.matrix.devices_list".to_owned()),
             None,
         )
+    );
+
+    // A homeserver whose answer fails from the start, for an account signed
+    // in with the homeserver's own login: devices are signed out here, not
+    // held for ever.
+    drop(ui);
+    backend.shutdown().await;
+    gate.answer_auth_metadata(Some((503, json!({ "errcode": "M_UNKNOWN" }))));
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the restored session", |r| {
+        (r.value["userId"] == me.as_str()).then_some(())
+    })
+    .await;
+    let failing = management(&mut ui).await;
+    assert!(
+        !failing.unreachable && failing.devices.is_none(),
+        "{failing:?}"
     );
 
     drop(ui);
