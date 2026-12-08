@@ -322,31 +322,127 @@ fn session_writer(host: &dyn Host, slot: &str) -> Arc<tokio::sync::Mutex<()>> {
 
 /// Where the reasons accounts were last shown as ended or unable to start
 /// are kept, newest last, for the user to copy from the browser's storage or
-/// the app's data: never a token, only what was said and by what.
+/// the app's data. Safe by construction: fixed fields from fixed lists only,
+/// never anything a homeserver or an error message said (`Why`).
 const WHY_ENDED_KEY: &str = "diagnostics/why-ended";
 
-/// Notes why `slot` was shown as it is now (`what`), with `detail`.
-async fn note_why(host: &dyn Host, slot: &str, what: &str, detail: &str) {
-    // The browser's clock: `SystemTime` panics in a wasm worker.
-    let at = u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get());
-    let line = serde_json::json!({ "at": at, "slot": slot, "what": what, "detail": detail });
+/// How many notes are kept.
+const WHY_ENDED_KEPT: usize = 20;
+
+/// Why an account was shown as it is: only values this code chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Why {
+    /// Milliseconds since 1970, UTC.
+    at: u64,
+    what: WhyWhat,
+    /// The homeserver called it a soft logout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    soft_logout: Option<bool>,
+    /// A refused refresh before it: its HTTP status, and whether the token
+    /// was called unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh_status: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh_unknown_token: Option<bool>,
+    /// For a start that failed: the error's code, from the protocol's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<ErrorCode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum WhyWhat {
+    /// The homeserver refused the session's token.
+    TokenRefused,
+    /// The account could not start on this device.
+    StartFailed,
+}
+
+/// A note as stored: the slot (this device's own random ID for the
+/// account) with a `Why`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct WhyNote {
+    slot: String,
+    #[serde(flatten)]
+    why: Why,
+}
+
+/// The notes in `stored` that have exactly the shape of a `WhyNote`: any
+/// other entry, as an earlier build wrote with free text, is dropped.
+fn safe_notes(stored: Option<&str>) -> Vec<WhyNote> {
+    let entries: Vec<serde_json::Value> = stored
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default();
+    entries
+        .into_iter()
+        .filter_map(|entry| {
+            let note: WhyNote = serde_json::from_value(entry.clone()).ok()?;
+            // Nothing beyond the known fields, and a slot of this device's
+            // own making (hex digits).
+            let same = serde_json::to_value(&note).ok()? == entry;
+            let slot_ok = !note.slot.is_empty()
+                && note.slot.len() <= 64
+                && note.slot.chars().all(|c| c.is_ascii_alphanumeric());
+            (same && slot_ok).then_some(note)
+        })
+        .collect()
+}
+
+/// Notes `why` for `slot`, keeping the last `WHY_ENDED_KEPT`.
+async fn note_why(host: &dyn Host, slot: &str, why: Why) {
+    let note = WhyNote {
+        slot: slot.to_owned(),
+        why,
+    };
     let noted = host
         .update(
             WHY_ENDED_KEY,
             Box::new(move |stored: Option<String>| {
-                let mut lines: Vec<serde_json::Value> = stored
-                    .and_then(|json| serde_json::from_str(&json).ok())
-                    .unwrap_or_default();
-                lines.push(line);
-                let keep = lines.len().saturating_sub(20);
-                lines.drain(..keep);
-                crate::host::Update::Set(serde_json::Value::from(lines).to_string())
+                let mut notes = safe_notes(stored.as_deref());
+                notes.push(note);
+                let drop = notes.len().saturating_sub(WHY_ENDED_KEPT);
+                notes.drain(..drop);
+                match serde_json::to_string(&notes) {
+                    Ok(json) => crate::host::Update::Set(json),
+                    Err(_) => crate::host::Update::Remove,
+                }
             }),
         )
         .await;
     if let Err(error) = noted {
         tracing::warn!(%error, "could not note why the account stopped");
     }
+}
+
+/// Drops from the notes whatever is not of their safe shape, as an earlier
+/// build wrote it (with the homeserver's words or an error's text).
+async fn purge_unsafe_notes(host: &dyn Host) {
+    let purged = host
+        .update(
+            WHY_ENDED_KEY,
+            Box::new(move |stored: Option<String>| {
+                let Some(stored) = stored else {
+                    return crate::host::Update::Keep;
+                };
+                let notes = safe_notes(Some(&stored));
+                match serde_json::to_string(&notes) {
+                    Ok(json) if json == stored => crate::host::Update::Keep,
+                    Ok(json) if !notes.is_empty() => crate::host::Update::Set(json),
+                    _ => crate::host::Update::Remove,
+                }
+            }),
+        )
+        .await;
+    if let Err(error) = purged {
+        tracing::warn!(%error, "could not purge the notes of why accounts stopped");
+    }
+}
+
+/// Now, in milliseconds since 1970: the browser's clock, as `SystemTime`
+/// panics in a wasm worker.
+fn now_ms() -> u64 {
+    u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
 }
 
 /// Stores `tokens`, a refreshed pair, as those of the session `sign_in`
@@ -1172,6 +1268,8 @@ impl Inner {
             self.teardown_failed(&error);
             return;
         }
+        // Notes an earlier build wrote with free text go, whatever happens.
+        purge_unsafe_notes(self.host.as_ref()).await;
         // A cleanup recorded for the slot goes on before anything else, and
         // the session it cleans up is never used. One that cannot be read
         // keeps the account down.
@@ -2457,17 +2555,19 @@ impl Inner {
                             Attention::LoggedOut
                         };
                         this.update_summary(|s| s.attention = Some(attention));
-                        let refresh = session_client
-                            .published_refresh_rejection()
-                            .map(|why| format!("; refused refresh: {why}"))
-                            .unwrap_or_default();
-                        note_why(
-                            this.host.as_ref(),
-                            &this.slot,
-                            "the homeserver refused the session's token",
-                            &format!("soft_logout: {}{refresh}", data.soft_logout),
-                        )
-                        .await;
+                        // Off the way of stopping the session: storage may
+                        // be slow.
+                        let refresh = session_client.published_refresh_rejection();
+                        let why = Why {
+                            at: now_ms(),
+                            what: WhyWhat::TokenRefused,
+                            soft_logout: Some(data.soft_logout),
+                            refresh_status: refresh.and_then(|r| r.status),
+                            refresh_unknown_token: refresh.map(|r| r.unknown_token),
+                            error: None,
+                        };
+                        let (host, slot) = (this.host.clone(), this.slot.clone());
+                        spawn(async move { note_why(host.as_ref(), &slot, why).await });
                         if !data.soft_logout {
                             // Nothing the server says will bring this session
                             // back, and a sync left running asks again and
@@ -3019,10 +3119,16 @@ impl Inner {
     fn start_failed(&self, error: &BackendError, clearing: bool) {
         tracing::error!(slot = %self.slot, %error, "could not start the account again");
         {
-            let (host, slot, detail) = (self.host.clone(), self.slot.clone(), error.to_string());
-            spawn(async move {
-                note_why(host.as_ref(), &slot, "the account could not start", &detail).await;
-            });
+            let why = Why {
+                at: now_ms(),
+                what: WhyWhat::StartFailed,
+                soft_logout: None,
+                refresh_status: None,
+                refresh_unknown_token: None,
+                error: Some(error.code),
+            };
+            let (host, slot) = (self.host.clone(), self.slot.clone());
+            spawn(async move { note_why(host.as_ref(), &slot, why).await });
         }
         self.update_summary(|s| {
             s.phase = AccountPhase::Failed;
@@ -3121,6 +3227,49 @@ pub(super) mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn a_note_of_why_an_account_stopped_holds_no_words_of_anyone_else() {
+        let dir = std::env::temp_dir().join(format!("dirac-why-{}", random_id()));
+        let host = crate::host::native::DirHost::new(&dir, "test");
+        // As the build before wrote it: the homeserver's words and an
+        // error's text, with a token in them, and entries of no known shape.
+        let unsafe_notes = json!([
+            { "at": 1, "slot": "abc123", "what": "the account could not start",
+              "detail": "syt_secret_token rejected for @someone:example.org" },
+            { "at": 2, "slot": "abc123", "what": "tokenRefused", "softLogout": false,
+              "extra": "syt_secret_token" },
+            { "at": 3, "slot": "../etc", "what": "startFailed", "error": "storage" },
+            { "at": 4, "slot": "abc123", "what": "startFailed", "error": "storage" },
+        ]);
+        host.save(WHY_ENDED_KEY, &unsafe_notes.to_string())
+            .await
+            .unwrap();
+        purge_unsafe_notes(&host).await;
+        let kept = host.load(WHY_ENDED_KEY).await.unwrap().unwrap();
+        assert!(!kept.contains("syt_"), "{kept}");
+        assert!(!kept.contains("example.org"), "{kept}");
+        assert!(!kept.contains("etc"), "{kept}");
+        assert_eq!(safe_notes(Some(&kept)).len(), 1, "{kept}");
+
+        // New notes: only fixed fields, at most the last twenty.
+        for at in 0..25 {
+            let why = Why {
+                at,
+                what: WhyWhat::TokenRefused,
+                soft_logout: Some(false),
+                refresh_status: Some(401),
+                refresh_unknown_token: Some(true),
+                error: None,
+            };
+            note_why(&host, "abc123", why).await;
+        }
+        let kept = host.load(WHY_ENDED_KEY).await.unwrap().unwrap();
+        let notes = safe_notes(Some(&kept));
+        assert_eq!(notes.len(), WHY_ENDED_KEPT);
+        assert_eq!(notes.last().unwrap().why.at, 24);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use crate::{
         AccountBackend, Connection,
         account::{Claim, Claims, fake},
