@@ -106,11 +106,13 @@ struct Stored {
     shown: Option<Kind>,
 }
 
-/// What the app kept, if it kept anything it can read.
+/// What the app kept, if it kept the theme a page showed: a file without
+/// one (even one that reads, such as `{}`) says nothing about this start.
 fn read(path: &Path) -> Option<Stored> {
     fs::read(path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| serde_json::from_slice::<Stored>(&bytes).ok())
+        .filter(|stored| stored.shown.is_some())
 }
 
 /// Read before the app is built, for its main window's configuration.
@@ -334,7 +336,14 @@ mod tests {
             String::from_utf8(fs::read(&path).unwrap()).unwrap(),
             r#"{"preference":{"whenLight":"light","whenDark":"light"},"shown":"light"}"#
         );
-        for text in ["", "{", "[]", r#"{"preference":{"whenLight":"blue"}}"#] {
+        for text in [
+            "",
+            "{",
+            "[]",
+            "{}",
+            r#"{"preference":{"whenLight":"dark","whenDark":"dark"}}"#,
+            r#"{"preference":{"whenLight":"blue"}}"#,
+        ] {
             fs::write(&path, text).unwrap();
             assert_eq!(read(&path), None, "{text}");
         }
