@@ -2358,3 +2358,192 @@ async fn a_catch_up_announces_what_is_still_unread() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&other_dir);
 }
+
+/// A message in an encrypted room, sent while the app was not running, is
+/// told decrypted by a push that starts the backend without a window: the
+/// room key comes with the push's own encryption sync.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_start_decrypts_a_pushed_message() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-cold-sealed");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[3]).await;
+    set_token(&mut ui, &me, &key).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let sender_dir = data_dir("push-cold-sealed-sender");
+    let sender = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let mut request = encrypted();
+    request["name"] = json!("Cellar");
+    request["invite"] = json!([me.as_str()]);
+    let room = sender_ui
+        .request::<p::RoomCreate>(Some(&kim), CreateRoomParams { request })
+        .await
+        .room_id;
+    join(&mut ui, &me, &room).await;
+    ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    let event = send(
+        &mut sender_ui,
+        &kim,
+        &room,
+        text("the cellar key is under the mat"),
+    )
+    .await;
+
+    let backend = Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
+        .await
+        .expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let mut n = notifier(&mut ui, &me).await;
+    let told = n.told;
+    let outcome = push_through(
+        &backend,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &room, &event),
+    )
+    .await;
+    assert_eq!(outcome, PushOutcome::Notified);
+    ui.wait(told, "the message, decrypted", |r| {
+        let n = &r.value;
+        eprintln!(
+            "told: type {} shows {}",
+            n["type"],
+            shows(n, "the cellar key is under the mat")
+        );
+        (n["eventId"] == event.as_str() && shows(n, "the cellar key is under the mat"))
+            .then_some(())
+    })
+    .await;
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}
+
+/// The same, from another client (plain matrix-sdk) whose device its owner
+/// signed: told decrypted, with nothing to warn about.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_start_decrypts_a_message_from_another_client() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-cold-other");
+    let (backend, host) = start_with_host(&dir).await;
+    // The other client and its identity first, as a contact's exist.
+    let other = super::sdk_client(&homeserver, &accounts[4]).await;
+    // A first identity is taken without the password on the test
+    // homeservers; a later one asks for it.
+    if other
+        .encryption()
+        .reset_cross_signing()
+        .await
+        .expect("the identity is made")
+        .is_some()
+    {
+        super::reset_identity_on(&other, &accounts[4].password).await;
+    }
+    super::send_outgoing(&other).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &homeserver, &accounts[3]).await;
+    set_token(&mut ui, &me, &key).await;
+    let tag = kept_tag(&mut ui, &host, &me).await;
+    let created = {
+        use matrix_sdk::ruma::{
+            OwnedUserId,
+            api::client::room::{
+                Visibility,
+                create_room::v3::{Request, RoomPreset},
+            },
+            serde::Raw,
+        };
+        let mut request = Request::new();
+        request.preset = Some(RoomPreset::TrustedPrivateChat);
+        request.visibility = Visibility::Private;
+        request.is_direct = true;
+        request.invite = vec![OwnedUserId::try_from(me.as_str()).expect("a user ID")];
+        request.initial_state = vec![
+            Raw::from_json_string(
+                json!({ "type": "m.room.encryption", "state_key": "",
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" } })
+                .to_string(),
+            )
+            .expect("a state event"),
+        ];
+        other.create_room(request).await.expect("the room")
+    };
+    let room = created.room_id().to_string();
+    join(&mut ui, &me, &room).await;
+    ui.request::<p::NotificationsSetRules>(Some(&me), every_message())
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    other
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::ZERO))
+        .await
+        .expect("a sync");
+    let event = other
+        .get_room(created.room_id())
+        .expect("the room")
+        .send(
+            matrix_sdk::ruma::events::room::message::RoomMessageEventContent::text_plain(
+                "the shed is open",
+            ),
+        )
+        .await
+        .expect("sent")
+        .response
+        .event_id
+        .to_string();
+
+    let backend = Backend::start_with_background(Arc::new(DirHost::new(&dir, "Dirac test")), true)
+        .await
+        .expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let mut n = notifier(&mut ui, &me).await;
+    let told = n.told;
+    let outcome = push_through(
+        &backend,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &room, &event),
+    )
+    .await;
+    assert_eq!(outcome, PushOutcome::Notified);
+    ui.wait(told, "the message, decrypted, without a warning", |r| {
+        let n = &r.value;
+        eprintln!(
+            "told: type {} shield {} shows {}",
+            n["type"],
+            n["shield"],
+            shows(n, "the shed is open")
+        );
+        (n["eventId"] == event.as_str() && n["shield"].is_null() && shows(n, "the shed is open"))
+            .then_some(())
+    })
+    .await;
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

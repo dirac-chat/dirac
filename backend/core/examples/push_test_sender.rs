@@ -29,6 +29,13 @@ use matrix_sdk::{
 
 #[tokio::main]
 async fn main() {
+    // With `RUST_LOG`, what the SDK does goes to standard error.
+    if env::var_os("RUST_LOG").is_some() {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
     let var = |name: &str| env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
     let (homeserver, user, password) = (
         var("DIRAC_SENDER_HOMESERVER"),

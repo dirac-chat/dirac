@@ -32,6 +32,7 @@ import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
+import { scrubber } from './support/scrub.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
 const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
@@ -50,6 +51,8 @@ const DELIVERY = 120_000;
 const adb = (...args) =>
   execFileSync('adb', [...(serial ? ['-s', serial] : []), ...args], {
     stdio: ['ignore', 'pipe', 'pipe'],
+    // The system log runs to many megabytes.
+    maxBuffer: 256 * 1024 * 1024,
   }).toString();
 const shell = (command) => adb('shell', command).trim();
 const pid = () => {
@@ -155,8 +158,24 @@ const records = () =>
   shell('dumpsys notification --noredact')
     .split(/\n(?=\s*NotificationRecord\()/)
     .filter((record) => record.includes(`pkg=${pkg}`));
+const { scrub } = scrubber(homeserver);
+/** What the phone logged of pushes since the case began, for a failure. */
+const pushLog = () =>
+  adb('logcat', '-d')
+    .split('\n')
+    .filter((line) =>
+      /a push was handled|Failed to decrypt|FirebaseInstanceIdReceiver|DiracPushWakeService|notification was not/.test(
+        line
+      )
+    )
+    .slice(-15)
+    .map((line) => scrub(line))
+    .join('\n');
 const shown = (what, match, timeout = DELIVERY) =>
-  until(what, async () => records().find(match), timeout);
+  until(what, async () => records().find(match), timeout).catch((error) => {
+    console.log(`what the phone did:\n${pushLog() || '(nothing)'}`);
+    throw error;
+  });
 const roomRecord = (user, room) => (record) => record.includes(`tag=room|${user}|${room}`);
 const saying = (text) => (record) => record.includes(text);
 
@@ -203,10 +222,14 @@ const keyHolder = async () => {
     const chunks = [];
     request.on('data', (chunk) => chunks.push(chunk));
     request.on('end', async () => {
-      const body = Buffer.concat(chunks);
-      const headers = { ...request.headers };
-      delete headers.host;
-      delete headers['content-length'];
+      const body = new Uint8Array(Buffer.concat(chunks));
+      /** @type {Record<string, string>} */
+      const headers = {};
+      Object.entries(request.headers).forEach(([name, value]) => {
+        if (name !== 'host' && name !== 'content-length' && typeof value === 'string') {
+          headers[name] = value;
+        }
+      });
       if (
         holder.hold &&
         request.method === 'PUT' &&
@@ -233,9 +256,11 @@ const keyHolder = async () => {
     });
   });
   await new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', resolve);
+    server.listen(0, '127.0.0.1', () => resolve(undefined));
   });
-  holder.url = `http://127.0.0.1:${server.address().port}`;
+  const address = server.address();
+  assert.ok(address && typeof address === 'object', 'the key holder listens');
+  holder.url = `http://127.0.0.1:${address.port}`;
   holder.release = async () => {
     holder.hold = false;
     // In the order the sender sent them.
@@ -249,6 +274,9 @@ const keyHolder = async () => {
     );
   };
   holder.close = () => server.close();
+  holder.holdKeys = () => {
+    holder.hold = true;
+  };
   return holder;
 };
 
@@ -299,7 +327,7 @@ const passed = (label) => {
   console.log(label);
 };
 
-const run = async () => {
+const cases = async (holder, sender) => {
   shell(`pm clear ${pkg}`);
   if (Number(shell('getprop ro.build.version.sdk')) >= 33) {
     shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
@@ -446,47 +474,44 @@ const run = async () => {
   assert.match(unreadable, /Encrypted message|New message/);
   passed(`encrypted: shown without its text (push: ${priority()} priority)`);
 
-  if (senderProgram) {
-    const holder = await keyHolder();
-    const sender = await startSender(holder.url, accounts[2]);
-    try {
-      // Its key comes with it: shown with its text.
-      await closeIfRunning();
-      await sender.send(sealed, 'Meet at the north gate');
-      await shown(
-        'an encrypted message the phone can read',
-        (record) => roomRecord(me, sealed)(record) && record.includes('Meet at the north gate')
-      );
-      passed(`encrypted with its key: shown with its text (push: ${priority()} priority)`);
+  if (sender) {
+    // Its key comes with it: shown with its text.
+    await closeIfRunning();
+    const readable = await sender.send(sealed, 'Meet at the north gate');
+    const kind = (
+      await mine.get(`/rooms/${encodeURIComponent(sealed)}/event/${encodeURIComponent(readable)}`)
+    ).type;
+    assert.equal(kind, 'm.room.encrypted', 'the sender encrypted');
+    await shown(
+      'an encrypted message the phone can read',
+      (record) => roomRecord(me, sealed)(record) && record.includes('Meet at the north gate')
+    );
+    passed(`encrypted with its key: shown with its text (push: ${priority()} priority)`);
 
-      // Its key held back: told without its text, then with it once the
-      // key came (with the next message's push).
-      await closeIfRunning();
-      holder.hold = true;
-      await sender.send(sealedLater, 'The key comes later');
-      assert.ok(holder.held.length > 0, 'the room key was held back');
-      const told = await shown(
-        'an encrypted message without its key yet',
-        roomRecord(me, sealedLater)
-      );
-      assert.match(told, /Encrypted message/);
-      assert.ok(!told.includes('The key comes later'), 'shown before its key came');
-      await holder.release();
-      await closeIfRunning();
-      await sender.send(sealedLater, 'Here is the key');
-      const replaced = await shown(
-        'the text in place of Encrypted message',
-        (record) =>
-          roomRecord(me, sealedLater)(record) &&
-          record.includes('The key comes later') &&
-          record.includes('Here is the key')
-      );
-      assert.ok(!/Encrypted message/.test(replaced), 'Encrypted message stayed');
-      passed('encrypted, key later: told without its text, then shown with it');
-    } finally {
-      sender.stop();
-      holder.close();
-    }
+    // Its key held back: told without its text, then with it once the
+    // key came (with the next message's push).
+    await closeIfRunning();
+    holder.holdKeys();
+    await sender.send(sealedLater, 'The key comes later');
+    assert.ok(holder.held.length > 0, 'the room key was held back');
+    const told = await shown(
+      'an encrypted message without its key yet',
+      roomRecord(me, sealedLater)
+    );
+    assert.match(told, /Encrypted message/);
+    assert.ok(!told.includes('The key comes later'), 'shown before its key came');
+    await holder.release();
+    await closeIfRunning();
+    await sender.send(sealedLater, 'Here is the key');
+    const replaced = await shown(
+      'the text in place of Encrypted message',
+      (record) =>
+        roomRecord(me, sealedLater)(record) &&
+        record.includes('The key comes later') &&
+        record.includes('Here is the key')
+    );
+    assert.ok(!/Encrypted message/.test(replaced), 'Encrypted message stayed');
+    passed('encrypted, key later: told without its text, then shown with it');
   }
 
   // Deleted before its push arrived: nothing is shown.
@@ -585,6 +610,19 @@ const run = async () => {
     .getByText('Tap to see the photos')
     .waitFor({ timeout: PATIENCE });
   passed('tap: opened the second account at the room and the message');
+};
+
+const run = async () => {
+  // The sender and its signed identity exist before the phone signs in, as
+  // a contact's do: the phone knows them by the time they write.
+  const holder = senderProgram ? await keyHolder() : undefined;
+  const sender = senderProgram ? await startSender(holder.url, accounts[2]) : undefined;
+  try {
+    await cases(holder, sender);
+  } finally {
+    sender?.stop();
+    holder?.close();
+  }
 };
 
 try {
