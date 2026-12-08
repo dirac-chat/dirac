@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::session::SyncState;
+use crate::{common::ErrorCode, session::SyncState};
 
 /// One account as the switcher shows it. The `accounts` stream is keyed by
 /// `account`.
@@ -52,6 +52,12 @@ pub struct AccountSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub attention: Option<Attention>,
+    /// Why the account is shown as ended or unable to start, as this device
+    /// noted it when it set that `attention`. None when nothing was noted
+    /// for what is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub why_ended: Option<WhyEnded>,
     /// Set from the moment the deletion of what this device stored for the
     /// account's sign-in (a sign-out, a removal, a sign-in that failed) is
     /// recorded until all of it is gone. Nothing signs in on the slot, nor
@@ -111,6 +117,40 @@ pub enum Attention {
     /// queue are kept: `account.clearCache` again, or the next start of the
     /// app, finishes the clear and starts it.
     ClearUnfinished,
+}
+
+/// Why an account was shown as ended or unable to start: only values the
+/// backend chose from fixed lists, never anything a homeserver or an error
+/// message said.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct WhyEnded {
+    /// When it was noted: milliseconds since 1970, UTC.
+    pub at: u64,
+    pub what: WhyEndedWhat,
+    /// The homeserver called it a soft logout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub soft_logout: Option<bool>,
+    /// A refused renewal of the sign-in came before it.
+    pub refresh_refused: bool,
+    /// The HTTP status noted for that refused renewal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub refresh_status: Option<u16>,
+    /// For a start that failed: the error's code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<ErrorCode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum WhyEndedWhat {
+    /// The homeserver refused the session's token.
+    TokenRefused,
+    /// The account could not start on this device.
+    StartFailed,
 }
 
 /// How a logout or a removal went.

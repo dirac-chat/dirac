@@ -15,6 +15,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On Android, tapping a notification opens its account at the room and the message, also when Dirac was not open. With more than one account signed in, each notification names its account.
 - On Android, Dirac asks once after you sign in whether it may show notifications. Settings > Notifications shows whether Android allows them, with Allow or Open Settings, a Show Message Content switch, a test notification, and whether each account is notified while Dirac is closed.
 - Settings > Messages has a Name Colors from Profile Pictures switch, off by default: with it on, each sender's name in the timeline and on their profile takes a color from their profile picture. Senders without a picture, or with a gray one, keep their role's color.
+- The notice that an account's session has ended or expired says why, as Dirac recorded it on this device, and when: your homeserver refused to renew the sign-in, asked for a new login or no longer accepts the sign-in, or Dirac could not start the account on this device.
 
 ### Changed
 

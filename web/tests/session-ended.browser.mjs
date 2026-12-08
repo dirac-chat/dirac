@@ -7,8 +7,12 @@
 // In each, the page says so and waits; 30 seconds on and after a reload,
 // the account's stores and its stored session are still on the device, the
 // homeserver was never asked to end the session, and once the cause is gone
-// the account opens again as it was. It needs a homeserver and one account;
-// see the README. `SESSION_ENDED_ONLY` names the cases to run.
+// the account opens again as it was. Under the notice the page tells what
+// this device noted as the reason, from the note's fixed fields: the line on
+// screen is the one the newest stored note of the account's slot gives, and
+// a fourth cause, a token that ran out with no way to renew it, covers the
+// remaining wording. It needs a homeserver and one account; see the README.
+// `SESSION_ENDED_ONLY` names the cases to run.
 
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -118,6 +122,72 @@ const kept = (page, userId, knownSlot) =>
     [userId, knownSlot]
   );
 
+/** The newest note this device stored of why `slot` was shown as ended. */
+const notedWhy = (page, slot) =>
+  page.evaluate(async (wanted) => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('dirac-app');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const stored = await new Promise((resolve, reject) => {
+      const get = db.transaction('values').objectStore('values').get('diagnostics/why-ended');
+      get.onsuccess = () => resolve(get.result);
+      get.onerror = () => reject(get.error);
+    });
+    db.close();
+    const notes = stored ? JSON.parse(stored) : [];
+    return notes.filter((note) => note.slot === wanted).pop();
+  }, slot);
+
+/** `at` as the page writes it with the settings a new profile has. */
+const recordedAt = (page, at) =>
+  page.evaluate((ms) => {
+    const date = new Date(ms);
+    const month = date.toLocaleString('en-US', { month: 'short' });
+    const hour = String(date.getHours() % 12 || 12).padStart(2, '0');
+    const minute = String(date.getMinutes()).padStart(2, '0');
+    const half = date.getHours() < 12 ? 'AM' : 'PM';
+    return `${date.getDate()} ${month} ${date.getFullYear()} ${hour}:${minute} ${half}`;
+  }, at);
+
+/** The line each kind of note gives, without its time. */
+const REASONS = {
+  startFailed: 'Reason: Dirac could not start this account on this device (internal).',
+  renewalRefused: 'Reason: your homeserver refused to renew this sign-in (HTTP 401).',
+  newLogin: 'Reason: your homeserver asked for a new login for this session.',
+  refused: "Reason: your homeserver no longer accepts this session's sign-in.",
+};
+
+/**
+ * That the page tells the reason `expected` under its notice, as the newest
+ * note stored for `slot` since `since` has it, and nothing else.
+ */
+const tellsWhy = async (page, slot, expected, since, what) => {
+  const line = page.getByTestId('session-ended').getByTestId('session-ended-reason');
+  await line.waitFor(PATIENCE);
+  // The note is stored off the way of showing it, and a sync that goes on
+  // asking may note the same again: the line follows the newest.
+  const deadline = Date.now() + 30_000;
+  let shown;
+  let wanted;
+  for (;;) {
+    /* eslint-disable no-await-in-loop */
+    const note = await notedWhy(page, slot);
+    shown = await line.textContent();
+    wanted =
+      note && note.at >= since
+        ? `${expected} Recorded ${await recordedAt(page, note.at)}.`
+        : undefined;
+    if (shown === wanted || Date.now() > deadline) break;
+    await sleep(250);
+    /* eslint-enable no-await-in-loop */
+  }
+  assert.ok(wanted, `${what}: no note was stored for the slot`);
+  assert.equal(shown, wanted, `${what}: the line is not the stored note's`);
+  assert.equal(await page.getByTestId('session-ended-reason').count(), 1, `${what}: one line`);
+};
+
 /** Writes `value` as the stored session of `slot`, with no app running. */
 const writeSession = async (context, slot, value) => {
   const page = await context.newPage();
@@ -146,10 +216,11 @@ const writeSession = async (context, slot, value) => {
  * That the page shows the session as ended and waits, and that, left alone
  * for `LEFT_ALONE_MS` and after a reload, nothing of the account went.
  */
-const waitsForTheUser = async (page, userId, before, what) => {
+const waitsForTheUser = async (page, userId, before, what, reason, since) => {
   const ended = page.getByTestId('session-ended');
   await ended.waitFor(PATIENCE);
   await ended.getByText(/ has (ended|expired)\. Log in again to continue\.$/).waitFor(PATIENCE);
+  await tellsWhy(page, before.slot, reason, since, what);
   const deadline = Date.now() + LEFT_ALONE_MS;
   while (Date.now() < deadline) {
     // eslint-disable-next-line no-await-in-loop
@@ -170,8 +241,11 @@ const waitsForTheUser = async (page, userId, before, what) => {
     assert.ok(String(now.registry).includes(before.slot), `${what} ${when}: not listed`);
   };
   await check('left alone');
+  const reloaded = Date.now();
   await page.reload();
   await ended.waitFor(PATIENCE);
+  // Noted anew by the start after the reload, and told as that.
+  await tellsWhy(page, before.slot, reason, reloaded - 1000, `${what} after a reload`);
   await sleep(5000);
   assert.equal(await page.getByTestId('teardown-unfinished').count(), 0, `${what}: signing out`);
   await check('after a reload');
@@ -188,12 +262,15 @@ const cases = {
     await page.goto(`${base}/config.json`);
     await sleep(3000);
     await writeSession(context, before.slot, '{"not a session');
+    const since = Date.now() - 1000;
     await page.goto(`${base}/#/home/`);
     await waitsForTheUser(
       page,
       who.userId,
       { ...before, session: '{"not a session' },
-      'unreadable'
+      'unreadable',
+      REASONS.startFailed,
+      since
     );
     // As it was: the account opens again.
     await page.goto(`${base}/config.json`);
@@ -209,8 +286,18 @@ const cases = {
     await signIn(page, account);
     await row(page, room).waitFor(PATIENCE);
     const before = await kept(page, who.userId);
+    // A session that can renew its token tries, and is refused that too.
+    const renews = String(before.session).includes('"refresh_token":"');
+    const since = Date.now() - 1000;
     gate.mode = 'refuseToken';
-    await waitsForTheUser(page, who.userId, before, 'refused');
+    await waitsForTheUser(
+      page,
+      who.userId,
+      before,
+      'refused',
+      renews ? REASONS.renewalRefused : REASONS.refused,
+      since
+    );
     assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
     gate.mode = 'pass';
     await page.reload();
@@ -223,12 +310,39 @@ const cases = {
     await row(page, room).waitFor(PATIENCE);
     const before = await kept(page, who.userId);
     assert.ok(String(before.session).includes('"refresh_token":"'), 'no refresh token');
+    const since = Date.now() - 1000;
     gate.mode = 'refuseRefresh';
-    await waitsForTheUser(page, who.userId, before, 'refresh refused');
+    await waitsForTheUser(
+      page,
+      who.userId,
+      before,
+      'refresh refused',
+      REASONS.renewalRefused,
+      since
+    );
     assert.ok(
       gate.seen.some((s) => /^POST .*\/refresh$/.test(s)),
       'no refresh was tried'
     );
+    assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
+    gate.mode = 'pass';
+    await page.reload();
+    await row(page, room).waitFor(PATIENCE);
+  },
+
+  /** The access token ran out, and the session has nothing to renew it with. */
+  tokenExpired: async ({ page, gate, account, who, room }) => {
+    await signIn(page, account);
+    await row(page, room).waitFor(PATIENCE);
+    const before = await kept(page, who.userId);
+    assert.ok(!String(before.session).includes('"refresh_token":"'), 'a refresh token');
+    const since = Date.now() - 1000;
+    gate.mode = 'expireToken';
+    await waitsForTheUser(page, who.userId, before, 'expired', REASONS.newLogin, since);
+    await page
+      .getByTestId('session-ended')
+      .getByText(/ has expired\. Log in again to continue\.$/)
+      .waitFor(PATIENCE);
     assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
     gate.mode = 'pass';
     await page.reload();
@@ -243,7 +357,10 @@ try {
     if (only && !only.includes(name)) continue;
     const lines = [];
     // eslint-disable-next-line no-await-in-loop
-    const gate = await tokenGate(homeserver, { refreshTokens: name === 'refreshRefused' });
+    const gate = await tokenGate(homeserver, {
+      refreshTokens: name === 'refreshRefused',
+      noRefreshTokens: name === 'tokenExpired',
+    });
     // eslint-disable-next-line no-await-in-loop
     const { context, page } = await newContext(gate.url, lines);
     try {

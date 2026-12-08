@@ -110,7 +110,10 @@ use crate::{
 };
 
 pub use crate::app::{Cleanup, CleanupOp, Ends, stored_cleanup};
-pub use auth::{end_unended, erase, has_unended, located, stored_never_reached, stranded_key};
+pub use auth::{
+    end_unended, erase, has_unended, located, purge_unsafe_notes, stored_never_reached,
+    stranded_key,
+};
 
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.
@@ -834,6 +837,7 @@ impl AccountBackend {
             sync: SyncState::Idle,
             unread: UnreadTotals::default(),
             attention: None,
+            why_ended: None,
             cleaning: None,
         };
         let lifecycle = Arc::new(tokio::sync::Mutex::new(()));

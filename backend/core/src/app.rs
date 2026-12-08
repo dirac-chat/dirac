@@ -238,6 +238,7 @@ impl Entry {
             } else {
                 self.stranded.as_ref().map(|_| Attention::LoggedOut)
             },
+            why_ended: None,
             cleaning: None,
         });
         // The sign-in a cleanup names is the one being cleaned up, whatever
@@ -318,6 +319,9 @@ impl AppBackend {
     /// Loads the registry, and says what there is to start, delete and
     /// finish.
     pub async fn load(host: Arc<dyn Host>) -> Result<Loaded> {
+        // Notes an earlier build wrote with free text go first, whatever
+        // the registry holds: also when no account is left to start.
+        crate::account::purge_unsafe_notes(host.as_ref()).await;
         let mut registry: Registry = match host
             .load(REGISTRY_KEY)
             .await
@@ -1109,6 +1113,41 @@ mod tests {
 
     fn temp_dir() -> std::path::PathBuf {
         std::env::temp_dir().join(format!("dirac-registry-{}", random_id()))
+    }
+
+    /// Notes of why accounts stopped that an earlier build wrote with free
+    /// text are gone after the first start, also with no account listed,
+    /// and so is what a write of them cut short left beside them.
+    #[tokio::test]
+    async fn a_start_with_no_account_drops_notes_with_anyone_elses_words() {
+        let dir = temp_dir();
+        let host: Arc<dyn Host> = Arc::new(crate::host::native::DirHost::new(&dir, "test"));
+        let words = r#"[{"at":1,"slot":"abc123","what":"the account could not start","detail":"syt_secret rejected for @someone:example.org"}]"#;
+        host.save("diagnostics/why-ended", words).await.unwrap();
+        // A write cut short between the file and its rename.
+        let tmp = dir.join("values").join("diagnostics_why_ended.tmp");
+        assert!(
+            dir.join("values")
+                .join("diagnostics_why_ended.json")
+                .exists()
+        );
+        std::fs::write(&tmp, words).unwrap();
+        assert!(
+            host.load_unsaved("diagnostics/why-ended")
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        let loaded = AppBackend::load(host.clone()).await.unwrap();
+        assert!(loaded.slots.is_empty());
+        assert_eq!(host.load("diagnostics/why-ended").await.unwrap(), None);
+        assert_eq!(
+            host.load_unsaved("diagnostics/why-ended").await.unwrap(),
+            None
+        );
+        assert!(!tmp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

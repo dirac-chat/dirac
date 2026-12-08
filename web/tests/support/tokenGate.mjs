@@ -2,11 +2,13 @@
 // the way a homeserver ends one, for suites that watch the app react:
 // `gate.mode` is 'pass' (the homeserver as it is), 'refuseToken' (every
 // request with an access token is answered as for a device signed out
-// elsewhere), or 'refuseRefresh' (the access token has run out, and the
-// refresh token is refused, as delegated authentication refuses one).
+// elsewhere), 'refuseRefresh' (the access token has run out, and the
+// refresh token is refused, as delegated authentication refuses one), or
+// 'expireToken' (the access token has run out: a soft logout).
 // With `refreshTokens`, a login's answer carries a refresh token also where
-// the homeserver hands out none (Synapse does, when asked). `gate.seen` lists every request's
-// method and path.
+// the homeserver hands out none (Synapse does, when asked); with
+// `noRefreshTokens` it carries none, whatever the homeserver hands out.
+// `gate.seen` lists every request's method and path.
 import http from 'node:http';
 import { once } from 'node:events';
 
@@ -26,9 +28,12 @@ const unknownToken = (softLogout) => ({
 
 /**
  * @param {string} upstream
- * @param {{ refreshTokens?: boolean }} [options]
+ * @param {{ refreshTokens?: boolean, noRefreshTokens?: boolean }} [options]
  */
-export const tokenGate = async (upstream, { refreshTokens = false } = {}) => {
+export const tokenGate = async (
+  upstream,
+  { refreshTokens = false, noRefreshTokens = false } = {}
+) => {
   const gate = { mode: 'pass', seen: /** @type {string[]} */ ([]), url: '', close: () => {} };
   const server = http.createServer(async (incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
@@ -42,6 +47,10 @@ export const tokenGate = async (upstream, { refreshTokens = false } = {}) => {
       const refresh = /\/_matrix\/client\/[^/]+\/refresh$/.test(target.pathname);
       if (incoming.method !== 'OPTIONS' && gate.mode === 'refuseToken' && (authorized || refresh)) {
         json(outgoing, 401, unknownToken(false));
+        return;
+      }
+      if (incoming.method !== 'OPTIONS' && gate.mode === 'expireToken' && authorized) {
+        json(outgoing, 401, unknownToken(true));
         return;
       }
       if (incoming.method !== 'OPTIONS' && gate.mode === 'refuseRefresh') {
@@ -78,6 +87,11 @@ export const tokenGate = async (upstream, { refreshTokens = false } = {}) => {
         const answer = await response.json();
         // The app stays on the gate, whatever the homeserver calls itself.
         delete answer.well_known;
+        if (response.ok && noRefreshTokens && !refresh) {
+          // The access token stays good for as long as the homeserver said.
+          delete answer.refresh_token;
+          delete answer.expires_in_ms;
+        }
         if (response.ok && refreshTokens && !refresh && !answer.refresh_token) {
           answer.refresh_token = `gate-refresh-${Date.now()}`;
           answer.expires_in_ms = 60 * 60_000;

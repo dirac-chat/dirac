@@ -12,7 +12,9 @@ use tokio::sync::{broadcast::error::RecvError, watch};
 
 use dirac_protocol::{
     BackendError, ErrorCode,
-    accounts::{AccountPhase, AccountSummary, Attention, Cleaning, Removed},
+    accounts::{
+        AccountPhase, AccountSummary, Attention, Cleaning, Removed, WhyEnded, WhyEndedWhat,
+    },
     auth::{
         DiscoverParams, LoggedIn, LoginPasswordParams, LoginSsoParams, LoginTokenParams,
         RegisterFlows, RegisterFlowsParams, RegisterParams, Registered, RegistrationStatus,
@@ -359,6 +361,23 @@ enum WhyWhat {
     StartFailed,
 }
 
+impl Why {
+    /// The note as the account's summary tells it.
+    fn told(self) -> WhyEnded {
+        WhyEnded {
+            at: self.at,
+            what: match self.what {
+                WhyWhat::TokenRefused => WhyEndedWhat::TokenRefused,
+                WhyWhat::StartFailed => WhyEndedWhat::StartFailed,
+            },
+            soft_logout: self.soft_logout,
+            refresh_refused: self.refresh_status.is_some() || self.refresh_unknown_token.is_some(),
+            refresh_status: self.refresh_status,
+            error: self.error,
+        }
+    }
+}
+
 /// A note as stored: the slot (this device's own random ID for the
 /// account) with a `Why`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,8 +435,14 @@ async fn note_why(host: &dyn Host, slot: &str, why: Why) {
 }
 
 /// Drops from the notes whatever is not of their safe shape, as an earlier
-/// build wrote it (with the homeserver's words or an error's text).
-async fn purge_unsafe_notes(host: &dyn Host) {
+/// build wrote it (with the homeserver's words or an error's text), and
+/// what a write of them cut short left beside them, which nothing takes in.
+/// Run when the backend starts (`AppBackend::load`), before any account can
+/// note anything: also with no account listed.
+pub async fn purge_unsafe_notes(host: &dyn Host) {
+    if let Err(error) = host.discard_unsaved(WHY_ENDED_KEY).await {
+        tracing::warn!(%error, "could not drop a note of why accounts stopped left part written");
+    }
     let purged = host
         .update(
             WHY_ENDED_KEY,
@@ -1268,8 +1293,6 @@ impl Inner {
             self.teardown_failed(&error);
             return;
         }
-        // Notes an earlier build wrote with free text go, whatever happens.
-        purge_unsafe_notes(self.host.as_ref()).await;
         // A cleanup recorded for the slot goes on before anything else, and
         // the session it cleans up is never used. One that cannot be read
         // keeps the account down.
@@ -2472,6 +2495,7 @@ impl Inner {
             s.device_id = client.device_id().map(|d| d.to_string());
             s.homeserver = Some(client.homeserver().to_string());
             s.attention = None;
+            s.why_ended = None;
         });
 
         self.publish_media_session(&sign_in, &client).await;
@@ -2554,9 +2578,6 @@ impl Inner {
                         } else {
                             Attention::LoggedOut
                         };
-                        this.update_summary(|s| s.attention = Some(attention));
-                        // Off the way of stopping the session: storage may
-                        // be slow.
                         let refresh = session_client.published_refresh_rejection();
                         let why = Why {
                             at: now_ms(),
@@ -2566,6 +2587,12 @@ impl Inner {
                             refresh_unknown_token: refresh.map(|r| r.unknown_token),
                             error: None,
                         };
+                        this.update_summary(|s| {
+                            s.attention = Some(attention);
+                            s.why_ended = Some(why.told());
+                        });
+                        // Off the way of stopping the session: storage may
+                        // be slow.
                         let (host, slot) = (this.host.clone(), this.slot.clone());
                         spawn(async move { note_why(host.as_ref(), &slot, why).await });
                         if !data.soft_logout {
@@ -2714,6 +2741,7 @@ impl Inner {
                 sync: Default::default(),
                 unread: Default::default(),
                 attention: None,
+                why_ended: None,
                 cleaning: None,
             };
         });
@@ -2925,6 +2953,7 @@ impl Inner {
                 self.update_summary(|s| {
                     s.phase = AccountPhase::Restoring;
                     s.attention = None;
+                    s.why_ended = None;
                 });
                 self.phase.send_replace(Phase::Starting);
                 // A client of the attempt that failed may not be gone yet.
@@ -3118,20 +3147,21 @@ impl Inner {
     /// cache to finish, as such, never as a session that ended.
     fn start_failed(&self, error: &BackendError, clearing: bool) {
         tracing::error!(slot = %self.slot, %error, "could not start the account again");
+        let why = Why {
+            at: now_ms(),
+            what: WhyWhat::StartFailed,
+            soft_logout: None,
+            refresh_status: None,
+            refresh_unknown_token: None,
+            error: Some(error.code),
+        };
         {
-            let why = Why {
-                at: now_ms(),
-                what: WhyWhat::StartFailed,
-                soft_logout: None,
-                refresh_status: None,
-                refresh_unknown_token: None,
-                error: Some(error.code),
-            };
             let (host, slot) = (self.host.clone(), self.slot.clone());
             spawn(async move { note_why(host.as_ref(), &slot, why).await });
         }
         self.update_summary(|s| {
             s.phase = AccountPhase::Failed;
+            s.why_ended = Some(why.told());
             s.attention = Some(if clearing {
                 Attention::ClearUnfinished
             } else {
@@ -3275,6 +3305,78 @@ pub(super) mod tests {
         account::{Claim, Claims, fake},
         host::{Host, native::DirHost},
     };
+
+    /// An account shown as unable to start tells why in its summary, with
+    /// the fixed fields of the note it stores and nothing else.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_account_that_cannot_start_tells_what_it_noted() {
+        let (host, dir) = native_host();
+        host.save("session/slot", "not a session").await.unwrap();
+        let claims = Arc::new(Recorded::default());
+        *claims.1.lock().unwrap() = Some(host.clone());
+        let account = AccountBackend::new(host.clone(), "slot", claims);
+        drop(account.inner.lifecycle.lock().await);
+
+        let shown = account.current_summary();
+        assert_eq!(shown.phase, AccountPhase::Failed);
+        assert_eq!(shown.attention, Some(Attention::LoggedOut));
+        let told = shown.why_ended.expect("the summary tells why");
+        assert_eq!(told.what, WhyEndedWhat::StartFailed);
+        assert_eq!(told.error, Some(ErrorCode::Internal));
+        assert_eq!(told.soft_logout, None);
+        assert!(!told.refresh_refused);
+        assert_eq!(told.refresh_status, None);
+        // Nothing of the session it could not read is kept or told.
+        assert_eq!(
+            host.load("session/slot").await.unwrap().as_deref(),
+            Some("not a session")
+        );
+
+        // The note is stored off the way; it is the one told.
+        let mut noted = None;
+        for _ in 0..200 {
+            let stored = host.load(WHY_ENDED_KEY).await.unwrap();
+            noted = safe_notes(stored.as_deref()).pop();
+            if noted.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        let noted = noted.expect("the note is stored");
+        assert_eq!(noted.slot, "slot");
+        assert_eq!(noted.why.told(), told);
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_refused_token_is_told_with_its_refused_renewal() {
+        let why = Why {
+            at: 7,
+            what: WhyWhat::TokenRefused,
+            soft_logout: Some(false),
+            refresh_status: Some(401),
+            refresh_unknown_token: Some(true),
+            error: None,
+        };
+        assert_eq!(
+            why.told(),
+            WhyEnded {
+                at: 7,
+                what: WhyEndedWhat::TokenRefused,
+                soft_logout: Some(false),
+                refresh_refused: true,
+                refresh_status: Some(401),
+                error: None,
+            }
+        );
+        let plain = Why {
+            refresh_status: None,
+            refresh_unknown_token: None,
+            ..why
+        };
+        assert!(!plain.told().refresh_refused);
+    }
 
     /// The registry's side, recording what the account claimed, and keeping
     /// its cleanups where a start reads them when it has the host.

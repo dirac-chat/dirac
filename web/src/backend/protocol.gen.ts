@@ -121,6 +121,12 @@ label?: string,
  */
 order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention,
 /**
+ * Why the account is shown as ended or unable to start, as this device
+ * noted it when it set that `attention`. None when nothing was noted
+ * for what is shown.
+ */
+whyEnded?: WhyEnded,
+/**
  * Set from the moment the deletion of what this device stored for the
  * account's sign-in (a sign-out, a removal, a sign-in that failed) is
  * recorded until all of it is gone. Nothing signs in on the slot, nor
@@ -3043,6 +3049,35 @@ export type WarmParams = { roomId: string,
  * What the timeline will be opened with; see `TimelineParams`.
  */
 showHidden: boolean, };
+
+/**
+ * Why an account was shown as ended or unable to start: only values the
+ * backend chose from fixed lists, never anything a homeserver or an error
+ * message said.
+ */
+export type WhyEnded = {
+/**
+ * When it was noted: milliseconds since 1970, UTC.
+ */
+at: number, what: WhyEndedWhat,
+/**
+ * The homeserver called it a soft logout.
+ */
+softLogout?: boolean,
+/**
+ * A refused renewal of the sign-in came before it.
+ */
+refreshRefused: boolean,
+/**
+ * The HTTP status noted for that refused renewal.
+ */
+refreshStatus?: number,
+/**
+ * For a start that failed: the error's code.
+ */
+error?: ErrorCode, };
+
+export type WhyEndedWhat = "tokenRefused" | "startFailed";
 
 /** Every command: its parameters and its result. */
 export interface Commands {

@@ -34,6 +34,7 @@ import { SplashScreen } from '../../components/splash-screen';
 import { DiracMark } from '../../components/dirac-mark';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../utils/keyboard';
+import { sessionEndedReason } from '../../utils/sessionEndedReason';
 import { SyncStatus } from './SyncStatus';
 import { PopOut } from '../../components/popout';
 import { useAppBackend } from '../../components/BackendLoader';
@@ -336,6 +337,10 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
     summary.attention === 'softLogout'
       ? `The session of ${who} has expired. Log in again to continue.`
       : `The session of ${who} has ended. Log in again to continue.`;
+  // What this device noted when it showed the account so, if it did.
+  const [hour24Clock] = useSetting(settingsAtom, 'hour24Clock');
+  const [dateFormatString] = useSetting(settingsAtom, 'dateFormatString');
+  const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString);
 
   return (
     <SplashScreen>
@@ -348,6 +353,11 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
             data-testid="session-ended"
           >
             <Text>{text}</Text>
+            {reason && (
+              <Text size="T300" data-testid="session-ended-reason">
+                {reason}
+              </Text>
+            )}
             {state.status === AsyncStatus.Error && (
               <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
             )}
