@@ -482,11 +482,18 @@ const RETIRED_KEPT_MS = 4 * MAX_JOURNAL_AGE_MS;
  * and those of the account written for no sign-in, and records that the
  * sign-in ended in the same transaction: a view of it that writes later, in
  * any tab, writes nothing. Without `signIn`, every record of the account
- * goes. Settles once that is committed; a sign-out waits for it.
+ * goes. With `retire` false the sign-in is not recorded as ended (a sign-out
+ * not yet taken, which may fail and leave it working). Never a record of
+ * another sign-in of the account. Settles once that is committed; a sign-out
+ * waits for it.
  */
-export const purgeSignIn = async (account: string, signIn: string | undefined): Promise<void> => {
+export const purgeSignIn = async (
+  account: string,
+  signIn: string | undefined,
+  { retire = true }: { retire?: boolean } = {}
+): Promise<void> => {
   await transact('readwrite', (records, files, retired) => {
-    if (signIn !== undefined) retired.put({ at: Date.now() }, signIn);
+    if (signIn !== undefined && retire) retired.put({ at: Date.now() }, signIn);
     const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
     request.onsuccess = () => {
       const cursor = request.result;

@@ -50,9 +50,14 @@ export const removeAccount = async (
   if (options.signIn !== undefined && summary.signIn !== options.signIn) {
     throw new Error('This sign-in has already ended.');
   }
-  // What the journal holds goes first, and a failure stops the sign-out.
-  // The sign-in is not retired yet: a sign-out that fails leaves it working.
-  await purgeJournal(account);
+  // What the journal holds for that sign-in goes first, and a failure
+  // stops the sign-out; never what a later sign-in of the same user wrote
+  // (this view may not know of it yet, and the backend refuses a removal
+  // asked for an older one). The sign-in is not retired yet: a sign-out
+  // that fails leaves it working.
+  await (signIn !== undefined
+    ? purgeSignIn(account, signIn, { retire: false })
+    : purgeJournal(account));
   // No tab keeps texts for it from here on, whether or not it has heard of
   // the removal yet.
   markAccountRemoving(account);

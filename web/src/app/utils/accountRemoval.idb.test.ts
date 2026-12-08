@@ -128,6 +128,46 @@ test('a sign-out the backend refuses leaves the sign-in working, and one it take
   assert.ok((await retiredInJournal()).includes('sign-in-4'));
 });
 
+test('a stale sign-out never deletes the messages a later sign-in of the same user queued', async () => {
+  const { removeAccount } = await import('./accountRemoval');
+  const { newJournalRecord, putJournalRecord, takeJournalRecords } = await import(
+    '../state/outbox/journal'
+  );
+  const account = '@c:example.org';
+  const queued = (entryId: string, signIn: string) =>
+    newJournalRecord(account, 'DEVC', entryId, {
+      signIn,
+      kind: 'text',
+      roomId: '!room:example.org',
+      createdAt: Date.now(),
+      txnIds: [`txn-${entryId}`],
+      issued: 0,
+      files: [],
+    } as never);
+  await putJournalRecord(queued('old', 'sign-in-old'));
+  await putJournalRecord(queued('new', 'sign-in-new'));
+  // A tab that still shows the earlier sign-in asks for its removal; the
+  // backend refuses it, as the account runs the later one.
+  const accounts = [summary('s5', account, 'sign-in-old')];
+  const refusing = {
+    accounts: { all: () => accounts },
+    client: {
+      request: async () => {
+        throw new Error("not removed: the sign-in it was asked for is not the account's");
+      },
+    },
+  } as never;
+  await assert.rejects(
+    removeAccount(refusing, account, { signIn: 'sign-in-old' }),
+    /not the account's/
+  );
+  const left = await takeJournalRecords(account, 'DEVC', 'sign-in-new');
+  assert.deepEqual(
+    left.map((record) => record.entryId),
+    ['new']
+  );
+});
+
 test('removing one of two accounts deletes what it stored per account, and nothing of the other', async () => {
   const { removeAccount } = await import('./accountRemoval');
   const { queryClient } = await import('../state/queryClient');
