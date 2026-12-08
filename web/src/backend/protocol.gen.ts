@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 39;
+export const PROTOCOL_VERSION = 40;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -267,6 +267,11 @@ launch?: string, };
  * state: none may be skipped.
  */
 export type CallUpdate = { "t": "started", callId: string, } | { "t": "toWidget", message: string, };
+
+/**
+ * The room and event of a live alert a tab is about to show or play.
+ */
+export type CanDeliverParams = { roomId: string, eventId: string, };
 
 /**
  * The parameters of `timeline.cancelEdit`.
@@ -3134,6 +3139,7 @@ export interface Commands {
   'rooms.markRead': { params: MarkRoomsReadParams; result: Array<string> };
   'notifications.list': { params: ListNotificationsParams; result: NotificationsPage };
   'notifications.stillUnread': { params: StillUnreadParams; result: Array<boolean> };
+  'notifications.canDeliver': { params: CanDeliverParams; result: boolean };
   'notifications.local': { params: Empty; result: Array<ListedNotification> };
   'notifications.setRules': { params: UnreadRules; result: null };
   'notifications.muteRoom': { params: MuteRoomParams; result: null };
@@ -3295,6 +3301,7 @@ export const COMMANDS = {
   'rooms.markRead': { scope: 'account' },
   'notifications.list': { scope: 'account' },
   'notifications.stillUnread': { scope: 'account' },
+  'notifications.canDeliver': { scope: 'account' },
   'notifications.local': { scope: 'account' },
   'notifications.setRules': { scope: 'account' },
   'notifications.muteRoom': { scope: 'account' },

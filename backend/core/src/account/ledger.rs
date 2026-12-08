@@ -318,12 +318,23 @@ pub(super) async fn notification_was_read(
     let Some(event_id) = event.event_id() else {
         return false;
     };
+    let links = super::placement::Links::of_event(event);
+    notification_id_was_read(room, event_id, Some(&links), fresh_marker).await
+}
+
+/// Also checks an ID after the event's copy has left the cache, when a
+/// receipt that names it can still prove it read.
+pub(super) async fn notification_id_was_read(
+    room: &Room,
+    event_id: &EventId,
+    links: Option<&super::placement::Links>,
+    fresh_marker: Option<&EventId>,
+) -> bool {
     if fresh_marker == Some(event_id) {
         return true;
     }
-    let links = super::placement::Links::of_event(event);
-    let root = links.thread.as_deref();
-    let read_scope_known = links.parent.is_none();
+    let root = links.and_then(|links| links.thread.as_deref());
+    let read_scope_known = links.is_some_and(|links| links.parent.is_none());
     let reads = Reads::load(room, &root.into_iter().map(ToOwned::to_owned).collect()).await;
     if reads.names(event_id, root) {
         return true;

@@ -5,8 +5,8 @@
 use dirac_protocol::{
     BackendError, ErrorCode, RawRequestParams,
     notifications::{
-        ListNotificationsParams, ListedNotification, MuteRoomParams, Notification,
-        NotificationsPage, NotificationsParams, StillUnreadParams,
+        CanDeliverParams, ListNotificationsParams, ListedNotification, MuteRoomParams,
+        Notification, NotificationsPage, NotificationsParams, StillUnreadParams,
     },
     timeline::Shield,
 };
@@ -17,7 +17,7 @@ use std::{
 };
 
 use matrix_sdk::{
-    Room,
+    Room, RoomState,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
     executor::spawn,
     ruma::{
@@ -36,8 +36,9 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    ledger::Evidence,
+    ledger::{Evidence, notification_id_was_read},
     matching::{self, Me},
+    placement::Links,
     unread::RoomKind,
 };
 use crate::{
@@ -920,6 +921,33 @@ impl Active {
         at.into_iter()
             .map(|at| at.is_none_or(|at| verdicts[at] == Evidence::Unread))
             .collect()
+    }
+
+    /// A page can wait for room metadata and then for other tabs before it
+    /// delivers. Check the current membership and receipts at that point.
+    pub(super) async fn can_deliver(&self, params: CanDeliverParams) -> bool {
+        let Ok(room_id) = RoomId::parse(params.room_id) else {
+            return false;
+        };
+        let Ok(event_id) = OwnedEventId::try_from(params.event_id) else {
+            return false;
+        };
+        let Some(room) = self.client.get_room(&room_id) else {
+            return false;
+        };
+        if room.state() != RoomState::Joined {
+            return false;
+        }
+        let event = match crate::util::room_event_cache(&room).await {
+            Some((cache, _handles)) => cache.find_event(&event_id).await.ok().flatten(),
+            None => None,
+        };
+        if event.as_ref().is_some_and(is_redacted) {
+            return false;
+        }
+        let links = event.as_ref().map(Links::of_event);
+        !notification_id_was_read(&room, &event_id, links.as_ref(), None).await
+            && room.state() == RoomState::Joined
     }
 
     /// A page of the homeserver's record of notifications.

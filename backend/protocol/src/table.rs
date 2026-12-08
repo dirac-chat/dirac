@@ -356,6 +356,9 @@ commands! {
     /// while no receipt held reads it. A message of a room left, or not
     /// counted yet, is unread or read as the record said.
     "notifications.stillUnread" => NotificationsStillUnread(StillUnreadParams) -> Vec<bool>, Account;
+    /// Whether a pending alert's room is still joined and the event has
+    /// not been read or redacted since sync announced it.
+    "notifications.canDeliver" => NotificationsCanDeliver(CanDeliverParams) -> bool, Account;
     /// The messages this device's rules count as unread notifications, in
     /// rooms the account is in and has not muted, among the events held
     /// here: what the room list counts, one message at a time, as each

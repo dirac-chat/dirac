@@ -64,6 +64,14 @@ pub struct NotificationsParams {
     pub acknowledges: Option<bool>,
 }
 
+/// The room and event of a live alert a tab is about to show or play.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct CanDeliverParams {
+    pub room_id: String,
+    pub event_id: String,
+}
+
 /// What a notifier took for good: notifications by event ID, and
 /// `readElsewhere` values by `seq`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, TS)]

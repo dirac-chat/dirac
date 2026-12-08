@@ -71,16 +71,16 @@ use dirac_protocol::{
     CryptoKeepRecoveryKey, CryptoRecover, CryptoRequestDeviceVerification, CryptoResetIdentity,
     CryptoRestoreBackup, CryptoSetUpBackup, CryptoStagedRecoveryKey, DevicesDelete, DevicesRename,
     EmojiImportUsage, ErrorCode, EventDecryptionInfo, EventItemGet, EventRaw, HomeserverFeaturesOf,
-    MediaCancelUpload, MediaUpload, NotificationsAck, NotificationsList, NotificationsLocal,
-    NotificationsMuteRoom, NotificationsSetRules, NotificationsStillUnread, ProfileSetAvatar,
-    ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership, RoomCreate,
-    RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin, RoomKick,
-    RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions, RoomMentionsLoaded,
-    RoomPrepareToEncrypt, RoomSetState, RoomSetTyping, RoomShareHistory, RoomStopMentions,
-    RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji, SearchForgetRoom,
-    SearchMessage, SearchMessages, SearchPickRoom, SearchReset, SearchSetIndexing, SearchSuggest,
-    Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit, TimelineMarkRead,
-    TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
+    MediaCancelUpload, MediaUpload, NotificationsAck, NotificationsCanDeliver, NotificationsList,
+    NotificationsLocal, NotificationsMuteRoom, NotificationsSetRules, NotificationsStillUnread,
+    ProfileSetAvatar, ProfileSetDisplayName, RawRequest, Request, RoomBan, RoomCheckMembership,
+    RoomCreate, RoomEventAt, RoomForget, RoomGetState, RoomGetStates, RoomInvite, RoomJoin,
+    RoomKick, RoomLeave, RoomMarkRead, RoomMention, RoomMentionNames, RoomMentions,
+    RoomMentionsLoaded, RoomPrepareToEncrypt, RoomSetState, RoomSetTyping, RoomShareHistory,
+    RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji,
+    SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
+    SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
+    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
     TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
     UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
     VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
@@ -1764,6 +1764,9 @@ impl Inner {
             )),
             Request::NotificationsStillUnread(p) => op!(reply::<NotificationsStillUnread>(
                 self.bound(bound).await?.still_unread(p).await
+            )),
+            Request::NotificationsCanDeliver(p) => op!(reply::<NotificationsCanDeliver>(
+                self.bound(bound).await?.can_deliver(p).await
             )),
             Request::NotificationsSetRules(p) => op!(reply::<NotificationsSetRules>(
                 self.set_unread_rules(p).await?

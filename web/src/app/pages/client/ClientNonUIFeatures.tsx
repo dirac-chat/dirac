@@ -25,6 +25,7 @@ import { claimNotification } from '../../notifications/backend';
 import {
   AccountProvider,
   useAccount,
+  useCommand,
   useReplica,
   useSignIn,
   useStreamItems,
@@ -230,6 +231,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   const account = useAccount();
   const signIn = useSignIn();
   const replica = useReplica();
+  const command = useCommand();
   // Kept on the device: an event told before a reload, or before another
   // account was on the screen, is not told again.
   const deliveryLedger = useMemo(() => accountDeliveryLedger(account), [account]);
@@ -340,15 +342,20 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     let retry: ReturnType<typeof setTimeout> | undefined;
     const deliver = (notification: BackendNotification) => {
       const { roomId, eventId } = notification;
-      const room = rooms.get(roomId);
-      if (!room) {
+      const listed = rooms.get(roomId);
+      if (!listed || listed.membership === 'invited') {
         waiting.set(eventId, notification);
         return;
       }
       waiting.delete(eventId);
-      if (isSpaceRoom(room)) return;
+      if (listed.membership !== 'joined' || isSpaceRoom(listed)) return;
       claimNotification(`${account}:${eventId}`, async (already, confirm) => {
         if (!alive()) return;
+        // The account may have read the message or left its room while this
+        // tab was waiting for room metadata or a delivery claim.
+        if (!(await command('notifications.canDeliver', { roomId, eventId }))) return true;
+        const room = rooms.get(roomId);
+        if (!alive() || room?.membership !== 'joined') return;
         const now = stateRef.current;
         if (
           now.shown &&
@@ -411,7 +418,8 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     // Try the notification once its room is present in this account's store.
     const stop = rooms.subscribe(() => {
       waiting.forEach((notification) => {
-        if (rooms.get(notification.roomId)) deliver(notification);
+        const room = rooms.get(notification.roomId);
+        if (room && room.membership !== 'invited') deliver(notification);
       });
     });
     replica.retain(rooms);
@@ -422,7 +430,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       stop();
       replica.release(rooms);
     };
-  }, [account, signIn, replica, rooms, playSound, alive, deliveryLedger]);
+  }, [account, signIn, replica, rooms, playSound, alive, command, deliveryLedger]);
 
   return (
     // eslint-disable-next-line jsx-a11y/media-has-caption

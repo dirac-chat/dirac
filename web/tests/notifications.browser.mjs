@@ -406,36 +406,54 @@ const run = async (context, page) => {
   );
   await page.getByTestId('inbox-notifications').waitFor(PATIENCE);
 
+  const holdClaim = () =>
+    page.evaluate(() => {
+      const test = /** @type {any} */ (window);
+      const locks = /** @type {any} */ (navigator.locks);
+      const request = locks.request.bind(locks);
+      test.testHoldClaim = {
+        restore: () => {
+          locks.request = request;
+        },
+      };
+      locks.request = (name, ...args) => {
+        if (!name.startsWith('dirac-notification:')) return request(name, ...args);
+        return new Promise((resolve) => {
+          test.testHoldClaim.release = () => {
+            const finished = request(name, ...args);
+            resolve(finished);
+            return finished;
+          };
+        });
+      };
+    });
+  const claimWaiting = () =>
+    page.waitForFunction(
+      () => {
+        const test = /** @type {any} */ (window);
+        return typeof test.testHoldClaim.release === 'function';
+      },
+      undefined,
+      PATIENCE
+    );
+  const releaseClaim = () =>
+    page.evaluate(() => {
+      const { testHoldClaim } = /** @type {any} */ (window);
+      testHoldClaim.restore();
+      return testHoldClaim.release();
+    });
+
   // Keep the tab claim in flight while switching away from its account.
   await page.goto(`${base}/#/home/`);
   await page.locator(`[data-room-id="${lounge}"]`).waitFor(PATIENCE);
-  await page.evaluate(() => {
-    const test = /** @type {any} */ (window);
-    const locks = /** @type {any} */ (navigator.locks);
-    const request = locks.request.bind(locks);
-    test.testHoldClaim = {
-      restore: () => {
-        locks.request = request;
-      },
-    };
-    locks.request = (name, ...args) => {
-      if (!name.startsWith('dirac-notification:')) return request(name, ...args);
-      return new Promise((resolve) => {
-        test.testHoldClaim.release = () => resolve(request(name, ...args));
-      });
-    };
-  });
+  await holdClaim();
   const beforeSwitch = (await recorded(page)).sounds.length;
   const pending = await stranger.sendEvent(lounge, 'm.room.message', {
     msgtype: 'm.text',
     body: 'Mention before switching accounts',
     'm.mentions': { user_ids: [me.userId] },
   });
-  await page.waitForFunction(
-    () => !!(/** @type {any} */ (window).testHoldClaim.release),
-    undefined,
-    PATIENCE
-  );
+  await claimWaiting();
   await page
     .locator(`[data-account="${other.userId}"] [data-testid="account-home"]`)
     .click(PATIENCE);
@@ -444,16 +462,55 @@ const run = async (context, page) => {
     other.userId,
     PATIENCE
   );
-  await page.evaluate(() => {
-    const { testHoldClaim } = /** @type {any} */ (window);
-    testHoldClaim.restore();
-    testHoldClaim.release();
-  });
+  await releaseClaim();
   await eventually(
     async () => (await recorded(page)).notifications.some(hasTag(pending)),
     PATIENCE
   );
   assert.equal((await recorded(page)).sounds.length, beforeSwitch + 1);
+
+  // The room can be read on another device or left while this tab waits
+  // for its claim. Once sync applies the change, neither output may start.
+  await page.locator(`[data-account="${me.userId}"] [data-testid="account-home"]`).click(PATIENCE);
+  await page.waitForFunction(
+    (id) => document.documentElement.dataset.account === id,
+    me.userId,
+    PATIENCE
+  );
+  await page.goto(`${base}/#/home/`);
+  await page.mouse.move(900, 200);
+  const cancelled = [];
+  const checkCancelled = async (room, label, beforeRelease) => {
+    await holdClaim();
+    const before = (await recorded(page)).sounds.length;
+    const eventId = await friend.sendEvent(room, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `Mention waiting for ${label}`,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+    await claimWaiting();
+    await beforeRelease(eventId);
+    await releaseClaim();
+    cancelled.push({
+      label,
+      banners: await announced(eventId),
+      sounds: (await recorded(page)).sounds.length - before,
+    });
+  };
+  await checkCancelled(lounge, 'read', async (eventId) => {
+    const badge = page.locator(`[data-room-id="${lounge}"] [data-testid="unread-badge"]`);
+    await badge.waitFor(PATIENCE);
+    await me.readUpTo(lounge, eventId);
+    await badge.waitFor({ state: 'detached', ...PATIENCE });
+  });
+  await checkCancelled(doorstep, 'leave', async () => {
+    await me.post(`/rooms/${encodeURIComponent(doorstep)}/leave`, {});
+    await page.locator(`[data-room-id="${doorstep}"]`).waitFor({ state: 'detached', ...PATIENCE });
+  });
+  assert.deepEqual(cancelled, [
+    { label: 'read', banners: 0, sounds: 0 },
+    { label: 'leave', banners: 0, sounds: 0 },
+  ]);
 
   // The settings have the notification page back, with its levels.
   await page.getByTestId('account-tab').click();
