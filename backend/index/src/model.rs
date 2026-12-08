@@ -138,6 +138,11 @@ pub enum Progress {
         /// The job's epoch (see [`Job`]).
         #[serde(default)]
         epoch: u64,
+        /// Where this page started (the job's token): the walk goes on
+        /// from here again should the homeserver refuse `token`
+        /// (`Op::JobFailed`).
+        #[serde(default)]
+        from: Option<String>,
     },
     /// A stretch of a room that a sync skipped, being filled.
     Gap {
@@ -357,19 +362,6 @@ pub enum Op {
         /// back.
         #[serde(default)]
         gap: Option<i64>,
-    },
-    /// The oldest message the index has of `room_id`, by its time:
-    /// `Reply::Strings`, empty where it has none.
-    OldestMessage {
-        room_id: String,
-    },
-    /// The walk back through `room_id`'s history, started again from its
-    /// newest event (`Op::JobFailed`), goes on from `token` instead: where
-    /// the history before what the index has begins. Only while the walk
-    /// has not moved since, and is not done.
-    ResumeBack {
-        room_id: String,
-        token: String,
     },
     /// The time of the oldest event the index keeps anything of in
     /// `room_id`, a message, an edit, a reaction or one waiting for its

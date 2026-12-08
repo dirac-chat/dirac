@@ -517,25 +517,6 @@ impl Index {
             } => Reply::Count(u64::from(
                 self.job_failed(&room_id, &error, retry_at, refused, gap)?,
             )),
-            Op::OldestMessage { room_id } => Reply::Strings(
-                self.conn
-                    .query_row(
-                        "SELECT event_id FROM messages WHERE room_id = ?1 ORDER BY ts, id LIMIT 1",
-                        [&room_id],
-                        |r| r.get(0),
-                    )
-                    .optional()?
-                    .into_iter()
-                    .collect(),
-            ),
-            Op::ResumeBack { room_id, token } => {
-                self.conn.execute(
-                    "UPDATE rooms SET back_token = ?2 WHERE room_id = ?1 AND picked = 1 \
-                     AND back_state < 2 AND back_token IS NULL",
-                    params![room_id, token],
-                )?;
-                Reply::Done
-            }
             Op::Oldest { room_id } => Reply::Oldest(self.oldest(&room_id)?),
             Op::SealedOf {
                 session_ids,
@@ -798,9 +779,16 @@ impl Index {
                 room_id,
                 token,
                 done,
+                from,
                 ..
             }) => {
                 tx.execute("DELETE FROM meta WHERE key = ?1", [refused_key(room_id)])?;
+                match from {
+                    Some(from) => set_meta_in(&tx, &back_from_key(room_id), from)?,
+                    None => {
+                        tx.execute("DELETE FROM meta WHERE key = ?1", [back_from_key(room_id)])?;
+                    }
+                }
                 tx.execute(
                     "UPDATE rooms SET back_token = ?2, back_state = ?3, failures = 0, \
                      error = NULL, retry_at = 0, \
@@ -1149,10 +1137,15 @@ impl Index {
                         )?;
                     }
                     None => {
+                        // Where the last page started, once; then the
+                        // newest event.
+                        let from_key = back_from_key(room_id);
+                        let from = meta_in(&tx, &from_key)?;
+                        tx.execute("DELETE FROM meta WHERE key = ?1", [&from_key])?;
                         tx.execute(
-                            "UPDATE rooms SET back_token = NULL WHERE room_id = ?1 \
-                             AND back_state < 2",
-                            [room_id],
+                            "UPDATE rooms SET back_token = CASE WHEN ?2 IS NOT back_token \
+                             THEN ?2 END WHERE room_id = ?1 AND back_state < 2",
+                            params![room_id, from],
                         )?;
                     }
                 }
@@ -1994,6 +1987,11 @@ fn refused_key(room_id: &str) -> String {
     format!("refused:{room_id}")
 }
 
+/// Where the last page of a room's walk back started (`Progress::Back`).
+fn back_from_key(room_id: &str) -> String {
+    format!("back_from:{room_id}")
+}
+
 fn is_redacted(tx: &Transaction<'_>, room_id: &str, event_id: &str) -> Result<bool> {
     tx.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM redacted WHERE event_id = ?1 AND room_id = ?2)",
@@ -2587,6 +2585,7 @@ fn purge(tx: &Transaction<'_>, room_id: &str, tombstones: bool) -> Result<()> {
         tx.execute("DELETE FROM redacted WHERE room_id = ?1", [room_id])?;
     }
     tx.execute("DELETE FROM meta WHERE key = ?1", [refused_key(room_id)])?;
+    tx.execute("DELETE FROM meta WHERE key = ?1", [back_from_key(room_id)])?;
     rebuild_emoji(tx)?;
     Ok(())
 }

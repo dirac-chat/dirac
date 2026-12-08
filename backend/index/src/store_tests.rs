@@ -512,6 +512,7 @@ fn called_off_pages_and_left_rooms_write_nothing() {
             token: Some("t".to_owned()),
             done: false,
             epoch,
+            from: None,
         }),
         joined: Vec::new(),
         seen: u64::MAX,
@@ -841,6 +842,7 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
                 token: Some("t1".to_owned()),
                 done: false,
                 epoch: 1,
+                from: None,
             }),
         )
         .unwrap();
@@ -907,6 +909,7 @@ fn a_picked_room_walks_back_then_fills_what_syncs_skip() {
                 token: None,
                 done: true,
                 epoch: 1,
+                from: None,
             }),
         )
         .unwrap();
@@ -2604,6 +2607,7 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
         token: Some(token.to_owned()),
         done: false,
         epoch: 1,
+        from: None,
     };
     index
         .apply(
@@ -2665,14 +2669,6 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
     // From the newest event, at once, the room's index as it was.
     assert_eq!(back_token(&index), None);
     assert_eq!(
-        index
-            .handle(Op::OldestMessage {
-                room_id: ROOM.to_owned()
-            })
-            .unwrap(),
-        Reply::Strings(ids(&["$5"]))
-    );
-    assert_eq!(
         index.next_job(0).unwrap(),
         Some(Job::Back {
             room_id: ROOM.to_owned(),
@@ -2697,18 +2693,6 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
     assert_eq!(index_room(&index).messages, 2);
     assert_eq!(find(&index, filter("zqxnewest")), ids(&["$9"]));
     assert!(find(&index, filter("zqxdeleted")).is_empty());
-    // Resuming from where the history before the index begins counts only
-    // while the walk has not moved since.
-    let resume = |index: &mut Index, token: &str| {
-        index
-            .handle(Op::ResumeBack {
-                room_id: ROOM.to_owned(),
-                token: token.to_owned(),
-            })
-            .unwrap();
-    };
-    resume(&mut index, "late");
-    assert_eq!(back_token(&index).as_deref(), Some("t2"));
 
     // A stretch to fill whose token is refused starts from the newest
     // event, back to the same head.
@@ -2785,10 +2769,11 @@ fn the_oldest_event_kept_counts_every_kind() {
     );
 }
 
-/// The walk back started again from the newest event goes on from a token
-/// given for it, as long as it has not moved since.
+/// A walk back whose next page the homeserver refuses goes on from where
+/// its last page started, which gives the place after it anew; refused
+/// there too, from the room's newest event.
 #[test]
-fn a_walk_started_again_can_go_on_from_a_token_given() {
+fn a_refused_walk_back_goes_on_from_its_last_page_then_the_newest_event() {
     let mut index = Index::in_memory().unwrap();
     index.pick(ROOM, true).unwrap();
     index
@@ -2800,34 +2785,29 @@ fn a_walk_started_again_can_go_on_from_a_token_given() {
                 token: Some("dead".to_owned()),
                 done: false,
                 epoch: 1,
+                from: Some("alive".to_owned()),
             }),
         )
         .unwrap();
-    for at in 1..=REFUSALS_BEFORE_RESTART {
-        index
-            .handle(Op::JobFailed {
-                room_id: ROOM.to_owned(),
-                error: "refused".to_owned(),
-                retry_at: at,
-                refused: true,
-                gap: None,
-            })
-            .unwrap();
-    }
-    assert_eq!(index_room(&index).progress.back_token, None);
-    index
-        .handle(Op::ResumeBack {
-            room_id: ROOM.to_owned(),
-            token: "before-5".to_owned(),
-        })
-        .unwrap();
+    let refuse = |index: &mut Index, base: u64| {
+        for at in base..base + REFUSALS_BEFORE_RESTART {
+            index
+                .handle(Op::JobFailed {
+                    room_id: ROOM.to_owned(),
+                    error: "refused".to_owned(),
+                    retry_at: at,
+                    refused: true,
+                    gap: None,
+                })
+                .unwrap();
+        }
+    };
+    refuse(&mut index, 1);
     assert_eq!(
-        index.next_job(0).unwrap(),
-        Some(Job::Back {
-            room_id: ROOM.to_owned(),
-            token: Some("before-5".to_owned()),
-            epoch: 1,
-        })
+        index_room(&index).progress.back_token.as_deref(),
+        Some("alive")
     );
+    refuse(&mut index, 100);
+    assert_eq!(index_room(&index).progress.back_token, None);
     assert_eq!(index_room(&index).messages, 1);
 }
