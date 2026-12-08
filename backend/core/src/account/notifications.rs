@@ -1072,10 +1072,21 @@ impl Active {
         // no event of an ignored user.
         let sender = match &event {
             Some(event) => event.sender(),
-            None => match room.load_or_fetch_event(&event_id, None).await {
+            // One request: a banner waits for no retries.
+            None => match room
+                .load_or_fetch_event(
+                    &event_id,
+                    Some(matrix_sdk::config::RequestConfig::default().disable_retry()),
+                )
+                .await
+            {
+                // Deleted since, as the homeserver has it now.
+                Ok(event) if is_redacted(&event) => return false,
                 Ok(event) => event.sender(),
-                Err(error) if super::replies::refused(&error) => return false,
-                Err(_) => None,
+                // Not given, or not known now: the cache was emptied, most
+                // likely by a change of the ignore list, and nothing tells
+                // what the banner may show.
+                Err(_) => return false,
             },
         };
         if let Some(sender) = sender
@@ -1412,9 +1423,10 @@ mod tests {
 
     use super::{Newest, RoomId, Told, is_mute, take_sent};
 
-    /// A banner waiting to be shown is not shown for someone the account
-    /// ignored since: whether the homeserver no longer gives their event, or
-    /// still does.
+    /// A banner waiting to be shown whose event left the cache is shown only
+    /// for what the homeserver gives now: not for someone the account ignored
+    /// since, not for a message deleted since, and not when it cannot be
+    /// asked.
     #[tokio::test(flavor = "multi_thread")]
     async fn no_banner_for_someone_ignored_meanwhile() {
         use dirac_protocol::notifications::CanDeliverParams;
@@ -1438,6 +1450,20 @@ mod tests {
                 Some((200, event("$given", "@other:example.org")))
             } else if path.ends_with("/event/$friendly") {
                 Some((200, event("$friendly", "@friend:example.org")))
+            } else if path.ends_with("/event/$deleted") {
+                let mut deleted = event("$deleted", "@friend:example.org");
+                deleted["content"] = json!({});
+                deleted["unsigned"] = json!({ "redacted_because": {
+                    "type": "m.room.redaction", "event_id": "$redaction",
+                    "sender": "@friend:example.org", "origin_server_ts": 2,
+                    "redacts": "$deleted", "content": { "redacts": "$deleted" },
+                } });
+                Some((200, deleted))
+            } else if path.ends_with("/event/$unreachable") {
+                Some((
+                    502,
+                    json!({ "errcode": "M_UNKNOWN", "error": "bad gateway" }),
+                ))
             } else {
                 None
             }
@@ -1478,6 +1504,11 @@ mod tests {
         };
         assert!(!can("$refused").await, "the homeserver no longer gives it");
         assert!(!can("$given").await, "its sender is ignored");
+        assert!(
+            !can("$deleted").await,
+            "deleted since, as the homeserver says"
+        );
+        assert!(!can("$unreachable").await, "nothing tells what it may show");
         assert!(can("$friendly").await, "someone else's is shown");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
