@@ -2663,6 +2663,7 @@ impl Inner {
         active.keep(spawn(super::crypto::identity_damage_task(active.clone())));
         active.keep(spawn(super::devices::own_keys_task(active.clone())));
         active.keep(spawn(super::backup::auto_restore_task(active.clone())));
+        active.keep(spawn(super::backup::upload_watch_task(active.clone())));
         active.keep(spawn(super::backup::backup_status_task(active.clone())));
         active.verifications.attach(&active);
 

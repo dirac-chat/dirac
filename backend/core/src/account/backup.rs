@@ -46,6 +46,17 @@ const BACKUP_RESTORED: &[u8] = b"dirac.backup_restored";
 const RESTORE_RETRY_FIRST: Duration = Duration::from_secs(30);
 const RESTORE_RETRY_MOST: Duration = Duration::from_secs(30 * 60);
 
+/// How long the upload of room keys to the backup waits before it is tried
+/// again after a failure, one wait after the other; the last one repeats.
+const UPLOAD_RETRY_WAITS: [Duration; 6] = [
+    Duration::from_secs(5),
+    Duration::from_secs(15),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(5 * 60),
+];
+
 use super::{
     Active,
     crypto::{BACKUP_DISABLED, BackupMark, KEY_BACKUP, key_change_error, recovery_error},
@@ -68,11 +79,11 @@ fn backup_state(state: BackupState) -> KeyBackupState {
     }
 }
 
-/// What the upload task last said, as the stream shows it.
+/// What the upload task last said of the keys waiting, as the stream shows
+/// it. Whether the last upload failed is `Restoring::upload_failed`.
 #[derive(Default)]
 struct Upload {
     waiting: u64,
-    failed: bool,
 }
 
 impl Upload {
@@ -80,16 +91,69 @@ impl Upload {
         match state {
             UploadState::Uploading(counts) => {
                 self.waiting = counts.total.saturating_sub(counts.backed_up) as u64;
-                self.failed = false;
             }
-            UploadState::Done => {
-                self.waiting = 0;
-                self.failed = false;
-            }
+            UploadState::Done => self.waiting = 0,
             // Keys that failed to go up still wait.
-            UploadState::Error => self.failed = true,
-            UploadState::Idle => {}
+            UploadState::Error | UploadState::Idle => {}
         }
+    }
+}
+
+/// Follows the upload of room keys to the backup for as long as the account
+/// is active. A failed upload is told once, followed at once by an idle
+/// state, and nothing tries it again until the next room key arrives: so a
+/// failure is recorded here, for every view opened afterwards, and the upload
+/// is tried again after a growing wait (`UPLOAD_RETRY_WAITS`) until one goes
+/// through or the backup is no longer in use. An upload that starts or goes
+/// through meanwhile, for a new room key, ends the failure as well.
+pub(super) async fn upload_watch_task(active: Arc<Active>) {
+    let backups = active.client.encryption().backups();
+    let failed = &active.restoring.upload_failed;
+    let mut uploads = std::pin::pin!(backups.wait_for_steady_state().subscribe_to_progress());
+    loop {
+        match uploads.next().await {
+            None => return,
+            Some(Ok(UploadState::Error)) => {}
+            Some(Ok(UploadState::Uploading(_) | UploadState::Done)) => {
+                failed.set_if_not_eq(false);
+                continue;
+            }
+            Some(_) => continue,
+        }
+        failed.set_if_not_eq(true);
+        let mut waits = UPLOAD_RETRY_WAITS.iter().chain(std::iter::repeat(
+            UPLOAD_RETRY_WAITS.last().expect("there are waits"),
+        ));
+        loop {
+            let wait = *waits.next().expect("the waits repeat");
+            // An upload for a new room key may go through meanwhile.
+            let through = async {
+                while let Some(state) = uploads.next().await {
+                    if matches!(state, Ok(UploadState::Done)) {
+                        return true;
+                    }
+                }
+                false
+            };
+            tokio::select! {
+                through = through => {
+                    if !through {
+                        return;
+                    }
+                    break;
+                }
+                () = sleep(wait) => {}
+            }
+            if !backups.are_enabled().await {
+                break;
+            }
+            tracing::info!("uploading the room keys to the backup again");
+            match backups.wait_for_steady_state().await {
+                Ok(()) => break,
+                Err(error) => tracing::warn!(%error, "the room keys could not be backed up again"),
+            }
+        }
+        failed.set_if_not_eq(false);
     }
 }
 
@@ -107,6 +171,9 @@ pub struct Restoring {
     recovery_error: SharedObservable<Option<RecoveryErrorNotice>>,
     availability: SharedObservable<BackupAvailability>,
     availability_changed: Arc<tokio::sync::Notify>,
+    /// Whether the last upload of room keys to the backup failed, see
+    /// `upload_watch_task`.
+    upload_failed: SharedObservable<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -151,6 +218,7 @@ impl Default for Restoring {
             recovery_error: SharedObservable::new(None),
             availability: SharedObservable::new(BackupAvailability::Unknown),
             availability_changed: Default::default(),
+            upload_failed: SharedObservable::new(false),
         }
     }
 }
@@ -419,6 +487,12 @@ impl Active {
             ),
             boxed(backups.state_stream().map(|_| Change::Other)),
             boxed(self.restoring.status.subscribe().map(|_| Change::Other)),
+            boxed(
+                self.restoring
+                    .upload_failed
+                    .subscribe()
+                    .map(|_| Change::Other),
+            ),
         ]);
         let mut upload = Upload::default();
         let mut last = None;
@@ -432,7 +506,7 @@ impl Active {
             let value = KeyBackup {
                 state: backup_state(backups.state()),
                 waiting: upload.waiting,
-                upload_failed: upload.failed,
+                upload_failed: self.restoring.upload_failed.get(),
                 restore: match restore {
                     RestoreStatus::Loading(progress) => Some(progress),
                     _ => None,

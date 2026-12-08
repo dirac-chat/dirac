@@ -129,6 +129,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A restore of your key backup that a reload or a closed window interrupts goes on where it was, instead of reading every key again.
 - A restore of your key backup counts as finished only once the homeserver has sent every key the backup holds; when it sends only part of them, the restore is tried again instead of leaving the rest of your messages unreadable. An automatic restore also no longer counts as finished when your trust in the device that signed the backup ends during it.
 - Restore Backup in Settings > Devices no longer waits forever when you press it just as Dirac checks the backup by itself.
+- When some message keys could not be backed up, Dirac tries again by itself after a few seconds, then less often, until they are; Settings > Devices says so until then, also when you open it later.
 - On desktop and Android, a message key that your key backup once filed under the wrong room no longer keeps a corrected copy from being restored.
 - Settings > About lists Cinny and its license in Credits.
 - The desktop app opens in your theme from its first frame, with no white or gray window before Dirac appears, and so does the single sign-on window.
