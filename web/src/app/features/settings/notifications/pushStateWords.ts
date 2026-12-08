@@ -2,7 +2,7 @@ import { BackendError, PusherState } from '../../../../backend/protocol.gen';
 
 /**
  * What an account's row says about notifications while Dirac is closed:
- * messages come by push then; invitations wait until Dirac is open. A
+ * messages and invitations come by push then. A
  * device the homeserver could not take for a passing reason (not reached,
  * busy, failing) is offered again while Dirac runs; one it refused, at the
  * next start or when the device's push token changes (`pushers.rs`).

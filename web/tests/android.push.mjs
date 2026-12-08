@@ -16,6 +16,9 @@
 //   came;
 // - a message deleted before its push arrived: nothing shown;
 // - an invitation to each account;
+// - a room becomes read when its message is on screen (after a tap on its
+//   notification, from a closed app and from one in the background), and
+//   stays unread when the launcher opens the app in another room;
 // - a tap opens the right account at the room and the message.
 //
 // Needs a test build with Firebase (`src-tauri/google-services.json` for its
@@ -327,6 +330,154 @@ const passed = (label) => {
   console.log(label);
 };
 
+/** Taps the notification that says `text` in the shade. */
+const tapInShade = async (text) => {
+  awake();
+  shell('cmd statusbar expand-notifications');
+  await until(
+    'the notification in the shade',
+    async () => {
+      shell('uiautomator dump /sdcard/dirac-ui.xml');
+      const node = shell('cat /sdcard/dirac-ui.xml')
+        .split('<node ')
+        .find((n) => n.includes(` text="`) && new RegExp(` text="[^"]*${text}[^"]*"`).test(n));
+      const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
+      if (!bounds) return false;
+      const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
+      shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
+      return true;
+    },
+    30_000
+  );
+};
+
+/** The page shows `room` at `event`, and the message `text` on screen. */
+const opensAt = async (page, room, event, text) => {
+  await until(
+    'the tapped room and message',
+    () =>
+      page.evaluate(
+        ([r, e]) => {
+          const at = decodeURIComponent(window.location.hash);
+          return at.includes(r) && at.includes(e);
+        },
+        [room, event]
+      ),
+    PATIENCE
+  );
+  await page.getByTestId('timeline').getByText(text).waitFor({ timeout: PATIENCE });
+};
+
+/**
+ * The event the account's public read receipt in `room` names, as another
+ * member's client (`viewer`) sees it.
+ */
+const receiptOf = async (viewer, room, user) => {
+  const filter = encodeURIComponent(
+    JSON.stringify({
+      room: {
+        rooms: [room],
+        timeline: { limit: 1 },
+        state: { types: [] },
+        account_data: { types: [] },
+      },
+      presence: { types: [] },
+      account_data: { types: [] },
+    })
+  );
+  const sync = await viewer.get(`/sync?timeout=0&filter=${filter}`);
+  let read;
+  (sync.rooms?.join?.[room]?.ephemeral?.events ?? [])
+    .filter((event) => event.type === 'm.receipt')
+    .forEach((event) =>
+      Object.entries(event.content).forEach(([id, kinds]) => {
+        if (kinds['m.read']?.[user]) read = id;
+      })
+    );
+  return read;
+};
+
+/** What the page shows of `room` of `account`: its row, and the account's Home tile badge. */
+const unreadShown = (page, account, room) =>
+  page.evaluate(
+    ([acc, r]) => {
+      const row = document.querySelector(`[data-room-id="${r}"]`);
+      const group = document.querySelector(`[data-testid="account-group"][data-account="${acc}"]`);
+      const badge = group?.querySelector(
+        ':is([data-testid="home-tab"], [data-testid="account-home"]) [data-testid="unread-badge"]'
+      );
+      return {
+        row: row ? row.getAttribute('data-highlight') === 'true' : undefined,
+        badge: badge ? Number(badge.getAttribute('data-count')) : 0,
+      };
+    },
+    [account, room]
+  );
+
+/** The room list of what the page shows: Back from a room, on a phone. */
+const toList = async (page, room) => {
+  for (let tries = 0; tries < 3; tries += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await page.locator(`[data-room-id="${room}"]`).isVisible()) return;
+    shell('input keyevent KEYCODE_BACK');
+    // eslint-disable-next-line no-await-in-loop
+    await sleep(1_500);
+  }
+};
+
+/** Opens `room` of `account` from the rail and its room list. */
+const openRoomOf = async (page, account, room) => {
+  await toList(page, room);
+  await page
+    .locator(
+      `[data-testid="account-group"][data-account="${account}"] :is([data-testid="home-tab"], [data-testid="account-home"])`
+    )
+    .click({ timeout: PATIENCE });
+  await page.locator(`[data-room-id="${room}"]`).click({ timeout: PATIENCE });
+  await until('the room open', () =>
+    page.evaluate((r) => decodeURIComponent(window.location.hash).includes(r), room)
+  );
+};
+
+const isRead = async (page, account, room, event, how) => {
+  await until(
+    `the read receipt (${how})`,
+    async () => (await receiptOf(writer, room, account)) === event,
+    PATIENCE
+  );
+  await until(
+    `the room's notifications gone (${how})`,
+    async () => !records().some(roomRecord(account, room)),
+    PATIENCE
+  );
+  await toList(page, room);
+  const shownNow = await until(
+    `the room read in the list and on the rail (${how})`,
+    async () => {
+      const now = await unreadShown(page, account, room);
+      return now.row === false && now.badge === 0 && now;
+    },
+    PATIENCE
+  );
+  passed(
+    `read (${how}): receipt seen by the sender, notifications gone, count gone (${JSON.stringify(
+      shownNow
+    )})`
+  );
+};
+
+const staysUnread = async (page, account, room, event, how) => {
+  // Long enough for a read to have been sent.
+  await sleep(10_000);
+  const receipt = await receiptOf(writer, room, account);
+  assert.notEqual(receipt, event, `read without being seen (${how})`);
+  assert.ok(
+    records().some(roomRecord(account, room)),
+    `the notification went without a read (${how})`
+  );
+  passed(`not read (${how}): no receipt for it, its notification stays`);
+};
+
 const cases = async (holder, sender) => {
   shell(`pm clear ${pkg}`);
   if (Number(shell('getprop ro.build.version.sdk')) >= 33) {
@@ -544,19 +695,23 @@ const cases = async (holder, sender) => {
   passed('deleted before its push: nothing shown');
 
   // An invitation to each account, by the room's name, with the app closed.
-  for (const [who, account, name] of [
+  await [
     [mine, me, 'Summit dinner'],
     [second, other, 'Ridge cleanup'],
-  ]) {
-    await closeIfRunning();
-    const invitedTo = await writer.createRoom({ preset: 'private_chat', name });
-    await writer.invite(invitedTo, who.userId);
-    const invitation = await shown(
-      `an invitation for ${account}`,
-      (record) => record.includes(`tag=invites|${account}`) && record.includes(name)
-    );
-    assert.match(invitation, /channel=invitations/);
-  }
+  ].reduce(
+    (before, [who, account, name]) =>
+      before.then(async () => {
+        await closeIfRunning();
+        const invitedTo = await writer.createRoom({ preset: 'private_chat', name });
+        await writer.invite(invitedTo, who.userId);
+        const invitation = await shown(
+          `an invitation for ${account}`,
+          (record) => record.includes(`tag=invites|${account}`) && record.includes(name)
+        );
+        assert.match(invitation, /channel=invitations/);
+      }),
+    Promise.resolve()
+  );
   passed('invitation: shown for each account while the app is closed');
 
   // After a reboot, before the app is opened.
@@ -579,42 +734,47 @@ const cases = async (holder, sender) => {
   // A tap opens the right account at the room and the message.
   const tapped = await writer.send(directOther, 'Tap to see the photos');
   await shown('the message to tap', saying('Tap to see the photos'));
-  awake();
-  shell('cmd statusbar expand-notifications');
-  await until(
-    'the notification in the shade',
-    async () => {
-      shell('uiautomator dump /sdcard/dirac-ui.xml');
-      const node = shell('cat /sdcard/dirac-ui.xml')
-        .split('<node ')
-        .find((n) => / text="[^"]*Tap to see the photos[^"]*"/.test(n));
-      const bounds = node && /bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(node);
-      if (!bounds) return false;
-      const [x1, y1, x2, y2] = bounds.slice(1).map(Number);
-      shell(`input tap ${Math.round((x1 + x2) / 2)} ${Math.round((y1 + y2) / 2)}`);
-      return true;
-    },
-    30_000
-  );
+  await tapInShade('Tap to see the photos');
   page = await attach();
-  await until(
-    'the tapped room and message',
-    () =>
-      page.evaluate(
-        ([room, event]) => {
-          const at = decodeURIComponent(window.location.hash);
-          return at.includes(room) && at.includes(event);
-        },
-        [directOther, tapped]
-      ),
-    PATIENCE
-  );
-  // Only the second account is in that room: it is the one on screen.
-  await page
-    .getByTestId('timeline')
-    .getByText('Tap to see the photos')
-    .waitFor({ timeout: PATIENCE });
+  await opensAt(page, directOther, tapped, 'Tap to see the photos');
   passed('tap: opened the second account at the room and the message');
+
+  // The message on screen: the room is read. Its count goes from the list
+  // and the rail, its notification and every other of the room go, and the
+  // homeserver has the account's receipt, which the sender sees.
+  await isRead(page, other, directOther, tapped, 'tap');
+
+  // Opened from the launcher into another room: nothing of this room is
+  // read. The app opens where it was left: in the first account's chat.
+  await openRoomOf(page, me, direct);
+  await closeIfRunning();
+  const unseen = await writer.send(directOther, 'Sent while you look elsewhere');
+  await shown('a message for later', saying('Sent while you look elsewhere'));
+  shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  page = await attach();
+  await until('the app open at the other room', () =>
+    page.evaluate((room) => decodeURIComponent(window.location.hash).includes(room), direct)
+  );
+  await staysUnread(page, other, directOther, unseen, 'launcher, cold');
+
+  // The same with the app already open in the background: the launcher
+  // brings it back where it was, and the room stays unread; a tap on the
+  // room's notification reads it.
+  shell('input keyevent KEYCODE_HOME');
+  await sleep(2_000);
+  assert.ok(pid(), 'the app runs in the background');
+  const later = await writer.send(directOther, 'And one more while away');
+  await shown('a message while in the background', saying('And one more while away'));
+  shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  await until('the app open at the other room again', () =>
+    page.evaluate((room) => decodeURIComponent(window.location.hash).includes(room), direct)
+  );
+  await staysUnread(page, other, directOther, later, 'launcher, in the background');
+  shell('input keyevent KEYCODE_HOME');
+  await sleep(2_000);
+  await tapInShade('And one more while away');
+  await opensAt(page, directOther, later, 'And one more while away');
+  await isRead(page, other, directOther, later, 'tap, in the background');
 };
 
 const run = async () => {
