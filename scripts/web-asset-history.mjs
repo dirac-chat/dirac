@@ -247,7 +247,8 @@ export async function verifyAssets(origin, { id, paths }, wait = 3000) {
       // Ask the server for the asset, bypassing a stale cached answer.
       const response = await request(origin, `${path}?deployment=${id}`, { method: 'HEAD' });
       const type = response.headers.get('content-type');
-      if (!response.ok || !type || type.startsWith('text/html')) {
+      // Cloudflare omits Content-Type for some assets (such as .tflite).
+      if (!response.ok || type?.startsWith('text/html')) {
         throw new Error(`The previous build's ${path} is unavailable (HTTP ${response.status})`);
       }
     }, wait)

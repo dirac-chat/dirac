@@ -22,6 +22,7 @@ async function fixture(t, target) {
     try {
       const file = live && (await get(path));
       if (!file) return res.writeHead(404).end();
+      if (path.endsWith('.tflite')) return res.writeHead(200).end(file);
       const type = path.endsWith('.json') ? 'application/json' : 'application/octet-stream';
       return res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' }).end(file);
     } catch {
@@ -66,7 +67,8 @@ async function fixture(t, target) {
 
 test('retains the old workers, WASM and call chunks and replaces the entrypoints', async (t) => {
   const { deploy, origin } = await fixture(t, 'staging');
-  await deploy(1, 0);
+  const model = 'public/element-call/assets/model-abcdefgh.tflite';
+  await deploy(1, 0, { extra: { [model]: 'model bytes' } });
   const two = await deploy(2, 1);
   assert.deepEqual(two.retained, [1]);
   assert.equal(await two.read(worker(1)), 'worker 1');
@@ -75,7 +77,7 @@ test('retains the old workers, WASM and call chunks and replaces the entrypoints
   assert.equal(await two.read('index.html'), 'index 2');
   assert.equal(await two.read('sw.js'), 'service worker 2');
   await assert.rejects(two.read(`${worker(1)}.map`), { code: 'ENOENT' });
-  assert.deepEqual(new Set(two.plan.paths), new Set([worker(1), call(1), shared]));
+  assert.deepEqual(new Set(two.plan.paths), new Set([worker(1), call(1), shared, model]));
   await verifyAssets(origin, two.plan, 0);
   await rm(join(two.dir, worker(1)));
   await assert.rejects(verifyAssets(origin, two.plan, 0), /previous build's .* is unavailable/);
