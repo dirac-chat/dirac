@@ -126,6 +126,8 @@ pub(crate) struct Checks {
     /// Rooms a question is asked about again and again for
     /// (`Active::settle_retrying`): one such run per room.
     retrying: HashSet<OwnedRoomId>,
+    #[cfg(test)]
+    clock: Option<Instant>,
 }
 
 /// A run of questions about one room that asks again when one got no
@@ -170,17 +172,27 @@ impl Default for Checks {
             limited_until: None,
             apart: APART,
             retrying: HashSet::new(),
+            #[cfg(test)]
+            clock: None,
         }
     }
 }
 
 impl Checks {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(now) = self.clock {
+            return now;
+        }
+        Instant::now()
+    }
+
     /// Starts a question about a room: not while the account is offline or
     /// the homeserver limits these questions, nor while the room is being
     /// asked about, nor within `apart` of the last question about it unless
     /// it is `urgent` (the room is in doubt, or the account is back online).
     fn begin(&mut self, room_id: &RoomId, offline: bool, urgent: bool) -> bool {
-        let now = Instant::now();
+        let now = self.now();
         if offline
             || self.limited_until.is_some_and(|until| now < until)
             || self.running.contains(room_id)
@@ -209,7 +221,7 @@ impl Checks {
         let wait = matrix
             .retry_after_ms
             .map_or(self.apart, |ms| Duration::from_millis(ms.into()));
-        let until = Instant::now() + wait;
+        let until = self.now() + wait;
         if self.limited_until.is_none_or(|known| known < until) {
             self.limited_until = Some(until);
         }
@@ -217,14 +229,13 @@ impl Checks {
 
     /// Whether the homeserver asked, for now, not to be asked.
     fn is_limited(&self) -> bool {
-        self.limited_until
-            .is_some_and(|until| Instant::now() < until)
+        self.limited_until.is_some_and(|until| self.now() < until)
     }
 
     /// How long the homeserver asked, from now, not to be asked.
     fn limited_for(&self) -> Duration {
         self.limited_until.map_or(Duration::ZERO, |until| {
-            until.saturating_duration_since(Instant::now())
+            until.saturating_duration_since(self.now())
         })
     }
 }
@@ -3100,10 +3111,14 @@ mod tests {
         )
         .await;
         let yard = RoomId::parse(YARD).unwrap();
+        let started = Instant::now();
+        let delay = Duration::from_millis(1500);
+        f.active.checks().clock = Some(started);
         f.active.check_room(&hall()).await.unwrap_err();
+        assert_eq!(f.active.checks().limited_for(), delay);
         // Past the interval between two questions, but not the time given:
         // neither another room, nor a pass, nor a doubt is asked about.
-        apart().await;
+        f.active.checks().clock = Some(started + delay - Duration::from_millis(1));
         assert!(!f.active.check_room(&yard).await.unwrap());
         assert_eq!(
             f.active.reconcile_joined_rooms().await.unwrap(),
@@ -3112,10 +3127,12 @@ mod tests {
                 ..Pass::default()
             }
         );
-        f.sync(YARD, invitation()).await;
-        sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            f.active.settle(&f.room(YARD), false, true).await.unwrap(),
+            Settled::NotAsked
+        );
         assert_eq!(f.asked(), ["ask hall"]);
-        sleep(Duration::from_millis(1000)).await;
+        f.active.checks().clock = Some(started + delay);
         assert!(!f.active.check_room(&yard).await.unwrap());
         assert_eq!(f.asked(), ["ask hall", "ask yard"]);
         f.end().await;
@@ -3133,10 +3150,13 @@ mod tests {
             },
         )
         .await;
+        let started = Instant::now();
+        f.active.checks().clock = Some(started);
         f.active.reconcile_joined_rooms().await.unwrap_err();
+        assert_eq!(f.active.checks().limited_for(), APART_HERE);
         assert!(!f.active.check_room(&hall()).await.unwrap());
         assert_eq!(f.asked(), ["joined_rooms"]);
-        apart().await;
+        f.active.checks().clock = Some(started + APART_HERE);
         assert!(!f.active.check_room(&hall()).await.unwrap());
         assert_eq!(f.asked(), ["joined_rooms", "ask hall"]);
         f.end().await;
