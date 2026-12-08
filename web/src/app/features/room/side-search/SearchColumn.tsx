@@ -1,5 +1,5 @@
 import React, { useMemo, useRef } from 'react';
-import { Box, Header, Scroll, config, toRem } from 'folds';
+import { Box, Header, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { MessageSearch } from '../../message-search';
 import { useRooms } from '../../../hooks/useRooms';
@@ -82,12 +82,30 @@ export function SearchColumn({ room, direct, overlay }: SearchColumnProps) {
             direction="Column"
             style={{ padding: `${config.space.S300} ${config.space.S300} ${config.space.S500}` }}
           >
-            <MessageSearch
-              defaultRoomsFilterName={scopeName === 'space' ? 'Space' : 'Home'}
-              rooms={scope}
-              scrollRef={scrollRef}
-              column={{ onClose: close, onFullPage: fullPage }}
-            />
+            {params.has('mode') ? (
+              <MessageSearch
+                defaultRoomsFilterName={scopeName === 'space' ? 'Space' : 'Home'}
+                rooms={scope}
+                scrollRef={scrollRef}
+                column={{ onClose: close, onFullPage: fullPage }}
+              />
+            ) : (
+              // Opened before anything was searched: the bar above is the whole of it.
+              <Box justifyContent="SpaceBetween" alignItems="Center" gap="200">
+                <Text size="T300" priority="300">
+                  Results show here, beside the room.
+                </Text>
+                <IconButton
+                  size="300"
+                  radii="300"
+                  variant="SurfaceVariant"
+                  aria-label="Close the search"
+                  onClick={close}
+                >
+                  <Icon size="100" src={Icons.Cross} />
+                </IconButton>
+              </Box>
+            )}
           </Box>
         </Scroll>
       </Box>

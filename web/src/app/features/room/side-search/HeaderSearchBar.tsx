@@ -1,4 +1,4 @@
-import React, { FocusEvent, KeyboardEvent, useRef, useState } from 'react';
+import React, { FocusEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import {
   Box,
   Chip,
@@ -110,6 +110,13 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     if (next && (barRef.current?.contains(next) || popRef.current?.contains(next))) return;
     setAnchor(undefined);
   };
+  // Opened from a narrow window's button: focused with its filters showing.
+  useEffect(() => {
+    if (!autoFocus) return;
+    inputRef.current?.focus();
+    showFilters();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const toggleHas = (kind: string) =>
     setHas((kinds) => (kinds.includes(kind) ? kinds.filter((k) => k !== kind) : [...kinds, kind]));
 
@@ -157,8 +164,6 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
         has.map((kind) => chip(`has: ${HAS_NAMES[kind] ?? kind}`, () => toggleHas(kind)))}
       <input
         ref={inputRef}
-        // eslint-disable-next-line jsx-a11y/no-autofocus
-        autoFocus={autoFocus}
         aria-label="Search messages"
         value={text}
         onChange={(event) => setText(event.target.value)}
