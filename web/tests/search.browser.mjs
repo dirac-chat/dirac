@@ -42,7 +42,7 @@ const run = async () => {
   const tide = await friend.send(harbor, 'The tide turns at noon');
   const buoy = await friend.sendEvent(harbor, 'm.room.message', {
     msgtype: 'm.text',
-    body: 'check the buoy',
+    body: 'check the obsolete buoy',
     'm.relates_to': {
       rel_type: 'm.thread',
       event_id: tide,
@@ -192,6 +192,14 @@ const run = async () => {
   // its thread.
   await page.getByTestId('search-tab').click();
   await page.getByText('Message Search', { exact: true }).first().waitFor(PATIENCE);
+  await search('buoy', harbor);
+  const buoyHit = results.filter({ hasText: 'check the beacon buoy' });
+  await buoyHit.getByText('buoy', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await buoyHit.getAttribute('data-event-id'), buoy);
+  assert.equal(await results.count(), 1);
+  await page.locator('input[name="searchInput"]').fill('obsolete');
+  await page.locator('input[name="searchInput"]').press('Enter');
+  await page.getByText(/No results found for/).waitFor(PATIENCE);
   await search('beacon', harbor);
   await groupOf(harbor)
     .getByTestId('search-result')

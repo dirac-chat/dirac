@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { RunCommand } from '../../../backend/hooks';
+import type { EventItem } from '../../../backend/protocol.gen';
 import { countPublicSearch, readPublicSearchPage } from './publicSearch';
 import type { ServerSearchPage } from './publicSearch';
 
@@ -24,9 +25,35 @@ const params = {
   term: 'lighthouse',
   ignoredSenders: [hidden.result.sender],
 };
-const backend = (pages: Record<string, ServerSearchPage>) => {
+const current = (hit: ReturnType<typeof kept>, body: string, edited = false): EventItem => ({
+  id: hit.result.event_id,
+  eventId: hit.result.event_id,
+  sender: hit.result.sender,
+  senderNameAmbiguous: false,
+  ts: hit.result.origin_server_ts,
+  isOwn: false,
+  editable: false,
+  edited,
+  previousContents: [],
+  canReply: false,
+  highlighted: false,
+  body: { t: 'message', eventType: 'm.room.message', content: { msgtype: 'm.text', body } },
+  reactions: [],
+  receipts: [],
+});
+
+const backend = (
+  pages: Record<string, ServerSearchPage>,
+  events: Record<string, EventItem> = {}
+) => {
   const read: string[] = [];
-  const command = (async (_method: string, { query }: { query?: string[][] }) => {
+  const command = (async (
+    method: string,
+    { query, eventId }: { query?: string[][]; eventId?: string }
+  ) => {
+    if (method === 'event.item' && eventId) {
+      return events[eventId] ?? current(kept(eventId.slice(1)), 'a lighthouse');
+    }
     const cursor = query?.[0][1] ?? '';
     read.push(cursor);
     assert.ok(pages[cursor], `unexpected cursor ${cursor}`);
@@ -58,4 +85,51 @@ test('counts only unique visible hits even when the homeserver includes ignored 
     last: { results: [kept('first'), kept('second'), hidden] },
   });
   assert.equal(await countPublicSearch(command, params), 2);
+});
+
+test('drops a hit on replaced text and keeps looking past it', async () => {
+  const stale = kept('stale');
+  const { command } = backend(
+    {
+      '': { count: 8, next_batch: 'last', results: [stale] },
+      last: { results: [kept('tail')] },
+    },
+    { $stale: current(stale, 'a sailboat', true) }
+  );
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  assert.deepEqual(
+    page.results?.map(({ result }) => result.event_id),
+    ['$tail']
+  );
+  assert.equal(page.count, 8);
+  assert.equal(await countPublicSearch(command, params), 1);
+});
+
+test('shows only the current text and original identity for hits on both the original and an edit', async () => {
+  const original = kept('original');
+  const replacement = {
+    ...kept('replacement'),
+    result: {
+      ...kept('replacement').result,
+      content: {
+        body: '* a lighthouse',
+        'm.new_content': { body: 'a lighthouse' },
+        'm.relates_to': { rel_type: 'm.replace', event_id: original.result.event_id },
+      },
+    },
+  };
+  const { command } = backend(
+    { '': { count: 7, results: [replacement, original] } },
+    { $original: { ...current(original, 'a lighthouse with a bell', true), threadRoot: '$root' } }
+  );
+  const page = await readPublicSearchPage(command, { ...params, ignoredSenders: [] });
+  assert.equal(page.results?.length, 1);
+  assert.equal(page.results?.[0].result.event_id, original.result.event_id);
+  assert.equal(page.results?.[0].result.content.body, 'a lighthouse with a bell');
+  assert.deepEqual(page.results?.[0].result.content['m.relates_to'], {
+    rel_type: 'm.thread',
+    event_id: '$root',
+  });
+  assert.deepEqual(page.highlights, ['lighthouse']);
+  assert.equal(page.count, 7);
 });

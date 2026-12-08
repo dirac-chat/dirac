@@ -631,7 +631,21 @@ export function MessageSearch({
   // What a refresh that failed would have replaced is not shown either, nor
   // anything while the search cannot run.
   const data = isRefetchError || !searchEnabled ? undefined : found;
-  const groups = useMemo(() => data?.pages.flatMap((result) => result.groups) ?? [], [data]);
+  const groups = useMemo(() => {
+    const all = data?.pages.flatMap((result) => result.groups) ?? [];
+    if (searchMode === 'encrypted') return all;
+    const seen = new Set<string>();
+    return all
+      .map((group) => ({
+        ...group,
+        items: group.items.filter(({ event }) => {
+          if (seen.has(event.event_id)) return false;
+          seen.add(event.event_id);
+          return true;
+        }),
+      }))
+      .filter(({ items }) => items.length > 0);
+  }, [data, searchMode]);
   const unencryptedTotalCount = data?.pages[0]?.totalCount;
   const displayedTotalCount =
     searchMode === 'unencrypted' && !countResults ? unencryptedTotalCount : totalResultCount;
