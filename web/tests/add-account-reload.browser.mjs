@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually } from './support/homeserver.mjs';
+import { holdRequests } from './support/matrixProxy.mjs';
 import { ssoGate } from './support/ssoGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -30,7 +31,10 @@ const HOLD_MS = 4000;
 const scrubbed = (text) => String(text).replace(/loginToken=[^&#\s]*/g, 'loginToken=(hidden)');
 
 const holds = new Map();
-const gate = await ssoGate(homeserver, accounts[2], { holdLogin: (user) => holds.get(user) });
+const heldAnswers = new Map();
+const gate = await ssoGate(homeserver, accounts[2], {
+  holdLogin: (user) => heldAnswers.get(user)?.() ?? holds.get(user),
+});
 
 const row = (page, roomId) => page.locator(`[data-room-id="${roomId}"]`);
 
@@ -303,10 +307,21 @@ const cases = {
     const before = (await deviceIds(them)).length;
     const dialog = await openAddAccount(page);
     await pickGate(page, dialog);
-    holds.set(second.user, HOLD_MS);
-    await signIn(dialog, second);
-    await sleep(800);
-    await cancelInFlight(page);
+    let held = false;
+    const answer = holdRequests();
+    heldAnswers.set(second.user, () => {
+      held = true;
+      return answer.pending;
+    });
+    try {
+      await signIn(dialog, second);
+      // The homeserver made the device and the app still awaits its answer.
+      await eventually(() => held, PATIENCE);
+      await cancelInFlight(page);
+    } finally {
+      answer.release();
+      heldAnswers.delete(second.user);
+    }
     await sleep(HOLD_MS + 2000);
     await stillSignedIn(page, first, 'another account canceled');
     await settlesAt(them, before, 'the canceled session of another account');

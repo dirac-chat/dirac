@@ -1,8 +1,8 @@
 // Keeps Matrix requests on the test homeserver and supplies a local identity
 // provider. The provider's one fixture token signs in a throwaway account.
 // `holdLogin(user)`, when given, says how many milliseconds the answer to a
-// login of `user` waits after the homeserver gave it: the session exists on
-// the homeserver while the app still waits for it.
+// login of `user` waits after the homeserver gave it, or a promise to await.
+// The session exists on the homeserver while the app still waits for it.
 import http from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,7 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 /**
  * @param {string} upstream
  * @param {{ user: string, password: string }} account
- * @param {{ holdLogin?: (user: string | undefined) => number | undefined }} [options]
+ * @param {{ holdLogin?: (user: string | undefined) => number | Promise<void> | undefined }} [options]
  */
 export const ssoGate = async (upstream, account, { holdLogin } = {}) => {
   const token = 'fixture-token';
@@ -62,7 +62,11 @@ export const ssoGate = async (upstream, account, { holdLogin } = {}) => {
           });
           const answer = await response.text();
           const hold = holdLogin?.(login.identifier?.user) ?? 0;
-          if (hold > 0) await sleep(hold);
+          if (typeof hold === 'number') {
+            if (hold > 0) await sleep(hold);
+          } else {
+            await hold;
+          }
           outgoing.writeHead(response.status, { ...headers, 'content-type': 'application/json' });
           outgoing.end(answer);
           return;
