@@ -116,6 +116,13 @@ const extraKeys = (publicKey, rooms, count) => {
  */
 let added = {};
 const downloads = [];
+/**
+ * While set, the gate holds its answer to a download of the whole backup
+ * until the suite lets it go, so that the status is open before the
+ * restore after the reload goes on.
+ */
+let holding;
+let asked = 0;
 /** The restore's checks of the backup's version, and those failed once. */
 const REFUSED_CHECKS = [];
 let checks = 0;
@@ -177,8 +184,13 @@ const gate = http.createServer((request, response) => {
           rooms[room] ??= { sessions: {} };
           Object.assign(rooms[room].sessions, sessions);
         });
-        downloads.push(Date.now());
-        answer(200, { rooms });
+        const send = () => {
+          downloads.push(Date.now());
+          answer(200, { rooms });
+        };
+        asked += 1;
+        if (holding) holding.then(send);
+        else send();
       });
     }
   );
@@ -360,7 +372,20 @@ const run = async () => {
     { timeout: 300_000, every: 100 }
   );
   console.log('Resume: reloading with keys stored', before);
+  /** @type {() => void} */
+  let release = () => {};
+  holding = new Promise((resolve) => {
+    release = () => resolve(undefined);
+  });
   await second.reload();
+  await eventually(async () => asked > 1, PATIENCE);
+  // The status is opened while the backup's answer waits; then it is sent.
+  await eventually(async () => {
+    await openStatus();
+    return (await second.getByTestId('message-keys-dialog').count()) > 0;
+  }, PATIENCE);
+  holding = undefined;
+  release();
   await eventually(async () => downloads.length > 1, PATIENCE);
   const seen = [];
   await eventually(
