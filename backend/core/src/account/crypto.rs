@@ -675,19 +675,53 @@ impl Active {
                 other => recovery_error(other),
             })?;
         // Read after the recovery, which takes the account's keys in anew:
-        // whatever this device was verified by before may be gone.
-        if self.own_device_verified().await != Some(true)
-            && !self
-                .client
-                .encryption()
-                .cross_signing_status()
-                .await
-                .is_some_and(|status| status.has_self_signing)
-        {
-            return Err(BackendError::new(
+        // whatever this device was verified by before may be gone. Success
+        // means this device is verified now, its signature taken in, and
+        // the homeserver's word on our keys, asked again, agrees.
+        // This recovery's own answer, not an earlier one: without it the
+        // proof is not known.
+        let unchecked = || {
+            BackendError::new(
                 ErrorCode::NotFound,
-                "This Recovery Key opened recovery, but it could not verify this device. Use another device to verify it.",
-            ));
+                "This Recovery Key opened recovery, but this device's verification could not be checked. Try again.",
+            )
+        };
+        if self.ask_own_keys().await.is_none() {
+            return Err(unchecked());
+        }
+        let encryption = self.client.encryption();
+        let signed = matches!(
+            encryption.get_own_device().await,
+            Ok(Some(device)) if device.is_cross_signed_by_owner()
+        );
+        match self.own_device_verified().await {
+            Some(true) => {}
+            // Signed, by an identity the recovery did not prove: it held
+            // not all of its keys.
+            Some(false) if signed => {
+                return Err(BackendError::new(
+                    ErrorCode::NotFound,
+                    "This Recovery Key opened recovery, but it could not verify this device. Use another device to verify it.",
+                ));
+            }
+            Some(false)
+                if encryption
+                    .cross_signing_status()
+                    .await
+                    .is_some_and(|status| status.has_self_signing) =>
+            {
+                return Err(BackendError::new(
+                    ErrorCode::NotFound,
+                    "This Recovery Key opened recovery, but this device could not be signed with it. Try again.",
+                ));
+            }
+            Some(false) => {
+                return Err(BackendError::new(
+                    ErrorCode::NotFound,
+                    "This Recovery Key opened recovery, but it could not verify this device. Use another device to verify it.",
+                ));
+            }
+            None => return Err(unchecked()),
         }
         // Emoji usage v1.9.3 kept in secret storage, which the backup key
         // does not open.

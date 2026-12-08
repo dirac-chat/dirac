@@ -268,6 +268,15 @@ pub(crate) struct Active {
     pub identity_damaged: SharedObservable<bool>,
     /// See `Session::identity_missing`.
     pub identity_missing: SharedObservable<bool>,
+    /// The last complete answer of the homeserver about the account's own
+    /// keys, from any of this backend's key queries, and the ticket of the
+    /// query it answered: an answer that contradicts this device's own keys
+    /// withdraws its verification, see `Active::own_device_verification()`.
+    pub served_own_keys: std::sync::Mutex<devices::OwnKeysEvidence>,
+    pub served_own_keys_answers: SharedObservable<u64>,
+    /// Numbers the account's own-key queries in the order they are sent,
+    /// see `Active::ask_own_keys()`.
+    pub own_keys_tickets: std::sync::atomic::AtomicU64,
     /// The new recovery key of a reset, while it waits to be kept, for
     /// another window to show, see `crypto.stagedRecoveryKey`.
     pub staged_reset_key: std::sync::Mutex<Option<dirac_protocol::crypto::RecoveryKey>>,

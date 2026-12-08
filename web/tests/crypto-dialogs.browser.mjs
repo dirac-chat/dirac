@@ -349,14 +349,18 @@ try {
 
   // This device verified the other one, and lost its own verification
   // before the end: the end says the other device is verified only once its
-  // row says so now.
+  // row says so now, for the keys the verification compared.
   const verifier = await open('verification');
-  const otherFlow = shown({ flowId: 'verifies-other', incoming: false });
+  const otherFlow = shown({
+    flowId: 'verifies-other',
+    incoming: false,
+    otherDeviceKey: 'OTHERKEY',
+  });
   await show(verifier, otherFlow);
   await verifier.getByText('Waiting for your other device', { exact: false }).waitFor(PATIENCE);
   await verifier.evaluate(() => {
     window.cryptoDialogs.session({ verified: false });
-    window.cryptoDialogs.device('OTHERDEVICE', { verified: false });
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: false, ed25519Key: 'OTHERKEY' });
   });
   await show(verifier, { ...otherFlow, phase: 'done' });
   await verifier.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
@@ -368,8 +372,22 @@ try {
   );
   await verifier.getByText('Could not check whether', { exact: false }).waitFor(PATIENCE);
   assert.equal(await claim.count(), 0);
+  // Another device took the ID since, with other keys, and is verified: its
+  // badge is not the compared device's.
   await verifier.evaluate(() =>
-    window.cryptoDialogs.device('OTHERDEVICE', { verified: true, verificationError: false })
+    window.cryptoDialogs.device('OTHERDEVICE', {
+      verified: true,
+      verificationError: false,
+      ed25519Key: 'NEWKEY',
+    })
+  );
+  await verifier.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  );
+  assert.equal(await claim.count(), 0, 'no claim for a device that took the ID');
+  await verifier.getByText('Could not check whether', { exact: false }).waitFor(PATIENCE);
+  await verifier.evaluate(() =>
+    window.cryptoDialogs.device('OTHERDEVICE', { ed25519Key: 'OTHERKEY' })
   );
   await claim.waitFor(PATIENCE);
 
@@ -727,9 +745,7 @@ try {
   await completedBeforeRole.getByRole('button', { name: 'Done' }).waitFor(PATIENCE);
   await checking.waitFor(PATIENCE);
   await completedBeforeRole.evaluate(() => window.cryptoDialogs.session({ verified: true }));
-  await completedBeforeRole
-    .getByText('This device is verified.', { exact: true })
-    .waitFor(PATIENCE);
+  await completedBeforeRole.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
   assert.equal(
     await completedBeforeRole.getByText(/It can read your encrypted messages now/).count(),
     0

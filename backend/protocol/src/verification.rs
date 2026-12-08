@@ -110,6 +110,12 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub other_device_name: Option<String>,
+    /// The Ed25519 key of the device on the other side, unpadded base64, as
+    /// the verification compared it: a device that took its ID since has
+    /// other keys.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub other_device_key: Option<String>,
     pub phase: VerificationPhase,
     /// In the `ready` phase: a code for the other side to scan, when it can.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -44,10 +44,17 @@ pub struct Device {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub has_keys: Option<bool>,
-    /// Signed by the account's own identity: the account vouches for it.
+    /// Signed by the account's own identity, as this device holds it
+    /// verified: the account vouches for it. Read from the homeserver's
+    /// current answer, checked against the keys this device holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub verified: Option<bool>,
+    /// The device's Ed25519 key, unpadded base64, that `verified` is about:
+    /// once it is known, and the same as the keys this device holds for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ed25519_key: Option<String>,
     /// The latest key lookup failed. Unknown trust fields are omitted.
     #[serde(default)]
     pub verification_error: bool,

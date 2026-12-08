@@ -1,6 +1,6 @@
 //! The devices the account is logged in on.
 
-use std::time::Duration;
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use dirac_protocol::BackendError;
 use dirac_protocol::devices::{
@@ -12,6 +12,7 @@ use futures_util::{
     stream::{self, select_all},
 };
 use matrix_sdk::{
+    encryption::identities::UserIdentity,
     ruma::{
         DeviceId, OwnedDeviceId, UserId,
         api::client::{
@@ -21,6 +22,10 @@ use matrix_sdk::{
         },
     },
     sleep::sleep,
+};
+use matrix_sdk_base::crypto::{
+    DeviceData,
+    types::{DeviceKeys, SelfSigningPubkey},
 };
 use serde_json::Value;
 use tokio::sync::broadcast::{self, error::RecvError};
@@ -56,49 +61,79 @@ impl Active {
         result
     }
 
-    async fn devices(&self) -> Result<Vec<Device>> {
-        let listed = self.listed_devices().await?;
-        // What the homeserver serves now, asked on every read: a row is
-        // verified only while the keys this device stores are the ones
-        // served, so that a device ID used again after a reset, or keys the
-        // SDK has not taken in yet, never show the stored badge.
-        let served = match self
+    /// Asks the homeserver for the account's keys. A complete answer is kept
+    /// as the latest word on them (`Active::served_own_keys`) unless one to
+    /// a query sent later was kept already: answers that arrive out of order
+    /// never move the evidence back. Returns the latest word after this
+    /// answer, or `None` when the homeserver did not answer, or answered
+    /// with a failure for our server.
+    pub(super) async fn ask_own_keys(&self) -> Option<Arc<ServedKeys>> {
+        let ticket = self
+            .own_keys_tickets
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        let response = match self
             .client
             .send(self.own_keys_request())
             .with_request_config(super::auth::at_once())
             .await
         {
-            Ok(response)
-                if !response
-                    .failures
-                    .contains_key(self.user_id.server_name().as_str()) =>
-            {
-                Some(ServedKeys::of(&response, &self.user_id))
-            }
-            Ok(_) => None,
+            Ok(response) => response,
             Err(error) => {
                 tracing::debug!(%error, "could not ask for the account's keys");
-                None
+                return None;
             }
         };
+        if response
+            .failures
+            .contains_key(self.user_id.server_name().as_str())
+        {
+            return None;
+        }
+        let served = Arc::new(ServedKeys::of(&response, &self.user_id));
+        let (latest, kept) = {
+            let mut evidence = self.served_own_keys.lock().unwrap();
+            let kept = ticket > evidence.ticket;
+            if kept {
+                evidence.ticket = ticket;
+                evidence.answer = Some(served);
+            }
+            (evidence.answer.clone(), kept)
+        };
+        if kept {
+            self.served_own_keys_answers.set(ticket);
+        }
+        latest
+    }
+
+    /// The rows, read under the latest answer about our keys; `read_under`
+    /// is given its ticket as soon as it is kept, before anything waits,
+    /// so that the list's own answer does not count as a newer one.
+    async fn devices(&self, read_under: &std::sync::atomic::AtomicU64) -> Result<Vec<Device>> {
+        let listed = self.listed_devices().await?;
+        // What the homeserver serves now, asked on every read: a row is
+        // verified only while that answer says so, read against the keys this
+        // device holds, so that a device ID used again after a reset, or keys
+        // the SDK has not taken in yet, never show a badge of the past.
+        let served = self.ask_own_keys().await;
+        read_under.store(
+            self.served_own_keys.lock().unwrap().ticket,
+            std::sync::atomic::Ordering::SeqCst,
+        );
         // Read after the answer: what the SDK took in from it, or from an
-        // earlier one, is compared with it.
+        // earlier one, is compared with it. One read of the identity is the
+        // anchor every row is checked against.
         let encryption = self.client.encryption();
         let keys = encryption.get_user_devices(&self.user_id).await;
         let identity = encryption.get_user_identity(&self.user_id).await;
-        let stored_identity = identity.as_ref().map(|identity| {
-            identity.as_ref().map(|identity| StoredIdentity {
-                master: identity
-                    .master_key()
-                    .get_first_key()
-                    .map(|key| key.to_base64()),
-                self_signing: identity
-                    .self_signing_key()
-                    .get_first_key()
-                    .map(|key| key.to_base64()),
-            })
-        });
+        let anchor = identity
+            .as_ref()
+            .map(|identity| identity.as_ref().map(Anchor::of));
         let identity_missing = self.identity_missing.get();
+        // This device vouches for others only while it is verified itself,
+        // as the session says now: under the answer just kept, whose
+        // contradiction of this device's keys withdraws every badge.
+        let vouching = self.own_device_verified().await == Some(true);
         let current = self.client.device_id();
         Ok(listed
             .into_iter()
@@ -108,14 +143,24 @@ impl Active {
                         .filter(|device| !device.is_deleted())
                         .map(|device| StoredDevice {
                             ed25519: device.ed25519_key().map(|key| key.to_base64()),
-                            signed: device.is_cross_signed_by_owner(),
+                            body: signed_body(device.as_device_keys()),
                         })
                 });
+                let served = served.as_ref().map(|served| Served {
+                    master: served.master.as_deref(),
+                    self_signing: served.self_signing.as_deref(),
+                    row: served.devices.get(device.device_id.as_str()).map(|row| {
+                        row.as_seen_under(anchor.as_ref().ok().and_then(Option::as_ref))
+                    }),
+                });
                 let trust = row_trust(
-                    device.device_id.as_str(),
-                    served.as_ref(),
+                    served,
                     stored.as_ref().map_err(|_| ()),
-                    stored_identity.as_ref().map_err(|_| ()),
+                    anchor
+                        .as_ref()
+                        .map(|anchor| anchor.as_ref().map(|anchor| anchor.stored(vouching)))
+                        .as_ref()
+                        .map_err(|_| ()),
                     identity_missing,
                 );
                 Device {
@@ -127,6 +172,7 @@ impl Active {
                     has_keys: trust.has_keys,
                     verified: trust.verified,
                     verification_error: trust.error,
+                    ed25519_key: trust.key,
                 }
             })
             .collect())
@@ -135,21 +181,38 @@ impl Active {
     pub(super) async fn devices_stream(&self, emitter: &Emitter) -> Result<()> {
         let encryption = self.client.encryption();
         let own = self.user_id.clone();
+        // The ticket of the answer about our keys the list was last read
+        // under, see `Active::ask_own_keys()`.
+        let read_under = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut changes = select_all([
             boxed(
                 futures_util::stream::iter(encryption.devices_stream().await.ok())
                     .flatten()
                     .filter_map(move |updates| {
-                        // The SDK omits removed devices from these maps.
                         let affects_own = updates.new.contains_key(&own)
                             || updates.changed.contains_key(&own)
-                            || (updates.new.is_empty() && updates.changed.is_empty());
+                            || updates.deleted.contains_key(&own)
+                            || (updates.new.is_empty()
+                                && updates.changed.is_empty()
+                                && updates.deleted.is_empty());
                         async move { affects_own.then_some(true) }
                     }),
             ),
             boxed(self.device_trust_changes().await.map(|_| true)),
             boxed(self.identity_missing.subscribe().map(|_| true)),
             boxed(changes(self.devices_changed.subscribe()).map(|_| false)),
+            // An answer about our keys that another part of the account kept
+            // after the one this list was read under (the account's own
+            // asks, a recovery): the list is read again under it.
+            boxed({
+                let read_under = read_under.clone();
+                self.served_own_keys_answers
+                    .subscribe()
+                    .filter_map(move |ticket| {
+                        let newer = ticket > read_under.load(std::sync::atomic::Ordering::SeqCst);
+                        async move { newer.then_some(false) }
+                    })
+            }),
         ]);
 
         let mut snapshot = DeviceList {
@@ -158,36 +221,46 @@ impl Active {
         };
         clear_device_trust(&mut snapshot.devices);
         emitter.snap(&snapshot);
-        let mut unresolved_wait = RETRY;
+        let mut backoff = RETRY;
+        let mut ingest = false;
         loop {
             let change = tokio::select! {
                 biased;
                 change = changes.next() => change,
-                result = self.devices() => {
+                result = async {
+                    // A retry asks the SDK to take the account's keys in first:
+                    // what lags behind the homeserver settles that way, and
+                    // only a conflict the SDK keeps stays unresolved.
+                    if std::mem::take(&mut ingest) {
+                        let _ = self.client.encryption().request_user_identity(&self.user_id).await;
+                    }
+                    self.devices(&read_under).await
+                } => {
                     self.publish_devices(emitter, &mut snapshot, result);
-                    let failed = snapshot.status == DeviceListStatus::Error
+                    // A failure, or a row whose keys are unresolved, is looked
+                    // at again less and less often, up to every five minutes:
+                    // one the SDK keeps in conflict does not resolve by
+                    // itself.
+                    let again = snapshot.status == DeviceListStatus::Error
                         || snapshot.devices.iter().any(|device| {
-                            device.verification_error || device.has_keys.is_none()
+                            device.verification_error
+                                || device.has_keys.is_none()
+                                || (device.has_keys == Some(true) && device.verified.is_none())
                         });
-                    // Keys the SDK has not taken in yet settle with its next
-                    // key query, which wakes this loop; a conflict it keeps
-                    // may last, so it is looked at again less and less often.
-                    let unresolved = snapshot.devices.iter().any(|device| {
-                        device.has_keys == Some(true) && device.verified.is_none()
+                    let wait = again.then(|| {
+                        let wait = backoff;
+                        backoff = (backoff * 2).min(LONGEST_RETRY);
+                        wait
                     });
-                    let wait = if failed {
-                        Some(RETRY)
-                    } else if unresolved {
-                        let wait = unresolved_wait;
-                        unresolved_wait = (unresolved_wait * 2).min(UNRESOLVED_LONGEST);
-                        Some(wait)
-                    } else {
-                        unresolved_wait = RETRY;
-                        None
-                    };
+                    if wait.is_none() {
+                        backoff = RETRY;
+                    }
                     tokio::select! {
                         change = changes.next() => change,
-                        () = sleep(wait.unwrap_or_default()), if wait.is_some() => Some(false),
+                        () = sleep(wait.unwrap_or_default()), if wait.is_some() => {
+                            ingest = true;
+                            Some(false)
+                        }
                     }
                 }
             };
@@ -386,27 +459,121 @@ fn clear_device_trust(devices: &mut [Device]) {
     for device in devices {
         device.has_keys = None;
         device.verified = None;
+        device.ed25519_key = None;
         device.verification_error = false;
     }
 }
 
-/// How soon a failed read of the list or its keys is tried again, and the
-/// first wait while a row's keys are unresolved.
+/// How soon a failed or unresolved read of the list or its keys is tried
+/// again, at first.
 const RETRY: Duration = Duration::from_secs(5);
-/// The longest wait while a row's keys stay unresolved.
-const UNRESOLVED_LONGEST: Duration = Duration::from_secs(300);
+/// The longest wait between such tries.
+const LONGEST_RETRY: Duration = Duration::from_secs(300);
 
 /// What the homeserver served of the account's keys in one completed key
-/// query: each device's Ed25519 key (`None` for a device served without
-/// one), and the identity's master and self-signing keys, unpadded base64.
+/// query: each device, and the identity's master and self-signing keys,
+/// unpadded base64.
 #[derive(Debug, Default)]
-struct ServedKeys {
-    devices: std::collections::HashMap<String, Option<String>>,
+pub(crate) struct ServedKeys {
+    devices: HashMap<String, ServedDevice>,
     master: Option<String>,
     self_signing: Option<String>,
 }
 
+/// The latest complete answer about the account's own keys, and the number
+/// of the query it answered, see `Active::ask_own_keys()`.
+#[derive(Debug, Default)]
+pub(crate) struct OwnKeysEvidence {
+    pub(super) ticket: u64,
+    pub(super) answer: Option<Arc<ServedKeys>>,
+}
+
+/// One device as served.
+#[derive(Debug, Default)]
+struct ServedDevice {
+    /// Its Ed25519 key, as served.
+    ed25519: Option<String>,
+    /// Its keys, when they carry its own valid signature and the user and
+    /// device ID they are served under.
+    keys: Option<DeviceKeys>,
+}
+
+/// What a device's own signature covers: its keys without the signatures
+/// and what servers add unsigned. Two records with the same Ed25519 key can
+/// differ in it, in their Curve25519 key for one.
+fn signed_body(keys: &DeviceKeys) -> Option<Value> {
+    let mut body = serde_json::to_value(keys).ok()?;
+    let fields = body.as_object_mut()?;
+    fields.remove("signatures");
+    fields.remove("unsigned");
+    Some(body)
+}
+
+/// Whether the cross-signing key `key`, as served, belongs to `user_id`, is
+/// for `usage`, and, for a subkey, carries a valid signature of the master
+/// key `master`, unpadded base64.
+fn served_key_is(key: &Value, user_id: &UserId, usage: &str, master: Option<&str>) -> bool {
+    use matrix_sdk_base::crypto::vodozemac::{Ed25519PublicKey, Ed25519Signature};
+    let typed = key["user_id"] == user_id.as_str()
+        && key["usage"]
+            .as_array()
+            .is_some_and(|usages| usages.iter().any(|u| u == usage));
+    let Some(master) = master else {
+        return typed;
+    };
+    let Some(signature) = key["signatures"][user_id.as_str()][format!("ed25519:{master}")].as_str()
+    else {
+        return false;
+    };
+    let mut body = key.clone();
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("signatures");
+        fields.remove("unsigned");
+    }
+    let (Ok(canonical), Ok(master), Ok(signature)) = (
+        matrix_sdk::ruma::CanonicalJsonValue::try_from(body),
+        Ed25519PublicKey::from_base64(master),
+        Ed25519Signature::from_base64(signature),
+    ) else {
+        return false;
+    };
+    typed
+        && master
+            .verify(canonical.to_string().as_bytes(), &signature)
+            .is_ok()
+}
+
+impl ServedDevice {
+    /// The device as a row reads it: whether its served record, the very one
+    /// whose key the row compares, is signed by the self-signing key of the
+    /// identity this device holds (`anchor`).
+    fn as_seen_under(&self, anchor: Option<&Anchor>) -> ServedRow {
+        ServedRow {
+            ed25519: self.ed25519.clone(),
+            body: self.keys.as_ref().and_then(signed_body),
+            valid: self.keys.is_some(),
+            signed: self
+                .keys
+                .as_ref()
+                .zip(anchor)
+                .is_some_and(|(keys, anchor)| {
+                    anchor.self_signing_key.verify_device_keys(keys).is_ok()
+                }),
+        }
+    }
+}
+
 impl ServedKeys {
+    /// Whether this answer serves the device `device_id` with its own valid
+    /// signature and the very record `stored`, every signed key and field.
+    pub(super) fn serves_record(&self, device_id: &str, stored: &DeviceKeys) -> bool {
+        self.devices
+            .get(device_id)
+            .and_then(|device| device.keys.as_ref())
+            .and_then(signed_body)
+            .is_some_and(|served| Some(served) == signed_body(stored))
+    }
+
     fn of(response: &get_keys::v3::Response, user_id: &UserId) -> Self {
         fn json<T>(raw: &matrix_sdk::ruma::serde::Raw<T>) -> Value {
             serde_json::from_str(raw.json().get()).unwrap_or_default()
@@ -419,27 +586,78 @@ impl ServedKeys {
                 _ => None,
             }
         }
+        let master = response
+            .master_keys
+            .get(user_id)
+            .map(json)
+            .filter(|key| served_key_is(key, user_id, "master", None))
+            .and_then(|key| only_key(&key));
         Self {
             devices: response
                 .device_keys
                 .get(user_id)
                 .into_iter()
                 .flatten()
-                .map(|(device_id, keys)| {
-                    let ed25519 = json(keys)["keys"][format!("ed25519:{device_id}")]
+                .map(|(device_id, raw)| {
+                    let ed25519 = json(raw)["keys"][format!("ed25519:{device_id}")]
                         .as_str()
                         .map(ToOwned::to_owned);
-                    (device_id.to_string(), ed25519)
+                    let keys = raw.deserialize_as::<DeviceKeys>().ok().filter(|keys| {
+                        keys.user_id == *user_id
+                            && keys.device_id == *device_id
+                            && DeviceData::try_from(keys).is_ok()
+                    });
+                    (device_id.to_string(), ServedDevice { ed25519, keys })
                 })
                 .collect(),
-            master: response
-                .master_keys
-                .get(user_id)
-                .and_then(|key| only_key(&json(key))),
+            // A served self-signing key counts only as the subkey of the
+            // served master key: an identity served without that link, or
+            // with keys of another user or use, is not the stored one.
+            master: master.clone(),
             self_signing: response
                 .self_signing_keys
                 .get(user_id)
-                .and_then(|key| only_key(&json(key))),
+                .map(json)
+                .filter(|key| served_key_is(key, user_id, "self_signing", master.as_deref()))
+                .and_then(|key| only_key(&key)),
+        }
+    }
+}
+
+/// The account's identity, as one read of the crypto store has it: what
+/// every row of a read is checked against.
+struct Anchor {
+    master: Option<String>,
+    self_signing: Option<String>,
+    self_signing_key: SelfSigningPubkey,
+    /// This device holds the identity as verified: signed by a key of it,
+    /// or verified by the user here, see `Active::own_device_verification()`.
+    trusted: bool,
+}
+
+impl Anchor {
+    fn of(identity: &UserIdentity) -> Self {
+        Self {
+            master: identity
+                .master_key()
+                .get_first_key()
+                .map(|key| key.to_base64()),
+            self_signing: identity
+                .self_signing_key()
+                .get_first_key()
+                .map(|key| key.to_base64()),
+            self_signing_key: identity.self_signing_key().clone(),
+            trusted: identity.is_verified(),
+        }
+    }
+
+    /// The identity as a row reads it; `vouching`: this device is verified
+    /// now, see `Active::own_device_verified()`.
+    fn stored(&self, vouching: bool) -> StoredIdentity {
+        StoredIdentity {
+            master: self.master.clone(),
+            self_signing: self.self_signing.clone(),
+            trusted: self.trusted && vouching,
         }
     }
 }
@@ -448,8 +666,8 @@ impl ServedKeys {
 #[derive(Debug)]
 struct StoredDevice {
     ed25519: Option<String>,
-    /// Signed by the self-signing key of the identity the SDK stores.
-    signed: bool,
+    /// See [`signed_body`].
+    body: Option<Value>,
 }
 
 /// The account's identity as the SDK stores it.
@@ -457,25 +675,56 @@ struct StoredDevice {
 struct StoredIdentity {
     master: Option<String>,
     self_signing: Option<String>,
+    /// This device holds the identity as verified, and is verified by it
+    /// now: only then does it vouch for, or against, another device.
+    trusted: bool,
 }
 
-/// A row's keys and trust, and whether reading them failed.
+/// One served device, as checked against the stored identity.
+#[derive(Debug, Clone)]
+struct ServedRow {
+    ed25519: Option<String>,
+    /// See [`signed_body`].
+    body: Option<Value>,
+    /// The record carries its own valid signature, under its user and ID.
+    valid: bool,
+    /// The record is signed by the stored identity's self-signing key.
+    signed: bool,
+}
+
+/// One completed answer, as a row reads it.
+#[derive(Debug)]
+struct Served<'a> {
+    master: Option<&'a str>,
+    self_signing: Option<&'a str>,
+    /// The device, if the answer served it.
+    row: Option<ServedRow>,
+}
+
+/// A row's keys and trust, whether reading them failed, and the Ed25519 key
+/// its trust is about once it is resolved.
 #[derive(Debug, PartialEq, Eq)]
 struct RowTrust {
     has_keys: Option<bool>,
     verified: Option<bool>,
     error: bool,
+    key: Option<String>,
 }
 
 /// A row's trust from what the homeserver serves now (`None`: the query
 /// failed) and what the SDK stores (`Err`: the store could not be read).
-/// Verified only when the stored device and identity are the ones served:
-/// the same Ed25519 key, master key and self-signing key. A device the SDK
-/// has not taken in, or keeps other keys of than those served (it refuses
-/// a changed Ed25519 key under the same ID), is unresolved, never verified.
+///
+/// Verified only when the record served for the device carries its own
+/// signature and is signed by the self-signing key of the identity this
+/// device holds as verified, that identity being the one served, and the
+/// record being the one the SDK holds for it: every key and field the
+/// device's signature covers, not its Ed25519 key alone. A device the SDK has
+/// not taken in, or keeps other keys of than those served (it refuses a
+/// changed Ed25519 key under the same ID), or an identity the SDK has not
+/// taken in, is unresolved, never verified. Under an identity this device
+/// does not hold as verified, no device is verified or unverified here.
 fn row_trust(
-    device_id: &str,
-    served: Option<&ServedKeys>,
+    served: Option<Served<'_>>,
     stored: std::result::Result<&Option<StoredDevice>, ()>,
     identity: std::result::Result<&Option<StoredIdentity>, ()>,
     identity_missing: bool,
@@ -484,6 +733,7 @@ fn row_trust(
         has_keys,
         verified: None,
         error: false,
+        key: None,
     };
     let Some(served) = served else {
         let has_keys = matches!(stored, Ok(Some(_))).then_some(true);
@@ -491,17 +741,18 @@ fn row_trust(
             has_keys,
             verified: None,
             error: true,
+            key: None,
         };
     };
-    let served_device = served.devices.get(device_id);
     let (Ok(stored), Ok(identity)) = (stored, identity) else {
         return RowTrust {
-            has_keys: Some(served_device.is_some()),
+            has_keys: Some(served.row.is_some()),
             verified: None,
             error: true,
+            key: None,
         };
     };
-    let (served_key, stored) = match (served_device, stored) {
+    let (row, stored) = match (&served.row, stored) {
         // Served without keys and stored without them: it takes no part
         // in encryption.
         (None, None) => {
@@ -509,29 +760,37 @@ fn row_trust(
                 has_keys: Some(false),
                 verified: Some(false),
                 error: false,
+                key: None,
             };
         }
         // The SDK still holds keys the homeserver no longer serves.
         (None, Some(_)) => return unresolved(None),
         // Keys the SDK has not taken in yet.
         (Some(_), None) => return unresolved(Some(true)),
-        (Some(served_key), Some(stored)) => (served_key, stored),
+        (Some(row), Some(stored)) => (row, stored),
     };
-    if served_key.is_none() || *served_key != stored.ed25519 {
+    if !row.valid
+        || row.ed25519.is_none()
+        || row.ed25519 != stored.ed25519
+        || row.body.is_none()
+        || row.body != stored.body
+    {
         return unresolved(Some(true));
     }
     let verified = if identity_missing {
-        // A server-confirmed missing identity contradicts a signature that
-        // still validates against the store.
-        (!stored.signed).then_some(false)
+        // A server-confirmed missing identity: nothing vouches for a device.
+        (!row.signed).then_some(false)
     } else {
         match identity {
             Some(identity)
                 if identity.master.is_some()
-                    && identity.master == served.master
-                    && identity.self_signing == served.self_signing =>
+                    && identity.master.as_deref() == served.master
+                    && identity.self_signing.as_deref() == served.self_signing =>
             {
-                Some(stored.signed)
+                // This device vouches for a device only through an
+                // identity it holds as verified; through another, what a
+                // device is stays unknown here.
+                identity.trusted.then_some(row.signed)
             }
             // The homeserver serves no identity, and the SDK holds none.
             None if served.master.is_none() => Some(false),
@@ -542,8 +801,125 @@ fn row_trust(
     };
     RowTrust {
         has_keys: Some(true),
+        key: verified.is_some().then(|| row.ed25519.clone()).flatten(),
         verified,
         error: false,
+    }
+}
+
+/// Whether the latest answer about the account's keys contradicts what this
+/// device holds of itself: the answer leaves this device out, serves other
+/// keys of it, serves another identity than the stored one (or none), or
+/// serves this device's record without the signature the stored identity
+/// has on it. A contradiction withdraws this device's verification at once,
+/// until an answer and the store agree again.
+pub(super) fn contradicts_own_keys(
+    served: &ServedKeys,
+    device_id: &str,
+    stored: &DeviceKeys,
+    identity: Option<&UserIdentity>,
+    signed_in_store: bool,
+) -> bool {
+    let Some(device) = served.devices.get(device_id) else {
+        return true;
+    };
+    let Some(keys) = &device.keys else {
+        return true;
+    };
+    if signed_body(keys).is_none() || signed_body(keys) != signed_body(stored) {
+        return true;
+    }
+    let Some(identity) = identity else {
+        return false;
+    };
+    let anchor = Anchor::of(identity);
+    anchor.master != served.master
+        || anchor.self_signing != served.self_signing
+        || (signed_in_store && !device.as_seen_under(Some(&anchor)).signed)
+}
+
+/// Asks the homeserver for the account's keys when the account starts and
+/// whenever the SDK takes in a change to them, so that an answer that
+/// contradicts this device's own keys withdraws its verification (see
+/// `Active::own_device_verification()`); while the latest answer does, it
+/// asks again, less and less often.
+pub(super) async fn own_keys_task(active: Arc<Active>) {
+    let encryption = active.client.encryption();
+    encryption.wait_for_e2ee_initialization_tasks().await;
+    let own = active.user_id.clone();
+    let identities_own = own.clone();
+    let mut changes = select_all([
+        boxed(
+            stream::iter(encryption.devices_stream().await.ok())
+                .flatten()
+                .filter_map(move |updates| {
+                    let ours = updates.new.contains_key(&own)
+                        || updates.changed.contains_key(&own)
+                        || updates.deleted.contains_key(&own)
+                        // An update with nothing in it: some were missed.
+                        || (updates.new.is_empty()
+                            && updates.changed.is_empty()
+                            && updates.deleted.is_empty());
+                    async move { ours.then_some(()) }
+                }),
+        ),
+        boxed(
+            stream::iter(encryption.user_identities_stream().await.ok())
+                .flatten()
+                .filter_map(move |updates| {
+                    let ours = updates.new.contains_key(&identities_own)
+                        || updates.changed.contains_key(&identities_own);
+                    async move { ours.then_some(()) }
+                }),
+        ),
+        // Every answer of the SDK's own queries about our keys, also one
+        // that changed nothing in the store (that left out this device, or
+        // served keys the SDK refused). The first item is the count now.
+        boxed(
+            stream::iter(encryption.own_keys_answers().await.ok())
+                .flatten()
+                .skip(1)
+                .map(|_| ()),
+        ),
+    ]);
+    // What any caller keeps as the latest word: one that contradicts this
+    // device's keys keeps the retry going.
+    let mut kept = active.served_own_keys_answers.subscribe();
+    let mut backoff = RETRY;
+    loop {
+        active.ask_own_keys().await;
+        // Not settled while there is no answer, the latest one contradicts
+        // this device's keys, or the store cannot be read: asked again, less
+        // and less often, through failed asks too, until it is.
+        let mut unsettled = !active.own_keys_settled().await;
+        loop {
+            let again = async {
+                if unsettled {
+                    sleep(backoff).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                change = changes.next() => {
+                    if change.is_none() {
+                        return;
+                    }
+                    backoff = RETRY;
+                    break;
+                }
+                () = again => {
+                    backoff = (backoff * 2).min(LONGEST_RETRY);
+                    break;
+                }
+                answer = kept.next() => {
+                    if answer.is_none() {
+                        return;
+                    }
+                    unsettled = !active.own_keys_settled().await;
+                }
+            }
+        }
     }
 }
 
@@ -690,145 +1066,250 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Device, RowTrust, ServedKeys, StoredDevice, StoredIdentity, clear_device_trust, provider,
-        require_listed, row_trust,
+        Device, RowTrust, Served, ServedRow, StoredDevice, StoredIdentity, clear_device_trust,
+        provider, require_listed, row_trust, served_key_is,
     };
 
-    fn served(devices: &[(&str, Option<&str>)], master: &str, self_signing: &str) -> ServedKeys {
-        ServedKeys {
-            devices: devices
-                .iter()
-                .map(|(id, key)| ((*id).to_owned(), key.map(ToOwned::to_owned)))
-                .collect(),
-            master: Some(master.to_owned()),
-            self_signing: Some(self_signing.to_owned()),
+    const A: (&str, &str) = ("master-a", "ssk-a");
+    const B: (&str, &str) = ("master-b", "ssk-b");
+
+    /// An answer that serves the identity `(master, self-signing key)`, and
+    /// the device with this key, its record valid and signed or not by the
+    /// stored identity's self-signing key.
+    fn served(
+        identity: (&'static str, &'static str),
+        row: Option<(&str, bool)>,
+    ) -> Served<'static> {
+        Served {
+            master: Some(identity.0),
+            self_signing: Some(identity.1),
+            row: row.map(|(key, signed)| ServedRow {
+                ed25519: Some(key.to_owned()),
+                body: Some(body(key)),
+                valid: true,
+                signed,
+            }),
         }
     }
 
-    fn stored(key: &str, signed: bool) -> Option<StoredDevice> {
+    /// A signed record whose keys are those of `key`.
+    fn body(key: &str) -> Value {
+        json!({ "keys": { "ed25519:PHONE": key, "curve25519:PHONE": format!("{key}-curve") } })
+    }
+
+    fn stored(key: &str) -> Option<StoredDevice> {
         Some(StoredDevice {
             ed25519: Some(key.to_owned()),
-            signed,
+            body: Some(body(key)),
         })
     }
 
-    fn identity(master: &str, self_signing: &str) -> Option<StoredIdentity> {
+    fn identity(identity: (&str, &str), trusted: bool) -> Option<StoredIdentity> {
         Some(StoredIdentity {
-            master: Some(master.to_owned()),
-            self_signing: Some(self_signing.to_owned()),
+            master: Some(identity.0.to_owned()),
+            self_signing: Some(identity.1.to_owned()),
+            trusted,
         })
     }
 
-    fn trust(has_keys: Option<bool>, verified: Option<bool>, error: bool) -> RowTrust {
+    fn trust(verified: Option<bool>) -> RowTrust {
         RowTrust {
-            has_keys,
+            has_keys: Some(true),
+            key: verified.is_some().then(|| "phone-a".to_owned()),
             verified,
-            error,
+            error: false,
         }
     }
 
+    const UNRESOLVED: RowTrust = RowTrust {
+        has_keys: Some(true),
+        verified: None,
+        error: false,
+        key: None,
+    };
+
     #[test]
-    fn a_row_is_verified_only_by_the_keys_served_now() {
-        let now = served(&[("PHONE", Some("phone-a"))], "master-a", "ssk-a");
-        let signed = stored("phone-a", true);
-        let a = identity("master-a", "ssk-a");
+    fn a_row_is_verified_only_by_the_record_served_now_under_a_trusted_identity() {
+        let a = identity(A, true);
+        let phone = stored("phone-a");
+        let signed = || Some(served(A, Some(("phone-a", true))));
         assert_eq!(
-            row_trust("PHONE", Some(&now), Ok(&signed), Ok(&a), false),
-            trust(Some(true), Some(true), false)
+            row_trust(signed(), Ok(&phone), Ok(&a), false),
+            trust(Some(true))
         );
+        // The record served now is not signed, whatever the SDK stored.
         assert_eq!(
             row_trust(
-                "PHONE",
-                Some(&now),
-                Ok(&stored("phone-a", false)),
+                Some(served(A, Some(("phone-a", false)))),
+                Ok(&phone),
                 Ok(&a),
                 false
             ),
-            trust(Some(true), Some(false), false)
+            trust(Some(false))
+        );
+        // Signed by an identity this device does not hold as verified, as
+        // after a replacement it did not agree to, or before this device is
+        // verified: this device vouches for no device.
+        let untrusted = identity(A, false);
+        assert_eq!(
+            row_trust(signed(), Ok(&phone), Ok(&untrusted), false),
+            UNRESOLVED
         );
         // The ID used again with new keys after a reset, the SDK's key query
-        // still to come: the stored badge is not shown.
-        let reused = served(&[("PHONE", Some("phone-b"))], "master-b", "ssk-b");
+        // still to come: unresolved.
         assert_eq!(
-            row_trust("PHONE", Some(&reused), Ok(&signed), Ok(&a), false),
-            trust(Some(true), None, false)
+            row_trust(
+                Some(served(B, Some(("phone-b", true)))),
+                Ok(&phone),
+                Ok(&a),
+                false
+            ),
+            UNRESOLVED
         );
         // The same device, the identity replaced or its self-signing key
         // alone.
-        for replaced in [
-            served(&[("PHONE", Some("phone-a"))], "master-b", "ssk-b"),
-            served(&[("PHONE", Some("phone-a"))], "master-a", "ssk-b"),
-        ] {
+        for replaced in [B, ("master-a", "ssk-b")] {
             assert_eq!(
-                row_trust("PHONE", Some(&replaced), Ok(&signed), Ok(&a), false),
-                trust(Some(true), None, false)
+                row_trust(
+                    Some(served(replaced, Some(("phone-a", true)))),
+                    Ok(&phone),
+                    Ok(&a),
+                    false
+                ),
+                UNRESOLVED
             );
         }
         // A changed key the SDK refused, under an identity it took in.
-        let b = identity("master-b", "ssk-b");
+        let b = identity(B, true);
         assert_eq!(
-            row_trust("PHONE", Some(&reused), Ok(&signed), Ok(&b), false),
-            trust(Some(true), None, false)
+            row_trust(
+                Some(served(B, Some(("phone-b", true)))),
+                Ok(&phone),
+                Ok(&b),
+                false
+            ),
+            UNRESOLVED
         );
-        // Served, not stored yet; stored, no longer served; served without
-        // an Ed25519 key.
+        // A genuinely signed record with the same Ed25519 key and another
+        // Curve25519 key than the one the SDK holds and encrypts for.
+        let mut other_curve = served(A, Some(("phone-a", true)));
+        other_curve.row.as_mut().unwrap().body =
+            Some(json!({ "keys": { "ed25519:PHONE": "phone-a", "curve25519:PHONE": "other" } }));
         assert_eq!(
-            row_trust("PHONE", Some(&now), Ok(&None), Ok(&a), false),
-            trust(Some(true), None, false)
+            row_trust(Some(other_curve), Ok(&phone), Ok(&a), false),
+            UNRESOLVED
         );
-        let gone = served(&[], "master-a", "ssk-a");
+        // A record without its own valid signature.
+        let mut forged = served(A, Some(("phone-a", true)));
+        forged.row.as_mut().unwrap().valid = false;
         assert_eq!(
-            row_trust("PHONE", Some(&gone), Ok(&signed), Ok(&a), false),
-            trust(None, None, false)
+            row_trust(Some(forged), Ok(&phone), Ok(&a), false),
+            UNRESOLVED
         );
-        let keyless = served(&[("PHONE", None)], "master-a", "ssk-a");
+        // Served, not stored yet; stored, no longer served.
+        assert_eq!(row_trust(signed(), Ok(&None), Ok(&a), false), UNRESOLVED);
         assert_eq!(
-            row_trust("PHONE", Some(&keyless), Ok(&signed), Ok(&a), false),
-            trust(Some(true), None, false)
+            row_trust(Some(served(A, None)), Ok(&phone), Ok(&a), false),
+            RowTrust {
+                has_keys: None,
+                ..UNRESOLVED
+            }
         );
         // No keys anywhere: it cannot be verified.
         assert_eq!(
-            row_trust("PHONE", Some(&gone), Ok(&None), Ok(&a), false),
-            trust(Some(false), Some(false), false)
+            row_trust(Some(served(A, None)), Ok(&None), Ok(&a), false),
+            RowTrust {
+                has_keys: Some(false),
+                verified: Some(false),
+                error: false,
+                key: None,
+            }
         );
+    }
+
+    #[test]
+    fn a_served_self_signing_key_counts_only_as_the_masters_subkey() {
+        use matrix_sdk_base::crypto::vodozemac::Ed25519SecretKey;
+        let user = matrix_sdk::ruma::user_id!("@me:example.org");
+        let (master, subkey) = (Ed25519SecretKey::new(), Ed25519SecretKey::new());
+        let master_key = master.public_key().to_base64();
+        let mut key = json!({
+            "user_id": user,
+            "usage": ["self_signing"],
+            "keys": { format!("ed25519:{}", subkey.public_key().to_base64()):
+                subkey.public_key().to_base64() },
+        });
+        let canonical = matrix_sdk::ruma::CanonicalJsonValue::try_from(key.clone())
+            .unwrap()
+            .to_string();
+        key["signatures"][user.as_str()][format!("ed25519:{master_key}")] =
+            json!(master.sign(canonical.as_bytes()).to_base64());
+        assert!(served_key_is(&key, user, "self_signing", Some(&master_key)));
+        let another_master = Ed25519SecretKey::new().public_key().to_base64();
+        assert!(!served_key_is(
+            &key,
+            user,
+            "self_signing",
+            Some(&another_master)
+        ));
+        assert!(!served_key_is(
+            &key,
+            user,
+            "user_signing",
+            Some(&master_key)
+        ));
+        let mut unsigned = key.clone();
+        unsigned["signatures"] = json!({});
+        assert!(!served_key_is(
+            &unsigned,
+            user,
+            "self_signing",
+            Some(&master_key)
+        ));
+        let mut changed = key.clone();
+        changed["usage"] = json!(["self_signing", "user_signing"]);
+        assert!(!served_key_is(
+            &changed,
+            user,
+            "self_signing",
+            Some(&master_key)
+        ));
+        let other_user = matrix_sdk::ruma::user_id!("@other:example.org");
+        assert!(!served_key_is(
+            &key,
+            other_user,
+            "self_signing",
+            Some(&master_key)
+        ));
     }
 
     #[test]
     fn a_row_without_a_current_answer_is_never_verified() {
-        let signed = stored("phone-a", true);
-        let a = identity("master-a", "ssk-a");
-        assert_eq!(
-            row_trust("PHONE", None, Ok(&signed), Ok(&a), false),
-            trust(Some(true), None, true)
-        );
-        let now = served(&[("PHONE", Some("phone-a"))], "master-a", "ssk-a");
-        assert_eq!(
-            row_trust("PHONE", Some(&now), Err(()), Ok(&a), false),
-            trust(Some(true), None, true)
-        );
-        assert_eq!(
-            row_trust("PHONE", Some(&now), Ok(&signed), Err(()), false),
-            trust(Some(true), None, true)
-        );
+        let phone = stored("phone-a");
+        let a = identity(A, true);
+        let failed = RowTrust {
+            has_keys: Some(true),
+            verified: None,
+            error: true,
+            key: None,
+        };
+        assert_eq!(row_trust(None, Ok(&phone), Ok(&a), false), failed);
+        let now = || Some(served(A, Some(("phone-a", true))));
+        assert_eq!(row_trust(now(), Err(()), Ok(&a), false), failed);
+        assert_eq!(row_trust(now(), Ok(&phone), Err(()), false), failed);
         // No identity: served none and stored none says unverified; one
         // the SDK has not taken in yet says nothing.
-        let none = ServedKeys {
-            self_signing: None,
+        let none = Served {
             master: None,
-            ..served(&[("PHONE", Some("phone-a"))], "", "")
+            self_signing: None,
+            ..served(A, Some(("phone-a", false)))
         };
         assert_eq!(
-            row_trust("PHONE", Some(&none), Ok(&signed), Ok(&None), false),
-            trust(Some(true), Some(false), false)
+            row_trust(Some(none), Ok(&phone), Ok(&None), false),
+            trust(Some(false))
         );
-        assert_eq!(
-            row_trust("PHONE", Some(&now), Ok(&signed), Ok(&None), false),
-            trust(Some(true), None, false)
-        );
-        assert_eq!(
-            row_trust("PHONE", Some(&now), Ok(&signed), Ok(&a), true),
-            trust(Some(true), None, false)
-        );
+        assert_eq!(row_trust(now(), Ok(&phone), Ok(&None), false), UNRESOLVED);
+        assert_eq!(row_trust(now(), Ok(&phone), Ok(&a), true), UNRESOLVED);
     }
 
     #[test]
@@ -841,6 +1322,7 @@ mod tests {
             current: false,
             has_keys: Some(true),
             verified: Some(true),
+            ed25519_key: Some("PHONEKEY".into()),
             verification_error: false,
         }];
         clear_device_trust(&mut devices);

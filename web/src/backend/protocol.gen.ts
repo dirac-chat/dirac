@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 40;
+export const PROTOCOL_VERSION = 41;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -369,9 +369,16 @@ current: boolean,
  */
 hasKeys?: boolean,
 /**
- * Signed by the account's own identity: the account vouches for it.
+ * Signed by the account's own identity, as this device holds it
+ * verified: the account vouches for it. Read from the homeserver's
+ * current answer, checked against the keys this device holds.
  */
 verified?: boolean,
+/**
+ * The device's Ed25519 key, unpadded base64, that `verified` is about:
+ * once it is known, and the same as the keys this device holds for it.
+ */
+ed25519Key?: string,
 /**
  * The latest key lookup failed. Unknown trust fields are omitted.
  */
@@ -2968,7 +2975,13 @@ roomId?: string,
 /**
  * The device on the other side, once it is known.
  */
-otherDeviceId?: string, otherDeviceName?: string, phase: VerificationPhase,
+otherDeviceId?: string, otherDeviceName?: string,
+/**
+ * The Ed25519 key of the device on the other side, unpadded base64, as
+ * the verification compared it: a device that took its ID since has
+ * other keys.
+ */
+otherDeviceKey?: string, phase: VerificationPhase,
 /**
  * In the `ready` phase: a code for the other side to scan, when it can.
  */

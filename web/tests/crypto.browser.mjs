@@ -280,15 +280,20 @@ const run = async () => {
 
   // The second device holds none of the identity's keys. A reset it stops
   // at the password, or gives a wrong one, leaves it the account's identity:
-  // the first device is still verified, as the second sees it.
+  // the first device is still verified. The second, which does not hold the
+  // identity as verified, vouches for no device: it shows the first one
+  // neither verified nor unverified.
   await openDevices(second);
   await stopReset(second, undefined);
   await stopReset(second, 'not the password');
   assert.deepEqual(await recovery(), before, 'the account is as it was');
-  await second
-    .getByTestId('other-devices')
-    .getByText('Verified', { exact: true })
-    .waitFor(PATIENCE);
+  await openDevices(first);
+  await security.getByText('Verified', { exact: true }).waitFor(PATIENCE);
+  await first.reload();
+  const seenBySecond = second.getByTestId('other-devices');
+  await seenBySecond.getByRole('button', { name: 'Rename' }).first().waitFor(PATIENCE);
+  assert.equal(await seenBySecond.getByText('Verified', { exact: true }).count(), 0);
+  assert.equal(await seenBySecond.getByText('Unverified', { exact: true }).count(), 0);
 
   // The second device resets the account's identity. A homeserver that asks
   // who is there gets the password: a wrong one is refused, the right one

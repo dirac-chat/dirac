@@ -83,6 +83,7 @@ macro_rules! other_device {
         let device = $device;
         $verification.other_device_id = Some(device.device_id().to_string());
         $verification.other_device_name = device.display_name().map(str::to_owned);
+        $verification.other_device_key = device.ed25519_key().map(|key| key.to_base64());
     }};
 }
 
@@ -1211,6 +1212,7 @@ impl Verifications {
                 room_id: request.room_id().map(ToString::to_string),
                 other_device_id: None,
                 other_device_name: None,
+                other_device_key: None,
                 phase: VerificationPhase::Requested,
                 qr_code: None,
                 can_scan: false,
@@ -1870,6 +1872,20 @@ impl Active {
         }
         self.require_listed_devices(std::slice::from_ref(&device_id))
             .await?;
+        // Read when the request is sent: this device verifies another only
+        // while it is verified itself, and only the device whose keys the
+        // homeserver serves now are the keys this device holds for it.
+        let served = self
+            .ask_own_keys()
+            .await
+            .ok_or_else(|| BackendError::internal("could not ask for the account's keys"))?;
+        if self.own_device_verified().await != Some(true) {
+            // The words the page already shows for this device's
+            // verification; the page offers Verify only while it is verified.
+            return Err(BackendError::bad_request(
+                "Could not check this device’s verification.",
+            ));
+        }
         let device = self
             .client
             .encryption()
@@ -1877,6 +1893,10 @@ impl Active {
             .await
             .map_err(|error| BackendError::internal(format!("reading the device: {error}")))?
             .ok_or_else(|| BackendError::not_found("the device has no encryption keys"))?;
+        if !served.serves_record(device_id.as_str(), device.as_device_keys()) {
+            // Not the device the page showed: as for one that is gone.
+            return Err(BackendError::not_found("device not found"));
+        }
         let reserved = self
             .verifications
             .give_up_for(params.replaces.as_deref())
@@ -2214,6 +2234,7 @@ mod tests {
             room_id: None,
             other_device_id: None,
             other_device_name: None,
+            other_device_key: None,
             phase,
             qr_code: None,
             can_scan: false,
@@ -2345,6 +2366,7 @@ mod tests {
             room_id: Some("!dm:example.org".to_owned()),
             other_device_id: None,
             other_device_name: None,
+            other_device_key: None,
             phase,
             qr_code: None,
             can_scan: false,

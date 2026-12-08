@@ -3778,6 +3778,53 @@ async fn an_identity_this_device_never_verified_does_not_verify_it() {
         )
         .await;
     stays_unverified(&mut first, session, "after the replacement").await;
+    // The devices the new identity signed are not verified for this device
+    // either: it does not hold that identity as verified, and vouches for
+    // no device through it.
+    let devices = first.subscribe::<p::Devices>(Some(&me), Empty {}).await;
+    let other_device = other.device_id().expect("a device").to_string();
+    let other_row = |r: &support::Replica| -> Option<Value> {
+        r.value["devices"]
+            .as_array()?
+            .iter()
+            .find(|row| row["deviceId"] == other_device.as_str() && row["verified"].is_boolean())
+            .cloned()
+    };
+    first
+        .request::<p::DevicesRefresh>(Some(&me), Empty {})
+        .await;
+    first
+        .wait(devices, "the other device to be listed", |r| {
+            (r.value["status"] == "ready"
+                && r.value["devices"]
+                    .as_array()?
+                    .iter()
+                    .any(|row| row["deviceId"] == other_device.as_str()))
+            .then_some(())
+        })
+        .await;
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        first.pump(left).await;
+        let row = other_row(first.replica(devices));
+        assert!(
+            row.is_none(),
+            "signed by an identity this device did not verify: {row:?}"
+        );
+    }
+    // Not verified itself, this device asks no other device to be verified
+    // by it.
+    first
+        .try_request::<p::CryptoRequestDeviceVerification>(
+            Some(&me),
+            RequestDeviceVerificationParams {
+                device_id: other_device.clone(),
+                can_scan: false,
+                replaces: None,
+            },
+        )
+        .await
+        .expect_err("an unverified device verifies no other");
 
     // The user verifies this device with the new identity's recovery key:
     // it counts as soon as the command answers.
@@ -3816,6 +3863,16 @@ async fn an_identity_this_device_never_verified_does_not_verify_it() {
          (verified here, violation, signed, trusted) = {verified_again:?}"
     );
     assert_eq!(verified_again, (true, false, true, true));
+    // Holding the new identity as verified now, this device sees the other
+    // device verified.
+    first
+        .request::<p::DevicesRefresh>(Some(&me), Empty {})
+        .await;
+    first
+        .wait(devices, "the other device to be verified here now", |r| {
+            (other_row(r)?["verified"] == true).then_some(())
+        })
+        .await;
 
     // The homeserver serves an identity it made up, which signs every
     // device of the account. A new device makes this device ask for the
@@ -3843,6 +3900,347 @@ async fn an_identity_this_device_never_verified_does_not_verify_it() {
     drop(first);
     first_backend.shutdown().await;
     let _ = std::fs::remove_dir_all(&first_dir);
+}
+
+/// A proxy rule for the account's own key queries: answers held back, this
+/// device left out of them, or refused, as a test sets it.
+#[derive(Clone, Default)]
+struct OwnKeysRule {
+    /// The user and device left out of every answer while set.
+    leave_out: Arc<std::sync::Mutex<Option<(String, String)>>>,
+    /// Every query is refused while set.
+    refuse: Arc<std::sync::atomic::AtomicBool>,
+    /// The next answer is held back until released.
+    hold: Arc<Hold>,
+}
+
+impl OwnKeysRule {
+    fn new() -> Self {
+        Self {
+            hold: Hold::new("an answer about our own keys"),
+            ..Default::default()
+        }
+    }
+
+    fn verdict(&self, request: &support::Seen<'_>) -> Verdict {
+        if (request.method, request.path) != ("POST", "/_matrix/client/v3/keys/query") {
+            return Verdict::Forward;
+        }
+        if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+            return Verdict::Answer(502, json!({ "errcode": "M_UNKNOWN", "error": "refused" }));
+        }
+        let leave_out = self.leave_out.lock().unwrap().clone();
+        let hold = self.hold.clone();
+        Verdict::Later(Box::new(move |status, mut body| {
+            Box::pin(async move {
+                let body = if hold.take() {
+                    hold.hold_answer(None, status, body).await.1
+                } else {
+                    if let Some((user, device)) = &leave_out
+                        && let Some(devices) = body["device_keys"][user.as_str()].as_object_mut()
+                    {
+                        devices.remove(device.as_str());
+                    }
+                    body
+                };
+                (status, body)
+            })
+        }))
+    }
+}
+
+/// A restored session shows this device as verified only once an answer of
+/// the homeserver agrees with the keys it stores: before the first one, its
+/// verification is being checked.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_session_waits_for_an_answer_before_it_says_verified() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let rule = OwnKeysRule::new();
+    let gate = Proxy::start(&homeserver, {
+        let rule = rule.clone();
+        move |request| rule.verdict(request)
+    })
+    .await;
+    let dir = data_dir("restored-waits-for-an-answer");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &gate.url, account).await;
+    hold_recovery(&mut ui, &me, &account.password).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "this device to be verified", |r| {
+        (r.value["verified"] == true).then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+
+    // The homeserver does not answer about the account's keys yet.
+    rule.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    ui.wait(session, "the restored session", |r| {
+        (r.value["userId"] == me.as_str()).then_some(())
+    })
+    .await;
+    stays_unverified(&mut ui, session, "before the first answer").await;
+    rule.refuse
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(session, "the first answer to verify this device", |r| {
+        (r.value["verified"] == true).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The answers about the account's own keys are taken in the order their
+/// queries were sent: an older answer that comes last does not undo a newer
+/// one that contradicts this device. And a contradiction is asked about
+/// again until an answer agrees, through failed queries, with no change of
+/// keys and nothing else to wake it.
+#[tokio::test(flavor = "multi_thread")]
+async fn own_key_answers_count_in_order_and_are_asked_again() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let rule = OwnKeysRule::new();
+    let gate = Proxy::start(&homeserver, {
+        let rule = rule.clone();
+        move |request| rule.verdict(request)
+    })
+    .await;
+    let dir = data_dir("own-key-answers-in-order");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &gate.url, account).await;
+    hold_recovery(&mut ui, &me, &account.password).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    let device_id = ui
+        .wait(session, "this device to be verified", |r| {
+            (r.value["verified"] == true)
+                .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+
+    // A list read asks, and its answer, which agrees, is held back.
+    let devices = ui.subscribe::<p::Devices>(Some(&me), Empty {}).await;
+    ui.wait(devices, "the list", |r| {
+        (r.value["status"] == "ready").then_some(())
+    })
+    .await;
+    rule.hold.arm();
+    ui.request::<p::DevicesRefresh>(Some(&me), Empty {}).await;
+    rule.hold.caught().await;
+    // A newer query, which a new device of the account brings, is answered
+    // without this device.
+    *rule.leave_out.lock().unwrap() = Some((me.clone(), device_id));
+    let third = sdk_client(&homeserver, account).await;
+    ui.wait(
+        session,
+        "the newer answer to withdraw the verification",
+        |r| {
+            (r.value.get("verified").is_none() && r.value["verificationError"] == true)
+                .then_some(())
+        },
+    )
+    .await;
+    // The older answer comes last, and changes nothing.
+    rule.hold.release();
+    stays_unverified(&mut ui, session, "after the older answer came last").await;
+    ui.unsubscribe(devices);
+
+    // The homeserver fails for a while, and then serves this device again,
+    // with no change of keys: the account asks again by itself.
+    rule.refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    *rule.leave_out.lock().unwrap() = None;
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    stays_unverified(&mut ui, session, "while the homeserver fails").await;
+    rule.refuse
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    ui.wait(
+        session,
+        "an answer that agrees to give the verification back",
+        |r| (r.value["verified"] == true).then_some(()),
+    )
+    .await;
+
+    let _ = third.matrix_auth().logout().await;
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An answer of the homeserver that contradicts this device's own keys, as
+/// one that leaves this device out, withdraws its verification at once,
+/// although the crypto store still holds the signature; an answer that
+/// agrees again gives it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_contradicts_this_device_withdraws_its_verification() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    let leave_out = Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+    let gate = Proxy::start(&homeserver, {
+        let leave_out = leave_out.clone();
+        move |request| {
+            if (request.method, request.path) != ("POST", "/_matrix/client/v3/keys/query") {
+                return Verdict::Forward;
+            }
+            let leave_out = leave_out.clone();
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if let Some((user, device)) = &*leave_out.lock().unwrap()
+                    && let Some(devices) = body["device_keys"][user.as_str()].as_object_mut()
+                {
+                    devices.remove(device.as_str());
+                }
+                (status, body)
+            }))
+        }
+    })
+    .await;
+
+    let dir = data_dir("contradicting-answer");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &gate.url, account).await;
+    hold_recovery(&mut ui, &me, &account.password).await;
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    let device_id = ui
+        .wait(session, "this device to be verified", |r| {
+            (r.value["verified"] == true)
+                .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+
+    // The homeserver leaves this device out; a new device of the account
+    // makes this device ask for the account's keys.
+    *leave_out.lock().unwrap() = Some((me.clone(), device_id));
+    let third = sdk_client(&homeserver, account).await;
+    let withdrawn = ui
+        .wait(
+            session,
+            "the contradiction to withdraw the verification",
+            |r| {
+                (r.value.get("verified").is_none() && r.value["verificationError"] == true)
+                    .then(|| r.value.clone())
+            },
+        )
+        .await;
+    eprintln!("this device while the answer leaves it out: {withdrawn}");
+    stays_unverified(&mut ui, session, "while the answer leaves it out").await;
+
+    // The homeserver serves it again: the next answer gives it back.
+    *leave_out.lock().unwrap() = None;
+    let _ = third.matrix_auth().logout().await;
+    ui.wait(session, "the verification to come back", |r| {
+        (r.value["verified"] == true).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A recovery reports success only when this device is verified at its end:
+/// one whose signature of this device the homeserver refused says so, and
+/// can be tried again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recovery_whose_signature_is_refused_says_so() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[15];
+    let _turn = SIXTEENTH_ACCOUNT.lock().await;
+    // The homeserver takes the request and refuses the signature in it, as
+    // it answers a signature it does not accept: the SDK keeps it to try
+    // again later.
+    let refuse = Arc::new(std::sync::Mutex::new(None::<(String, String)>));
+    let gate = Proxy::start(&homeserver, {
+        let refuse = refuse.clone();
+        move |request| {
+            if request.method == "POST"
+                && request.path == "/_matrix/client/v3/keys/signatures/upload"
+                && let Some((user, device)) = &*refuse.lock().unwrap()
+            {
+                return Verdict::Answer(
+                    200,
+                    json!({ "failures": { user.as_str(): { device.as_str(): {
+                        "errcode": "M_INVALID_SIGNATURE",
+                        "error": "refused",
+                    } } } }),
+                );
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+
+    let holder_dir = data_dir("refused-signature-holder");
+    let holder_backend = start(&holder_dir).await;
+    let mut holder = Ui::connect(&holder_backend);
+    let me = login(&mut holder, &homeserver, account).await;
+    let recovery_key = hold_recovery(&mut holder, &me, &account.password).await;
+
+    let dir = data_dir("refused-signature");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    assert_eq!(login(&mut ui, &gate.url, account).await, me);
+    let session = ui.subscribe::<p::SessionStream>(Some(&me), Empty {}).await;
+    let device_id = ui
+        .wait(session, "the new device to be unverified", |r| {
+            (r.value["verified"] == false)
+                .then(|| r.value["deviceId"].as_str().map(str::to_owned))
+                .flatten()
+        })
+        .await;
+
+    *refuse.lock().unwrap() = Some((me.clone(), device_id));
+    let refused = ui
+        .try_request::<p::CryptoRecover>(
+            Some(&me),
+            RecoverParams {
+                key: recovery_key.clone(),
+            },
+        )
+        .await
+        .expect_err("a recovery that could not sign this device");
+    assert!(
+        refused.message.contains("could not be signed"),
+        "{refused:?}"
+    );
+
+    *refuse.lock().unwrap() = None;
+    ui.request::<p::CryptoRecover>(Some(&me), RecoverParams { key: recovery_key })
+        .await;
+    ui.wait(session, "this device to be verified", |r| {
+        (r.value["verified"] == true).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    drop(holder);
+    backend.shutdown().await;
+    holder_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&holder_dir);
 }
 
 /// What recovery and the key backup decide from this device's verification
@@ -4096,6 +4494,19 @@ async fn a_device_id_used_again_does_not_inherit_the_badge() {
     }
     let row_now = row(first.replica(devices), "New phone").expect("still listed");
     assert_eq!(row_now["hasKeys"], true, "{row_now}");
+    // Its keys are not the ones this device holds: it is not asked to
+    // verify.
+    first
+        .try_request::<p::CryptoRequestDeviceVerification>(
+            Some(&me),
+            RequestDeviceVerificationParams {
+                device_id: phone_id.clone(),
+                can_scan: false,
+                replaces: None,
+            },
+        )
+        .await
+        .expect_err("a device whose keys are in conflict is not asked");
 
     let _ = again.matrix_auth().logout().await;
     drop(first);
@@ -4398,9 +4809,19 @@ async fn hold_recovery(ui: &mut Ui, user: &str, password: &str) -> String {
     )
     .await
     .is_ok();
-    let key = if held {
-        ui.request::<p::CryptoEnableRecovery>(Some(user), EnableRecoveryParams::default())
+    // A device that holds the identity sets recovery up, unless an earlier
+    // test of the account left a key backup that this device cannot take
+    // over: then it resets, as one that does not hold the identity.
+    let enabled = if held {
+        ui.try_request::<p::CryptoEnableRecovery>(Some(user), EnableRecoveryParams::default())
             .await
+            .inspect_err(|error| eprintln!("{user} could not set recovery up: {error:?}"))
+            .ok()
+    } else {
+        None
+    };
+    let key = if let Some(key) = enabled {
+        key
     } else {
         eprintln!("{user} has an identity another device made, and resets it");
         answer_passwords::<p::CryptoResetIdentity>(
@@ -19165,22 +19586,30 @@ async fn room_keys_travel_in_an_export_and_the_identity_is_reset() {
         .expect_err("the test homeservers ask for the password");
     assert_eq!(gave_up.code, ErrorCode::Cancelled, "{gave_up:?}");
     assert_eq!(master_key(&mut second, &heidi).await, old_master);
-    // This device held none of the identity's keys, and still takes the
-    // account's identity for the one the first device is verified by.
+    // This device held none of the identity's keys and is not verified: it
+    // lists the first device with its keys, and vouches neither for nor
+    // against it.
     let devices = second.subscribe::<p::Devices>(Some(&heidi), Empty {}).await;
     second
-        .wait(
-            devices,
-            "the first device, verified, as the second sees it",
-            |r| {
-                r.value["devices"]
+        .wait(devices, "the first device, as the second sees it", |r| {
+            (r.value["status"] == "ready"
+                && r.value["devices"]
                     .as_array()?
                     .iter()
-                    .any(|d| d["current"] == false && d["verified"] == true)
-                    .then_some(())
-            },
-        )
+                    .any(|d| d["current"] == false && d["hasKeys"] == true))
+            .then_some(())
+        })
         .await;
+    let end = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+    while let Some(left) = end.checked_duration_since(tokio::time::Instant::now()) {
+        second.pump(left).await;
+        let badged = second.replica(devices).value["devices"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|d| d["current"] == false && d["verified"].is_boolean());
+        assert!(!badged, "an unverified device vouches for no other");
+    }
     let shown = answer_passwords::<p::CryptoResetIdentity>(
         &mut second,
         &heidi,

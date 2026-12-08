@@ -85,17 +85,53 @@ function Emojis({ verification }: { verification: Verification }) {
  * wherever the user is, on both sides: on the one that asked, and on the one
  * that is asked.
  */
+/**
+ * What a verification in which this device verified another one of the
+ * account says at its end: that device is verified only while its row in
+ * the account's devices says so, for the keys the verification compared. A
+ * device gone since, or one that took its ID with other keys, is not the
+ * one verified. Mounted only then, so that the devices are read only while
+ * the outcome needs them.
+ */
+function OtherDeviceOutcome({
+  account,
+  deviceId,
+  deviceKey,
+  name,
+}: {
+  account: string;
+  deviceId: string | undefined;
+  deviceKey: string | undefined;
+  name: string;
+}) {
+  const list = useStreamValue('devices', {}, account);
+  const ready = useStreamStatus('devices', {}, account) === 'ready' && list?.status === 'ready';
+  const row = ready ? list.devices.find((device) => device.deviceId === deviceId) : undefined;
+  const sameKeys = deviceKey !== undefined && row?.ed25519Key === deviceKey;
+  if (row && sameKeys && deviceVerification(row) === true) {
+    return (
+      <>
+        <b>{name}</b> is verified. It can read your encrypted messages now.
+      </>
+    );
+  }
+  const otherKeys = row?.ed25519Key !== undefined && row.ed25519Key !== deviceKey;
+  const failed =
+    list?.status === 'error' || (ready && !row) || otherKeys || row?.verificationError === true;
+  return (
+    <span role="status">
+      {failed ? 'Could not check whether ' : 'Checking that '}
+      <b>{name}</b> is verified{failed ? '.' : '…'}
+    </span>
+  );
+}
+
 export function DeviceVerification() {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   // A verified device asks one other device, from Settings > Devices.
   const session = useSessionVerification(account);
   const verifiedHere = deviceVerification(session);
-  // The other device as the account has it now: a verification this device
-  // did says the other device is verified only while its row does.
-  const deviceList = useStreamValue('devices', {}, account);
-  const deviceListReady =
-    useStreamStatus('devices', {}, account) === 'ready' && deviceList?.status === 'ready';
   const { status: messageKeys, progress, error: messageKeysError } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
@@ -236,16 +272,10 @@ export function DeviceVerification() {
     return null;
 
   const { phase, incoming, qrCode } = verification;
-  const verifiesOtherDevice = !otherUser && verifier?.verified === true && verifier.flowId === flowId;
+  const verifiesOtherDevice =
+    !otherUser && verifier?.verified === true && verifier.flowId === flowId;
   const checkingRole = !otherUser && verifiedHere === undefined;
-  const otherRow = deviceListReady
-    ? deviceList.devices.find((device) => device.deviceId === verification.otherDeviceId)
-    : undefined;
-  const checkingOtherDevice = verifiesOtherDevice && deviceVerification(otherRow) !== true;
-  const otherDeviceCheckFailed =
-    deviceList?.status === 'error' || otherRow?.verificationError === true;
   const waitingForTrust =
-    checkingOtherDevice ||
     checkingRole ||
     (!verifiedHere && (session?.identityReplaced || (!otherUser && !verifiesOtherDevice)));
   const scannedCode = verification.scanned;
@@ -253,15 +283,7 @@ export function DeviceVerification() {
   const other = otherUser ?? otherDeviceLabel(verification);
   let waitingText: React.ReactNode = 'Waiting for this device to be verified…';
   if (checkingRole) waitingText = verificationCheckDescription(session?.verificationError);
-  else if (session?.identityReplaced && !verifiedHere) waitingText = IDENTITY_REPLACED_NOTICE;
-  else if (checkingOtherDevice)
-    waitingText = (
-      <>
-        {otherDeviceCheckFailed ? 'Could not check whether ' : 'Checking that '}
-        <b>{other}</b> is verified
-        {otherDeviceCheckFailed ? '.' : '…'}
-      </>
-    );
+  else if (session?.identityReplaced) waitingText = IDENTITY_REPLACED_NOTICE;
   const dismiss = () => setDismissed(flowId);
   // Closing only takes the dialog out of sight: the verification goes on,
   // and Cancel or Decline end it.
@@ -567,9 +589,12 @@ export function DeviceVerification() {
                   <b>{other}</b> is verified.
                 </>
               ) : verifiesOtherDevice ? (
-                <>
-                  <b>{other}</b> is verified. It can read your encrypted messages now.
-                </>
+                <OtherDeviceOutcome
+                  account={account}
+                  deviceId={verification.otherDeviceId}
+                  deviceKey={verification.otherDeviceKey}
+                  name={other}
+                />
               ) : (
                 messageKeysDescription(messageKeys, messageKeysError)
               )}

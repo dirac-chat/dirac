@@ -2428,6 +2428,9 @@ impl Inner {
             identity_replaced: eyeball::SharedObservable::new(false),
             identity_damaged: eyeball::SharedObservable::new(false),
             identity_missing: eyeball::SharedObservable::new(false),
+            served_own_keys: Default::default(),
+            served_own_keys_answers: eyeball::SharedObservable::new(0),
+            own_keys_tickets: Default::default(),
             staged_reset_key: Default::default(),
             reset_changed: Default::default(),
             resets_done: Default::default(),
@@ -2653,6 +2656,7 @@ impl Inner {
         active.keep(spawn(async move { settling.settle_identity_reset().await }));
         active.keep(spawn(super::crypto::reset_progress_task(active.clone())));
         active.keep(spawn(super::crypto::identity_damage_task(active.clone())));
+        active.keep(spawn(super::devices::own_keys_task(active.clone())));
         active.keep(spawn(super::backup::auto_restore_task(active.clone())));
         active.keep(spawn(super::backup::backup_status_task(active.clone())));
         active.verifications.attach(&active);

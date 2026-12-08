@@ -108,7 +108,57 @@ impl Active {
     /// Reads the stored identity and its signature independently of the
     /// SDK's verification observable, which can wait for secret storage over
     /// HTTP.
-    async fn own_device_verification(&self) -> std::result::Result<Option<bool>, CryptoStoreError> {
+    /// What the latest answer of the homeserver about the account's keys
+    /// says of this device's own keys as the store has them now: `None`
+    /// while there is no answer yet, `Some(false)` when it contradicts them,
+    /// see `devices::contradicts_own_keys()`. Read against the store each
+    /// time, so that the SDK taking in what the answer served settles it at
+    /// once; a store that cannot be read is an error, never agreement.
+    pub(super) async fn own_keys_agree(
+        &self,
+    ) -> std::result::Result<Option<bool>, CryptoStoreError> {
+        let Some(served) = self.served_own_keys.lock().unwrap().answer.clone() else {
+            return Ok(None);
+        };
+        let Some(device_id) = self.client.device_id() else {
+            return Ok(None);
+        };
+        let encryption = self.client.encryption();
+        let Some(device) = encryption.get_own_device().await? else {
+            return Ok(Some(false));
+        };
+        let identity = encryption.get_user_identity(&self.user_id).await?;
+        Ok(Some(!super::devices::contradicts_own_keys(
+            &served,
+            device_id.as_str(),
+            device.as_device_keys(),
+            identity.as_ref(),
+            device.is_cross_signed_by_owner(),
+        )))
+    }
+
+    /// Whether the account's own keys need no further asking: an answer is
+    /// there, it agrees with the store, and the store could be read.
+    pub(super) async fn own_keys_settled(&self) -> bool {
+        matches!(self.own_keys_agree().await, Ok(Some(true)))
+    }
+
+    async fn own_device_verification(&self) -> std::result::Result<Option<bool>, TrustUnread> {
+        let proof = self.own_device_proof().await.map_err(TrustUnread::Store)?;
+        if proof != Some(true) {
+            return Ok(proof);
+        }
+        // A positive needs a current answer that agrees: none yet (as after
+        // a restart, before the first answer) is unknown, and one that
+        // contradicts the store withdraws it at once.
+        match self.own_keys_agree().await.map_err(TrustUnread::Store)? {
+            Some(true) => Ok(Some(true)),
+            Some(false) => Err(TrustUnread::Contradicted),
+            None => Ok(None),
+        }
+    }
+
+    async fn own_device_proof(&self) -> std::result::Result<Option<bool>, CryptoStoreError> {
         if self.identity_damaged.get() {
             return Ok(Some(false));
         }
@@ -236,7 +286,7 @@ impl Active {
         read_trust: impl Fn() -> F + matrix_sdk::SendOutsideWasm,
     ) -> Result<()>
     where
-        F: std::future::Future<Output = std::result::Result<Option<bool>, CryptoStoreError>>
+        F: std::future::Future<Output = std::result::Result<Option<bool>, TrustUnread>>
             + matrix_sdk::SendOutsideWasm,
     {
         let mut changes = select_all([
@@ -256,6 +306,7 @@ impl Active {
             boxed(self.reset.subscribe().map(|_| false)),
             boxed(self.identity_replaced.subscribe().map(|_| false)),
             boxed(self.unreachable.subscribe().map(|_| false)),
+            boxed(self.served_own_keys_answers.subscribe().map(|_| false)),
         ]);
         let mut last: Option<Session> = None;
         loop {
@@ -306,6 +357,25 @@ impl Active {
             notifications: unread.notifications,
             mentions: unread.mentions,
         })
+    }
+}
+
+/// Why this device's verification could not be read.
+#[derive(Debug)]
+pub(super) enum TrustUnread {
+    /// The crypto store could not be read.
+    Store(CryptoStoreError),
+    /// The homeserver's latest answer about the account's keys contradicts
+    /// what the store holds of this device.
+    Contradicted,
+}
+
+impl std::fmt::Display for TrustUnread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Store(error) => error.fmt(f),
+            Self::Contradicted => f.write_str("the homeserver's answer contradicts our keys"),
+        }
     }
 }
 
