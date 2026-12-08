@@ -14137,6 +14137,196 @@ async fn a_thread_reads_as_its_newest_edit_held_or_bundled() {
     let _ = std::fs::remove_dir_all(&other_dir);
 }
 
+/// Deleting a message that was edited takes the edit out of the room's
+/// preview: while the deletion waits to be sent, when the deletion came
+/// before the edit, and when it came while the app was closed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deleted_message_takes_its_edit_out_of_the_room_preview() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let hold = Arc::new(AtomicBool::new(false));
+    let held = hold.clone();
+    let proxy = Proxy::start(&homeserver, move |seen| {
+        if seen.method == "PUT" && seen.path.contains("/redact/") && held.load(SeqCst) {
+            let held = held.clone();
+            Verdict::Wait(Box::pin(async move {
+                while held.load(SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
+                Verdict::Forward
+            }))
+        } else {
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("preview-deleted-edit");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &accounts[2]).await;
+    let room_id = new_room(&mut ui, &me, "Previewed edits").await;
+    let raw = async |ui: &mut Ui, method: &str, path: String, body: Option<Value>| {
+        ui.request::<p::RawRequest>(
+            Some(&me),
+            RawRequestParams {
+                method: method.to_owned(),
+                path,
+                query: None,
+                body,
+            },
+        )
+        .await
+    };
+    let edit = async |ui: &mut Ui, target: &str, text: &str, txn: &str| {
+        raw(
+            ui,
+            "PUT",
+            format!("/_matrix/client/v3/rooms/{room_id}/send/m.room.message/test-raw-{txn}"),
+            Some(json!({
+                "msgtype": "m.text",
+                "body": format!("* {text}"),
+                "m.new_content": { "msgtype": "m.text", "body": text },
+                "m.relates_to": { "rel_type": "m.replace", "event_id": target },
+            })),
+        )
+        .await;
+    };
+    let preview = |r: &Replica| -> String {
+        r.keyed
+            .get(&room_id)
+            .map(|room| room["latest"].to_string())
+            .unwrap_or_default()
+    };
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+
+    // The deletion waits to be sent.
+    let (first, first_item) = say_in(&mut ui, &me, &room_id, Focus::Live, "plans for friday").await;
+    edit(&mut ui, &first, "plans for saturday", "preview-first").await;
+    ui.wait(rooms, "the edit as the preview", |r| {
+        preview(r).contains("plans for saturday").then_some(())
+    })
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&me), live_timeline(&room_id))
+        .await;
+    hold.store(true, SeqCst);
+    ui.request::<p::TimelineRedact>(
+        Some(&me),
+        RedactParams {
+            room_id: room_id.clone(),
+            focus: Focus::Live,
+            show_hidden: false,
+            item_id: first_item,
+            reason: None,
+        },
+    )
+    .await;
+    ui.wait(rooms, "the waiting deletion hid the edit", |r| {
+        (!preview(r).contains("plans for")).then_some(())
+    })
+    .await;
+    hold.store(false, SeqCst);
+    let sent = std::time::Instant::now();
+    loop {
+        let event = raw(
+            &mut ui,
+            "GET",
+            format!("/_matrix/client/v3/rooms/{room_id}/event/{first}"),
+            None,
+        )
+        .await;
+        if event.pointer("/unsigned/redacted_because").is_some() {
+            break;
+        }
+        assert!(sent.elapsed() < PATIENCE, "the deletion never went out");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(
+        !preview(ui.replica(rooms)).contains("plans for"),
+        "the deleted message's text came back: {}",
+        preview(ui.replica(rooms))
+    );
+    ui.unsubscribe(timeline);
+
+    // The deletion comes before the edit.
+    let (second, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "second plans").await;
+    raw(
+        &mut ui,
+        "PUT",
+        format!("/_matrix/client/v3/rooms/{room_id}/redact/{second}/preview-second-gone"),
+        Some(json!({})),
+    )
+    .await;
+    ui.wait(rooms, "the deleted message out of the preview", |r| {
+        (!preview(r).contains("second plans")).then_some(())
+    })
+    .await;
+    edit(&mut ui, &second, "second plans, revised", "preview-second").await;
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert!(
+        !preview(ui.replica(rooms)).contains("second plans"),
+        "the edit of a deleted message became the preview: {}",
+        preview(ui.replica(rooms))
+    );
+
+    // The deletion comes while the app is closed.
+    let (third, _) = say_in(&mut ui, &me, &room_id, Focus::Live, "third plans").await;
+    edit(&mut ui, &third, "third plans, revised", "preview-third").await;
+    ui.wait(rooms, "the third edit as the preview", |r| {
+        preview(r).contains("third plans, revised").then_some(())
+    })
+    .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(backend);
+    let other_dir = data_dir("preview-deleted-edit-other");
+    let other_backend = start(&other_dir).await;
+    let mut other = Ui::connect(&other_backend);
+    let me_elsewhere = login(&mut other, &homeserver, &accounts[2]).await;
+    other
+        .request::<p::RawRequest>(
+            Some(&me_elsewhere),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{room_id}/redact/{third}/preview-third-gone"
+                ),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let restored = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(restored, "the account restored", |r| {
+        r.keyed
+            .values()
+            .any(|a| a["account"] == me.as_str() && a["phase"] == "ready")
+            .then_some(())
+    })
+    .await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(
+        rooms,
+        "the deletion took the edit out of the preview",
+        |r| (r.keyed.contains_key(&room_id) && !preview(r).contains("third plans")).then_some(()),
+    )
+    .await;
+
+    drop(ui);
+    drop(other);
+    backend.shutdown().await;
+    other_backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&other_dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn thread_counts_add_up_to_the_room() {
     let Some((homeserver, accounts)) = live() else {

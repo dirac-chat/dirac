@@ -79,6 +79,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Deleted text stays deleted in pinned messages, threads, and timelines opened at a message.
 - A delayed send confirmation or an older thread preview cannot bring back a deleted message.
 - A room preview stops showing an erased message, including while its deletion is waiting to send.
+- A room preview stops showing the edited text of a message that is deleted, including while its deletion is waiting to send.
 - Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
 - Account and space pictures stay visible on the rail when you switch accounts.
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
