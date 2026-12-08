@@ -392,6 +392,55 @@ async fn send_in(
     event_id
 }
 
+/// Sends an edit of `original`, which shows as no message of its own, and
+/// returns its event ID, as the room's history on the homeserver has it.
+async fn send_edit(
+    ui: &mut Ui,
+    account: &str,
+    room_id: &str,
+    original: &str,
+    content: Value,
+) -> String {
+    ui.request::<p::TimelineSend>(
+        Some(account),
+        SendParams {
+            room_id: room_id.to_owned(),
+            focus: Focus::Live,
+            show_hidden: false,
+            content,
+            event_type: None,
+            reply_to: None,
+            txn_id: None,
+        },
+    )
+    .await;
+    for _ in 0..100 {
+        let page = ui
+            .request::<p::RawRequest>(
+                Some(account),
+                RawRequestParams {
+                    method: "GET".to_owned(),
+                    path: format!("/_matrix/client/v3/rooms/{}/messages", enc(room_id)),
+                    query: Some(vec![
+                        ("dir".to_owned(), "b".to_owned()),
+                        ("limit".to_owned(), "20".to_owned()),
+                    ]),
+                    body: None,
+                },
+            )
+            .await;
+        let found = page["chunk"].as_array().into_iter().flatten().find(|e| {
+            e["content"]["m.relates_to"]["rel_type"] == "m.replace"
+                && e["content"]["m.relates_to"]["event_id"] == original
+        });
+        if let Some(id) = found.and_then(|e| e["event_id"].as_str()) {
+            return id.to_owned();
+        }
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
+    panic!("the edit of {original} was not sent");
+}
+
 fn text(body: &str) -> Value {
     json!({ "msgtype": "m.text", "body": body })
 }
@@ -2880,6 +2929,127 @@ async fn a_slow_push_holds_up_no_other_room() {
         shown.contains(&sealed) && shown.contains(&plain),
         "{shown:?}"
     );
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    second.shutdown().await;
+    drop(first_ui);
+    first.shutdown().await;
+    let _ = std::fs::remove_dir_all(&first_dir);
+    let _ = std::fs::remove_dir_all(&second_dir);
+}
+
+/// A pushed edit of a message deleted before this device ever saw it is
+/// not told from the edit's own mention: the homeserver is asked about the
+/// message. An edit of a message still there is told.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pushed_edit_of_a_message_deleted_unseen_is_never_told() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let first_dir = data_dir("push-edit-first");
+    let first = start(&first_dir).await;
+    let mut first_ui = Ui::connect(&first);
+    let fay = login(&mut first_ui, &homeserver, &accounts[9]).await;
+    let kim = login(&mut first_ui, &homeserver, &accounts[4]).await;
+    let pier = first_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": "Pier", "invite": [fay.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    join(&mut first_ui, &fay, &pier).await;
+
+    let second_dir = data_dir("push-edit-second");
+    let (second, second_host) = start_with_host(&second_dir).await;
+    let mut ui = Ui::connect(&second);
+    assert_eq!(login(&mut ui, &homeserver, &accounts[9]).await, fay);
+    ui.request::<p::NotificationsSetRules>(Some(&fay), every_message())
+        .await;
+    set_token(&mut ui, &fay, &key).await;
+    let tag = kept_tag(&mut ui, &second_host, &fay).await;
+    until_sync(&mut ui, &fay, "running").await;
+    let mut n = notifier(&mut ui, &fay).await;
+    second.set_background(true);
+    until_sync(&mut ui, &fay, "idle").await;
+
+    // Written, deleted and edited while this device does not sync; then
+    // enough that a small sync of the room does not reach back to them.
+    let gone = send(&mut first_ui, &kim, &pier, text("the code is 1234")).await;
+    let there = send(&mut first_ui, &kim, &pier, text("the gate is at 9")).await;
+    first_ui
+        .request::<p::RawRequest>(
+            Some(&kim),
+            RawRequestParams {
+                method: "PUT".to_owned(),
+                path: format!(
+                    "/_matrix/client/v3/rooms/{}/redact/{}/take-back-{}",
+                    enc(&pier),
+                    enc(&gone),
+                    dirac_core::util::random_id()
+                ),
+                query: None,
+                body: Some(json!({})),
+            },
+        )
+        .await;
+    let edit = |original: &str, body: &str| {
+        json!({
+            "msgtype": "m.text", "body": format!("* {body}"),
+            "m.new_content": { "msgtype": "m.text", "body": body },
+            "m.relates_to": { "rel_type": "m.replace", "event_id": original },
+            "m.mentions": { "user_ids": [fay.as_str()] },
+        })
+    };
+    let edit_gone = send_edit(
+        &mut first_ui,
+        &kim,
+        &pier,
+        &gone,
+        edit(&gone, "the code is 4711"),
+    )
+    .await;
+    let edit_there = send_edit(
+        &mut first_ui,
+        &kim,
+        &pier,
+        &there,
+        edit(&there, "the gate is at 10"),
+    )
+    .await;
+    for i in 0..24 {
+        send(&mut first_ui, &kim, &pier, text(&format!("filler {i}"))).await;
+    }
+
+    let outcome = push_through(
+        &second,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &pier, &edit_gone),
+    )
+    .await;
+    assert_ne!(
+        outcome,
+        PushOutcome::Notified,
+        "an edit of a deleted message was told"
+    );
+    let outcome = push_through(
+        &second,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &pier, &edit_there),
+    )
+    .await;
+    assert_eq!(outcome, PushOutcome::Notified);
+    let shown = told(ui.replica(n.told), &[pier.as_str()]);
+    assert_eq!(shown, vec![edit_there.clone()], "{shown:?}");
 
     ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
         .await;

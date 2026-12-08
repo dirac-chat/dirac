@@ -18,11 +18,15 @@ use std::{
 
 use matrix_sdk::{
     Room, RoomState,
+    config::RequestConfig,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
     executor::spawn,
     ruma::{
-        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
-        api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        api::client::{
+            push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
+            room::get_room_event,
+        },
         events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
             EventMatchConditionData, NewConditionalPushRule, NewPushRule, PushCondition, RuleKind,
@@ -269,7 +273,7 @@ pub(super) async fn announce_task(
         // Deleted: whatever was told of it goes, in this run or an earlier
         // one, before anything else of the sync is told.
         for (room_id, event_id) in removed {
-            active.take_down(Some(room_id.to_string()), Some(event_id.to_string()));
+            active.withdraw_deleted(&room_id, &event_id);
         }
         // The names the rules read may have changed with these rooms: the
         // sync task forgets them too, but this may come first.
@@ -338,12 +342,23 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
                     } else {
                         current
                     };
-                    let notification = notice(&active, &room, &event).await;
+                    let notification = match notice(&active, &room, &event).await {
+                        Some(notification)
+                            if edits_deleted(&active, room.room_id(), &notification).await =>
+                        {
+                            None
+                        }
+                        notification => notification,
+                    };
                     // On the device's list before it goes out.
-                    if notification.is_some() {
+                    if let Some(notification) = &notification {
                         active
                             .pushes
-                            .record_posted(room.room_id().to_owned(), event_id.clone())
+                            .record_posted(
+                                room.room_id().to_owned(),
+                                event_id.clone(),
+                                super::unread::edited(&notification.content),
+                            )
                             .await;
                     }
                     // A sync can delete the message while we decrypt it or
@@ -390,13 +405,20 @@ async fn tell_unread(
     event: &TimelineEvent,
     notification: Notification,
 ) -> Option<Telling> {
+    if edits_deleted(active, room.room_id(), &notification).await {
+        return Some(Telling::Removed);
+    }
     // On the device's list before it goes out: a process that ends after
     // it is told knows of it in the next run.
     let id = event.event_id().map(ToOwned::to_owned);
     if let Some(id) = &id {
         active
             .pushes
-            .record_posted(room.room_id().to_owned(), id.clone())
+            .record_posted(
+                room.room_id().to_owned(),
+                id.clone(),
+                super::unread::edited(&notification.content),
+            )
             .await;
     }
     let _applied = active.client.hold_applied_sync().await;
@@ -407,6 +429,93 @@ async fn tell_unread(
         return None;
     }
     Some(tell_unless_deleted(active, Some(room), notification, true).await)
+}
+
+/// Whether the message an edit edits is known deleted: by a sync or fetch
+/// of this run, by the room's event cache, or by the search index, which
+/// keeps what this device learned was deleted across runs. With `ask`, and
+/// no copy of it here, the homeserver is asked, and a deletion it tells is
+/// written down. `Err` when the homeserver could not say.
+pub(crate) async fn edited_deleted(
+    active: &Active,
+    room_id: &RoomId,
+    target: &EventId,
+    ask: bool,
+) -> std::result::Result<bool, ()> {
+    if active
+        .told
+        .lock()
+        .unwrap()
+        .redacted
+        .contains(&target.to_owned())
+    {
+        return Ok(true);
+    }
+    if let Some(room) = active.client.get_room(room_id)
+        && let Some((cache, _handles)) = crate::util::room_event_cache(&room).await
+    {
+        if super::unread::removed_here(&cache, target).await {
+            return Ok(true);
+        }
+        if matches!(cache.find_event(target).await, Ok(Some(_))) {
+            return Ok(false);
+        }
+    }
+    if active
+        .search_known_redacted(room_id.as_str(), vec![target.to_string()])
+        .await
+        .is_some_and(|gone| gone.contains(target.as_str()))
+    {
+        return Ok(true);
+    }
+    if !ask {
+        return Ok(false);
+    }
+    let request = get_room_event::v3::Request::new(room_id.to_owned(), target.to_owned());
+    match active
+        .client
+        .send(request)
+        .with_request_config(RequestConfig::short_retry())
+        .await
+    {
+        Ok(response) => {
+            let deleted = serde_json::from_str::<serde_json::Value>(response.event.json().get())
+                .is_ok_and(|event| super::unread::listed_redacted(&event));
+            if deleted {
+                active
+                    .told
+                    .lock()
+                    .unwrap()
+                    .redacted
+                    .insert(target.to_owned());
+                active
+                    .search_deleted_seen(room_id.as_str(), [target.to_string()])
+                    .await;
+            }
+            Ok(deleted)
+        }
+        // Not the account's to see: the edit says what it says.
+        Err(error)
+            if error
+                .as_client_api_error()
+                .is_some_and(|error| matches!(error.status_code.as_u16(), 403 | 404)) =>
+        {
+            Ok(false)
+        }
+        Err(_) => Err(()),
+    }
+}
+
+/// Whether a notification is of an edit of a message deleted
+/// (`edited_deleted`, the homeserver asked); not when it cannot say.
+async fn edits_deleted(active: &Active, room_id: &RoomId, notification: &Notification) -> bool {
+    match super::unread::edited(&notification.content) {
+        Some(target) => matches!(
+            edited_deleted(active, room_id, &target, true).await,
+            Ok(true)
+        ),
+        None => false,
+    }
 }
 
 /// `tell`, unless the room's event cache holds the event, or the message
@@ -585,7 +694,17 @@ pub(super) async fn notice_by(
         .await
         {
             super::unread::Checked::Invalid => return None,
-            super::unread::Checked::Unknown => None,
+            // Not held here: deleted as this device learned, in any run, it
+            // tells nothing either.
+            super::unread::Checked::Unknown => {
+                if matches!(
+                    edited_deleted(active, room.room_id(), &target, false).await,
+                    Ok(true)
+                ) {
+                    return None;
+                }
+                None
+            }
             super::unread::Checked::Valid { previous, .. } => previous,
         },
         None => None,
@@ -825,7 +944,7 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     };
     let target = super::unread::edited(&notification.content);
     let mut told = active.told.lock().unwrap();
-    if told.redacted.contains(&id) || target.is_some_and(|t| told.redacted.contains(&t)) {
+    if told.redacted.contains(&id) || target.as_ref().is_some_and(|t| told.redacted.contains(t)) {
         return Telling::Removed;
     }
     if told.settled.contains(&id)
@@ -851,7 +970,7 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     }
     drop(told);
     if let Ok(room_id) = OwnedRoomId::try_from(notification_room.as_str()) {
-        active.pushes.note_posted(room_id, id);
+        active.pushes.note_posted(room_id, id, target);
     }
     active.pushes.wake();
     Telling::Sent

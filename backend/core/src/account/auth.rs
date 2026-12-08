@@ -2620,6 +2620,7 @@ impl Inner {
         // Before the sync, which may bring the keys it waits for.
         active.keep(spawn(super::pushed::unread_task(active.clone())));
         active.keep(spawn(super::pushed::posted_task(active.clone())));
+        active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
         let mut background = self.background.subscribe();
         if !*background.borrow_and_update() {
             active.sync.start().await;
