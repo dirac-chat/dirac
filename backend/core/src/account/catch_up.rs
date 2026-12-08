@@ -12,6 +12,10 @@ use matrix_sdk::ruma::{OwnedEventId, OwnedRoomId, time::Instant};
 use super::Active;
 use crate::push::{CATCH_UP_PER_ROOM, CatchUpRooms, Push, PushOutcome};
 
+/// Events a catch-up reads of a room per request, and requests at most.
+const MESSAGE_PAGE: u32 = 50;
+const MESSAGE_PAGES: usize = 4;
+
 /// Rooms a catch-up of every room looks at at most.
 const EVERY_ROOM_LIMIT: usize = 50;
 
@@ -86,50 +90,69 @@ impl Active {
             if count == 0 {
                 continue;
             }
-            let response = match self
-                .raw_request(RawRequestParams {
-                    method: "GET".to_owned(),
-                    path: format!(
-                        "/_matrix/client/v3/rooms/{}/messages",
-                        encoded(room_id.as_str())
-                    ),
-                    query: Some(vec![
-                        ("dir".to_owned(), "b".to_owned()),
-                        ("limit".to_owned(), (count * 2).to_string()),
-                    ]),
-                    body: None,
-                })
-                .await
-            {
-                Ok(response) => response,
-                // Not a room of the account (any more): nothing of it is owed.
-                Err(error)
-                    if error
-                        .matrix
-                        .as_ref()
-                        .is_some_and(|m| matches!(m.status, 403 | 404)) =>
-                {
-                    continue;
+            // Page back until `count` messages from others are found: what
+            // comes between them (reactions, deletions, state, the account's
+            // own messages) does not count, so it cannot hide one.
+            let mut found: Vec<OwnedEventId> = Vec::new();
+            let mut from: Option<String> = None;
+            for _ in 0..MESSAGE_PAGES {
+                let mut query = vec![
+                    ("dir".to_owned(), "b".to_owned()),
+                    ("limit".to_owned(), MESSAGE_PAGE.to_string()),
+                ];
+                if let Some(from) = &from {
+                    query.push(("from".to_owned(), from.clone()));
                 }
-                Err(error) => return Err(error),
-            };
-            let mut found: Vec<_> = response["chunk"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|event| {
-                    let sender = event["sender"].as_str();
-                    event.get("state_key").is_none()
-                        && sender.is_some()
-                        && sender != own.as_ref().map(|own| own.as_str())
-                        && !matches!(
-                            event["type"].as_str(),
-                            Some("m.reaction" | "m.room.redaction") | None
-                        )
-                })
-                .filter_map(|event| OwnedEventId::try_from(event["event_id"].as_str()?).ok())
-                .take(count as usize)
-                .collect();
+                let response = match self
+                    .raw_request(RawRequestParams {
+                        method: "GET".to_owned(),
+                        path: format!(
+                            "/_matrix/client/v3/rooms/{}/messages",
+                            encoded(room_id.as_str())
+                        ),
+                        query: Some(query),
+                        body: None,
+                    })
+                    .await
+                {
+                    Ok(response) => response,
+                    // Not a room of the account (any more): nothing of it
+                    // is owed.
+                    Err(error)
+                        if error
+                            .matrix
+                            .as_ref()
+                            .is_some_and(|m| matches!(m.status, 403 | 404)) =>
+                    {
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let chunk = response["chunk"].as_array().cloned().unwrap_or_default();
+                let wanted = count as usize - found.len();
+                found.extend(
+                    chunk
+                        .iter()
+                        .filter(|event| {
+                            let sender = event["sender"].as_str();
+                            event.get("state_key").is_none()
+                                && sender.is_some()
+                                && sender != own.as_ref().map(|own| own.as_str())
+                                && !matches!(
+                                    event["type"].as_str(),
+                                    Some("m.reaction" | "m.room.redaction") | None
+                                )
+                        })
+                        .filter_map(|event| {
+                            OwnedEventId::try_from(event["event_id"].as_str()?).ok()
+                        })
+                        .take(wanted),
+                );
+                from = response["end"].as_str().map(ToOwned::to_owned);
+                if found.len() >= count as usize || chunk.is_empty() || from.is_none() {
+                    break;
+                }
+            }
             found.reverse();
             alerts.extend(found.into_iter().map(|event| (room_id.clone(), event)));
         }

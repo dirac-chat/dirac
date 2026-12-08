@@ -2297,6 +2297,45 @@ async fn a_catch_up_announces_what_is_still_unread() {
         catch_up_through(&backend, &mut ui, &mut [&mut n], &tag, rooms).await,
         PushOutcome::Nothing
     );
+    // A message followed by reactions: they do not hide it from a catch-up
+    // that asks for one message.
+    let under = send(&mut other_ui, &kim, &backlog, text("under two reactions")).await;
+    for (i, key) in ["👍", "🎉"].into_iter().enumerate() {
+        other_ui
+            .request::<p::RawRequest>(
+                Some(&kim),
+                RawRequestParams {
+                    method: "PUT".to_owned(),
+                    path: format!(
+                        "/_matrix/client/v3/rooms/{}/send/m.reaction/test-raw-{run}-react-{i}",
+                        backlog.replace('!', "%21").replace(':', "%3A")
+                    ),
+                    query: None,
+                    body: Some(json!({ "m.relates_to": {
+                        "rel_type": "m.annotation", "event_id": under, "key": key,
+                    } })),
+                },
+            )
+            .await;
+    }
+    assert_eq!(
+        catch_up_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            &tag,
+            CatchUpRooms::Named(vec![(backlog.clone(), 1)])
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    ui.wait(n.told, "the message under the reactions, announced", |r| {
+        r.values
+            .iter()
+            .any(|v| v["eventId"] == under.as_str() && shows(v, "under two reactions"))
+            .then_some(())
+    })
+    .await;
     // Not a room of the account: nothing is owed, nothing holds it.
     assert_eq!(
         catch_up_through(
