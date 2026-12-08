@@ -298,11 +298,33 @@ const run = async () => {
       await first.getByTestId('timeline').getByText(text, { exact: true }).waitFor(PATIENCE);
     }
   }
-  await eventually(async () => {
-    const version = await outside.get('/room_keys/version').catch(() => undefined);
-    return version && version.count >= ROOMS.length * 2;
+  // The backup can contain unused sessions. Wait for the keys of the
+  // messages the homeserver actually received before closing the writer.
+  const required = await Promise.all(
+    rooms.map(async (room) => {
+      const sessions = await eventually(async () => {
+        const events = await outside.latest(room);
+        const ids = events
+          .filter((event) => event.type === 'm.room.encrypted' && event.sender === outside.userId)
+          .map((event) => event.content.session_id);
+        return ids.length === 2 && ids.every(Boolean) && ids;
+      }, PATIENCE);
+      return { room, sessions };
+    })
+  );
+  const version = await eventually(async () => {
+    const active = await outside.get('/room_keys/version').catch(() => undefined);
+    if (!active) return undefined;
+    const backup = await outside
+      .get(`/room_keys/keys?version=${encodeURIComponent(active.version)}`)
+      .catch(() => undefined);
+    return (
+      required.every(({ room, sessions }) =>
+        sessions.every((id) => backup?.rooms?.[room]?.sessions?.[id]?.first_message_index === 0)
+      ) && active
+    );
   }, PATIENCE);
-  const { public_key: publicKey } = (await outside.get('/room_keys/version')).auth_data;
+  const { public_key: publicKey } = version.auth_data;
   added = extraKeys(publicKey, [...others, ...rooms], ADDED_KEYS);
   await first.context().close();
 
