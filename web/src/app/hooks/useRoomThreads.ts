@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useAccount, useStreamItems, useStreamStatus } from '../../backend/hooks';
 import { getThreadPreview, getThreadTitle } from '../utils/threadPreview';
 import { threadUnread } from '../state/rooms';
-import { useIgnoredUsers } from './useIgnoredUsers';
+import { useIgnoredUsersKnown } from './useIgnoredUsers';
 
 export type RoomThreadListItem = {
   roomId: string;
@@ -24,9 +24,11 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
   const threads = useStreamItems('threads', { roomId }, account);
   const status = useStreamStatus('threads', { roomId }, account);
 
-  const ignoredUsers = useIgnoredUsers();
+  // Nothing is listed before the users the account ignores are known.
+  const [ignoredUsers, ignoredKnown] = useIgnoredUsersKnown();
 
   const items = useMemo(() => {
+    if (!ignoredKnown) return [];
     const ignored = new Set(ignoredUsers);
     return threads
       .flatMap((thread) => {
@@ -35,7 +37,7 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
         // the message it starts at.
         if (thread.root && ignored.has(thread.root.sender)) return [];
         if (!ignored.has(thread.latest.sender)) return [thread];
-        return thread.root ? [{ ...thread, latest: thread.root }] : [];
+        return thread.root ? [{ ...thread, latest: thread.root, ts: thread.root.ts }] : [];
       })
       .map<RoomThreadListItem>((thread) => ({
         roomId,
@@ -47,7 +49,7 @@ export const useRoomThreads = (roomId: string): [RoomThreadListItem[], boolean] 
         unread: threadUnread(thread.unread),
       }))
       .sort((a, b) => b.latestTs - a.latestTs);
-  }, [threads, roomId, ignoredUsers]);
+  }, [threads, roomId, ignoredUsers, ignoredKnown]);
 
-  return [items, status === 'loading'];
+  return [items, status === 'loading' || !ignoredKnown];
 };

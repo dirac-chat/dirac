@@ -2594,6 +2594,13 @@ impl Active {
         if others_vote(&raw, &self.user_id) {
             return Err(BackendError::not_found("no such event"));
         }
+        // Nothing of a user the account ignores (a pin's preview, a reply
+        // restored to the composer): as `event.item`.
+        if let Some(sender) = event.sender()
+            && self.client.is_user_ignored(&sender).await
+        {
+            return Err(BackendError::not_found("no such event"));
+        }
         Ok(raw)
     }
 

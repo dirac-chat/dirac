@@ -1156,15 +1156,6 @@ impl Active {
             else {
                 continue;
             };
-            // Nothing of a user the account ignores: the homeserver's record
-            // still lists what they sent before, which no other view shows.
-            if let Some(sender) = item["event"]["sender"]
-                .as_str()
-                .and_then(|sender| matrix_sdk::ruma::UserId::parse(sender).ok())
-                && self.client.is_user_ignored(&sender).await
-            {
-                continue;
-            }
             let verdict = verdict_of.get(&index).map(|&at| verdicts[at]);
             let ts = item["ts"].as_u64().unwrap_or(0);
             let event_id = item["event"]["event_id"].as_str().unwrap_or_default();
@@ -1178,6 +1169,16 @@ impl Active {
                 self.search_deleted_seen(room_id, [event_id.to_owned()])
                     .await;
                 notifications.push(removed_row(room_id, event_id, ts));
+                continue;
+            }
+            // Nothing of a user the account ignores: the homeserver's record
+            // still lists what they sent before, which no other view shows.
+            // (A deletion it says of theirs was written down above.)
+            if let Some(sender) = item["event"]["sender"]
+                .as_str()
+                .and_then(|sender| matrix_sdk::ruma::UserId::parse(sender).ok())
+                && self.client.is_user_ignored(&sender).await
+            {
                 continue;
             }
             let mut event = item["event"].clone();

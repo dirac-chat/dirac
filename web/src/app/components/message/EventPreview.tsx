@@ -5,6 +5,7 @@ import { scaleSystemEmoji } from '../../plugins/react-custom-html-parser';
 import { useAccount, useCommand, useStreamList, useStreamStatus } from '../../../backend/hooks';
 import { EventItem, Focus } from '../../../backend/protocol.gen';
 import { memberName, useMember } from '../../hooks/useMembers';
+import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { previewOf } from './eventPreviewText';
 import { rawEventQuery } from './rawEventQuery';
 
@@ -74,7 +75,15 @@ export function EventPreview({
 }: EventPreviewProps) {
   const shown = useContext(ShownEventsContext)?.get(eventId);
   const event = useRawEvent(roomId, eventId, !shown && pinnedArrived && !pinned);
-  const { sender: senderId, body, muted } = previewOf(shown, pinned, event);
+  const preview = previewOf(shown, pinned, event);
+  // Nothing of someone the account ignores.
+  const ignoredUsers = useIgnoredUsers();
+  const ignored = !!preview.sender && ignoredUsers.includes(preview.sender);
+  const {
+    sender: senderId,
+    body,
+    muted,
+  } = ignored ? { sender: undefined, body: 'Message unavailable', muted: true } : preview;
   const member = useMember(roomId, senderId ?? '');
   const sender = senderId ? memberName(member, senderId) : undefined;
 

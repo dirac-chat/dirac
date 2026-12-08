@@ -5326,7 +5326,34 @@ mod tests {
             kept || count_of(&active.search, &[HALL], "zqxpushed").await == 0,
             "the push returned before its deletion reached the search index"
         );
-        active
+        // The sender is ignored by now: the list shows nothing of theirs, and
+        // still writes down that their message was deleted.
+        {
+            use matrix_sdk::ruma::{events::GlobalAccountDataEventType, serde::Raw};
+            let mut changes = matrix_sdk_base::StateChanges::default();
+            changes.account_data.insert(
+                GlobalAccountDataEventType::IgnoredUserList,
+                Raw::new(&json!({
+                    "type": "m.ignored_user_list",
+                    "content": { "ignored_users": { "@other:example.org": {} } },
+                }))
+                .unwrap()
+                .cast_unchecked(),
+            );
+            active
+                .client
+                .state_store()
+                .save_changes(&changes)
+                .await
+                .unwrap();
+            assert!(
+                active
+                    .client
+                    .is_user_ignored(matrix_sdk::ruma::user_id!("@other:example.org"))
+                    .await
+            );
+        }
+        let page = active
             .list_notifications(ListNotificationsParams {
                 from: None,
                 limit: 10,
@@ -5334,6 +5361,10 @@ mod tests {
             })
             .await
             .unwrap();
+        assert!(
+            !format!("{page:?}").contains("@other:example.org"),
+            "the list shows an ignored sender: {page:?}"
+        );
         active
             .raw_request(RawRequestParams {
                 method: "GET".to_owned(),

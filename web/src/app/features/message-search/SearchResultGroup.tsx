@@ -68,7 +68,7 @@ import { settingsAtom } from '../../state/settings';
 import { PopOut } from '../../components/popout';
 import { IImageContent } from '../../../types/matrix/common';
 import { useAccount, useCommand } from '../../../backend/hooks';
-import { RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
+import { Embedded, RoomSummary, SearchFilter } from '../../../backend/protocol.gen';
 import { useLinkPreviews } from '../../state/hooks/encUrlPreview';
 import { readPollStart } from '../../utils/pollContent';
 
@@ -191,22 +191,28 @@ function ResultReply({
   // Read again when the users the account ignores change: nothing of theirs
   // is quoted, all of it again once they are no longer ignored.
   const ignoredKey = useIgnoredUsers().join('\n');
-  const { data: parent, isPending } = useQuery({
+  const {
+    data: parent,
+    isPending,
+    isError,
+  } = useQuery({
     queryKey: ['result-reply', account, roomId, eventId, ignoredKey],
     // As the homeserver has it now: a copy held here may predate an edit or
-    // a deletion, as v1.9.3 fetched the quoted message.
+    // a deletion, as v1.9.3 fetched the quoted message. Not kept once no
+    // result shows it, so that coming back never shows an older answer
+    // first; and a failed read shows no earlier one.
     queryFn: () => command('event.item', { roomId, eventId, fresh: true }),
+    gcTime: 0,
   });
 
+  let quoted: Embedded;
+  if (parent && !isError)
+    quoted = { t: 'ready', event: { ...parent, local: false, failed: false } };
+  else quoted = { t: isPending ? 'loading' : 'unavailable' };
   return (
     <EmbeddedReply
       roomId={roomId}
-      reply={{
-        eventId,
-        event: parent
-          ? { t: 'ready', event: { ...parent, local: false, failed: false } }
-          : { t: isPending ? 'loading' : 'unavailable' },
-      }}
+      reply={{ eventId, event: quoted }}
       threadRootId={threadRootId}
       senderColor={senderColor}
       onClick={(event) => {

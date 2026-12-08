@@ -17,6 +17,7 @@ import {
   showShellNotification,
 } from '../../utils/desktop';
 import { useSetting } from '../../state/hooks/settings';
+import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 import { settingsAtom } from '../../state/settings';
 import { useSwitchAccount } from '../../hooks/useSwitchAccount';
 import { useAlive } from '../../hooks/useAlive';
@@ -323,6 +324,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     }
   }, []);
 
+  const ignoredUsers = useIgnoredUsers();
   const current = {
     shown,
     selectedRoomId,
@@ -330,6 +332,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
     showNotifications,
     notificationSound,
     notify,
+    ignoredUsers,
   };
   const stateRef = useRef(current);
   stateRef.current = current;
@@ -357,6 +360,8 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
         const room = rooms.get(roomId);
         if (!alive() || room?.membership !== 'joined') return;
         const now = stateRef.current;
+        // Nor from someone the account ignored meanwhile, on any device.
+        if (now.ignoredUsers.includes(notification.sender)) return true;
         if (
           now.shown &&
           document.hasFocus() &&

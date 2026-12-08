@@ -130,6 +130,7 @@ import { EventItem, Focus, JsonValue } from '../../../backend/protocol.gen';
 import { useAccount, useCommand, useSignIn } from '../../../backend/hooks';
 import { isSignInRetired } from '../../state/signIns';
 import { memberName, useMember } from '../../hooks/useMembers';
+import { useIgnoredUsers } from '../../hooks/useIgnoredUsers';
 
 // Sends are fire-and-forget by design (the composer frees on submit, never on
 // completion), so every send promise needs a terminal handler or the rejection
@@ -233,6 +234,12 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const [replyDraft, setReplyDraft] = useAtom(roomIdToReplyDraftAtomFamily(draftId));
     const replyUserID = replyDraft?.userId;
     const replyMember = useMember(roomId, replyUserID ?? '');
+    // A reply to someone the account ignores shows nothing of theirs, as the
+    // timeline's line does not.
+    const ignoredUsers = useIgnoredUsers();
+    const ignoredUsersRef = useRef(ignoredUsers);
+    ignoredUsersRef.current = ignoredUsers;
+    const replyIgnored = !!replyUserID && ignoredUsers.includes(replyUserID);
 
     // On touch the message is edited in-place in this composer (Discord-style),
     // not in a separate drawer/inline editor. The edit state is owned by the
@@ -297,7 +304,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     // one, after the dialog would have closed; so it is not offered then.
     const pollPermission = useCanStartPoll(roomId);
     const canPoll = canSend && pollPermission;
-    const replyUsernameColor = replyUserID ? senderLook(replyUserID).color : undefined;
+    const replyUsernameColor =
+      replyUserID && !replyIgnored ? senderLook(replyUserID).color : undefined;
 
     const [toolbar, setToolbar] = useSetting(settingsAtom, 'editorToolbar');
     const [draftQuery, setAutocompleteQuery] = useState<AutocompleteQuery<AutocompletePrefix>>();
@@ -650,6 +658,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           (event) => {
             if (jotaiStore.get(replyAtom) !== legacyReply) return;
             const preview = previewOfRawEvent(event);
+            if (preview.sender && ignoredUsersRef.current.includes(preview.sender)) return;
             jotaiStore.set(replyAtom, {
               ...legacyReply,
               userId: preview.sender,
@@ -1530,14 +1539,21 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
                           userColor={replyUsernameColor}
                           username={
                             <Text size="T300" truncate>
-                              <b>{replyUserID ? memberName(replyMember, replyUserID) : 'Reply'}</b>
+                              <b>
+                                {replyUserID && !replyIgnored
+                                  ? memberName(replyMember, replyUserID)
+                                  : 'Reply'}
+                              </b>
                             </Text>
                           }
                         >
                           <Text size="T300" truncate>
-                            {replyDraft.formattedBody?.includes('data-mx-spoiler')
-                              ? scaleSystemEmojiWithSpoilers(replyDraft.formattedBody)
-                              : trimReplyFromBody(replyDraft.body)}
+                            {(() => {
+                              if (replyIgnored) return 'Message unavailable';
+                              return replyDraft.formattedBody?.includes('data-mx-spoiler')
+                                ? scaleSystemEmojiWithSpoilers(replyDraft.formattedBody)
+                                : trimReplyFromBody(replyDraft.body);
+                            })()}
                           </Text>
                         </ReplyLayout>
                       </Box>

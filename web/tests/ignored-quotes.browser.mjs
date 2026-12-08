@@ -215,9 +215,21 @@ const run = async () => {
     .waitFor(PATIENCE);
 
   // Ignored: nothing of the user, where the message was loaded and where it
-  // was fetched.
+  // was fetched, nor in a reply being written to them.
   await openRoom();
+  const recentRow = timeline.locator(`[data-message-id="${recent}"]`);
+  await recentRow.hover();
+  await recentRow.getByRole('button', { name: 'Reply', exact: true }).click();
+  const cancelReply = page.getByRole('button', { name: 'Cancel reply' });
+  const replyBar = page.locator('div').filter({ has: cancelReply }).last();
+  await replyBar.getByText('Blocked words just now').waitFor(PATIENCE);
   await me.setAccountData('m.ignored_user_list', { ignored_users: { [ignored.userId]: {} } });
+  await eventually(async () => !LEAK.test(await text(replyBar)), PATIENCE);
+  await stays(
+    'the reply being written shows the ignored user',
+    async () => !LEAK.test(await text(replyBar))
+  );
+  await cancelReply.click();
   const ignoredNow = async (when) => {
     await line(recent).getByText(FAILED).waitFor(PATIENCE);
     await line(old).getByText(FAILED).waitFor(PATIENCE);
@@ -294,6 +306,26 @@ const run = async () => {
     .locator(`button[data-event-id="${old}"]`)
     .getByText('Blocked words from long ago')
     .waitFor(PATIENCE);
+
+  // A search shown again never quotes, from what it read before, a message
+  // deleted meanwhile.
+  await page.goto(`${base}/#/home/${encodeURIComponent(room)}/`);
+  await timeline.getByText('Carl closes the harbor', { exact: true }).waitFor(PATIENCE);
+  await ignored.put(
+    `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(old)}/${Date.now()}`,
+    {}
+  );
+  await ignored.send(room, 'After the deletion');
+  await timeline.getByText('After the deletion', { exact: true }).waitFor(PATIENCE);
+  await page.goto(`${base}/#/home/search/?global=true&term=harbormaster`);
+  const revisited = page
+    .locator(`[data-testid="search-result"][data-event-id="${oldAnswer}"]`)
+    .locator(`button[data-event-id="${old}"]`);
+  await revisited.waitFor(PATIENCE);
+  await stays(
+    'a search shown again quotes a deleted message',
+    async () => !(await text(revisited)).includes('Blocked words from long ago')
+  );
   await context.close();
 };
 
@@ -320,6 +352,8 @@ try {
       banner: true,
       afterReload: true,
       backWhenNoLongerIgnored: true,
+      replyBeingWritten: true,
+      searchShownAgain: true,
     })
   );
 } finally {
