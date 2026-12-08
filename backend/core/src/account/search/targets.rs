@@ -29,7 +29,7 @@ use matrix_sdk::{
     ruma::{OwnedEventId, OwnedRoomId},
 };
 use matrix_sdk_base::store::redaction_targets::{
-    RedactionTargetKind, RedactionTargets, RedactionTargetsWrite,
+    RedactionTarget, RedactionTargetKind, RedactionTargets, RedactionTargetsWrite,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
@@ -214,7 +214,8 @@ pub(crate) trait TargetStore: SendOutsideWasm + SyncOutsideWasm {
     /// The first `limit` targets not acknowledged, in order.
     async fn read(&self, limit: usize) -> Result<Vec<Target>, String>;
 
-    /// The index applied every target up to `seq`.
+    /// The index applied every target up to `seq`. The SDK's store applies
+    /// them to the event cache first, which keeps them too.
     async fn acknowledge(&self, seq: u64) -> Result<(), String>;
 
     /// The index applied these targets, each an event of a room: a
@@ -585,6 +586,52 @@ impl TargetStore for MemoryTargets {
     }
 }
 
+/// Applies `targets` to the account's event cache
+/// (`EventCache::apply_known_redactions`): the copies it holds of the events
+/// are redacted, and those of which it holds none are kept as deleted. A
+/// whole room's invalidation forgets what the cache holds of the room, and
+/// one of everything all of it: the cache fetches it again from the
+/// homeserver, which sends deleted events redacted.
+async fn project_into_event_cache<'a>(
+    client: &matrix_sdk::Client,
+    targets: impl Iterator<Item = &'a RedactionTarget>,
+) -> Result<(), String> {
+    let mut events: BTreeMap<&matrix_sdk::ruma::RoomId, Vec<OwnedEventId>> = BTreeMap::new();
+    let mut rooms = std::collections::BTreeSet::new();
+    let mut everything = false;
+    for target in targets {
+        match (&target.kind, target.room_id.as_deref()) {
+            (RedactionTargetKind::Event(event_id), Some(room_id)) => {
+                events.entry(room_id).or_default().push(event_id.clone());
+            }
+            (RedactionTargetKind::Room, Some(room_id)) => {
+                rooms.insert(room_id);
+            }
+            _ => everything = true,
+        }
+    }
+    // Without an event cache nothing holds a copy to redact.
+    let Some(cache) = client.event_cache() else {
+        return Ok(());
+    };
+    if everything {
+        return cache.clear_all_rooms().await.map_err(|e| e.to_string());
+    }
+    for (room_id, event_ids) in events {
+        cache
+            .apply_known_redactions(room_id, &event_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    for room_id in rooms {
+        cache
+            .forget_room(room_id)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// The targets of the account's SDK state store
 /// (`matrix_sdk_base::store::redaction_targets`), and this account's
 /// redactions waiting for their answer.
@@ -594,8 +641,8 @@ pub(crate) struct SdkTargets {
     sdk: RedactionTargets,
     source: Mutex<String>,
     waiting: Mutex<Waiting>,
-    /// The places read and not acknowledged yet.
-    read: Mutex<std::collections::BTreeSet<u64>>,
+    /// The targets read and not acknowledged yet, by place.
+    read: Mutex<BTreeMap<u64, RedactionTarget>>,
     /// Writes of `QUEUED` one at a time, in the order of the changes.
     writing: tokio::sync::Mutex<()>,
 }
@@ -1019,7 +1066,7 @@ impl TargetStore for SdkTargets {
         self.read
             .lock()
             .unwrap()
-            .extend(targets.iter().map(|target| target.seq));
+            .extend(targets.iter().map(|target| (target.seq, target.clone())));
         Ok(targets
             .into_iter()
             .map(|target| Target {
@@ -1038,17 +1085,28 @@ impl TargetStore for SdkTargets {
     }
 
     async fn acknowledge(&self, seq: u64) -> Result<(), String> {
-        let done: Vec<u64> = {
+        let done: BTreeMap<u64, RedactionTarget> = {
             let mut read = self.read.lock().unwrap();
             let rest = read.split_off(&(seq + 1));
-            std::mem::replace(&mut *read, rest).into_iter().collect()
+            std::mem::replace(&mut *read, rest)
         };
         if done.is_empty() {
             return Ok(());
         }
-        if let Err(error) = self.sdk.acknowledge(done.clone()).await {
+        // The event cache keeps what it holds of these events too: they are
+        // redacted there before the journal forgets them, and so are no
+        // more shown or brought back once the search index applied them.
+        let applied = match project_into_event_cache(&self.client, done.values()).await {
+            Ok(()) => self
+                .sdk
+                .acknowledge(done.keys().copied().collect())
+                .await
+                .map_err(|e| e.to_string()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = applied {
             self.read.lock().unwrap().extend(done);
-            return Err(error.to_string());
+            return Err(error);
         }
         self.revision.widen();
         Ok(())

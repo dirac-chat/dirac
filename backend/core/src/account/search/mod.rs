@@ -508,6 +508,9 @@ pub(crate) struct SearchIndex {
     /// (`Active::redacted_in_sdk`).
     #[cfg(test)]
     failing_lookup: Mutex<Option<String>>,
+    /// For tests: writing down redactions fails (`record_targets`).
+    #[cfg(test)]
+    pub(crate) failing_record: std::sync::atomic::AtomicBool,
     /// For tests: how many times the send queue's redactions were told
     /// known (`Active::search_queue_known`).
     #[cfg(test)]
@@ -582,6 +585,8 @@ impl SearchIndex {
             missed: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             failing_lookup: Mutex::new(None),
+            #[cfg(test)]
+            failing_record: std::sync::atomic::AtomicBool::new(false),
             #[cfg(test)]
             queue_told: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -942,7 +947,8 @@ impl SearchIndex {
     /// Records the targets among `changes` (`targets.rs`), every room at
     /// once, and wakes the drainer: a failure to write them down is logged,
     /// and they stay counted, and their rooms withheld, for this run.
-    async fn record_targets(&self, changes: &[Change]) {
+    /// Whether the redactions are written down (or there were none).
+    async fn record_targets(&self, changes: &[Change]) -> bool {
         let mut rooms: HashMap<&str, Vec<String>> = HashMap::new();
         for change in changes {
             if let Change::Redaction { room_id, event_id } = change {
@@ -950,15 +956,24 @@ impl SearchIndex {
             }
         }
         if rooms.is_empty() {
-            return;
+            return true;
         }
         let batch: Vec<(String, Vec<String>)> = rooms
             .into_iter()
             .map(|(room_id, event_ids)| (room_id.to_owned(), event_ids))
             .collect();
+        #[cfg(test)]
+        if self
+            .failing_record
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return false;
+        }
         if let Err(error) = self.targets.record_many(&batch).await {
             tracing::error!(%error, "could not write down redactions for the search index");
+            return false;
         }
+        true
     }
 
     fn is_enabled(&self) -> bool {
@@ -1118,7 +1133,7 @@ impl SearchIndex {
     /// Whether none waits any more.
     async fn drain_targets(&self) -> bool {
         if matches!(self.transport, Transport::None) {
-            return true;
+            return self.drain_targets_without_index().await;
         }
         loop {
             let targets = match self.targets.read(TARGETS_BATCH).await {
@@ -1208,6 +1223,28 @@ impl SearchIndex {
                     tracing::warn!(%error, "could not remove from the search index; tried again later");
                     return false;
                 }
+            }
+        }
+    }
+
+    /// Without an index the event cache is the only consumer of the
+    /// targets: each is acknowledged once the cache applied it (see
+    /// `TargetStore::acknowledge`). Whether none waits any more.
+    async fn drain_targets_without_index(&self) -> bool {
+        loop {
+            let last = match self.targets.read(TARGETS_BATCH).await {
+                Ok(targets) => match targets.last() {
+                    Some(last) => last.seq,
+                    None => return true,
+                },
+                Err(error) => {
+                    tracing::warn!(%error, "could not read the redactions waiting for the event cache");
+                    return false;
+                }
+            };
+            if let Err(error) = self.targets.acknowledge(last).await {
+                tracing::warn!(%error, "could not apply redactions to the event cache; tried again later");
+                return false;
             }
         }
     }
@@ -1680,12 +1717,13 @@ impl Active {
     /// This device learned that `event_ids` of `room_id` were redacted, from
     /// what said so without the mark an event's own copy carries (a list
     /// that strips what it removed, a notification client's verdict):
-    /// written down as the index's targets before it is shown.
+    /// written down as the index's targets before it is shown. Whether it
+    /// was written down.
     pub(crate) async fn search_deleted_seen(
         &self,
         room_id: &str,
         event_ids: impl IntoIterator<Item = String>,
-    ) {
+    ) -> bool {
         let changes: Vec<Change> = event_ids
             .into_iter()
             .map(|event_id| Change::Redaction {
@@ -1693,9 +1731,7 @@ impl Active {
                 event_id,
             })
             .collect();
-        if !changes.is_empty() {
-            self.search.record_targets(&changes).await;
-        }
+        changes.is_empty() || self.search.record_targets(&changes).await
     }
 
     /// What an answer of the homeserver about `room` says was redacted, in
@@ -5821,6 +5857,60 @@ mod tests {
         assert!(search.drain_targets().await);
         assert_eq!(count_of(&search, &[two], "zqxtarget").await, 1);
         search.close().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn journaled_deletion_replaces_the_event_cache_copy() {
+        use matrix_sdk::{
+            deserialized_responses::TimelineEvent,
+            ruma::{event_id, room_id},
+            sync::{JoinedRoomUpdate, RoomUpdates},
+        };
+        use serde_json::json;
+
+        let room_id = room_id!("!hall:example.org");
+        let event_id = event_id!("$deleted");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |received| {
+            (received.method == "POST" && received.path.contains("/join"))
+                .then(|| (200, json!({ "room_id": room_id })))
+        })
+        .await;
+        active.client.join_room_by_id(room_id).await.unwrap();
+        active.search.known_for_tests().await;
+        let cache = active.client.event_cache().unwrap();
+        let (room_cache, _handle) = cache.room(room_id).await.unwrap();
+        let mut joined = JoinedRoomUpdate::default();
+        let message = json!({
+            "type": "m.room.message", "event_id": event_id, "sender": "@other:example.org",
+            "origin_server_ts": 1, "content": { "msgtype": "m.text", "body": "deleted text" },
+        });
+        joined.timeline.events = vec![TimelineEvent::from_plaintext(
+            Raw::from_json_string(message.to_string()).unwrap(),
+        )];
+        let mut updates = RoomUpdates::default();
+        updates.joined.insert(room_id.to_owned(), joined);
+        cache.handle_room_updates(updates).await.unwrap();
+        assert!(
+            room_cache
+                .find_event(event_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .raw()
+                .json()
+                .get()
+                .contains("deleted text")
+        );
+
+        active
+            .search_deleted_seen(room_id.as_str(), [event_id.to_string()])
+            .await;
+        assert!(active.search.drain_targets().await);
+        let cached = room_cache.find_event(event_id).await.unwrap().unwrap();
+        assert!(cached.raw().deserialize().unwrap().is_redacted());
+        assert!(!cached.raw().json().get().contains("deleted text"));
+        account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

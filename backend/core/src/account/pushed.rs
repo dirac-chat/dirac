@@ -45,7 +45,10 @@ use matrix_sdk::{
     Room, RoomState,
     config::RequestConfig,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
-    ruma::{OwnedEventId, OwnedRoomId, events::AnySyncTimelineEvent, serde::Raw, time::Instant},
+    ruma::{
+        EventId, OwnedEventId, OwnedRoomId, RoomId, events::AnySyncTimelineEvent, serde::Raw,
+        time::Instant,
+    },
 };
 use matrix_sdk_ui::{
     notification_client::{
@@ -434,6 +437,24 @@ enum Fresh {
 }
 
 impl Active {
+    /// A pushed event the notification client found redacted: written down
+    /// for the search index and the event cache, as nothing else of this
+    /// device may have heard of it. If it cannot be, the push fails, to be
+    /// handed over again, rather than lose the deletion with it.
+    async fn pushed_event_redacted(&self, room_id: &RoomId, event_id: &EventId) -> Fetched {
+        if self
+            .search_deleted_seen(room_id.as_str(), [event_id.to_string()])
+            .await
+        {
+            Fetched::Nothing
+        } else {
+            Fetched::Failed(failed(
+                ErrorCode::Internal,
+                "could not write down that the event was deleted",
+            ))
+        }
+    }
+
     /// Handles a push for the account, by `deadline`; see the module.
     pub(crate) async fn handle_push(
         self: &Arc<Self>,
@@ -895,11 +916,7 @@ impl Active {
                 fresh,
             } => (raw, info, room, fresh),
             Fresh::Redacted => {
-                // Written down for the search index, as nothing else of
-                // this device may have heard of it.
-                self.search_deleted_seen(room_id.as_str(), [event_id.to_string()])
-                    .await;
-                return Fetched::Nothing;
+                return self.pushed_event_redacted(room_id, event_id).await;
             }
             // From someone ignored, or refused (kept, the push would hold
             // its account's later ones); an invitation is told by the
@@ -1274,6 +1291,34 @@ mod tests {
             read_elsewhere: vec![clear.seq],
         });
         (retry.await.unwrap(), clear)
+    }
+
+    /// A deletion the notification client found is not lost with its push:
+    /// if it cannot be written down, the push fails and comes again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_whose_deletion_cannot_be_written_down_fails() {
+        let room_id = room_id!("!push:example.org");
+        let event_id = event_id!("$deleted");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        active
+            .search
+            .failing_record
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            active.pushed_event_redacted(room_id, event_id).await,
+            Fetched::Failed(PushOutcome::Failed(_))
+        ));
+        active
+            .search
+            .failing_record
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert!(matches!(
+            active.pushed_event_redacted(room_id, event_id).await,
+            Fetched::Nothing
+        ));
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
