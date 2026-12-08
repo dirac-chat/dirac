@@ -19,9 +19,14 @@ const SYNC = /\/org\.matrix\.simplified_msc3575\/sync$/;
  * @param {{
  *   refuseRequest?: (method: string | undefined, url: URL) => string | undefined,
  *   waitForRequest?: (method: string | undefined, url: URL) => Promise<void> | undefined,
+ *   waitForRoomSync?: () => Promise<void> | undefined,
+ *   mapRoomSync?: (body: any) => any,
  * }} [options]
  */
-export const syncGate = async (upstream, { refuseRequest, waitForRequest } = {}) => {
+export const syncGate = async (
+  upstream,
+  { refuseRequest, waitForRequest, waitForRoomSync, mapRoomSync } = {}
+) => {
   /** Encryption sync requests on their way, with their position. */
   const inFlight = new Set();
   const gate = {
@@ -100,7 +105,7 @@ export const syncGate = async (upstream, { refuseRequest, waitForRequest } = {})
     }
     const chunks = [];
     incoming.on('data', (chunk) => chunks.push(chunk));
-    incoming.on('end', () => {
+    incoming.on('end', async () => {
       const body = Buffer.concat(chunks);
       let encryption = false;
       try {
@@ -108,6 +113,8 @@ export const syncGate = async (upstream, { refuseRequest, waitForRequest } = {})
       } catch {
         encryption = false;
       }
+      if (!encryption) await waitForRoomSync?.();
+      if (outgoing.destroyed) return;
       const pos = target.searchParams.get('pos');
       if (encryption) {
         if (gate.stuckAt && pos === null) gate.fresh += 1;
@@ -118,10 +125,14 @@ export const syncGate = async (upstream, { refuseRequest, waitForRequest } = {})
       }
       const request = http.request(
         target,
-        { method: incoming.method, headers: { ...incoming.headers, host: target.host } },
+        { method: incoming.method, headers: {
+            ...incoming.headers,
+            host: target.host,
+            ...(!encryption && mapRoomSync ? { 'accept-encoding': 'identity' } : {}),
+          } },
         (response) => {
           if (outgoing.headersSent) return;
-          if (!encryption) {
+          if (!encryption && !mapRoomSync) {
             outgoing.writeHead(response.statusCode, response.headers);
             response.pipe(outgoing);
             return;
@@ -132,16 +143,19 @@ export const syncGate = async (upstream, { refuseRequest, waitForRequest } = {})
           response.on('data', (chunk) => answer.push(chunk));
           response.on('end', () => {
             if (outgoing.headersSent) return;
-            const text = Buffer.concat(answer);
+            let text = Buffer.concat(answer);
             if (response.statusCode === 200) {
               try {
-                gate.nextPos = JSON.parse(text.toString()).pos ?? gate.nextPos;
+                const body = JSON.parse(text.toString());
+                if (encryption) gate.nextPos = body.pos ?? gate.nextPos;
+                else text = Buffer.from(JSON.stringify(mapRoomSync?.(body) ?? body));
               } catch {
                 // Not an answer to keep a position from.
               }
             }
             const headers = { ...response.headers, 'content-length': text.length };
             delete headers['transfer-encoding'];
+            if (!encryption) delete headers['content-encoding'];
             outgoing.writeHead(response.statusCode, headers);
             outgoing.end(text);
           });

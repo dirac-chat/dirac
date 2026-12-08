@@ -63,6 +63,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Message search results name the people a message mentions, and in encrypted rooms its sender, as Dirac knows them instead of by their user ID.
 - A message in Home's Notifications stays listed while the list is checked, instead of disappearing for a moment and coming back.
 - The notification sound plays only for a message or invitation that arrives while Dirac is open, once, and no longer for messages that were already there when Dirac starts, reloads or opens an account.
+- A new message in a room you just joined can notify you even when the sender’s server clock is off. Older messages in rooms that load at sign-in stay quiet.
+
 ### Changed
 
 - Dirac has its own icon set throughout the app, drawn from Phosphor Icons, with matching outlined and filled versions.

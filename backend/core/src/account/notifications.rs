@@ -21,7 +21,7 @@ use matrix_sdk::{
     deserialized_responses::{EncryptionInfo, TimelineEvent},
     executor::spawn,
     ruma::{
-        MilliSecondsSinceUnixEpoch, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
         api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled},
         events::{AnySyncTimelineEvent, GlobalAccountDataEventType},
         push::{
@@ -95,7 +95,7 @@ struct Event {
     #[serde(default)]
     unsigned: serde_json::Value,
     #[serde(default)]
-    origin_server_ts: Option<u64>,
+    origin_server_ts: serde_json::Value,
 }
 
 /// Passes the events of a sync that notify by the rules on to the feed.
@@ -137,29 +137,6 @@ pub(super) fn live_updates(
     let updates = Arc::new(std::sync::Mutex::new(
         client.subscribe_to_all_room_updates(),
     ));
-    // The moment the room list moved past the first sync of the run: a room
-    // that a later sync brings for the first time tells only what was sent
-    // since (`take_sent`). Taken from the room list's own state rather than
-    // at the first event after it, which can be the news itself.
-    let live_since = Arc::new(std::sync::Mutex::new(None));
-    {
-        let live_since = live_since.clone();
-        let mut watched = states.clone();
-        spawn(async move {
-            loop {
-                if super::session::announces(&watched.get()) {
-                    live_since
-                        .lock()
-                        .unwrap()
-                        .get_or_insert(u64::from(MilliSecondsSinceUnixEpoch::now().0));
-                    return;
-                }
-                if watched.next().await.is_none() {
-                    return;
-                }
-            }
-        });
-    }
     let states = Arc::new(states);
     let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
     let handle = client.add_event_handler(move |_: Raw<AnySyncTimelineEvent>| {
@@ -170,8 +147,6 @@ pub(super) fn live_updates(
             &mut newest.lock().unwrap(),
             &mut told.lock().unwrap(),
             &sender,
-            &mut live_since.lock().unwrap(),
-            u64::from(MilliSecondsSinceUnixEpoch::now().0),
         );
         std::future::ready(())
     });
@@ -191,84 +166,53 @@ pub(crate) type Newest = HashMap<OwnedRoomId, OwnedEventId>;
 /// in silently, and hands on only those a push named meanwhile, which the
 /// push left for the sync to tell (`Told`).
 ///
-/// A room no sync of this run brought before has no newest event to go by:
-/// a room list that grows over several syncs, or a room subscribed for the
-/// first time, brings the latest events of rooms the app has not seen yet in
-/// this run, however old they are. Of such a room only the events sent since
-/// the syncs started to be told (`live_since`, when the room list went live,
-/// else at the first `live` call, with `now`) are news; a room joined during
-/// the run has its join in `newest` already (`Active::read_after_join`).
+/// Sliding Sync can bring history and live events in the same response, even
+/// for a room not yet seen by this run. The server counts the live suffix
+/// from the previous sync position. For a server that omits the count, keep
+/// messages that could be new and use any event ID boundary we already have.
 fn take_sent(
     updates: &mut broadcast::Receiver<RoomUpdates>,
     live: bool,
     newest: &mut Newest,
     told: &mut Told,
     sender: &tokio::sync::mpsc::UnboundedSender<RoomUpdates>,
-    live_since: &mut Option<u64>,
-    now: u64,
 ) {
-    if live && live_since.is_none() {
-        *live_since = Some(now);
-    }
     loop {
         match updates.try_recv() {
             Ok(mut rooms) => {
                 for (room_id, update) in &mut rooms.joined {
                     let events = &mut update.timeline.events;
-                    let first_seen = !newest.contains_key(room_id);
-                    let last = events
-                        .last()
-                        .and_then(TimelineEvent::event_id)
-                        .map(ToOwned::to_owned);
-                    if let (true, true, Some(since)) = (live, first_seen, *live_since) {
-                        events.retain(|event| {
-                            event
-                                .raw()
-                                .get_field::<u64>("origin_server_ts")
-                                .ok()
-                                .flatten()
-                                .is_some_and(|ts| ts >= since)
-                        });
-                    }
-                    let known = newest.get(room_id).and_then(|known| {
+                    let last = events.iter().rev().find_map(TimelineEvent::event_id);
+                    let previous =
+                        last.and_then(|id| newest.insert(room_id.clone(), id.to_owned()));
+                    let known = previous.and_then(|id| {
                         events
                             .iter()
-                            .position(|event| event.event_id() == Some(&**known))
+                            .rposition(|event| event.event_id() == Some(&*id))
                     });
-                    if let Some(known) = known {
-                        events.drain(..=known);
-                    }
-                    if let Some(last) = last {
-                        newest.insert(room_id.clone(), last);
-                    }
-                }
-                if !live {
-                    let mut awaited = false;
-                    for update in rooms.joined.values_mut() {
-                        update.timeline.events.retain(|event| {
-                            let Some(id) = event.event_id() else {
-                                return false;
-                            };
-                            let id = id.to_owned();
-                            told.silent.insert(id.clone());
-                            told.awaited.remove(&id)
+                    let first_live = if live {
+                        let from_sync = rooms.num_live.get(room_id).map_or(0, |&count| {
+                            events
+                                .len()
+                                .saturating_sub(usize::try_from(count).unwrap_or(usize::MAX))
                         });
-                        awaited |= !update.timeline.events.is_empty();
-                    }
-                    if awaited {
-                        let _ = sender.send(rooms);
-                    }
-                    continue;
-                }
-                for update in rooms.joined.values() {
-                    for id in update
-                        .timeline
-                        .events
-                        .iter()
-                        .filter_map(TimelineEvent::event_id)
-                    {
-                        told.awaited.remove(&id.to_owned());
-                    }
+                        from_sync.max(known.map_or(0, |index| index + 1))
+                    } else {
+                        events.len()
+                    };
+                    let mut index = 0;
+                    events.retain(|event| {
+                        let history = index < first_live;
+                        index += 1;
+                        let Some(id) = event.event_id().map(ToOwned::to_owned) else {
+                            return false;
+                        };
+                        let awaited = told.awaited.remove(&id);
+                        if history {
+                            told.silent.insert(id);
+                        }
+                        !history || awaited
+                    });
                 }
                 if rooms.joined.values().any(|u| !u.timeline.events.is_empty()) {
                     let _ = sender.send(rooms);
@@ -537,7 +481,7 @@ pub(super) async fn notice_with(
         } else {
             effect.matched
         },
-        ts: parsed.origin_server_ts,
+        ts: parsed.origin_server_ts.as_u64(),
         shield,
     })
 }
@@ -607,8 +551,8 @@ pub(crate) struct Told {
     /// Those of `told` that went out unread, as `notice_unreadable` has
     /// them.
     unread: Recent<OwnedEventId>,
-    /// Events the sync took in without telling about them: those of the
-    /// first sync of a run.
+    /// History the sync took in quietly. A push for one of these events
+    /// can go straight to fetching it.
     pub(crate) silent: Recent<OwnedEventId>,
     /// Events a push named while the sync ran, which the sync is to tell
     /// about: it does even when it takes them in silently.
@@ -748,7 +692,7 @@ pub(super) async fn notice_unreadable(
         sound: effect.sound,
         highlight: false,
         matched: None,
-        ts: parsed.origin_server_ts,
+        ts: parsed.origin_server_ts.as_u64(),
         shield: None,
     })
 }
@@ -1430,18 +1374,6 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// `take_sent` with the syncs told from the start of time, as the tests
-    /// of rooms the first sync brought have it.
-    fn take(
-        updates: &mut tokio::sync::broadcast::Receiver<RoomUpdates>,
-        live: bool,
-        newest: &mut Newest,
-        told: &mut Told,
-        sender: &tokio::sync::mpsc::UnboundedSender<RoomUpdates>,
-    ) {
-        take_sent(updates, live, newest, told, sender, &mut None, 0);
-    }
-
     fn rooms(body: &str) -> RoomUpdates {
         timeline(&[body])
     }
@@ -1467,85 +1399,101 @@ mod tests {
         rooms
     }
 
-    #[test]
-    fn a_room_first_brought_later_tells_only_what_was_sent_since() {
+    const NOW: u64 = 1_700_000_000_000;
+
+    fn message(id: &str, timestamp: Option<u64>) -> TimelineEvent {
+        let mut event = json!({
+            "type": "m.room.message", "event_id": id, "sender": "@writer:example.org",
+            "content": { "msgtype": "m.text", "body": id },
+        });
+        if let Some(timestamp) = timestamp {
+            event["origin_server_ts"] = json!(timestamp);
+        }
+        TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
+    }
+
+    fn first_timeline_ids(count: Option<u64>, events: Vec<TimelineEvent>) -> Vec<String> {
         let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
         let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
-        let newest = &mut Newest::new();
-        let mut told = Told::default();
-        let mut since = None;
-        const NOW: u64 = 1_700_000_000_000;
-        // The first sync brings one room.
-        updates.send(rooms("while away")).unwrap();
-        take_sent(
-            &mut receiver,
-            false,
-            newest,
-            &mut told,
-            &sender,
-            &mut since,
-            NOW,
-        );
-        assert!(live.try_recv().is_err());
-        // A later sync brings another room for the first time (the room list
-        // grew): its latest message is from before the app started, and one
-        // came since.
-        let message = |id: &str, ts: u64| {
-            let event = json!({
-                "type": "m.room.message", "event_id": id, "sender": "@writer:example.org",
-                "origin_server_ts": ts, "content": { "msgtype": "m.text", "body": id },
-            });
-            TimelineEvent::from_plaintext(Raw::from_json_string(event.to_string()).unwrap())
-        };
-        let mut update = JoinedRoomUpdate::default();
-        update.timeline.events = vec![
-            message("$old:example.org", NOW - 3_600_000),
-            message("$new:example.org", NOW + 2_000),
-        ];
-        let mut later = RoomUpdates::default();
-        later
-            .joined
-            .insert(owned_room_id!("!later:example.org"), update);
-        updates.send(later).unwrap();
+        let mut joined = JoinedRoomUpdate::default();
+        joined.timeline.events = events;
+        let room_id = owned_room_id!("!new:example.org");
+        let mut batch = RoomUpdates::default();
+        if let Some(count) = count {
+            batch.num_live.insert(room_id.clone(), count);
+        }
+        batch.joined.insert(room_id, joined);
+        updates.send(batch).unwrap();
         take_sent(
             &mut receiver,
             true,
-            newest,
-            &mut told,
+            &mut Newest::new(),
+            &mut Told::default(),
             &sender,
-            &mut since,
-            NOW,
         );
-        let handed = live.try_recv().unwrap();
-        let ids: Vec<_> = handed
-            .joined
-            .values()
-            .next()
-            .unwrap()
-            .timeline
-            .events
-            .iter()
+        live.try_recv()
+            .ok()
+            .into_iter()
+            .flat_map(|rooms| rooms.joined.into_values())
+            .flat_map(|update| update.timeline.events)
             .map(|event| event.event_id().unwrap().to_string())
-            .collect();
-        assert_eq!(ids, ["$new:example.org"]);
-        // Only old news in a room first brought later: nothing is handed on.
-        let mut update = JoinedRoomUpdate::default();
-        update.timeline.events = vec![message("$older:example.org", NOW - 60_000)];
-        let mut quiet = RoomUpdates::default();
-        quiet
-            .joined
-            .insert(owned_room_id!("!quiet:example.org"), update);
-        updates.send(quiet).unwrap();
-        take_sent(
-            &mut receiver,
-            true,
-            newest,
-            &mut told,
-            &sender,
-            &mut since,
-            NOW + 5_000,
+            .collect()
+    }
+
+    #[test]
+    fn only_the_live_suffix_of_a_first_timeline_is_announced_at_any_clock_offset() {
+        for timestamp in [Some(NOW - 300_000), None, Some(NOW + 300_000)] {
+            assert_eq!(
+                first_timeline_ids(
+                    Some(1),
+                    vec![
+                        message("$old:example.org", Some(NOW + 300_000)),
+                        message("$new:example.org", timestamp),
+                    ]
+                ),
+                ["$new:example.org"],
+                "timestamp {timestamp:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_timeline_with_only_history_is_quiet_even_with_future_timestamps() {
+        assert!(
+            first_timeline_ids(
+                Some(0),
+                vec![message("$old:example.org", Some(NOW + 300_000))]
+            )
+            .is_empty()
         );
-        assert!(live.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_missing_live_count_keeps_possible_news_in_a_first_timeline() {
+        assert_eq!(
+            first_timeline_ids(None, vec![message("$new:example.org", None)]),
+            ["$new:example.org"]
+        );
+    }
+
+    #[test]
+    fn an_awaited_push_to_a_first_seen_room_is_handed_on_by_a_live_sync() {
+        let (updates, mut receiver) = tokio::sync::broadcast::channel(8);
+        let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let mut newest = Newest::new();
+        let mut told = Told::default();
+        let push = owned_event_id!("$pushed:example.org");
+        told.awaited.insert(push.clone());
+        let mut batch = timeline(&["old", "pushed"]);
+        let room_id = batch.joined.keys().next().unwrap().clone();
+        batch.num_live.insert(room_id, 0);
+        updates.send(batch).unwrap();
+        take_sent(&mut receiver, true, &mut newest, &mut told, &sender);
+        let handed = live.try_recv().unwrap();
+        let events = &handed.joined.values().next().unwrap().timeline.events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].event_id(), Some(&*push));
+        assert!(!told.awaited.contains(&push));
     }
 
     #[test]
@@ -1558,17 +1506,17 @@ mod tests {
         // not synced: nothing is handed on, however late the rest comes.
         updates.send(rooms("while away")).unwrap();
         updates.send(RoomUpdates::default()).unwrap();
-        take(&mut receiver, false, newest, &mut told, &sender);
+        take_sent(&mut receiver, false, newest, &mut told, &sender);
         // The second sync's handlers see the room list synced.
         updates.send(rooms("news")).unwrap();
-        take(&mut receiver, true, newest, &mut told, &sender);
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         let event = &handed.joined.values().next().unwrap().timeline.events[0];
         assert_eq!(event.event_id().unwrap().as_str(), "$news:example.org");
         assert!(live.try_recv().is_err());
         // Rooms without timeline events have nothing to announce.
         updates.send(RoomUpdates::default()).unwrap();
-        take(&mut receiver, true, newest, &mut told, &sender);
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
         assert!(live.try_recv().is_err());
     }
 
@@ -1580,13 +1528,13 @@ mod tests {
         let mut told = Told::default();
         // The first sync brings the newest message only.
         updates.send(timeline(&["last night"])).unwrap();
-        take(&mut receiver, false, newest, &mut told, &sender);
+        take_sent(&mut receiver, false, newest, &mut told, &sender);
         // The room is opened, and the homeserver sends its latest messages
         // over: only the one after what the first sync brought is news.
         updates
             .send(timeline(&["evening", "last night", "morning"]))
             .unwrap();
-        take(&mut receiver, true, newest, &mut told, &sender);
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         let ids: Vec<_> = handed
             .joined
@@ -1603,11 +1551,11 @@ mod tests {
         updates
             .send(timeline(&["evening", "last night", "morning"]))
             .unwrap();
-        take(&mut receiver, true, newest, &mut told, &sender);
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
         assert!(live.try_recv().is_err());
         // A sync that skipped past what came before is news throughout.
         updates.send(timeline(&["noon", "afternoon"])).unwrap();
-        take(&mut receiver, true, newest, &mut told, &sender);
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         assert_eq!(
             handed.joined.values().next().unwrap().timeline.events.len(),
@@ -1626,7 +1574,7 @@ mod tests {
         // The first sync of the run brings it with another: it is handed on
         // alone, the other is noted as taken in silently.
         updates.send(timeline(&["before", "pushed"])).unwrap();
-        take(&mut receiver, false, newest, &mut told, &sender);
+        take_sent(&mut receiver, false, newest, &mut told, &sender);
         let handed = live.try_recv().unwrap();
         let events = &handed.joined.values().next().unwrap().timeline.events;
         assert_eq!(events.len(), 1);
@@ -1647,7 +1595,7 @@ mod tests {
         // of it any more.
         told.awaited.insert(owned_event_id!("$later:example.org"));
         updates.send(timeline(&["later"])).unwrap();
-        take(&mut receiver, true, newest, &mut told, &sender);
+        take_sent(&mut receiver, true, newest, &mut told, &sender);
         assert!(live.try_recv().is_ok());
         assert!(
             !told
@@ -1656,7 +1604,7 @@ mod tests {
         );
         // A silent sync without an awaited event hands nothing on.
         updates.send(timeline(&["quiet"])).unwrap();
-        take(&mut receiver, false, newest, &mut told, &sender);
+        take_sent(&mut receiver, false, newest, &mut told, &sender);
         assert!(live.try_recv().is_err());
     }
 

@@ -12,6 +12,8 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, eventually } from './support/homeserver.mjs';
+import { holdRequests } from './support/matrixProxy.mjs';
+import { syncGate } from './support/syncGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -32,6 +34,31 @@ const consoleLines = [];
 /** Each case and the sounds it played. */
 const cases = [];
 
+// Only the timestamp in the worker's real room-list sync responses changes.
+// IDs, receipts, membership, timeline ordering and sync positions come from
+// the server. Devices sending messages talk directly to the same server.
+const clockOffsets = new Map();
+const skewedEvents = new Set();
+let roomSyncHold;
+const gate = await syncGate(homeserver, {
+  waitForRoomSync: () => {
+    if (roomSyncHold) roomSyncHold.started = true;
+    return roomSyncHold?.wait.pending;
+  },
+  mapRoomSync: (body) => {
+    for (const room of Object.values(body.rooms ?? {})) {
+      for (const event of room.timeline ?? []) {
+        const offset = clockOffsets.get(event.event_id);
+        if (offset !== undefined) {
+          event.origin_server_ts += offset;
+          skewedEvents.add(event.event_id);
+        }
+      }
+    }
+    return body;
+  },
+});
+
 const localpart = (userId) => userId.slice(1).split(':')[0];
 
 /** Rooms where `friend` mentioned `who` before `who` signs in. */
@@ -44,7 +71,7 @@ const seedMentions = async (who, friend, count, label) => {
       invite: [who.userId],
     });
     await who.join(room);
-    await friend.sendEvent(room, 'm.room.message', {
+    const old = await friend.sendEvent(room, 'm.room.message', {
       msgtype: 'm.text',
       body: `${localpart(who.userId)}: about ${label} ${index}`,
       format: 'org.matrix.custom.html',
@@ -53,6 +80,7 @@ const seedMentions = async (who, friend, count, label) => {
       )}</a>: about ${label} ${index}`,
       'm.mentions': { user_ids: [who.userId] },
     });
+    clockOffsets.set(old, 300_000);
     rooms.push(room);
   }
   return rooms;
@@ -101,7 +129,7 @@ const run = async (context, page) => {
     counted = 0;
   };
 
-  await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await page.goto(`${base}/#/login/${encodeURIComponent(gate.url)}/`);
   await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
   await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
   await page.getByRole('button', { name: 'Login', exact: true }).click();
@@ -155,6 +183,52 @@ const run = async (context, page) => {
   await endCase('a new mention', 5_000);
   await portraitClicks('a room, after the new mention');
 
+  for (const offset of [-300_000, 300_000]) {
+    const name = offset < 0 ? 'First room west' : 'First room east';
+    const room = await friend.createRoom({ name, preset: 'private_chat', invite: [me.userId] });
+    await page.getByTestId('home-invites').click(PATIENCE);
+    await page.getByText(name, { exact: true }).waitFor(PATIENCE);
+    await endCase(`the invitation to ${name}`);
+    await page.goto(`${base}/#/home/${encodeURIComponent(room)}/`);
+    const join = page.getByTestId('room-card').getByRole('button', { name: 'Join', exact: true });
+    await join.waitFor(PATIENCE);
+    await page.evaluate(() => {
+      document.hasFocus = () => false;
+    });
+    // Wake the current poll with an unrelated event, then wait for the next
+    // poll to be held before it reaches the server. The first joined-room
+    // response must bring the message, even in a one-event timeline.
+    const hold = { started: false, wait: holdRequests() };
+    roomSyncHold = hold;
+    let event;
+    try {
+      await me.send(rooms[10], `wake ${name}`);
+      await eventually(() => hold.started, PATIENCE);
+      // Join through Dirac so the SDK records the membership on servers
+      // that omit it from the sliding-sync response.
+      await join.click(PATIENCE);
+      await page.getByTestId('timeline').waitFor(PATIENCE);
+      await page.getByTestId('home-invites').click(PATIENCE);
+      event = await friend.sendEvent(room, 'm.room.message', {
+        msgtype: 'm.text',
+        body: `First mention in ${name}`,
+        'm.mentions': { user_ids: [me.userId] },
+      });
+      clockOffsets.set(event, offset);
+    } finally {
+      roomSyncHold = undefined;
+      hold.wait.release();
+    }
+    await eventually(() => skewedEvents.has(event), PATIENCE);
+    await eventually(async () => page.evaluate(
+      (tag) => window.testNotifications.includes(tag), `${me.userId}:${event}`
+    ), PATIENCE);
+    await endCase(`a new mention in ${name}`, 3000);
+    await page.evaluate(() => {
+      delete document.hasFocus;
+    });
+  }
+
   // Two more accounts, and switches between the three.
   for (const account of [accounts[2], accounts[3]]) {
     await page.getByTestId('add-account-tab').click(PATIENCE);
@@ -186,7 +260,7 @@ const run = async (context, page) => {
 
   const report = cases.map(({ name, sounds: played }) => `${played.length}  ${name}`).join('\n');
   console.log(`SOUNDS\n${report}`);
-  const expected = (name) => (name === 'a new mention' ? 1 : 0);
+  const expected = (name) => (/^a new mention|^the invitation to/.test(name) ? 1 : 0);
   cases.forEach(({ name, sounds: played }) => {
     assert.equal(played.length, expected(name), `${name}: ${JSON.stringify(played)}\n${report}`);
   });
@@ -199,7 +273,7 @@ try {
     route.fulfill({
       json: {
         defaultHomeserver: 0,
-        homeserverList: [homeserver],
+        homeserverList: [gate.url],
         allowCustomHomeservers: false,
         hashRouter: { enabled: true, basename: '/' },
       },
@@ -207,6 +281,19 @@ try {
   );
   await context.addInitScript(() => {
     window.testSounds = [];
+    window.testNotifications = [];
+    class RecordedNotification {
+      static permission = 'granted';
+
+      static requestPermission = async () => 'granted';
+
+      constructor(_title, { tag }) {
+        window.testNotifications.push(tag);
+      }
+
+      close() {}
+    }
+    window.Notification = /** @type {any} */ (RecordedNotification);
     HTMLMediaElement.prototype.play = function play() {
       const source = this.currentSrc || this.querySelector('source')?.src || '';
       window.testSounds.push(`${source.split('/').pop()} at ${window.location.hash}`);
@@ -230,5 +317,6 @@ try {
   }
   console.log(JSON.stringify({ browser: browserName, sounds: cases.length }));
 } finally {
+  gate.close();
   await browser.close();
 }
