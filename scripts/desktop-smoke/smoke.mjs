@@ -559,21 +559,6 @@ await runTier(tiers[3], async () => {
   results.sync.signInToRoomMs = Math.round(performance.now() - signIn);
   checkpoint = 'decode timeline images, avatars, emoji and link preview';
   await readMediaCases(['image', 'memberAvatar', 'roomAvatar', 'messageEmoji', 'preview']);
-  checkpoint = 'decode the custom emoji from the emoji board';
-  try {
-    await click(['button[aria-label="Emoji"]', nativeButton('Emoji')]);
-    const search = await first(['input[placeholder^="Search"]',
-      '//XCUIElementTypeWebView//XCUIElementTypeTextField']);
-    await session.type(search, 'smoke_comet');
-    await readMediaCases(['boardEmoji']);
-  } catch {
-    results.media.boardEmoji = null;
-  }
-  checkpoint = 'decode an image in the encrypted room';
-  await openRoom({ room: details.vault, roomName: details.vaultName });
-  await clickText('Keep off', 'button', 2_500).catch(() => undefined);
-  await readMediaCases(['encryptedImage']);
-  await openRoom(details);
   checkpoint = 'time a message from another client';
   const heldPoll = await eventually(async () => (await progress()).activePolls
     .find(({ timeout, ms }) => timeout > 0 && ms >= 1_000),
@@ -589,6 +574,23 @@ await runTier(tiers[3], async () => {
     ), { what: 'peer message visible in the timeline' });
   }
   results.sync.peerAcknowledgedToVisibleMs = Math.round(performance.now() - sent);
+
+  await openRoom({ room: details.vault, roomName: details.vaultName });
+  checkpoint = 'decode an image in the encrypted room';
+  await clickText('Keep off', 'button', 5_000).catch(() => undefined);
+  await readMediaCases(['encryptedImage']);
+  await openRoom(details);
+  checkpoint = 'decode the custom emoji from the emoji board';
+  try {
+    await click(['button[aria-label="Emoji"]', nativeButton('Emoji')]);
+    const search = await first(['input[placeholder^="Search"]',
+      '//XCUIElementTypeWebView//XCUIElementTypeTextField']);
+    await session.type(search, 'smoke_comet');
+    await readMediaCases(['boardEmoji']);
+  } catch {
+    results.media.boardEmoji = null;
+  }
+
   checkpoint = 'time cold restart until a new message updates the room list';
   await quit();
   const newRoom = await progress('/restart-room', 'POST');
