@@ -92,6 +92,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Messages and invitations for your other signed-in accounts can notify you while you use Dirac. Clicking a notification opens its account.
 - If your device refuses a notification banner or sound, Dirac can try it again if the message is delivered again.
 - Notification history stays consistent across tabs and keeps a full day of deliveries for busy accounts.
+- In a browser, a new message shows one notification and plays one sound across open tabs, including when notification history cannot be saved.
 
 ### Changed
 

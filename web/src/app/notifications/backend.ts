@@ -1,42 +1,52 @@
+import { claimAcrossTabs, type Deliver } from './tabClaims';
+
 const pause = (ms: number) =>
   new Promise<void>((resolve) => {
     setTimeout(resolve, ms);
   });
 
-/** How much of a head start the tab the user is looking at gets. */
 const FOCUS_HEAD_START_MS = 250;
-/** How long a tab keeps an event to itself: longer than any tab takes to ask. */
 const CLAIM_MS = 5000;
 
-/**
- * Lets one tab handle an event. The focused tab can claim it first, and
- * keeps the claim until delivery finishes and the other tabs have asked.
- */
-export const claimNotification = async (
+const withLock = async (
   eventId: string,
-  deliver: () => void | Promise<void>,
-  focused: () => boolean = () => document.hasFocus()
-): Promise<void> => {
-  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  if (!locks) {
-    await deliver();
-    return;
-  }
-  if (!focused()) await pause(FOCUS_HEAD_START_MS);
+  deliver: () => ReturnType<Deliver>,
+  holdMs: number
+): Promise<true | void> => {
   let started = false;
   try {
-    await locks.request(`dirac-notification:${eventId}`, { ifAvailable: true }, async (lock) => {
-      if (!lock) return;
-      started = true;
-      const hold = pause(CLAIM_MS);
-      try {
-        await deliver();
-      } finally {
-        await hold;
-      }
-    });
+    if (navigator.locks) {
+      return await navigator.locks.request(
+        `dirac-notification:${eventId}`,
+        { ifAvailable: true },
+        async (lock) => {
+          if (!lock) return undefined;
+          started = true;
+          const hold = holdMs ? pause(holdMs) : undefined;
+          try {
+            return await deliver();
+          } finally {
+            await hold;
+          }
+        }
+      );
+    }
   } catch (error) {
     if (started) throw error;
-    await deliver();
   }
+  return deliver();
+};
+
+/** Lets one tab handle an event, preferring the one the user is looking at. */
+export const claimNotification = async (eventId: string, deliver: Deliver): Promise<void> => {
+  const priority = document.visibilityState === 'hidden' ? 2 : document.hasFocus() ? 0 : 1;
+  const claimed = await claimAcrossTabs(eventId, priority, (previous, confirm) =>
+    withLock(eventId, () => deliver(previous, confirm), 0)
+  );
+  if (claimed) return;
+
+  // With no channel, keep the lock long enough for the other tabs to ask.
+  // An isolated tab also waits its turn, then attempts delivery itself.
+  if (priority) await pause(FOCUS_HEAD_START_MS * priority);
+  await withLock(eventId, () => deliver({}, () => undefined), CLAIM_MS);
 };

@@ -256,7 +256,106 @@ const run = async (context, page) => {
   // Long enough for the slower tab to have asked, and to have been refused.
   await page.waitForTimeout(3000);
   assert.equal(await announcements(), 1);
+
+  // The tabs remain connected to the same account. Refuse only notification
+  // storage and locks so that the app can still use its account and settings.
+  const restrictNotificationApis = (tab, hidden) =>
+    tab.evaluate(
+      (visibility) => {
+        const originalGet = Storage.prototype.getItem;
+        const originalSet = Storage.prototype.setItem;
+        const locks = navigator.locks;
+        const originalRequest = locks.request;
+        const denied = () => new DOMException('Refused by browser', 'SecurityError');
+        const notificationKey = (key) => /^notificationDeliver(?:yRecords|ies):/.test(key);
+        Storage.prototype.getItem = function getItem(key) {
+          if (notificationKey(key)) throw denied();
+          return originalGet.call(this, key);
+        };
+        Storage.prototype.setItem = function setItem(key, value) {
+          if (notificationKey(key)) throw denied();
+          originalSet.call(this, key, value);
+        };
+        locks.request = function request(name, ...args) {
+          if (name.startsWith('dirac-notification:')) return Promise.reject(denied());
+          return Reflect.apply(originalRequest, this, [name, ...args]);
+        };
+        Object.defineProperty(document, 'visibilityState', {
+          configurable: true,
+          value: visibility,
+        });
+        document.hasFocus = () => false;
+        const test = /** @type {any} */ (window);
+        test.restoreNotificationApis = () => {
+          Storage.prototype.getItem = originalGet;
+          Storage.prototype.setItem = originalSet;
+          locks.request = originalRequest;
+          delete test.navigator.locks;
+          delete test.document.visibilityState;
+          delete test.document.hasFocus;
+        };
+      },
+      hidden ? 'hidden' : 'visible'
+    );
+
+  await Promise.all([
+    restrictNotificationApis(page, true),
+    restrictNotificationApis(second, false),
+  ]);
+  const checkOnce = async (label) => {
+    const countSounds = async (tab) => (await recorded(tab)).sounds.length;
+    const before = await Promise.all([countSounds(page), countSounds(second)]);
+    const event = await stranger.sendEvent(lounge, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `Mention with ${label}`,
+      'm.mentions': { user_ids: [me.userId] },
+    });
+    const banners = async (tab) => (await recorded(tab)).notifications.filter(hasTag(event)).length;
+    await eventually(async () => (await banners(page)) + (await banners(second)) > 0, PATIENCE);
+    await page.waitForTimeout(3000);
+    assert.deepEqual(await Promise.all([banners(page), banners(second)]), [0, 1], label);
+    assert.deepEqual(
+      await Promise.all([countSounds(page), countSounds(second)]),
+      [before[0], before[1] + 1],
+      label
+    );
+  };
+  await checkOnce('blocked storage and rejected locks');
+  for (const tab of [page, second]) {
+    await tab.evaluate(() => {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+    });
+  }
+  await checkOnce('blocked storage and missing locks');
+  for (const tab of [page, second]) {
+    await tab.evaluate(() => {
+      const test = /** @type {any} */ (window);
+      test.restoreNotificationApis();
+    });
+  }
   await second.close();
+
+  // An isolated background tab still alerts when it is the only one open.
+  await restrictNotificationApis(page, true);
+  await page.evaluate(() => {
+    const test = /** @type {any} */ (window);
+    test.savedBroadcastChannel = window.BroadcastChannel;
+    window.BroadcastChannel = undefined;
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined });
+  });
+  const beforeIsolated = (await recorded(page)).sounds.length;
+  const isolated = await stranger.sendEvent(lounge, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'Mention with no tab coordination',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  await eventually(async () => (await announced(isolated)) === 1, PATIENCE);
+  assert.equal((await recorded(page)).sounds.length, beforeIsolated + 1);
+  await page.evaluate(() => {
+    const test = /** @type {any} */ (window);
+    window.BroadcastChannel = test.savedBroadcastChannel;
+    test.restoreNotificationApis();
+  });
 
   // Reading everything clears the tab's icon.
   await page.goto(`${base}/#/direct/${encodeURIComponent(chat)}/`);

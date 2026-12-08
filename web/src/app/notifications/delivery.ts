@@ -11,6 +11,7 @@ type DeliveryStorage = Pick<Storage, 'getItem' | 'setItem'> &
 export type DeliveryStore = { key: string; storage: DeliveryStorage };
 
 const HOUR = 60 * 60 * 1000;
+export const DELIVERY_RETENTION_MS = 24 * HOUR;
 const recordPrefix = (key: string) => `notificationDeliveryRecords:${encodeURIComponent(key)}:`;
 const recordKey = (key: string, eventId: string, channel: Channel) =>
   `${recordPrefix(key)}${encodeURIComponent(eventId)}:${channel}`;
@@ -143,7 +144,7 @@ export const accountDeliveryLedger = (account: string): NotificationDeliveryLedg
     storage = undefined;
   }
   return new NotificationDeliveryLedger(
-    24 * HOUR,
+    DELIVERY_RETENTION_MS,
     storage ? { key: deliveryKey(account), storage } : undefined
   );
 };

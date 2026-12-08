@@ -204,6 +204,7 @@ function InviteNotifications() {
       if (!alive()) return;
       if (showNotifications && mayNotify()) notify(count - known);
       if (notificationSound) playSound();
+      return true;
     }).catch(notificationFailed);
   }, [account, live, count, showNotifications, notificationSound, notify, playSound, alive]);
 
@@ -346,7 +347,7 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       }
       waiting.delete(eventId);
       if (isSpaceRoom(room)) return;
-      claimNotification(`${account}:${eventId}`, async () => {
+      claimNotification(`${account}:${eventId}`, async (already, confirm) => {
         if (!alive()) return;
         const now = stateRef.current;
         if (
@@ -354,24 +355,37 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           document.hasFocus() &&
           (now.selectedRoomId === roomId || now.notificationsSelected)
         ) {
-          return;
+          return true;
         }
         const desktop =
-          now.showNotifications && mayNotify() && !deliveryLedger.hasDesktopDelivered(eventId)
+          now.showNotifications &&
+          mayNotify() &&
+          !already.desktopDeliveredAt &&
+          !deliveryLedger.hasDesktopDelivered(eventId)
             ? now
                 .notify(notification, room.name, roomAvatarMxc(room, room.isDirect))
                 .then((delivered) => {
-                  if (delivered && alive()) deliveryLedger.markDesktopDelivered(eventId);
+                  if (!delivered) return;
+                  const at = Date.now();
+                  if (alive()) deliveryLedger.markDesktopDelivered(eventId, at);
+                  confirm('desktopDeliveredAt', at);
                 })
                 .catch(notificationFailed)
             : undefined;
         const sound =
-          notification.sound && now.notificationSound && !deliveryLedger.hasSoundDelivered(eventId)
+          notification.sound &&
+          now.notificationSound &&
+          !already.soundDeliveredAt &&
+          !deliveryLedger.hasSoundDelivered(eventId)
             ? playSound().then((played) => {
-                if (played && alive()) deliveryLedger.markSoundDelivered(eventId);
+                if (!played) return;
+                const at = Date.now();
+                if (alive()) deliveryLedger.markSoundDelivered(eventId, at);
+                confirm('soundDeliveredAt', at);
               })
             : undefined;
         await Promise.all([desktop, sound]);
+        return true;
       }).catch(notificationFailed);
     };
     const open = () => {
