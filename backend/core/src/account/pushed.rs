@@ -62,7 +62,7 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use super::{
     Active,
-    ledger::notification_was_read,
+    ledger::{Judged, notification_judged},
     notifications::{Recent, Telling, is_redacted, notice_by, notice_unreadable_by, settle, tell},
 };
 use crate::{
@@ -96,8 +96,35 @@ pub(crate) fn posted_key(slot: &str) -> String {
     format!("push-posted/{slot}")
 }
 
-/// How many notifications told are listed, the newest.
-const POSTED_KEPT: usize = 128;
+/// How many notifications told are listed per room, the newest (a room's
+/// newest read reads the older ones), and for how many rooms, those told
+/// last: more than Android shows at once.
+const POSTED_PER_ROOM: usize = 8;
+const POSTED_ROOMS: usize = 256;
+
+/// Keeps the newest `POSTED_PER_ROOM` of each room, of the newest
+/// `POSTED_ROOMS` rooms; never a room's newest for an older room's.
+fn trim_posted(posted: &mut Vec<Posted>) {
+    let mut per_room: std::collections::HashMap<OwnedRoomId, usize> = Default::default();
+    let mut keep = vec![false; posted.len()];
+    for (at, p) in posted.iter().enumerate().rev() {
+        let rooms = per_room.len();
+        let count = per_room.entry(p.room_id.clone()).or_insert_with(|| 0);
+        if *count == 0 && rooms >= POSTED_ROOMS {
+            per_room.remove(&p.room_id);
+            continue;
+        }
+        if *count < POSTED_PER_ROOM {
+            *count += 1;
+            keep[at] = true;
+        }
+    }
+    let mut at = 0;
+    posted.retain(|_| {
+        at += 1;
+        keep[at - 1]
+    });
+}
 
 /// A notification told, as listed for later runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -141,6 +168,10 @@ pub(crate) struct Pushes {
     posted_loaded: tokio::sync::Mutex<bool>,
     /// Woken when `posted` changed, to write it.
     posted_changed: tokio::sync::Notify,
+    /// Counts the changes of `posted`; and the count it had when it was
+    /// last written.
+    posted_gen: AtomicU64,
+    posted_saved: AtomicU64,
 }
 
 /// A subscriber that acknowledges, for as long as it is held.
@@ -169,6 +200,8 @@ impl Pushes {
             posted: Default::default(),
             posted_loaded: Default::default(),
             posted_changed: Default::default(),
+            posted_gen: AtomicU64::new(0),
+            posted_saved: AtomicU64::new(0),
         }
     }
 
@@ -180,10 +213,15 @@ impl Pushes {
                 return;
             }
             posted.push(Posted { room_id, event_id });
-            let over = posted.len().saturating_sub(POSTED_KEPT);
-            posted.drain(..over);
+            trim_posted(&mut posted);
         }
+        self.posted_gen.fetch_add(1, Ordering::SeqCst);
         self.posted_changed.notify_one();
+    }
+
+    /// Whether the list as it was when `count` was current is on disk.
+    fn posted_saved(&self, count: u64) -> bool {
+        self.posted_saved.load(Ordering::SeqCst) >= count
     }
 
     /// Takes these events off the list: closed.
@@ -195,19 +233,27 @@ impl Pushes {
             posted.len() != before
         };
         if changed {
+            self.posted_gen.fetch_add(1, Ordering::SeqCst);
             self.posted_changed.notify_one();
         }
     }
 
-    /// Takes in what an earlier run listed, once.
-    async fn load_posted(&self) {
+    /// Takes in what an earlier run listed, once; says whether it is in.
+    /// A list that cannot be read now is read again later, and nothing is
+    /// written over it meanwhile.
+    async fn load_posted(&self) -> bool {
         let mut loaded = self.posted_loaded.lock().await;
         if *loaded {
-            return;
+            return true;
         }
         let stored = match self.host.load(&posted_key(&self.slot)).await {
+            // One that cannot be parsed can never be.
             Ok(Some(json)) => serde_json::from_str::<Vec<Posted>>(&json).unwrap_or_default(),
-            _ => Vec::new(),
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the notifications told");
+                return false;
+            }
         };
         {
             let mut posted = self.posted.lock().unwrap();
@@ -218,27 +264,43 @@ impl Pushes {
                     posted.push(p);
                 }
             }
-            let over = posted.len().saturating_sub(POSTED_KEPT);
-            posted.drain(..over);
+            trim_posted(&mut posted);
         }
         *loaded = true;
+        self.posted_gen.fetch_add(1, Ordering::SeqCst);
         self.posted_changed.notify_one();
+        true
     }
 
     /// Writes the list as it is now, once an earlier run's is taken in.
-    async fn save_posted(&self) {
+    async fn save_posted(&self) -> bool {
         if !*self.posted_loaded.lock().await {
-            return;
+            return false;
         }
-        let json = serde_json::to_string(&*self.posted.lock().unwrap());
+        let _order = self.saving.lock().await;
+        let (count, json) = {
+            let posted = self.posted.lock().unwrap();
+            (
+                self.posted_gen.load(Ordering::SeqCst),
+                serde_json::to_string(&*posted),
+            )
+        };
         let key = posted_key(&self.slot);
         let saved = match json {
             Ok(json) if json == "[]" => self.host.remove(&key).await,
             Ok(json) => self.host.save(&key, &json).await,
             Err(error) => Err(error.to_string()),
         };
-        if let Err(error) = saved {
-            tracing::warn!(%error, "could not list the notifications told");
+        match saved {
+            Ok(()) => {
+                self.posted_saved.fetch_max(count, Ordering::SeqCst);
+                self.wake();
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, "could not list the notifications told");
+                false
+            }
         }
     }
 
@@ -624,8 +686,15 @@ impl Active {
             Fresh::Failed(outcome) => return Err(outcome),
         };
         let event = TimelineEvent::from_plaintext(raw);
-        if notification_was_read(&room, &event, fresh.as_ref()).await {
-            return Ok(Replayed::Withdraw);
+        match notification_judged(&room, &event, fresh.as_ref()).await {
+            Judged::Read => return Ok(Replayed::Withdraw),
+            Judged::Unread => {}
+            Judged::Unknown => {
+                return Err(failed(
+                    ErrorCode::Network,
+                    "could not place the pushed event against the receipts",
+                ));
+            }
         }
         // What the room and the rules say of it now. Still unreadable, it
         // is told again as it was, if a message of the room still notifies.
@@ -734,17 +803,32 @@ impl Active {
                 self.pushes.acknowledged_by_anyone() && self.pushes.acked_event(id.as_str())
             })
             .await;
-        if acked {
+        if !acked {
+            return if !self.pushes.acknowledged_by_anyone() {
+                failed(
+                    ErrorCode::Cancelled,
+                    "nothing acknowledges the account's notifications",
+                )
+            } else {
+                failed(
+                    ErrorCode::Timeout,
+                    "the notification was not acknowledged in time",
+                )
+            };
+        }
+        // Done once a later run knows of it too: a count of zero that comes
+        // after a restart must not close it while it is unread.
+        let count = self.pushes.posted_gen.load(Ordering::SeqCst);
+        if self
+            .pushes
+            .until(deadline, || self.pushes.posted_saved(count))
+            .await
+        {
             PushOutcome::Notified
-        } else if !self.pushes.acknowledged_by_anyone() {
-            failed(
-                ErrorCode::Cancelled,
-                "nothing acknowledges the account's notifications",
-            )
         } else {
             failed(
                 ErrorCode::Timeout,
-                "the notification was not acknowledged in time",
+                "the notification told was not written down in time",
             )
         }
     }
@@ -765,7 +849,15 @@ impl Active {
         // What this device told and may show: told in this run or an
         // earlier one (a count can come late across a restart), and told
         // unread.
-        self.pushes.load_posted().await;
+        // What an earlier run told, which a count that comes late across a
+        // restart must not close while unread: asked again later if it
+        // cannot be read now.
+        if !self.pushes.load_posted().await {
+            return failed(
+                ErrorCode::Internal,
+                "the notifications told could not be read",
+            );
+        }
         let mut shown: Vec<(OwnedRoomId, OwnedEventId)> = self.told.lock().unwrap().shown();
         let earlier: Vec<(OwnedRoomId, OwnedEventId)> = self
             .pushes
@@ -912,7 +1004,8 @@ impl Active {
             };
             let event = TimelineEvent::from_plaintext(raw);
             let fresh = client.get_room(room_id);
-            if !notification_was_read(&room, &event, fresh.as_ref()).await {
+            // Not known: kept, as a clear never takes down what may be unread.
+            if notification_judged(&room, &event, fresh.as_ref()).await != Judged::Read {
                 unread.insert(event_id.clone());
             }
         }
@@ -948,9 +1041,19 @@ impl Active {
         let event = TimelineEvent::from_plaintext(raw.clone());
         // The small sync for this push brings the room's account data and
         // the account's receipts even when the normal sync is stopped.
-        if notification_was_read(&room, &event, fresh.as_ref()).await {
-            settle(self, event_id);
-            return Fetched::Nothing;
+        match notification_judged(&room, &event, fresh.as_ref()).await {
+            Judged::Read => {
+                settle(self, event_id);
+                return Fetched::Nothing;
+            }
+            Judged::Unread => {}
+            // Asked again with the push's next try.
+            Judged::Unknown => {
+                return Fetched::Failed(failed(
+                    ErrorCode::Network,
+                    "could not place the pushed event against the receipts",
+                ));
+            }
         }
         // The push rules as the small sync brought them: a mute made in
         // another app counts.
@@ -1244,8 +1347,11 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
         Ok(Fresh::Invite) => return true,
         Ok(Fresh::Failed(_)) | Err(_) => return false,
     };
-    if notification_was_read(&room, &event, fresh.as_ref()).await {
-        return take_down();
+    match notification_judged(&room, &event, fresh.as_ref()).await {
+        Judged::Read => return take_down(),
+        Judged::Unread => {}
+        // Tried again with the next key or push.
+        Judged::Unknown => return false,
     }
     if event
         .raw()
@@ -1270,9 +1376,14 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
 /// earlier run listed, then writes it whenever it changes, for as long as
 /// the account runs.
 pub(super) async fn posted_task(active: Arc<Active>) {
-    active.pushes.load_posted().await;
+    while !active.pushes.load_posted().await {
+        matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
+    }
     loop {
-        active.pushes.save_posted().await;
+        if !active.pushes.save_posted().await {
+            matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
+            continue;
+        }
         active.pushes.posted_changed.notified().await;
     }
 }
@@ -1618,6 +1729,76 @@ mod tests {
 
         account.shutdown().await;
         drop((account, active, cache_handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_list_of_what_was_told_keeps_each_room_s_newest() {
+        let posted = |room: usize, event: usize| Posted {
+            room_id: OwnedRoomId::try_from(format!("!r{room}:example.org")).unwrap(),
+            event_id: OwnedEventId::try_from(format!("$e{room}-{event}")).unwrap(),
+        };
+        // One room told of early, then a busy room: the early room stays.
+        let mut list = vec![posted(0, 0)];
+        list.extend((0..200).map(|i| posted(1, i)));
+        trim_posted(&mut list);
+        assert!(
+            list.contains(&posted(0, 0)),
+            "a room pushed out by another's"
+        );
+        assert_eq!(
+            list.iter()
+                .filter(|p| p.room_id == posted(1, 0).room_id)
+                .count(),
+            8
+        );
+        assert!(list.contains(&posted(1, 199)));
+        // More rooms than kept: the rooms told of last stay.
+        let mut list: Vec<Posted> = (0..300).map(|room| posted(room, 0)).collect();
+        trim_posted(&mut list);
+        assert_eq!(list.len(), POSTED_ROOMS);
+        assert!(list.contains(&posted(299, 0)) && !list.contains(&posted(0, 0)));
+    }
+
+    /// A list that cannot be read now is neither taken as empty nor written
+    /// over: read once it can be, with what was told meanwhile.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_list_of_what_was_told_that_cannot_be_read_is_kept() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let name: String = posted_key(&active.pushes.slot)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let file = dir.join("values").join(format!("{name}.json"));
+        let _ = std::fs::remove_file(&file);
+        // Unreadable for now: a directory where the file goes.
+        std::fs::create_dir_all(&file).unwrap();
+        let pushes = Pushes::new(active.pushes.host.clone(), active.pushes.slot.clone());
+        assert!(!pushes.load_posted().await);
+        let told = Posted {
+            room_id: OwnedRoomId::try_from("!room:example.org").unwrap(),
+            event_id: OwnedEventId::try_from("$told").unwrap(),
+        };
+        pushes.note_posted(told.room_id.clone(), told.event_id.clone());
+        assert!(!pushes.save_posted().await, "written over the unread list");
+        assert!(file.is_dir());
+        // Readable again, with what an earlier run listed.
+        std::fs::remove_dir(&file).unwrap();
+        let earlier = Posted {
+            room_id: OwnedRoomId::try_from("!earlier:example.org").unwrap(),
+            event_id: OwnedEventId::try_from("$earlier").unwrap(),
+        };
+        std::fs::write(
+            &file,
+            serde_json::to_string(&vec![earlier.clone()]).unwrap(),
+        )
+        .unwrap();
+        assert!(pushes.load_posted().await);
+        assert_eq!(*pushes.posted.lock().unwrap(), vec![earlier, told]);
+        assert!(pushes.save_posted().await);
+
+        account.shutdown().await;
+        drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -398,32 +398,53 @@ impl ReadBy<'_> {
     }
 }
 
+/// What placing a notification against the account's receipts came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Judged {
+    Read,
+    Unread,
+    /// The homeserver did not answer in time: ask again later.
+    Unknown,
+}
+
 /// Whether the account has read this notification's event: a receipt or the
 /// marker in its scope names it or a later event, or the account wrote in
 /// its timeline after it. The events the device holds place it; where it
 /// holds none of them, the homeserver's order of the events after it does
-/// (`/context`). Never by any time an event carries: the clocks of
-/// homeservers differ. `fresh` is the room as a fetch just synced it (the
-/// notification client's), whose receipts and marker count too.
+/// (`/context`, then page by page). Never by any time an event carries: the
+/// clocks of homeservers differ. `fresh` is the room as a fetch just synced
+/// it (the notification client's), whose receipts, marker and counts count
+/// too.
+pub(super) async fn notification_judged(
+    room: &Room,
+    event: &TimelineEvent,
+    fresh: Option<&Room>,
+) -> Judged {
+    let Some(event_id) = event.event_id() else {
+        return Judged::Unread;
+    };
+    let links = Links::of_event(event);
+    let Some(by) = read_by(room, event_id, Some(&links), fresh).await else {
+        return Judged::Read;
+    };
+    match read_in_cache(room, event_id, &by, 0).await {
+        Some(true) => Judged::Read,
+        Some(false) => Judged::Unread,
+        None => read_on_server(room, event_id, &by, fresh).await,
+    }
+}
+
+/// Whether [`notification_judged`] finds it read.
+#[cfg(test)]
 pub(super) async fn notification_was_read(
     room: &Room,
     event: &TimelineEvent,
     fresh: Option<&Room>,
 ) -> bool {
-    let Some(event_id) = event.event_id() else {
-        return false;
-    };
-    let links = Links::of_event(event);
-    let Some(by) = read_by(room, event_id, Some(&links), fresh).await else {
-        return true;
-    };
-    match read_in_cache(room, event_id, &by, 0).await {
-        Some(read) => read,
-        None => read_on_server(room, event_id, &by).await,
-    }
+    notification_judged(room, event, fresh).await == Judged::Read
 }
 
-/// [`notification_was_read`] by the events the device holds alone: a live
+/// [`notification_judged`] by the events the device holds alone: a live
 /// event, which the device holds. One it does not hold is taken unread.
 pub(super) async fn held_notification_was_read(room: &Room, event: &TimelineEvent) -> bool {
     let Some(event_id) = event.event_id() else {
@@ -546,10 +567,16 @@ const PLACED_PAGES: usize = 30;
 const PLACED_PATIENCE: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// Whether the events the homeserver has after the event read it: the
-/// events after it, page by page, up to the room's newest. What it cannot
-/// place (the homeserver does not answer, or the pages run out first) is
-/// taken unread.
-async fn read_on_server(room: &Room, event_id: &EventId, by: &ReadBy<'_>) -> bool {
+/// events after it, page by page, up to the room's newest. Where the pages
+/// run out first, the homeserver's count of the room, as the push's small
+/// sync brought it, decides: the event notified there (it was pushed), so
+/// a count of nothing says it was read. No answer in time: not known.
+async fn read_on_server(
+    room: &Room,
+    event_id: &EventId,
+    by: &ReadBy<'_>,
+    fresh: Option<&Room>,
+) -> Judged {
     let placing = async {
         let context = match room
             .event_with_context(
@@ -565,16 +592,16 @@ async fn read_on_server(room: &Room, event_id: &EventId, by: &ReadBy<'_>) -> boo
             Ok(context) => context,
             Err(error) => {
                 tracing::debug!(%error, "could not place a notification against the receipts");
-                return false;
+                return Judged::Unknown;
             }
         };
         if context.events_after.iter().any(|event| by.later(event)) {
-            return true;
+            return Judged::Read;
         }
         let mut from = context.next_batch_token;
         for _ in 0..PLACED_PAGES {
             let Some(token) = from.take() else {
-                return false;
+                return Judged::Unread;
             };
             let mut options = matrix_sdk::room::MessagesOptions::forward().from(token.as_str());
             options.limit = 100u32.into();
@@ -582,23 +609,28 @@ async fn read_on_server(room: &Room, event_id: &EventId, by: &ReadBy<'_>) -> boo
                 Ok(page) => page,
                 Err(error) => {
                     tracing::debug!(%error, "could not page after a notification");
-                    return false;
+                    return Judged::Unknown;
                 }
             };
             // The room's newest event passed: nothing after it read it.
             if page.chunk.is_empty() {
-                return false;
+                return Judged::Unread;
             }
             if page.chunk.iter().any(|event| by.later(event)) {
-                return true;
+                return Judged::Read;
             }
             from = page.end;
         }
-        false
+        match fresh {
+            Some(fresh) if fresh.unread_notification_counts().notification_count == 0 => {
+                Judged::Read
+            }
+            _ => Judged::Unread,
+        }
     };
     matrix_sdk::timeout::timeout(placing, PLACED_PATIENCE)
         .await
-        .unwrap_or(false)
+        .unwrap_or(Judged::Unknown)
 }
 
 /// A pending edit belongs to its original message's timeline, even though

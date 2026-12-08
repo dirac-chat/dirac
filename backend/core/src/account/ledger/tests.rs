@@ -3983,3 +3983,56 @@ async fn what_the_device_holds_never_reads_an_event_it_does_not_hold() {
     let room = lab.room();
     assert!(!super::notification_was_read(&room, &timeline_event(unseen), None).await);
 }
+
+/// Placing a pushed event against the receipts: no answer from the
+/// homeserver is not known (asked again later), never unread; pages that
+/// run out leave it to the homeserver's count of the room.
+#[tokio::test]
+async fn a_placement_without_an_answer_is_not_known_and_a_long_one_takes_the_count() {
+    use matrix_sdk::test_utils::wiremock::{
+        Mock, ResponseTemplate,
+        matchers::{method, path_regex},
+    };
+    let mut lab = Lab::new().await;
+    let down = lab.message("$down");
+    let long = lab.message("$long");
+    let filler = lab.message("$filler");
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)down"))
+        .respond_with(ResponseTemplate::new(502).set_body_json(json!({ "errcode": "M_UNKNOWN" })))
+        .mount(lab.server.server())
+        .await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"/context/(%24|\$)long"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "event": long, "events_before": [], "events_after": [], "state": [],
+            "start": "s", "end": "more",
+        })))
+        .mount(lab.server.server())
+        .await;
+    // Pages without end.
+    Mock::given(method("GET"))
+        .and(path_regex(r"/messages$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "start": "more", "end": "more", "chunk": [filler],
+        })))
+        .mount(lab.server.server())
+        .await;
+    let room = lab.room();
+    assert_eq!(
+        super::notification_judged(&room, &timeline_event(down), Some(&room)).await,
+        super::Judged::Unknown
+    );
+    // The homeserver counts something unread in the room: unread.
+    lab.sync(vec![], (1, 0)).await;
+    assert_eq!(
+        super::notification_judged(&room, &timeline_event(long.clone()), Some(&room)).await,
+        super::Judged::Unread
+    );
+    // It counts nothing: the pushed event, which notified there, was read.
+    lab.sync(vec![], (0, 0)).await;
+    assert_eq!(
+        super::notification_judged(&room, &timeline_event(long), Some(&room)).await,
+        super::Judged::Read
+    );
+}
