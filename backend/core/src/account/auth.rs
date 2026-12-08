@@ -1482,11 +1482,13 @@ impl Inner {
         let client = self
             .build_client(&stored.homeserver, Stores::named(stored.stores.as_deref()))
             .await?;
+        let changes = self.prepare_client(&client, &sign_in);
         client
             .restore_session(session)
             .await
             .context("restoring the session")?;
-        self.activate(client, sign_in, stored.stores, false).await?;
+        self.activate(client, changes, sign_in, stored.stores, false)
+            .await?;
         Ok(())
     }
 
@@ -2094,13 +2096,14 @@ impl Inner {
             let client = self
                 .build_client(homeserver, Stores::Login(&stores))
                 .await?;
+            let changes = self.prepare_client(&client, &sign_in);
             client
                 .restore_session(session.clone())
                 .await
                 .context("starting the session")?;
             self.save_session(&client, &sign_in, Some(&stores), true)
                 .await?;
-            self.activate(client, sign_in.clone(), Some(stores.clone()), true)
+            self.activate(client, changes, sign_in.clone(), Some(stores.clone()), true)
                 .await
         }
         .await;
@@ -2328,42 +2331,48 @@ impl Inner {
         .unwrap_or_else(|_| Err(BackendError::internal("storing the session stopped")))
     }
 
+    /// Readies a client that is to run the account's session `sign_in`,
+    /// before the session is restored on it: from then on a refreshed pair
+    /// of tokens is stored before anything uses it (`store_refreshed`), the
+    /// refreshes of the restore itself included, and no change of the
+    /// session is missed. Returns the changes, for `activate`.
+    fn prepare_client(
+        &self,
+        client: &Client,
+        sign_in: &str,
+    ) -> tokio::sync::broadcast::Receiver<SessionChange> {
+        let changes = client.subscribe_to_session_changes();
+        let (host, slot, sign_in) = (self.host.clone(), self.slot.clone(), sign_in.to_owned());
+        let store = move |tokens: matrix_sdk::SessionTokens| {
+            let (host, slot, sign_in) = (host.clone(), slot.clone(), sign_in.clone());
+            let stored: matrix_sdk::BoxFuture<
+                'static,
+                std::result::Result<(), matrix_sdk::authentication::SessionCallbackError>,
+            > = Box::pin(async move {
+                store_refreshed(host.as_ref(), &slot, &sign_in, tokens)
+                    .await
+                    .map_err(|error| error.message.into())
+            });
+            stored
+        };
+        if client.set_refreshed_tokens_store(Box::new(store)).is_err() {
+            tracing::warn!("the client stores its refreshed tokens elsewhere already");
+        }
+        changes
+    }
+
     /// Starts syncing and everything else a logged-in account does, with
-    /// `client` on the login's `stores`; `fresh` for a login, as opposed to
-    /// a session restored.
+    /// `client`, readied by `prepare_client` before its session was
+    /// restored (`changes` are its session's changes), on the login's
+    /// `stores`; `fresh` for a login.
     async fn activate(
         self: &Arc<Self>,
         client: Client,
+        mut changes: tokio::sync::broadcast::Receiver<SessionChange>,
         sign_in: String,
         stores: Option<String>,
         fresh: bool,
     ) -> Result<Arc<Active>> {
-        // Before anything here sends a request: the homeserver can end the
-        // session in answer to the very first.
-        let mut changes = client.subscribe_to_session_changes();
-        // A refreshed pair of tokens is stored before anything uses it: a
-        // homeserver that rotates refresh tokens refuses the previous one
-        // once the new access token was used, and a stop between that use
-        // and a write after it would leave the next start a refresh token
-        // nothing takes any more (`store_refreshed`).
-        {
-            let (host, slot, sign_in) = (self.host.clone(), self.slot.clone(), sign_in.clone());
-            let store = move |tokens: matrix_sdk::SessionTokens| {
-                let (host, slot, sign_in) = (host.clone(), slot.clone(), sign_in.clone());
-                let stored: matrix_sdk::BoxFuture<
-                    'static,
-                    std::result::Result<(), matrix_sdk::authentication::SessionCallbackError>,
-                > = Box::pin(async move {
-                    store_refreshed(host.as_ref(), &slot, &sign_in, tokens)
-                        .await
-                        .map_err(|error| error.message.into())
-                });
-                stored
-            };
-            if client.set_refreshed_tokens_store(Box::new(store)).is_err() {
-                tracing::warn!("the client stores its refreshed tokens elsewhere already");
-            }
-        }
         // Before anything opens a room's queue, which would start sending
         // what is stale.
         let queued = super::send_queue::prepare(&client).await;
@@ -2558,7 +2567,8 @@ impl Inner {
         // closed, the network was down) are left now.
         active.keep(spawn(active.clone().leave_recorded()));
 
-        // Refreshed tokens must outlive this run; a token the server no
+        // Refreshed tokens must outlive this run (they are stored before the
+        // client takes them up, `prepare_client`); a token the server no
         // longer knows means the user has to log in again.
         let this = self.clone();
         let session_client = client.clone();
@@ -3118,8 +3128,16 @@ impl Inner {
                     still_marked = true;
                 }
                 // Nothing was dropped: the account goes on, on the same client.
+                // The same client, readied when it was first restored.
+                let changes = client.subscribe_to_session_changes();
                 return match self
-                    .activate(client, sign_in.clone(), stored.stores.clone(), false)
+                    .activate(
+                        client,
+                        changes,
+                        sign_in.clone(),
+                        stored.stores.clone(),
+                        false,
+                    )
                     .await
                 {
                     Ok(_) => Err(BackendError::new(ErrorCode::Conflict, why)),
@@ -3197,6 +3215,7 @@ impl Inner {
             .sign_in
             .clone()
             .ok_or_else(|| BackendError::internal("the stored session has no sign-in"))?;
+        let changes = self.prepare_client(&client, &sign_in);
         let StoredAuth::Matrix(session) = stored.auth;
         client
             .restore_session(session)
@@ -3209,7 +3228,8 @@ impl Inner {
             kept = dropped.kept.len(),
             "cleared the account's cache"
         );
-        self.activate(client, sign_in, stored.stores, false).await?;
+        self.activate(client, changes, sign_in, stored.stores, false)
+            .await?;
         if let Err(error) = self
             .host
             .remove(&super::cache::clearing_key(&self.slot))

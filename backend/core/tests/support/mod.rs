@@ -112,6 +112,9 @@ pub struct HeldHost {
     /// instead of loads.
     saves: bool,
     armed: std::sync::atomic::AtomicBool,
+    /// With `hold_saves_after`: how many saves under `prefix` still pass
+    /// before the next one is held.
+    skip: std::sync::atomic::AtomicUsize,
 }
 
 impl HeldHost {
@@ -123,6 +126,7 @@ impl HeldHost {
             released: tokio::sync::watch::channel(false).0,
             saves: false,
             armed: std::sync::atomic::AtomicBool::new(true),
+            skip: std::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -136,7 +140,17 @@ impl HeldHost {
             released: tokio::sync::watch::channel(false).0,
             saves: true,
             armed: std::sync::atomic::AtomicBool::new(false),
+            skip: std::sync::atomic::AtomicUsize::new(0),
         })
+    }
+
+    /// `hold_saves`, armed, letting the first `skip` saves under `prefix`
+    /// pass and holding the one after them.
+    pub fn hold_saves_after(dir: &PathBuf, prefix: impl Into<String>, skip: usize) -> Arc<Self> {
+        let host = Self::hold_saves(dir, prefix);
+        host.skip.store(skip, std::sync::atomic::Ordering::SeqCst);
+        host.arm();
+        host
     }
 
     /// From here, the next save under the prefix is held.
@@ -148,6 +162,14 @@ impl HeldHost {
         if key.starts_with(&self.prefix)
             && self.armed.load(std::sync::atomic::Ordering::SeqCst)
             && !*self.reached.borrow()
+            && self
+                .skip
+                .try_update(
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                    |left| left.checked_sub(1),
+                )
+                .is_err()
         {
             self.reached.send_replace(true);
             let mut released = self.released.subscribe();

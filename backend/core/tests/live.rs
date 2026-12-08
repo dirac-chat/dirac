@@ -16375,6 +16375,12 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
         (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
     })
     .await;
+    if !stored_session(&dir).contains("\"refresh_token\":\"") {
+        eprintln!("skipped: the homeserver hands out no refresh token");
+        drop(ui);
+        backend.shutdown().await;
+        return;
+    }
     tokio::time::timeout(PATIENCE, async {
         while tokens.lock().unwrap().is_empty() {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -16455,6 +16461,214 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     })
     .await
     .expect("the stored refresh token is taken");
+    let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
+    assert!(summary["attention"].is_null(), "{summary}");
+    drop(ui);
+    backend.shutdown().await;
+}
+
+/// The session the one account of the backend in `dir` stored, as stored.
+fn stored_session(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(
+        std::fs::read_dir(dir.join("values"))
+            .unwrap()
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .find(|path| {
+                path.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("session_") && n.ends_with(".json"))
+            })
+            .expect("a stored session"),
+    )
+    .unwrap()
+}
+
+/// A refresh made while an account starts, before its sync runs, is stored
+/// before anything uses its new access token, as one made later is: the
+/// client is readied for it before its session is restored. Here the login's
+/// access token is answered as run out from the moment the homeserver hands
+/// it over, and the login's own write of the started session is held: the
+/// requests the client makes as it starts (its encryption's) refresh while
+/// that write waits. The new access token stays unused until the new pair is
+/// stored, and a backend started again from what was stored goes on with
+/// the latest pair, where it once had only the login's refresh token, which
+/// a homeserver that rotates them no longer takes once the new access token
+/// was used.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_while_an_account_starts_is_stored_before_its_new_token_is_used() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    use std::collections::HashSet;
+    let expired = Arc::new(std::sync::Mutex::new(HashSet::<String>::new()));
+    let tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let refresh_tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let proxy = Proxy::start(&homeserver, {
+        let (expired, tokens, refresh_tokens) =
+            (expired.clone(), tokens.clone(), refresh_tokens.clone());
+        move |seen| {
+            if let Some(token) = seen.token {
+                let mut tokens = tokens.lock().unwrap();
+                if !tokens.iter().any(|t| t == token) {
+                    tokens.push(token.to_owned());
+                }
+                if expired.lock().unwrap().contains(token) {
+                    return Verdict::Answer(
+                        401,
+                        json!({
+                            "errcode": "M_UNKNOWN_TOKEN",
+                            "error": "Access token has expired",
+                            "soft_logout": true,
+                        }),
+                    );
+                }
+            }
+            let login = seen.method == "POST" && seen.path.ends_with("/login");
+            let refresh = seen.method == "POST" && seen.path.ends_with("/refresh");
+            if login || refresh {
+                let (expired, refresh_tokens) = (expired.clone(), refresh_tokens.clone());
+                return Verdict::Edit(Box::new(move |status, body| {
+                    if status == 200 {
+                        // The login's access token runs out at once; a
+                        // refreshed one stays good.
+                        if login && let Some(token) = body["access_token"].as_str() {
+                            expired.lock().unwrap().insert(token.to_owned());
+                        }
+                        if let Some(token) = body["refresh_token"].as_str() {
+                            refresh_tokens.lock().unwrap().push(token.to_owned());
+                        }
+                    }
+                    (status, body)
+                }));
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("refresh-at-start");
+    // The login stores its session as not started, then as started: the
+    // second write is held.
+    let host = HeldHost::hold_saves_after(&dir, "session/", 1);
+    let backend = Backend::start(host.clone()).await.expect("backend starts");
+    let mut ui = Ui::connect(&backend);
+    let pending = ui
+        .request::<p::AccountsBeginLogin>(None, Empty {})
+        .await
+        .account;
+    ui.discover(&pending, &proxy.url).await;
+    let mut login_ui = Ui::connect(&backend);
+    let (server, user, password) = (
+        proxy.url.clone(),
+        accounts[0].user.clone(),
+        accounts[0].password.clone(),
+    );
+    let logging_in = tokio::spawn(async move {
+        login_ui
+            .request::<p::AuthLoginPassword>(
+                Some(&pending),
+                LoginPasswordParams {
+                    server,
+                    user,
+                    password,
+                    device_name: None,
+                },
+            )
+            .await
+            .account
+    });
+    tokio::time::timeout(PATIENCE, host.reached())
+        .await
+        .expect("the login's write of its started session");
+    let login_refresh = refresh_tokens.lock().unwrap().first().cloned();
+    let Some(login_refresh) = login_refresh else {
+        eprintln!("skipped: the homeserver hands out no refresh token");
+        host.release();
+        let _ = logging_in.await;
+        backend.shutdown().await;
+        return;
+    };
+    // The client's first requests meet the run-out token and refresh it.
+    tokio::time::timeout(PATIENCE, async {
+        while proxy.count("/refresh") == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("a refresh while the account starts");
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    // Compared, never printed: a failure shows no token.
+    let used = tokens.lock().unwrap().clone();
+    let fresh: Vec<_> = used
+        .iter()
+        .filter(|token| !expired.lock().unwrap().contains(*token))
+        .collect();
+    assert!(
+        fresh.is_empty(),
+        "a refreshed access token was used before the refreshed session was stored ({} used)",
+        fresh.len()
+    );
+    host.release();
+    let mxid = tokio::time::timeout(PATIENCE, logging_in)
+        .await
+        .expect("the login ends")
+        .expect("the login");
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    ui.wait(accounts_sub, "the account to be ready", |r| {
+        (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
+    tokio::time::timeout(PATIENCE, async {
+        while tokens
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|token| expired.lock().unwrap().contains(token))
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the refreshed access token is used once stored");
+    drop(ui);
+    backend.shutdown().await;
+
+    // What was stored is the latest pair, never the login's.
+    let stored = stored_session(&dir);
+    assert!(
+        !stored.contains(&login_refresh),
+        "the stored session still has the login's refresh token"
+    );
+
+    // Started again from it, with every access token so far run out: it
+    // refreshes with the stored refresh token, which the homeserver takes.
+    expired
+        .lock()
+        .unwrap()
+        .extend(tokens.lock().unwrap().iter().cloned());
+    let refreshed = proxy.count("/refresh");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let accounts_sub = ui.subscribe::<p::Accounts>(None, Empty {}).await;
+    tokio::time::timeout(PATIENCE, async {
+        loop {
+            let fresh = tokens
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|token| !expired.lock().unwrap().contains(token));
+            if fresh && proxy.count("/refresh") > refreshed {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the stored refresh token is taken after the restart");
+    ui.wait(accounts_sub, "the account to be ready again", |r| {
+        (r.keyed.get(&mxid).is_some_and(|s| s["phase"] == "ready")).then_some(())
+    })
+    .await;
     let summary = ui.replica(accounts_sub).keyed[&mxid].clone();
     assert!(summary["attention"].is_null(), "{summary}");
     drop(ui);
