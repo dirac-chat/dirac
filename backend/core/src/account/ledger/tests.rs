@@ -3985,31 +3985,42 @@ async fn what_the_device_holds_never_reads_an_event_it_does_not_hold() {
 }
 
 /// Placing a pushed event against the receipts: no answer from the
-/// homeserver is not known (asked again later), never unread; pages that
-/// run out leave it to the homeserver's count of the room.
+/// homeserver is not known (asked again later), never unread. Pages that run
+/// out leave it to the homeserver's record of what it notified, which says
+/// per event whether it was read; without it, a count of nothing in the
+/// room says read, and a count of something (maybe another message's)
+/// says nothing.
 #[tokio::test]
-async fn a_placement_without_an_answer_is_not_known_and_a_long_one_takes_the_count() {
+async fn a_placement_without_an_answer_is_not_known_and_a_long_one_asks_the_record() {
     use matrix_sdk::test_utils::wiremock::{
         Mock, ResponseTemplate,
-        matchers::{method, path_regex},
+        matchers::{method, path, path_regex},
     };
     let mut lab = Lab::new().await;
     let down = lab.message("$down");
     let long = lab.message("$long");
+    let unread_long = lab.message("$unreadlong");
     let filler = lab.message("$filler");
     Mock::given(method("GET"))
         .and(path_regex(r"/context/(%24|\$)down"))
         .respond_with(ResponseTemplate::new(502).set_body_json(json!({ "errcode": "M_UNKNOWN" })))
         .mount(lab.server.server())
         .await;
-    Mock::given(method("GET"))
-        .and(path_regex(r"/context/(%24|\$)long"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-            "event": long, "events_before": [], "events_after": [], "state": [],
-            "start": "s", "end": "more",
-        })))
-        .mount(lab.server.server())
-        .await;
+    for event in [&long, &unread_long] {
+        let id = event["event_id"]
+            .as_str()
+            .unwrap()
+            .trim_start_matches('$')
+            .to_owned();
+        Mock::given(method("GET"))
+            .and(path_regex(format!(r"/context/(%24|\$){id}$")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "event": event, "events_before": [], "events_after": [], "state": [],
+                "start": "s", "end": "more",
+            })))
+            .mount(lab.server.server())
+            .await;
+    }
     // Pages without end.
     Mock::given(method("GET"))
         .and(path_regex(r"/messages$"))
@@ -4019,22 +4030,34 @@ async fn a_placement_without_an_answer_is_not_known_and_a_long_one_takes_the_cou
         .mount(lab.server.server())
         .await;
     let room = lab.room();
-    assert_eq!(
-        super::notification_judged(&room, &timeline_event(down), Some(&room)).await,
-        super::Judged::Unknown
-    );
-    // The homeserver counts something unread in the room: unread.
+    let judged = async |event: &Value| {
+        super::notification_judged(&room, &timeline_event(event.clone()), Some(&room)).await
+    };
+    assert_eq!(judged(&down).await, super::Judged::Unknown);
+    // No record; the homeserver counts something in the room, which may be
+    // another message: not known.
     lab.sync(vec![], (1, 0)).await;
-    assert_eq!(
-        super::notification_judged(&room, &timeline_event(long.clone()), Some(&room)).await,
-        super::Judged::Unread
-    );
+    assert_eq!(judged(&long).await, super::Judged::Unknown);
     // It counts nothing: the pushed event, which notified there, was read.
     lab.sync(vec![], (0, 0)).await;
-    assert_eq!(
-        super::notification_judged(&room, &timeline_event(long), Some(&room)).await,
-        super::Judged::Read
-    );
+    assert_eq!(judged(&long).await, super::Judged::Read);
+    // The record says, event by event, what the count cannot.
+    lab.sync(vec![], (1, 0)).await;
+    let record = |event: &Value, read: bool| {
+        json!({
+            "actions": ["notify"], "event": event, "read": read,
+            "room_id": lab.room_id, "ts": 1,
+        })
+    };
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/notifications"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "notifications": [record(&unread_long, false), record(&long, true)],
+        })))
+        .mount(lab.server.server())
+        .await;
+    assert_eq!(judged(&long).await, super::Judged::Read);
+    assert_eq!(judged(&unread_long).await, super::Judged::Unread);
 }
 
 /// A count takes in the room's last notification told before it, under the

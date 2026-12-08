@@ -769,7 +769,7 @@ impl Active {
         deadline: Instant,
     ) -> Option<PushOutcome> {
         if self.pushes.acked_event(id.as_str()) {
-            return Some(PushOutcome::Nothing);
+            return Some(self.listed_on_disk(id, deadline).await);
         }
         let redacted = {
             let told = self.told.lock().unwrap();
@@ -989,6 +989,40 @@ impl Active {
             failed(
                 ErrorCode::Timeout,
                 "the withdrawal was not acknowledged in time",
+            )
+        }
+    }
+
+    /// What a push of a notification a notifier acknowledged comes to:
+    /// nothing more, once the device's list of what was told, which a later
+    /// run's clear goes by, holds it on disk; failed (to be handed over
+    /// again) until then.
+    async fn listed_on_disk(&self, id: &OwnedEventId, deadline: Instant) -> PushOutcome {
+        let listed = self
+            .pushes
+            .posted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|p| p.event_id == *id);
+        // Not listed: taken off as read or taken down, or never shown.
+        if !listed {
+            return PushOutcome::Nothing;
+        }
+        let count = self.pushes.posted_gen.load(Ordering::SeqCst);
+        if !self.pushes.posted_saved(count) && self.pushes.load_posted().await {
+            self.pushes.save_posted().await;
+        }
+        if self
+            .pushes
+            .until(deadline, || self.pushes.posted_saved(count))
+            .await
+        {
+            PushOutcome::Nothing
+        } else {
+            failed(
+                ErrorCode::Timeout,
+                "the notification told was not written down in time",
             )
         }
     }
@@ -2600,6 +2634,61 @@ mod tests {
             .map(|p| p.event_id.to_string())
             .collect();
         assert_eq!(listed, ["$first", "$second"]);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A push of a notification a notifier acknowledged is done with only
+    /// once the device's list of what was told holds it on disk: a process
+    /// that ends before still knows of it after.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_acknowledged_retry_waits_for_the_list_on_disk() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        assert!(active.pushes.load_posted().await);
+        let name: String = posted_key(&active.pushes.slot)
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let file = dir.join("values").join(format!("{name}.json"));
+        let _ = std::fs::remove_file(&file);
+        // Not writable for now: a directory where the file goes.
+        std::fs::create_dir_all(&file).unwrap();
+        let id = OwnedEventId::try_from("$acked").unwrap();
+        active.pushes.note_posted(
+            OwnedRoomId::try_from("!room:example.org").unwrap(),
+            id.clone(),
+        );
+        active.pushes.ack(AckParams {
+            event_ids: vec![id.to_string()],
+            read_elsewhere: Vec::new(),
+        });
+        let outcome = active
+            .told_already(
+                &id,
+                &OwnedRoomId::try_from("!room:example.org").unwrap(),
+                &active.pushes.order.admit(None),
+                Instant::now() + Duration::from_millis(800),
+            )
+            .await;
+        assert!(
+            matches!(&outcome, Some(PushOutcome::Failed(e)) if e.code == ErrorCode::Timeout),
+            "{outcome:?}"
+        );
+        std::fs::remove_dir(&file).unwrap();
+        assert_eq!(
+            active
+                .told_already(
+                    &id,
+                    &OwnedRoomId::try_from("!room:example.org").unwrap(),
+                    &active.pushes.order.admit(None),
+                    Instant::now() + Duration::from_secs(10),
+                )
+                .await,
+            Some(PushOutcome::Nothing)
+        );
+        assert!(std::fs::read_to_string(&file).unwrap().contains("$acked"));
 
         account.shutdown().await;
         drop((account, active));

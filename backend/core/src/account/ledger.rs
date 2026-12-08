@@ -625,16 +625,61 @@ async fn read_on_server(
             }
             from = page.end;
         }
+        // The homeserver's own record of what it notified says, event by
+        // event, whether the account read past it.
+        if let Some(read) = read_in_record(room, event_id).await {
+            return if read { Judged::Read } else { Judged::Unread };
+        }
+        // Nothing counted in the room: read, as it notified there. A count
+        // may be another message's: not known.
         match fresh {
             Some(fresh) if fresh.unread_notification_counts().notification_count == 0 => {
                 Judged::Read
             }
-            _ => Judged::Unread,
+            _ => Judged::Unknown,
         }
     };
     matrix_sdk::timeout::timeout(placing, PLACED_PATIENCE)
         .await
         .unwrap_or(Judged::Unknown)
+}
+
+/// How many pages of the homeserver's record of notifications are looked
+/// through for one event.
+const RECORD_PAGES: usize = 10;
+
+/// Whether the homeserver's record of what it notified (`/notifications`)
+/// says the account read past the event; None where the record does not
+/// have it within `RECORD_PAGES` pages, or cannot be read.
+async fn read_in_record(room: &Room, event_id: &EventId) -> Option<bool> {
+    use matrix_sdk::ruma::api::client::push::get_notifications;
+    let mut from: Option<String> = None;
+    for _ in 0..RECORD_PAGES {
+        let mut request = get_notifications::v3::Request::new();
+        request.from = from.take();
+        request.limit = Some(100u32.into());
+        let response = match room.client().send(request).await {
+            Ok(response) => response,
+            Err(error) => {
+                tracing::debug!(%error, "could not read the homeserver's record of notifications");
+                return None;
+            }
+        };
+        if let Some(found) = response.notifications.iter().find(|n| {
+            n.room_id == room.room_id()
+                && n.event
+                    .get_field::<OwnedEventId>("event_id")
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    == Some(event_id)
+        }) {
+            return Some(found.read);
+        }
+        from = response.next_token;
+        from.as_ref()?;
+    }
+    None
 }
 
 /// A pending edit belongs to its original message's timeline, even though
