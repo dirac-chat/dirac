@@ -227,9 +227,9 @@ export function RoomView({
     view.painted = true;
     if (view.markOnPaint) {
       view.markOnPaint = false;
-      markAsRead(roomId);
+      markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.());
     }
-  }, [markAsRead, roomId]);
+  }, [markAsRead, roomId, visit]);
   const handleTimelineClosed = useCallback(() => {
     if (readViewRef.current) readViewRef.current.painted = false;
   }, []);
@@ -249,8 +249,9 @@ export function RoomView({
       // So does one the editor with the focus used, closing its
       // suggestions, ending an edit or dropping a reply.
       if (view && isKeyHotkey('escape', evt) && !escapeTaken && !escapeUsed(evt)) {
-        if (view.painted) markAsRead(roomId);
-        else view.markOnPaint = true;
+        if (view.painted) {
+          markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.());
+        } else view.markOnPaint = true;
       }
       if (!roomInputRef.current || editableActiveElement()) return;
       const portalContainer = document.getElementById('portalContainer');
@@ -267,7 +268,7 @@ export function RoomView({
       window.removeEventListener('keydown', onKeyDownFirst, true);
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [editor, markAsRead, roomId, showsChat]);
+  }, [editor, markAsRead, roomId, showsChat, visit]);
 
   return (
     <Page

@@ -170,6 +170,9 @@ await friend.join(typing);
 const typingRead = await friend.send(typing, 'Typing read');
 await markers(typing, typingRead, typingRead);
 const sitting = { roomId: typing, name: 'Typing', latest: typingRead };
+// Open at their "New Messages" line, with more unread than a screen holds.
+const holding = await room('Holding');
+const escaping = await room('Escaping');
 await markers(sliver.roomId, sliver.latest, sliver.latest);
 await markers(origin.roomId, origin.latest, origin.latest);
 const cases = [
@@ -231,7 +234,15 @@ const readUpTo = (target, eventId) =>
 let lastRoom = '';
 const open = async (target) => {
   lastRoom = target.roomId;
-  await page.locator(`[data-room-id="${target.roomId}"]`).first().click(PATIENCE);
+  // The room list renders only the rooms near what it shows: a room scrolled
+  // out of it is opened by its address, as its entry's link does.
+  const entry = page.locator(`[data-room-id="${target.roomId}"]`).first();
+  if ((await entry.count()) > 0) await entry.click(PATIENCE);
+  else {
+    await page.evaluate((id) => {
+      window.location.hash = `#/home/${id}`;
+    }, target.roomId);
+  }
   await page.getByTestId('room-title').getByText(target.name, { exact: true }).waitFor(PATIENCE);
   await timeline.locator('[data-item-id]').first().waitFor(PATIENCE);
   await pause(SETTLE);
@@ -763,7 +774,7 @@ try {
         );
         return (
           (below?.innerText ?? '').match(
-            /(?:Typing|Holding) (?:live|away|unread|newest)(?: \d+)?/
+            /(?:Typing|Holding|Escaping) (?:live|away|unread|newest)(?: \d+)?/
           )?.[0] ?? ''
         );
       });
@@ -782,7 +793,7 @@ try {
           );
           return (
             (below?.innerText ?? '').match(
-              /(?:Typing|Holding) (?:live|away|unread|newest)(?: \d+)?/
+              /(?:Typing|Holding|Escaping) (?:live|away|unread|newest)(?: \d+)?/
             )?.[0] ?? ''
           );
         });
@@ -859,6 +870,69 @@ try {
     await open(origin);
     await open(sitting);
     assert.deepEqual(await lines(), []);
+  });
+
+  // Opened with unread messages, the line is above the first of them. Read
+  // to the end, gone past, it goes, and does not come back for a message
+  // that comes while the user looks.
+  await check('the opening line goes once read and gone past', async () => {
+    await open(holding);
+    const opening = await lines();
+    if (JSON.stringify(opening) !== JSON.stringify(['Holding unread 1'])) {
+      const order = await timeline.evaluate((scroll) =>
+        [...scroll.querySelectorAll('[data-item-id], [data-new-divider]')].map((node) =>
+          node.hasAttribute('data-new-divider')
+            ? 'LINE'
+            : /** @type {HTMLElement} */ (node).innerText.match(/Holding [a-z]+(?: \d+)?/)?.[0] ??
+              '?'
+        )
+      );
+      assert.fail(`opened with ${JSON.stringify(opening)}; rows ${order.join(', ')}`);
+    }
+    // The view opens at the line or, when the line comes with older
+    // messages loaded after the room showed, at the bottom: the user scrolls
+    // up to it either way, then reads down to the end.
+    await timeline.evaluate((scroll) =>
+      scroll.querySelector('[data-new-divider]')?.scrollIntoView({ block: 'center' })
+    );
+    await pause(1000);
+    await watchLines();
+    await toBottom();
+    await readUpTo(holding, holding.latest);
+    await eventually(async () => (await lines()).length === 0, PATIENCE).catch(() =>
+      assert.fail('the line stays after the room was read and gone past')
+    );
+    holding.latest = await friend.send(holding.roomId, 'Holding newest');
+    await showsLine('Holding newest');
+    await pause(SETTLE);
+    await readUpTo(holding, holding.latest);
+    const seen = await stopLines();
+    // The line showed above the first unread message, then went, once.
+    assert.ok(
+      seen.every((each) => each === '[]' || each === JSON.stringify(opening)),
+      `the line was elsewhere: ${seen.join(' ')}`
+    );
+    await timeline.evaluate((scroll) => {
+      // eslint-disable-next-line no-param-reassign
+      scroll.scrollTop = 0;
+    });
+    await pause(SETTLE);
+    assert.deepEqual(await lines(), []);
+    await open(origin);
+    await open(holding);
+    assert.deepEqual(await lines(), []);
+  });
+
+  // Escape marks the room as read: the line goes with it.
+  await check('Escape takes the line away', async () => {
+    await open(escaping);
+    assert.deepEqual(await lines(), ['Escaping unread 1']);
+    await timeline.hover();
+    await page.keyboard.press('Escape');
+    await readUpTo(escaping, escaping.latest);
+    await eventually(async () => (await lines()).length === 0, PATIENCE).catch(() =>
+      assert.fail('the line stays after Escape')
+    );
   });
 
   // A read the homeserver refuses leaves the room unread and its offer up,

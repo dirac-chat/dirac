@@ -25,19 +25,39 @@ export type TimelineRow = {
 };
 
 /**
+ * How the line's place names an item: by its event, which a timeline made
+ * again (with hidden events shown, say) also holds; by the item while it has
+ * no event ID yet.
+ */
+export const dividerKey = (item: TimelineItem): string =>
+  (item.kind === 'event' && item.eventId) || item.id;
+
+/** Whether `key` (from `dividerKey`) names this item. */
+export const isKeyOf = (item: TimelineItem, key: string | undefined): boolean =>
+  key !== undefined && (item.id === key || (item.kind === 'event' && item.eventId === key));
+
+/**
  * Where a visit of a room puts its "New Messages" line, fixed for the visit
  * (as v1.9.3 kept it): the read marker moves as messages are read, the line
  * stays where it showed.
  */
 export type DividerBoundary = {
   /**
-   * The item the read marker stood before. Left out while the marker is
+   * The item the read marker stood before, by `dividerKey`. Left out while the marker is
    * further back than what is loaded: the line goes where the marker shows
    * once that is loaded.
    */
   beforeId?: string;
-  /** The newest item the line may go above: the newest when it was taken. */
+  /**
+   * The newest item the line may go above, by `dividerKey`: the newest
+   * when it was taken.
+   */
   untilId?: string;
+  /**
+   * While `beforeId` is left out: the account's read marker (its event), the
+   * line goes after once that is loaded.
+   */
+  readId?: string;
 };
 
 /** What a visit of a room keeps across the timelines it shows. */
@@ -46,6 +66,8 @@ export type RoomVisit = {
   divider?: DividerBoundary | null;
   /** The room was read, up to its newest message, since the line was taken. */
   readSinceDivider?: boolean;
+  /** Takes the line away: the user marked the room as read. */
+  dismiss?: () => void;
 };
 
 export type RowOptions = {
@@ -229,13 +251,15 @@ export const buildRows = (
     if (entry.kind === 'virtual') {
       // The read marker counts only when something was shown before it:
       // a marker at the very top separates nothing.
-      const followsMarker = divider === undefined || (!!divider && divider.beforeId === undefined);
+      const followsMarker =
+        divider === undefined ||
+        (!!divider && divider.beforeId === undefined && divider.readId === undefined);
       if (followsMarker && entry.v.t === 'readMarker' && previous) markerPassed = true;
       return;
     }
-    if (divider && entry.id === divider.beforeId && previous) markerPassed = true;
+    if (divider && isKeyOf(entry, divider.beforeId) && previous) markerPassed = true;
     addRow(entry);
-    if (divider && entry.id === divider.untilId) {
+    if (divider && isKeyOf(entry, divider.untilId)) {
       dividerClosed = true;
       markerPassed = false;
     }
@@ -261,7 +285,25 @@ export const dividerAtMarker = (
   if (marker < 0 || !items.slice(0, marker).some((entry) => entry.kind === 'event')) return null;
   const after = items.slice(marker + 1).filter((entry) => entry.kind === 'event');
   if (after.length === 0) return null;
-  return { beforeId: after[0].id, untilId: after[after.length - 1].id };
+  return { beforeId: dividerKey(after[0]), untilId: dividerKey(after[after.length - 1]) };
+};
+
+/**
+ * The "New Messages" line after the account's read marker (the event it is
+ * on): above the first event after it, no lower than the newest event loaded
+ * now. `null` when nothing comes after it, undefined when it is not loaded.
+ * The timeline's own marker item can be left where it was placed when older
+ * events are filled in below it; the event it stands for cannot.
+ */
+export const dividerAfter = (
+  items: ReadonlyArray<TimelineItem>,
+  readId: string
+): { beforeId: string; untilId: string } | null | undefined => {
+  const index = items.findIndex((entry) => entry.kind === 'event' && entry.eventId === readId);
+  if (index < 0) return undefined;
+  const after = items.slice(index + 1).filter((entry) => entry.kind === 'event');
+  if (after.length === 0) return null;
+  return { beforeId: dividerKey(after[0]), untilId: dividerKey(after[after.length - 1]) };
 };
 
 /**

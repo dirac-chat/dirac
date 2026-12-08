@@ -4,7 +4,9 @@ import { EventBody, EventItem, TimelineItem } from '../../../backend/protocol.ge
 import {
   ImageRole,
   buildRows,
+  dividerAfter,
   dividerAtMarker,
+  dividerKey,
   groupImages,
   reachedStart,
   readMarkerIndex,
@@ -170,7 +172,7 @@ test('the line of a visit stays where it was taken while the read marker moves',
   const first = event('@a:test', NOON + 1);
   const second = event('@a:test', NOON + 2);
   const opening = dividerAtMarker([read, marker, first, second]);
-  assert.deepEqual(opening, { beforeId: first.id, untilId: second.id });
+  assert.deepEqual(opening, { beforeId: dividerKey(first), untilId: dividerKey(second) });
   const lineAbove = (items: TimelineItem[]) =>
     buildRows(items, { ...SHOW_ALL, divider: opening })
       .filter((row) => row.newDivider)
@@ -210,6 +212,37 @@ test('a line taken before only own messages never lands on a later message', () 
   assert.equal(dividerAtMarker([read, marker]), null);
   // A marker at the top of what is loaded may still move.
   assert.equal(dividerAtMarker([start, marker, own]), null);
+});
+
+test('the line keeps its place in a timeline made again, by event', () => {
+  const read = event('@a:test', NOON);
+  const first = event('@a:test', NOON + 1);
+  const second = event('@a:test', NOON + 2);
+  const opening = dividerAtMarker([read, marker, first, second]);
+  // The same events in a new timeline (hidden events shown): new item ids.
+  const again = (item: TimelineItem): TimelineItem => ({ ...item, id: `again-${item.id}` });
+  const rows = buildRows([again(read), again(first), again(second), marker], {
+    ...SHOW_ALL,
+    divider: opening,
+  });
+  assert.deepEqual(
+    rows.filter((row) => row.newDivider).map((row) => row.item.id),
+    [`again-${first.id}`]
+  );
+});
+
+test("the line goes after the account's read marker, wherever the marker item was left", () => {
+  const read = event('@a:test', NOON);
+  const first = event('@a:test', NOON + 1);
+  const newest = event('@a:test', NOON + 2);
+  const readId = (read.kind === 'event' && read.eventId) || '';
+  // The marker item left above the newest when older events were filled in.
+  assert.deepEqual(dividerAfter([read, first, marker, newest], readId), {
+    beforeId: dividerKey(first),
+    untilId: dividerKey(newest),
+  });
+  assert.equal(dividerAfter([first, newest], readId), undefined);
+  assert.equal(dividerAfter([first, read], readId), null);
 });
 
 test('a line waiting for a marker further back goes no lower than where it was taken', () => {

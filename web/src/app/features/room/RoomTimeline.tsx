@@ -110,7 +110,10 @@ import {
   RoomVisit,
   TimelineRow,
   buildRows,
+  dividerAfter,
   dividerAtMarker,
+  dividerKey,
+  isKeyOf,
   groupImages,
   isShown,
   reachedStart,
@@ -980,16 +983,19 @@ export function RoomTimeline({
     const events = items.filter((entry) => entry.kind === 'event');
     // Nothing loaded yet to place the line among.
     if (events.length === 0) return undefined;
+    const untilId = dividerKey(events[events.length - 1]);
+    if (openingReadId) {
+      const after = dividerAfter(items, openingReadId);
+      if (after !== undefined) return after;
+      // Unread, with the read marker further back than what is loaded: the
+      // line goes after it once older messages are loaded, above nothing
+      // newer than what there is now.
+      return opensUnread ? { untilId, readId: openingReadId } : null;
+    }
+    // No read marker of the account's: the timeline's, from the receipt.
     const atMarker = dividerAtMarker(items);
     if (atMarker) return atMarker;
-    // Unread, with the read marker further back than what is loaded or at
-    // its top: the line goes where the marker shows once older messages are
-    // loaded, above nothing newer than what there is now.
-    const markerLoaded = events.some((entry) => entry.eventId === openingReadId);
-    if (readMarkerIndex(items) >= 0 || (opensUnread && openingReadId && !markerLoaded)) {
-      return { untilId: events[events.length - 1].id };
-    }
-    return null;
+    return readMarkerIndex(items) >= 0 ? { untilId } : null;
   }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId]);
   // Once taken, the visit's line holds, `null` (no line) as well.
   const visitOrOpening = visitDivider !== undefined ? visitDivider : openingDivider;
@@ -1004,9 +1010,11 @@ export function RoomTimeline({
   // where it showed then.
   useLayoutEffect(() => {
     if (!visitDivider || visitDivider.beforeId !== undefined) return;
-    const atMarker = dividerAtMarker(items);
+    const atMarker = visitDivider.readId
+      ? dividerAfter(items, visitDivider.readId)
+      : dividerAtMarker(items);
     if (!atMarker) return;
-    const index = (id?: string) => items.findIndex((entry) => entry.id === id);
+    const index = (key?: string) => items.findIndex((entry) => isKeyOf(entry, key));
     const until = index(visitDivider.untilId);
     if (until < 0 || index(atMarker.beforeId) > until) return;
     const next = { beforeId: atMarker.beforeId, untilId: visitDivider.untilId };
@@ -1877,7 +1885,7 @@ export function RoomTimeline({
           isShown(entry, options)
       );
     if (!first) return;
-    const next = { beforeId: first.id };
+    const next = { beforeId: dividerKey(first) };
     // eslint-disable-next-line no-param-reassign
     visit.divider = next;
     // eslint-disable-next-line no-param-reassign
@@ -2129,11 +2137,85 @@ export function RoomTimeline({
 
   // The offer goes once the room is read: refused, the room stays unread and
   // the offer stays, to be pressed again.
+  // The line goes once the room is read, as in v1.9.3, but never from under
+  // the user's eyes: once it has been on screen in a window in use and the
+  // user has gone past it (it is above the view), or at once when they mark
+  // the room as read (Mark as Read, Escape).
+  const dismissDivider = useCallback(() => {
+    if (!mainTimeline || visit.divider === null) return;
+    // eslint-disable-next-line no-param-reassign
+    visit.divider = null;
+    // eslint-disable-next-line no-param-reassign
+    visit.readSinceDivider = true;
+    setVisitDivider(null);
+  }, [mainTimeline, visit]);
+  useLayoutEffect(() => {
+    // eslint-disable-next-line no-param-reassign
+    visit.dismiss = dismissDivider;
+    return () => {
+      // eslint-disable-next-line no-param-reassign
+      if (visit.dismiss === dismissDivider) visit.dismiss = undefined;
+    };
+  }, [visit, dismissDivider]);
+  // A read from anywhere (another device too) lets messages that come while
+  // the user is away place a line of their own.
+  const wasUnreadRef = useRef(hasUnread);
+  useEffect(() => {
+    // eslint-disable-next-line no-param-reassign
+    if (wasUnreadRef.current && !hasUnread && !provisional) visit.readSinceDivider = true;
+    wasUnreadRef.current = hasUnread;
+  }, [hasUnread, provisional, visit]);
+  const dividerSeenRef = useRef(false);
+  useEffect(() => {
+    dividerSeenRef.current = false;
+  }, [visitDivider]);
+  const checkDividerPassed = useCallback(() => {
+    const scroll = scrollRef.current;
+    if (!mainTimeline || !scroll || !visitDivider || visitDivider.beforeId === undefined) return;
+    const line = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
+    if (line) {
+      const view = scroll.getBoundingClientRect();
+      const box = line.getBoundingClientRect();
+      if (box.bottom > view.top && box.top < view.bottom) {
+        if (document.hasFocus() && document.visibilityState === 'visible') {
+          dividerSeenRef.current = true;
+        }
+        return;
+      }
+      // Below the view: the user has not come to it.
+      if (box.top >= view.bottom) return;
+    } else {
+      // Not mounted: gone past when its row is above the rows mounted.
+      const index = allRowsRef.current.findIndex((row) => row.newDivider);
+      if (index < 0 || index >= rangeRef.current.start) return;
+    }
+    if (dividerSeenRef.current && !hasUnreadRef.current) dismissDivider();
+  }, [mainTimeline, visitDivider, dismissDivider]);
+  useEffect(() => {
+    const scroll = scrollRef.current;
+    if (!scroll || !visitDivider?.beforeId) return undefined;
+    let frame = requestAnimationFrame(checkDividerPassed);
+    const onChange = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(checkDividerPassed);
+    };
+    scroll.addEventListener('scroll', onChange, { passive: true });
+    window.addEventListener('focus', onChange);
+    document.addEventListener('visibilitychange', onChange);
+    return () => {
+      cancelAnimationFrame(frame);
+      scroll.removeEventListener('scroll', onChange);
+      window.removeEventListener('focus', onChange);
+      document.removeEventListener('visibilitychange', onChange);
+    };
+  }, [visitDivider, checkDividerPassed, rows, hasUnread]);
+
   const handleMarkAsRead = () => {
     if (!paintedRef.current) return;
     const offer = unreadTargetRef.current;
     command('timeline.markRead', { ...params, private: hideActivity })
       .then(() => {
+        dismissDivider();
         if (unreadTargetRef.current === offer) dismissUnreadTarget();
       })
       .catch((error) => {
