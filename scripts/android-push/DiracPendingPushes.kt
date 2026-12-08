@@ -58,6 +58,8 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     private var dead = 0
     // The journal could not be read for now (not corrupt): still owed.
     private var unreadable = false
+    // Records of the earlier queue may still wait to be moved in.
+    private var legacyPending = true
 
     /** Lines cut short or garbled, removed at load. */
     var removedAtLoad = 0
@@ -142,7 +144,8 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     }
 
     @Synchronized
-    fun hasPending(): Boolean = loaded()?.isNotEmpty() ?: true
+    fun hasPending(): Boolean =
+        (loaded()?.isNotEmpty() ?: true) || (legacyPending && legacy?.exists() == true)
 
     @Synchronized
     fun size(): Int = loaded()?.values?.sumOf { it.size } ?: 0
@@ -242,7 +245,10 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
     }
 
     private fun loaded(): MutableMap<String, TreeMap<String, DiracPendingPush>>? {
-        accounts?.let { return it }
+        accounts?.let {
+            importLegacy(it)
+            return it
+        }
         val found = mutableMapOf<String, TreeMap<String, DiracPendingPush>>()
         val bytes = try {
             if (journal.exists()) journal.readBytes() else ByteArray(0)
@@ -287,26 +293,53 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         return found
     }
 
-    // Records of the earlier queue, one file each, moved into the journal.
+    // Records of the earlier queue, one file each, moved into the journal:
+    // each file goes once its record is in the journal. One that cannot be
+    // read for now (or a folder that cannot be listed) stays, and the move
+    // is tried again at the next use; only a record cut short or garbled is
+    // dropped.
     private fun importLegacy(into: MutableMap<String, TreeMap<String, DiracPendingPush>>) {
-        val files = legacy?.listFiles()?.sortedBy { it.name } ?: return
-        for (file in files) {
-            if (file.name.matches(legacyName)) {
-                val old = try {
-                    readLegacy(file)
-                } catch (_: IOException) {
-                    null
-                }
-                if (old != null) {
-                    val push = old.copy(key = newKey(++sequence))
-                    append(listOf(addLine(push)))
-                    into.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
-                }
-            }
-            file.delete()
+        val folder = legacy ?: return
+        if (!legacyPending) return
+        if (!folder.exists()) {
+            legacyPending = false
+            return
         }
-        legacy?.delete()
+        val files = folder.listFiles() ?: return
+        var left = false
+        for (file in files.sortedBy { it.name }) {
+            if (!file.name.matches(legacyName)) {
+                file.delete()
+                continue
+            }
+            val old = try {
+                readLegacy(file)
+            } catch (_: CorruptLegacy) {
+                file.delete()
+                continue
+            } catch (_: IOException) {
+                left = true
+                continue
+            }
+            val queued = into[old.payload.tag]
+            val already = queued?.values?.any {
+                it.isEvent == old.isEvent && it.payload.eventId == old.payload.eventId &&
+                    it.payload.roomId == old.payload.roomId && it.payload.unread == old.payload.unread
+            } == true
+            if (!already) {
+                val push = old.copy(key = newKey(++sequence))
+                append(listOf(addLine(push)))
+                into.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
+            }
+            if (!file.delete()) left = true
+        }
+        if (!left) {
+            folder.delete()
+            legacyPending = false
+        }
     }
+
+    private class CorruptLegacy : IOException()
 
     private fun readLegacy(file: File): DiracPendingPush =
         DataInputStream(file.inputStream().buffered()).use { data ->
@@ -317,9 +350,9 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
                 )
                 DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong())
             } catch (_: EOFException) {
-                throw IOException("a record cut short")
+                throw CorruptLegacy()
             } catch (_: UTFDataFormatException) {
-                throw IOException("a garbled record")
+                throw CorruptLegacy()
             }
         }
 

@@ -301,6 +301,34 @@ class DiracPushWorkTest {
     }
 
     @Test
+    fun aRecordOfTheEarlierQueueThatCannotBeReadForNowIsKeptAndMovedLater() {
+        val legacy = folder.newFolder("pending-pushes")
+        val file = File(legacy, "0000000000000000001-00000000-0000-0000-0000-000000000001")
+        file.outputStream().use { stream ->
+            val data = DataOutputStream(stream)
+            data.writeUTF("account")
+            data.writeUTF("!room:example.test")
+            data.writeUTF("event-1")
+            data.writeInt(1)
+            data.writeBoolean(false)
+            data.writeLong(7)
+            data.writeInt(0)
+        }
+        // A read error that is not the record's own (here: no permission).
+        assertTrue(file.setReadable(false))
+        val journal = File(folder.root, "pending-pushes.journal")
+        val store = DiracPendingPushes(journal, legacy)
+        assertEquals(emptyList<DiracPendingPush>(), store.all())
+        assertTrue("kept: it is still owed", file.exists())
+        assertTrue(store.hasPending())
+        assertTrue(file.setReadable(true))
+        assertEquals(event("account", 1), store.all().single().payload)
+        assertFalse(legacy.exists())
+        // Moved once, also when a later process looks again.
+        assertEquals(1, DiracPendingPushes(journal, legacy).all().size)
+    }
+
+    @Test
     fun aBurstOfOneEventStaysOneRecordWhileTheHomeserverIsDown() = runBlocking {
         val journal = journal()
         val store = DiracPendingPushes(journal)
