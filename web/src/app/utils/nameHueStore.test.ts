@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { AccountSummary } from '../../backend/protocol.gen';
 
 const storage = new Map<string, string>();
 const globals = globalThis as unknown as Record<string, unknown>;
@@ -11,15 +12,22 @@ globals.localStorage = {
   removeItem: (key: string) => {
     storage.delete(key);
   },
+  key: (index: number) => [...storage.keys()][index] ?? null,
+  get length() {
+    return storage.size;
+  },
 };
+// Hues an earlier version kept per user.
+storage.set('dirac.nameHues.v1:@reader:example.org', JSON.stringify([['mxc://example.org/a', 5]]));
 
 const load = () => import('./nameHueStore');
-const ACCOUNT = '@reader:example.org';
-const OTHER = '@other:example.org';
-const FRESH = '@fresh:example.org';
+// Sign-ins (`AccountSummary.signIn`), which hues are kept by.
+const ACCOUNT = 'sign-in-reader';
+const OTHER = 'sign-in-other';
+const FRESH = 'sign-in-fresh';
 const mxc = (i: number) => `mxc://example.org/picture${i}`;
 
-test('remembers hues per account and tells subscribers', async () => {
+test('remembers hues per sign-in and tells subscribers', async () => {
   const { getNameHue, setNameHue, subscribeNameHue } = await load();
   let calls = 0;
   const stop = subscribeNameHue(ACCOUNT, mxc(1), () => {
@@ -56,14 +64,14 @@ test('writes to storage, bounded, and reads it back on a fresh start', async () 
   forgetNameHues(ACCOUNT);
   for (let i = 0; i < NAME_HUE_STORE_LIMIT + 50; i += 1) setNameHue(ACCOUNT, mxc(i), i % 360);
   flushNameHues();
-  const raw = storage.get(`dirac.nameHues.v1:${ACCOUNT}`);
+  const raw = storage.get(`dirac.nameHues.v2:${ACCOUNT}`);
   assert.ok(raw);
   const stored = JSON.parse(raw) as [string, number | null][];
   assert.equal(stored.length, NAME_HUE_STORE_LIMIT);
   assert.ok(raw.length < 250_000, `the store is ${raw.length} characters`);
   // A start with an oversized store keeps only the newest entries.
   storage.set(
-    `dirac.nameHues.v1:${FRESH}`,
+    `dirac.nameHues.v2:${FRESH}`,
     JSON.stringify(
       Array.from({ length: NAME_HUE_STORE_LIMIT + 10 }, (_, i) => [mxc(i), 7]).concat([
         ['bad'],
@@ -76,11 +84,74 @@ test('writes to storage, bounded, and reads it back on a fresh start', async () 
   assert.equal(getNameHue(FRESH, mxc(-1)), undefined);
 });
 
-test('forgets an account entirely at sign-out', async () => {
+test('forgets a sign-in entirely at sign-out', async () => {
   const { setNameHue, flushNameHues, forgetNameHues, getNameHue } = await load();
   setNameHue(ACCOUNT, mxc(1), 100);
   flushNameHues();
   forgetNameHues(ACCOUNT);
-  assert.equal(storage.has(`dirac.nameHues.v1:${ACCOUNT}`), false);
+  assert.equal(storage.has(`dirac.nameHues.v2:${ACCOUNT}`), false);
   assert.equal(getNameHue(ACCOUNT, mxc(1)), undefined);
+});
+
+test('drops the hues an earlier version kept per user', async () => {
+  await load();
+  assert.equal(storage.has('dirac.nameHues.v1:@reader:example.org'), false);
+});
+
+test('a sign-in that ended keeps nothing, also a hue read afterward', async () => {
+  const { setNameHue, getNameHue, flushNameHues } = await load();
+  const { retireSignIn } = await import('../state/signIns');
+  const ENDED = 'sign-in-ended-here';
+  retireSignIn(ENDED);
+  setNameHue(ENDED, mxc(1), 40);
+  flushNameHues();
+  assert.equal(getNameHue(ENDED, mxc(1)), undefined);
+  assert.equal(storage.has(`dirac.nameHues.v2:${ENDED}`), false);
+});
+
+test('a tab never writes back the hues of a sign-in another tab ended', async () => {
+  const { setNameHue, flushNameHues } = await load();
+  const GONE = 'sign-in-removed-elsewhere';
+  setNameHue(GONE, mxc(1), 120);
+  setNameHue(GONE, mxc(2), 240);
+  // Another tab removes the account: it records the end, then deletes the
+  // stored hues; this tab has not heard of it yet.
+  storage.set('dirac.endedSignIns.v1', JSON.stringify({ [GONE]: Date.now() }));
+  storage.delete(`dirac.nameHues.v2:${GONE}`);
+  // The page is hidden, or the write timer runs.
+  flushNameHues();
+  assert.deepEqual(
+    [...storage.keys()].filter((key) => key.includes(GONE)),
+    [],
+    'nothing of it is written back'
+  );
+  // A later sign-in of the same user has hues of its own.
+  setNameHue('sign-in-again', mxc(1), 120);
+  flushNameHues();
+  assert.ok(storage.has('dirac.nameHues.v2:sign-in-again'));
+});
+
+test('every tab drops the hues of a sign-in it hears ended', async () => {
+  const { setNameHue, getNameHue, flushNameHues } = await load();
+  const { watchSignIns } = await import('../state/signIns');
+  const SIGN_IN = 'sign-in-listed';
+  setNameHue(SIGN_IN, mxc(3), 300);
+  flushNameHues();
+  assert.ok(storage.has(`dirac.nameHues.v2:${SIGN_IN}`));
+  let accounts = [
+    { account: '@listed:example.org', slot: 'slot-1', signIn: SIGN_IN, phase: 'ready' },
+  ] as AccountSummary[];
+  let changed = () => undefined as void;
+  const stop = watchSignIns(
+    () => accounts,
+    (listener) => {
+      changed = listener;
+      return () => undefined;
+    }
+  );
+  accounts = [];
+  changed();
+  stop();
+  assert.equal(getNameHue(SIGN_IN, mxc(3)), undefined);
+  assert.equal(storage.has(`dirac.nameHues.v2:${SIGN_IN}`), false);
 });

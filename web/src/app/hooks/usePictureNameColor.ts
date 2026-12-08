@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { useAccount } from '../../backend/hooks';
+import { useSignIn } from '../../backend/hooks';
 import { useSetting } from '../state/hooks/settings';
 import { settingsAtom } from '../state/settings';
 import { useMediaClient } from './useMediaClient';
@@ -9,6 +9,8 @@ import { findAvatarImage } from '../utils/media/avatarImages';
 import { loadAvatarMedia } from '../utils/media/loadAvatarMedia';
 import { extractVividHue, NAME_HUE_SAMPLE_SIZE, nameColor } from '../utils/nameHue';
 import { getNameHue, setNameHue, subscribeNameHue, touchNameHue } from '../utils/nameHueStore';
+import { createHueQueue } from '../utils/pictureHueQueue';
+import { onSignInsChanged } from '../state/signIns';
 
 /**
  * Whether members whose role sets them apart (moderators, admins, creators:
@@ -23,14 +25,12 @@ const THUMBNAIL_SIZE = 64;
 /** Pictures read in one idle slice. */
 const BATCH = 6;
 
-type Job = { account: string; mxc: string; mx: MediaClient };
+type Job = { key: string; signIn: string; mxc: string; mx: MediaClient };
 
-const queue = new Map<string, Job>();
-/** Pictures read, or being read, this session: each is tried once. */
-const tried = new Set<string>();
+const jobKey = (signIn: string, mxc: string) => `${signIn}\n${mxc}`;
+
 /** Pictures marked as used this session (once is enough for the order). */
 const touched = new Set<string>();
-let scheduled = false;
 
 const decodeSmall = async (source: ImageBitmapSource): Promise<ImageData | undefined> => {
   const size = NAME_HUE_SAMPLE_SIZE;
@@ -74,17 +74,20 @@ const smallestPicture = async (job: Job): Promise<ImageBitmapSource> => {
   });
 };
 
-const readHue = async (job: Job) => {
+/** Reads the hue of the job's picture; whether that worked. */
+const readHue = async (job: Job): Promise<boolean> => {
   try {
     const pixels = await decodeSmall(await smallestPicture(job));
-    if (!pixels) return;
+    if (!pixels) return false;
     setNameHue(
-      job.account,
+      job.signIn,
       job.mxc,
       extractVividHue(pixels.data, pixels.width, pixels.height) ?? null
     );
+    return true;
   } catch {
-    // Not loadable now: the name keeps its color; tried again next session.
+    // Not loadable now: the name keeps its color until a retry reads it.
+    return false;
   }
 };
 
@@ -93,28 +96,17 @@ const idle = (run: () => void) => {
   else setTimeout(run, 50);
 };
 
-const drain = () => {
-  scheduled = false;
-  const batch = [...queue.values()].slice(0, BATCH);
-  batch.forEach((job) => queue.delete(`${job.account}\n${job.mxc}`));
-  Promise.all(batch.map(readHue)).finally(() => {
-    if (queue.size && !scheduled) {
-      scheduled = true;
-      idle(drain);
-    }
-  });
-};
+const queue = createHueQueue<Job>(readHue, idle, BATCH);
 
-const request = (job: Job) => {
-  const key = `${job.account}\n${job.mxc}`;
-  if (tried.has(key)) return;
-  tried.add(key);
-  queue.set(key, job);
-  if (!scheduled) {
-    scheduled = true;
-    idle(drain);
-  }
-};
+// Nothing more is read for a sign-in that ended.
+onSignInsChanged(({ ended }) =>
+  ended.forEach(({ signIn }) => {
+    if (signIn === undefined) return;
+    const prefix = jobKey(signIn, '');
+    queue.drop((key) => key.startsWith(prefix));
+    [...touched].filter((key) => key.startsWith(prefix)).forEach((key) => touched.delete(key));
+  })
+);
 
 const NO_SUBSCRIPTION = () => () => undefined;
 
@@ -122,34 +114,35 @@ const NO_SUBSCRIPTION = () => () => undefined;
  * The color of a name drawn from the profile picture `mxc`, when the
  * setting is on and the picture has a usable hue; `undefined` otherwise,
  * for the name to keep the color it has. A picture not read yet is read
- * after paint, and its hue remembered for the account.
+ * after paint, and its hue remembered for the sign-in.
  */
 export const usePictureNameColor = (
   mxc: string | undefined,
   enabled = true
 ): string | undefined => {
   const [on] = useSetting(settingsAtom, 'pictureNameColors');
-  const account = useAccount();
+  // Hues are kept per sign-in: none is read or shown before it is known.
+  const signIn = useSignIn();
   const mx = useMediaClient();
   const { kind } = useTheme();
-  const active = on && enabled && !!mxc?.startsWith('mxc://');
+  const active = on && enabled && signIn !== undefined && !!mxc?.startsWith('mxc://');
   const subscribe = useCallback(
-    (listener: () => void) => subscribeNameHue(account, mxc as string, listener),
-    [account, mxc]
+    (listener: () => void) => subscribeNameHue(signIn as string, mxc as string, listener),
+    [signIn, mxc]
   );
   const hue = useSyncExternalStore(active ? subscribe : NO_SUBSCRIPTION, () =>
-    active ? getNameHue(account, mxc as string) : undefined
+    active ? getNameHue(signIn as string, mxc as string) : undefined
   );
   const known = hue !== undefined;
   useEffect(() => {
     if (!active) return;
-    const key = `${account}\n${mxc}`;
+    const key = jobKey(signIn as string, mxc as string);
     if (known) {
       if (!touched.has(key)) {
         touched.add(key);
-        touchNameHue(account, mxc as string);
+        touchNameHue(signIn as string, mxc as string);
       }
-    } else request({ account, mxc: mxc as string, mx });
-  }, [active, known, account, mxc, mx]);
+    } else queue.request({ key, signIn: signIn as string, mxc: mxc as string, mx });
+  }, [active, known, signIn, mxc, mx]);
   return typeof hue === 'number' ? nameColor(hue, kind) : undefined;
 };

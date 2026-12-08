@@ -18,7 +18,7 @@ import { forgetEncUrlPreview } from '../state/encUrlPreview';
 import { forgetNotificationDeliveries } from '../notifications/delivery';
 import { forgetHistoryShares } from '../state/historyShare';
 import { forgetNameHues } from './nameHueStore';
-import { retireSignIn } from '../state/signIns';
+import { keepEndedSignIns, retireSignIn } from '../state/signIns';
 import { broadcastAvatarCacheClear } from './media/avatarSession';
 
 export type { SessionLeft } from './sessionLeft';
@@ -78,7 +78,7 @@ export const removeAccount = async (
   // What came of its invites' history keys.
   forgetHistoryShares(account);
   // The hues it read from profile pictures.
-  forgetNameHues(account);
+  if (signIn !== undefined) forgetNameHues(signIn);
   if (!removed.sessionEnded || options.ended) {
     announceSessionLeft({
       account,
@@ -99,5 +99,8 @@ export const removeAccount = async (
   // The UI's settings are not kept per account yet, so they are only safe
   // to drop when nobody is left to use them.
   window.localStorage.clear();
+  // Which sign-ins ended stays known to every tab, so none writes back what
+  // it kept of one.
+  keepEndedSignIns();
   clearMessageCache();
 };

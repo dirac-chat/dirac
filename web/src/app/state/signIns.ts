@@ -30,17 +30,96 @@ let last: SignInsChange | undefined;
 /** Sign-ins this view saw end: what it keeps of them is never written again. */
 const retired = new Set<string>();
 
-/** Whether the sign-in `signIn` ended, as this view saw (see `retireSignIn`). */
+/*
+ * The sign-ins that ended on this device, in the storage every tab shares,
+ * with when each ended: a tab that still holds something of one, and has
+ * not heard yet that it ended, reads here before it writes it down.
+ */
+const ENDED_KEY = 'dirac.endedSignIns.v1';
+/** How long an ended sign-in is remembered; every tab hears of it long before. */
+const ENDED_KEPT_MS = 30 * 24 * 60 * 60 * 1000;
+/** The most ended sign-ins remembered; the oldest go first. */
+const ENDED_LIMIT = 500;
+
+type Ended = Record<string, number>;
+
+const readEnded = (): Ended => {
+  const ended: Ended = {};
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem(ENDED_KEY) ?? '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      Object.entries(parsed).forEach(([signIn, at]) => {
+        if (typeof at === 'number' && Number.isFinite(at)) ended[signIn] = at;
+      });
+    }
+  } catch {
+    // Unreadable or unavailable: what this view saw still holds.
+  }
+  return ended;
+};
+
+/** The ended sign-ins as this view last read them, for checks made often. */
+let endedSeen: Ended = readEnded();
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === ENDED_KEY || event.key === null) endedSeen = readEnded();
+  });
+}
+
+const writeEnded = (add: string[]): void => {
+  const now = Date.now();
+  const ended = readEnded();
+  add.forEach((signIn) => {
+    ended[signIn] = ended[signIn] ?? now;
+  });
+  retired.forEach((signIn) => {
+    ended[signIn] = ended[signIn] ?? now;
+  });
+  const kept = Object.entries(ended)
+    .filter(([, at]) => now - at < ENDED_KEPT_MS)
+    .sort((a, b) => a[1] - b[1])
+    .slice(-ENDED_LIMIT);
+  endedSeen = Object.fromEntries(kept);
+  try {
+    localStorage.setItem(ENDED_KEY, JSON.stringify(endedSeen));
+  } catch {
+    // Storage full or unavailable: each tab still drops what it keeps of
+    // the sign-in when it hears that it ended.
+  }
+};
+
+/** Whether the sign-in `signIn` ended, as this view saw or any tab recorded. */
 export const isSignInRetired = (signIn: string | undefined): boolean =>
-  signIn !== undefined && retired.has(signIn);
+  signIn !== undefined && (retired.has(signIn) || signIn in endedSeen);
+
+/**
+ * Whether the sign-in `signIn` ended, read from the storage every tab shares
+ * at this moment: for a check before something of it is written down.
+ */
+export const signInEndedOnDevice = (signIn: string | undefined): boolean => {
+  if (signIn === undefined) return false;
+  if (retired.has(signIn)) return true;
+  endedSeen = readEnded();
+  return signIn in endedSeen;
+};
 
 /**
  * Takes a sign-in as ended in this view before the account list says so:
- * the view is signing it out, and nothing of it is to be kept from now.
+ * the view is signing it out, and nothing of it is to be kept from now. It
+ * is recorded for every tab of the page.
  */
 export const retireSignIn = (signIn: string | undefined): void => {
-  if (signIn !== undefined) retired.add(signIn);
+  if (signIn === undefined) return;
+  retired.add(signIn);
+  writeEnded([signIn]);
 };
+
+/**
+ * Writes the ended sign-ins down again, after something cleared the
+ * storage (the last account's removal), so that no tab writes back what it
+ * kept of one.
+ */
+export const keepEndedSignIns = (): void => writeEnded([]);
 
 /**
  * Calls `listener` whenever sign-ins end, in every tab and window, whichever
