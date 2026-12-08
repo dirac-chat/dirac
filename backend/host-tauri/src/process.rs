@@ -66,7 +66,10 @@ pub(crate) fn handled(outcome: &dirac_core::push::PushOutcome) -> bool {
         PushOutcome::Nothing => true,
         // No account here has the tag: nothing will ever handle it.
         PushOutcome::UnknownAccount => true,
-        // Not handled (also a timeout): handed over again.
+        // Malformed (an event or room ID that is not one): no attempt can
+        // ever handle it, and kept it would hold its account's later pushes.
+        PushOutcome::Failed(error) if error.code == dirac_protocol::ErrorCode::BadRequest => true,
+        // Not handled (also a timeout): handed over again, however often.
         PushOutcome::Failed(_) => false,
     }
 }
@@ -409,6 +412,27 @@ mod tests {
         assert!(!handled(&PushOutcome::Failed(
             dirac_protocol::BackendError::internal("lost")
         )));
+        for code in [
+            dirac_protocol::ErrorCode::Network,
+            dirac_protocol::ErrorCode::Timeout,
+            dirac_protocol::ErrorCode::Cancelled,
+            dirac_protocol::ErrorCode::NotFound,
+        ] {
+            assert!(
+                !handled(&PushOutcome::Failed(dirac_protocol::BackendError::new(
+                    code,
+                    "transient"
+                ))),
+                "{code:?} is tried again"
+            );
+        }
+        assert!(
+            handled(&PushOutcome::Failed(dirac_protocol::BackendError::new(
+                dirac_protocol::ErrorCode::BadRequest,
+                "not an event ID"
+            ))),
+            "a malformed push never holds its account"
+        );
         // Token changes take effect in the order Kotlin received them.
         let mut last = 0;
         assert!(newer_token(&mut last, 2));

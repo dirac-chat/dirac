@@ -4,8 +4,10 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.util.TreeMap
 import java.util.UUID
 
 internal data class DiracPendingPush(
@@ -13,22 +15,56 @@ internal data class DiracPendingPush(
     val payload: DiracPushPayload,
     val highPriority: Boolean,
     val receivedAt: Long,
-    val failures: Int = 0,
-)
+) {
+    /** A count-only push saying that nothing of the account is unread. */
+    val isClear: Boolean get() = payload.eventId == null
+}
 
+/** What recording a push came to: its record, and whether it is a new one. */
+internal data class DiracRecorded(val push: DiracPendingPush, val added: Boolean)
+
+/**
+ * The pushes that reached this device and are not yet retired, one file each,
+ * in arrival order. A record goes only when the backend's outcome retires it
+ * ([acknowledge]); nothing here drops one that is still owed. The disk stays
+ * bounded by what is owed: a push already queued (the same event, or a clear
+ * right behind a clear still waiting) adds no record.
+ */
 internal class DiracPendingPushes(private val directory: File) {
     // All callers share one store in the app process. The filename provides
     // FIFO order and the random suffix identifies retries in debug diagnostics.
     private var sequence = 0L
+    // Each account's records by key, read from disk once per process.
+    private var accounts: MutableMap<String, TreeMap<String, DiracPendingPush>>? = null
+    // Keys with the backend now, whoever handed them over.
+    private val handing = mutableSetOf<String>()
+
+    /** Records that could not be read or were left half written, removed at load. */
+    var removedAtLoad = 0
+        private set
 
     @Synchronized
-    fun record(payload: DiracPushPayload, highPriority: Boolean, receivedAt: Long): DiracPendingPush {
-        Files.createDirectories(directory.toPath())
-        if (sequence == 0L) {
-            sequence = files().lastOrNull()?.name?.substringBefore('-')?.toLong() ?: 0L
+    fun record(payload: DiracPushPayload, highPriority: Boolean, receivedAt: Long): DiracRecorded {
+        val queued = loaded()[payload.tag]
+        // The same event again (the count it carries may differ): its record,
+        // waiting or with the backend, settles it either way.
+        if (payload.eventId != null) {
+            queued?.values?.firstOrNull {
+                it.payload.eventId == payload.eventId && it.payload.roomId == payload.roomId
+            }?.let { return DiracRecorded(it, false) }
+        } else {
+            // A clear waiting behind a waiting clear closes nothing more: the
+            // first one is handled later than now, so it covers this one.
+            queued?.lastEntry()?.value?.takeIf { it.isClear && it.key !in handing }?.let {
+                return DiracRecorded(it, false)
+            }
         }
+        Files.createDirectories(directory.toPath())
         val key = "${(++sequence).toString().padStart(19, '0')}-${UUID.randomUUID()}"
-        return DiracPendingPush(key, payload, highPriority, receivedAt).also(::write)
+        val push = DiracPendingPush(key, payload, highPriority, receivedAt)
+        write(push)
+        loaded().getOrPut(payload.tag) { TreeMap() }[key] = push
+        return DiracRecorded(push, true)
     }
 
     private fun write(push: DiracPendingPush) {
@@ -42,7 +78,8 @@ internal class DiracPendingPushes(private val directory: File) {
                 data.writeInt(push.payload.unread ?: -1)
                 data.writeBoolean(push.highPriority)
                 data.writeLong(push.receivedAt)
-                data.writeInt(push.failures)
+                // Formerly a failure count; failures no longer retire a record.
+                data.writeInt(0)
                 data.flush()
                 stream.fd.sync()
             }
@@ -53,34 +90,80 @@ internal class DiracPendingPushes(private val directory: File) {
     }
 
     @Synchronized
-    fun hasPending(): Boolean = files().isNotEmpty()
+    fun hasPending(): Boolean = loaded().isNotEmpty()
 
     @Synchronized
-    fun wave(limit: Int, excluded: Set<String>): List<DiracPendingPush> {
-        val tags = excluded.toMutableSet()
-        return files().asSequence().map(::read).filter { tags.add(it.payload.tag) }.take(limit).toList()
-    }
+    fun size(): Int = loaded().values.sumOf { it.size }
+
+    /**
+     * The next push to hand over of each account that has none with the
+     * backend now (`busy`), oldest first. Within an account the pushes keep
+     * their order around clears: event pushes between two clears do not wait
+     * for each other, so one in `skipped` (tried in this run already) lets the
+     * next go; a clear waits for every earlier record of its account, and
+     * every later record waits for it.
+     */
+    @Synchronized
+    fun ready(busy: Set<String>, skipped: Set<String>): List<DiracPendingPush> =
+        loaded().filterKeys { it !in busy }.values.mapNotNull { queued ->
+            var first = true
+            for (push in queued.values) {
+                if (push.isClear) return@mapNotNull push.takeIf { first && it.key !in skipped }
+                if (push.key !in skipped) return@mapNotNull push
+                first = false
+            }
+            null
+        }.sortedBy { it.key }
 
     @Synchronized
     fun acknowledge(push: DiracPendingPush) {
         Files.deleteIfExists(recordFile(push).toPath())
+        loaded()[push.payload.tag]?.let { queued ->
+            queued.remove(push.key)
+            if (queued.isEmpty()) loaded().remove(push.payload.tag)
+        }
+    }
+
+    /** The push is with the backend from now on, or no longer ([handed]). */
+    @Synchronized
+    fun handing(key: String) {
+        handing.add(key)
     }
 
     @Synchronized
-    fun recordFailure(push: DiracPendingPush, limit: Int): Boolean {
-        val failures = push.failures + 1
-        if (failures >= limit) {
-            acknowledge(push)
-            return false
-        }
-        write(push.copy(failures = failures))
-        return true
+    fun handed(key: String) {
+        handing.remove(key)
     }
 
     private fun recordFile(push: DiracPendingPush) = File(directory, push.key)
 
-    private fun files(): List<File> =
-        directory.listFiles { file -> file.name.matches(recordName) }?.sortedBy { it.name }.orEmpty()
+    private fun loaded(): MutableMap<String, TreeMap<String, DiracPendingPush>> {
+        accounts?.let { return it }
+        val found = mutableMapOf<String, TreeMap<String, DiracPendingPush>>()
+        directory.listFiles()?.forEach { file ->
+            when {
+                file.name.matches(recordName) -> {
+                    val push = try {
+                        read(file)
+                    } catch (_: IOException) {
+                        null
+                    }
+                    if (push != null) {
+                        found.getOrPut(push.payload.tag) { TreeMap() }[push.key] = push
+                        sequence = maxOf(sequence, file.name.substringBefore('-').toLong())
+                    } else if (file.delete()) {
+                        // Unreadable: nothing could ever hand it over.
+                        removedAtLoad += 1
+                    }
+                }
+                // Written by a process that stopped before renaming it: the
+                // push it held was never confirmed as recorded.
+                file.name.endsWith(".tmp") -> if (file.delete()) removedAtLoad += 1
+            }
+        }
+        accounts = found
+        return found
+    }
 
     private fun read(file: File): DiracPendingPush =
         DataInputStream(file.inputStream().buffered()).use { data ->
@@ -88,7 +171,10 @@ internal class DiracPendingPushes(private val directory: File) {
                 data.readUTF(), data.readUTF().ifEmpty { null }, data.readUTF().ifEmpty { null },
                 data.readInt().takeUnless { it == -1 },
             )
-            DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong(), data.readInt())
+            val push = DiracPendingPush(file.name, payload, data.readBoolean(), data.readLong())
+            data.readInt()
+            if (payload.tag.isBlank()) throw IOException("a record without an account tag")
+            push
         }
 
     private companion object {

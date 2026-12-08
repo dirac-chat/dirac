@@ -57,7 +57,10 @@ const pushGateway = process.env.DIRAC_TEST_PUSH_URL;
 const pushCapture = process.env.DIRAC_TEST_PUSH_CAPTURE;
 const pushWake = process.env.ANDROID_TEST_PUSH_WAKE === '1';
 const pushWithoutNotifier = process.env.ANDROID_TEST_PUSH_NO_NOTIFIER === '1';
-if ((pushWake || pushWithoutNotifier) && !pushGateway) {
+// Sign in, then only the closed-app push steps (with ANDROID_TEST_PUSH_WAKE,
+// the wake queue's): the rest of the suite is left out.
+const pushOnly = process.env.ANDROID_TEST_PUSH_ONLY === '1';
+if ((pushWake || pushWithoutNotifier || pushOnly) && !pushGateway) {
   throw new Error('The Android push wake tests require the gateway and capture URLs');
 }
 if (Boolean(pushGateway) !== Boolean(pushCapture)) {
@@ -625,12 +628,20 @@ const checkClosedAppPush = async (webPage) => {
     await shown(body, true);
     console.log('app closed, message arrives, notification shown');
     if (pushWake) {
+      // Runs last: it reboots the device, which ends the page and the
+      // device connection.
       await checkAndroidPushWake({
         phone,
         pkg,
         send,
         inject: (id, high) => inject(id, high, 1),
         shown,
+        adb,
+        roomName,
+        homeserverReachable: (on) =>
+          on
+            ? adb('reverse', `tcp:${proxy.port}`, `tcp:${proxy.port}`)
+            : adb('reverse', '--remove', `tcp:${proxy.port}`),
       });
     }
   } finally {
@@ -753,7 +764,7 @@ const run = async () => {
   await page.getByRole('button', { name: 'Login', exact: true }).click();
 
   const row = page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true });
-  if (pushWithoutNotifier) {
+  if (pushWithoutNotifier || pushOnly) {
     await row.waitFor(PATIENCE);
     await checkClosedAppPush(page);
     return;
@@ -2643,7 +2654,7 @@ const run = async () => {
 
 try {
   await run();
-  if (pushWithoutNotifier) console.log('android push without notifier: ok');
+  if (pushWithoutNotifier || pushOnly) console.log('android push steps: ok');
   else if (tlsStep) console.log('android app: ok');
   else console.log('android app: ok, WITHOUT the https step (ANDROID_TEST_TLS and ANDROID_TEST_TLS_CA are not set)');
 } catch (error) {

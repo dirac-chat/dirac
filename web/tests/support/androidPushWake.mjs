@@ -19,7 +19,98 @@ function summarize(log) {
   return { handover, wake };
 }
 
-export async function checkAndroidPushWake({ phone, pkg, send, inject, shown }) {
+const recordKey = /^\d{19}-[\w-]{36}$/;
+
+// With the homeserver out of reach (the phone online, its homeserver not),
+// every handover fails. A push that reached the phone is never given up: not
+// after more failed runs than the old limit of five, each after a process
+// stop, nor after a reboot; once the homeserver answers again it is shown,
+// without a new push. Plain adb throughout: the reboot ends the page and
+// Playwright's device connection, so this runs last.
+async function checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserverReachable, roomName }) {
+  const queue = 'no_backup/pending-pushes';
+  const logs = () => adb('logcat', '-d', '-s', 'DiracPush:I');
+  const pid = () => adb('shell', `pidof ${pkg} || true`).trim();
+  const keys = () =>
+    adb('shell', 'run-as', pkg, 'ls', queue).split(/\s+/).filter((entry) => recordKey.test(entry)).sort();
+  const handovers = (log, key) => log.split(`handover key=${key} `).length - 1;
+  const failures = (log, key) => log.split(`handled key=${key} result=false`).length - 1;
+  const waitFor = (condition, timeout = patience.timeout) =>
+    eventually(async () => {
+      const log = logs();
+      return condition(log) && log;
+    }, { timeout, every: 1_000 });
+  const stopProcess = async () => {
+    const before = pid();
+    if (!before) return;
+    adb('shell', 'am', 'kill', pkg);
+    if (pid() === before) adb('shell', 'run-as', pkg, 'kill', '-9', before);
+    await eventually(async () => pid() !== before, patience);
+  };
+  const shownNow = (text) => {
+    const dump = adb('shell', 'dumpsys', 'notification', '--noredact');
+    const active = dump.split('Notification List:')[1]?.split('Enqueued Notification List:')[0] ?? '';
+    return active
+      .split('NotificationRecord(')
+      .some((entry) => entry.includes(`pkg=${pkg} `) && (entry.includes(text) || entry.includes(roomName)));
+  };
+
+  adb('shell', 'am', 'force-stop', pkg);
+  adb('logcat', '-c');
+  homeserverReachable(false);
+  try {
+    const owedText = `Push owed through failures ${Date.now() % 100000}`;
+    const owed = await send(owedText);
+    await inject(owed, true);
+    const [key] = keys();
+    assert.ok(key, 'the owed push has a record');
+    await waitFor((log) => failures(log, key) >= 1);
+    for (let round = 1; round <= 6; round += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      await stopProcess();
+      // A new push starts a run at once, and that run tries the owed one again.
+      // eslint-disable-next-line no-await-in-loop
+      await inject(await send(`Push after stop ${round}`), true);
+      // eslint-disable-next-line no-await-in-loop
+      await waitFor((log) => failures(log, key) > round);
+    }
+    const kept = keys();
+    assert.equal(kept[0], key, 'seven failed handovers kept the owed push');
+    assert.equal(kept.length, 7, 'every push that failed is kept');
+    assert(!shownNow(owedText), 'nothing was shown while the homeserver was out of reach');
+    console.log(`push failing 7 times across 6 process stops: ${kept.length} retained`);
+
+    const reversed = adb('reverse', '--list')
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/).slice(-2))
+      .filter((pair) => pair.length === 2 && pair.every((end) => end.startsWith('tcp:')));
+    adb('reboot');
+    await eventually(async () => {
+      try {
+        return adb('shell', 'getprop', 'sys.boot_completed').trim() === '1';
+      } catch {
+        return false;
+      }
+    }, { timeout: 240_000, every: 2_000 });
+    reversed.forEach(([onDevice, host]) => adb('reverse', onDevice, host));
+    // Nothing new arrives: WorkManager's persisted run hands the queue over.
+    await waitFor((log) => handovers(log, key) > 0 && failures(log, key) > 0, 300_000);
+    assert.deepEqual(keys(), kept, 'a reboot keeps every owed push');
+    console.log('push after reboot: handed over again by itself, all retained');
+
+    adb('logcat', '-c');
+    homeserverReachable(true);
+    // Still no new push: the next retry delivers what was owed.
+    await waitFor((log) => log.includes(`handled key=${key} result=true`), 300_000);
+    await eventually(async () => keys().length === 0, { timeout: 300_000, every: 2_000 });
+    await eventually(async () => shownNow('Push after stop 6'), patience);
+    console.log('push owed through failures and a reboot: shown once the homeserver answered');
+  } finally {
+    homeserverReachable(true);
+  }
+}
+
+export async function checkAndroidPushWake({ phone, pkg, send, inject, shown, adb, homeserverReachable, roomName }) {
   const shell = async (command) => (await phone.shell(command)).toString().trim();
   const logs = () => shell('logcat -d -s DiracPush:I');
   const pid = () => shell(`pidof ${pkg}`);
@@ -117,6 +208,8 @@ export async function checkAndroidPushWake({ phone, pkg, send, inject, shown }) 
   assert(!recovered.includes('wake_started'), 'normal priority never requests a push wake service');
   await shown('Push across process death 30');
   report('process death (30)', recovered);
+
+  await checkOwedPushOutlivesFailures({ pkg, send, inject, adb, homeserverReachable, roomName });
 }
 
 export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send, inject }) {
@@ -143,16 +236,32 @@ export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send,
     await shell('logcat -c');
   }
 
-  async function recordBurst(id, count, high, unread = 1) {
-    for (let index = 0; index < count; index += 1) {
-      // The first push must fail without a notifier, so its account's later
-      // records will wait behind it. Each broadcast has its own queue key.
+  // Ends the process the way Android does under memory pressure: not a Force
+  // Stop, which would put the package in the stopped state.
+  async function stopProcess() {
+    const before = await pid();
+    if (!before) return;
+    await shell(`am kill ${pkg}`);
+    // Active expedited jobs can make a process ineligible for am kill.
+    if ((await pid()) === before) await shell(`run-as ${pkg} kill -9 ${before}`);
+    await eventually(async () => (await pid()) !== before, patience);
+  }
+
+  async function record(ids, high, unread = 1) {
+    for (let index = 0; index < ids.length; index += 1) {
       // eslint-disable-next-line no-await-in-loop
-      await inject(id, high, unread);
+      await inject(ids[index], high, unread);
     }
-    const pending = await keys();
-    assert.equal(pending.length, count, 'every broadcast must have a durable record');
-    return pending;
+    return keys();
+  }
+
+  async function sendAll(count, label) {
+    const list = [];
+    for (let index = 0; index < count; index += 1) {
+      // eslint-disable-next-line no-await-in-loop
+      list.push(await send(`${label} ${index + 1}`));
+    }
+    return list;
   }
 
   async function assertFailedAndQueued(phase, pending) {
@@ -166,7 +275,17 @@ export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send,
   }
 
   await reset();
-  await assertFailedAndQueued('cold burst (30)', await recordBurst(event, 30, true));
+  const burst = await record(await sendAll(30, 'Push without the notifier'), true);
+  assert.equal(burst.length, 30, 'every distinct push has a durable record');
+  await assertFailedAndQueued('cold burst (30)', burst);
+
+  await reset();
+  // The same event pushed again and again (a homeserver retrying) is one
+  // record, however long its handling keeps failing.
+  const repeated = await record(Array(30).fill(event), true);
+  assert.equal(repeated.length, 1, 'thirty pushes of one event leave one record');
+  assert.equal((await logs()).split('coalesced key=').length - 1, 29);
+  await assertFailedAndQueued('one event pushed 30 times', repeated);
 
   await reset();
   const idle = await send('Push in Doze without the notifier');
@@ -174,7 +293,7 @@ export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send,
     await shell('dumpsys battery unplug');
     assert.match(await shell('dumpsys deviceidle force-idle'), /deep idle/i);
     await shell(`cmd deviceidle tempwhitelist -d 10000 ${pkg}`);
-    await assertFailedAndQueued('Doze', await recordBurst(idle, 1, true));
+    await assertFailedAndQueued('Doze', await record([idle], true));
   } finally {
     await shell('dumpsys deviceidle unforce');
     await shell('dumpsys battery reset');
@@ -185,20 +304,17 @@ export async function checkAndroidPushWithoutNotifier({ phone, pkg, event, send,
   // Unlike an event with no listeners, a count-only clear waits for its
   // acknowledgment until the native deadline. That leaves a real JNI call
   // in flight when the process dies and exercises the nullable room ID.
-  const pending = await recordBurst(null, 30, false, 0);
-  await waitFor((log) => handover(log) === pending[0]);
-  assert(!failed(await logs(), pending[0]), 'the process must die during the first handover');
-  const before = await pid();
-  assert.match(before, /^\d+$/);
+  // Thirty clears leave at most two records: one with the backend and one
+  // waiting behind it, which covers every later one.
+  const clears = await record(Array(30).fill(null), false, 0);
+  assert(clears.length >= 1 && clears.length <= 2, `thirty clears left ${clears.length} records`);
+  await waitFor((log) => handover(log) === clears[0]);
+  assert(!failed(await logs(), clears[0]), 'the process must die during the first handover');
   await shell('logcat -c');
-  await shell(`am kill ${pkg}`);
-  if ((await pid()) === before) {
-    await shell(`run-as ${pkg} kill -9 ${before}`);
-    console.log('push process death: run-as kill after am kill left the active job running');
-  }
-  await eventually(async () => (await pid()) !== before, patience);
-  assert.deepEqual(await keys(), pending, 'process death must preserve every queue key');
+  await stopProcess();
+  assert.deepEqual(await keys(), clears, 'process death must preserve every queue key');
   await shell(`am broadcast --include-stopped-packages -n ${pkg}/chat.dirac.backend.StartReceiver`);
-  await assertFailedAndQueued('process death (30)', pending);
+  await assertFailedAndQueued('process death (clears)', clears);
+
   await reset();
 }
