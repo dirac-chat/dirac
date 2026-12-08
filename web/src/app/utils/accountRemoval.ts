@@ -68,7 +68,8 @@ export const removeAccount = async (
       putBack();
       throw error;
     });
-  deleteLastActivePath(account);
+  // Its last address, not one a later sign-in of the same user left.
+  deleteLastActivePath(account, signIn);
   // From here nothing of the sign-in is kept in this view, and the journal
   // records in its own transaction that it ended, for every view; what a
   // view wrote meanwhile goes with it. Every view does the same once the

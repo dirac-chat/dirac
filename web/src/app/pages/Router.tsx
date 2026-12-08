@@ -162,7 +162,7 @@ export const createRouter = (
             if (loggedInAccounts(backend.accounts.all()).length === 1) {
               adoptLegacyLastActivePath(active.account);
             }
-            return redirect(getLastActivePath(active.account) ?? getHomePath());
+            return redirect(getLastActivePath(active.account, active.signIn) ?? getHomePath());
           }
           const afterLoginPath = getAppPathFromHref(getOriginBaseUrl(), window.location.href);
           if (afterLoginPath && !isStaleClientEntry()) setAfterLoginRedirectPath(afterLoginPath);

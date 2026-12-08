@@ -727,7 +727,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   } else if (account && accountRoute.previousKey !== undefined) {
     if (accountRoute.previousKey === locationKey) {
       return withNotifications(
-        <Navigate to={getLastActivePath(account) ?? getHomePath()} replace />
+        <Navigate to={getLastActivePath(account, signIn) ?? getHomePath()} replace />
       );
     }
     setAccountRoute({ account });
@@ -752,7 +752,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   if (stale) return withNotifications(<Navigate replace to={getHomePath()} />);
   if (ownerGone)
     return withNotifications(
-      <Navigate replace to={getLastActivePath(active.account) ?? getHomePath()} />
+      <Navigate replace to={getLastActivePath(active.account, active.signIn) ?? getHomePath()} />
     );
   return withNotifications(
     // Mounted afresh for each sign-in, also one of the same user.

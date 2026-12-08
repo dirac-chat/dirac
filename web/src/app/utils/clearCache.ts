@@ -37,7 +37,7 @@ export const clearCacheAndReload = (
     await Promise.all([clearAvatarMediaStore(), clearPackMediaStore()]).catch(() => undefined);
     broadcastAvatarCacheClear();
     clearNavToActivePathStore(account);
-    deleteLastActivePath(account);
+    deleteLastActivePath(account, signIn);
   };
   clearing = run().finally(() => {
     clearing = undefined;

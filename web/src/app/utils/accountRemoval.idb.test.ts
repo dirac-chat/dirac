@@ -203,6 +203,10 @@ test('a removal never deletes what a later sign-in of the same user stored, and 
     client: {
       request: async () => {
         storage.setItem(`closedNavCategories${E}`, '["new"]');
+        storage.setItem(
+          `last_active_path:${E}`,
+          JSON.stringify({ path: '/home/!new:example.org/', signIn: 'sign-in-new' })
+        );
         storage.setItem('dirac-verify-sign-ins', JSON.stringify({ [E]: 'DEVNEW' }));
         return { sessionEnded: true, neverReached: false };
       },
@@ -210,6 +214,7 @@ test('a removal never deletes what a later sign-in of the same user stored, and 
   } as never;
   await removeAccount(backend, E, { signIn: 'sign-in-5' });
   assert.equal(storage.getItem(`closedNavCategories${E}`), '["new"]');
+  assert.ok(storage.getItem(`last_active_path:${E}`), "the later sign-in's last room stays");
   assert.deepEqual(JSON.parse(storage.getItem('dirac-verify-sign-ins') ?? '{}'), {
     [E]: 'DEVNEW',
   });

@@ -289,8 +289,16 @@ const run = async (context, page) => {
     .getByText('notes for the second account')
     .waitFor(PATIENCE);
   const otherKey = `last_active_path:${friend.userId}`;
+  // The address names the sign-in that left it: `{ path, signIn }`.
   await survivor.waitForFunction(
-    ([key, path]) => localStorage.getItem(key) === path,
+    ([key, path]) => {
+      const stored = localStorage.getItem(key);
+      try {
+        return JSON.parse(stored ?? 'null')?.path === path;
+      } catch {
+        return stored === path;
+      }
+    },
     [otherKey, otherPath]
   );
   await survivor.close();
@@ -300,7 +308,10 @@ const run = async (context, page) => {
   await logOut();
   await page.waitForURL(otherUrl, PATIENCE);
   await page.getByTestId('timeline').getByText('notes for the second account').waitFor(PATIENCE);
-  assert.equal(await page.evaluate((key) => localStorage.getItem(key), otherKey), otherPath);
+  assert.equal(
+    await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null')?.path, otherKey),
+    otherPath
+  );
 
   const restart = await context.newPage();
   await restart.goto(`${base}/`);
