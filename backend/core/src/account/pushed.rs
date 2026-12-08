@@ -473,6 +473,9 @@ enum Fetched {
     Told,
     /// Nothing is to be shown.
     Nothing,
+    /// Nothing is to be shown, once a notification of it that may stand
+    /// from before (told in an earlier run of the process) is down.
+    Withdraw,
     Failed(PushOutcome),
 }
 
@@ -508,7 +511,7 @@ impl Active {
             .search_deleted_seen(room_id.as_str(), [event_id.to_string()])
             .await
         {
-            Fetched::Nothing
+            Fetched::Withdraw
         } else {
             Fetched::Failed(failed(
                 ErrorCode::Internal,
@@ -593,6 +596,9 @@ impl Active {
         match matrix_sdk::timeout::timeout(answer, remaining).await {
             Ok(Ok(Fetched::Told)) => self.acknowledged(&event_id, deadline).await,
             Ok(Ok(Fetched::Nothing)) => PushOutcome::Nothing,
+            Ok(Ok(Fetched::Withdraw)) => {
+                self.withdraw_confirmed(&room_id, &event_id, deadline).await
+            }
             Ok(Ok(Fetched::Failed(outcome))) => outcome,
             Ok(Err(_)) => failed(ErrorCode::Cancelled, "the account's session ended"),
             Err(_) => failed(
@@ -1033,9 +1039,11 @@ impl Active {
                 return self.pushed_event_redacted(room_id, event_id).await;
             }
             // From someone ignored, or refused (kept, the push would hold
-            // its account's later ones); an invitation is told by the
-            // invitations themselves.
-            Fresh::FilteredOut | Fresh::Refused | Fresh::Invite => return Fetched::Nothing,
+            // its account's later ones): what an earlier run of the process
+            // told of it goes. An invitation is told by the invitations
+            // themselves.
+            Fresh::FilteredOut | Fresh::Refused => return Fetched::Withdraw,
+            Fresh::Invite => return Fetched::Nothing,
             Fresh::Failed(outcome) => return Fetched::Failed(outcome),
         };
         let event = TimelineEvent::from_plaintext(raw.clone());
@@ -1482,8 +1490,70 @@ mod tests {
             .store(false, std::sync::atomic::Ordering::SeqCst);
         assert!(matches!(
             active.pushed_event_redacted(room_id, event_id).await,
-            Fetched::Nothing
+            Fetched::Withdraw
         ));
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A notification told before the process stopped, never acknowledged:
+    /// its push comes again into a run that knows nothing of it, and finds
+    /// the event refused. What may stand on the phone goes, and only once a
+    /// notifier confirmed that is nothing owed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_push_takes_down_what_an_earlier_run_told() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|request| {
+            (request.method == "GET" && request.path.contains("/event/")).then(|| {
+                (
+                    403,
+                    json!({ "errcode": "M_FORBIDDEN", "error": "not in the room" }),
+                )
+            })
+        })
+        .await;
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let push = Push {
+            tag: "tag".to_owned(),
+            room_id: Some("!left:example.org".to_owned()),
+            event_id: Some("$told-before".to_owned()),
+            unread: None,
+            high_priority: false,
+        };
+        let outcome = active
+            .handle_push(&push, Instant::now() + Duration::from_secs(15))
+            .await;
+        assert!(
+            matches!(outcome, PushOutcome::Failed(_)),
+            "retired with nobody to take the notification down: {outcome:?}"
+        );
+        let clear = clears
+            .try_recv()
+            .unwrap_or_else(|_| panic!("the take-down went out ({outcome:?})"));
+        assert_eq!(clear.event_id.as_deref(), Some("$told-before"));
+        assert_eq!(clear.room_id.as_deref(), Some("!left:example.org"));
+
+        let _notifier = active.pushes.acknowledger();
+        let retry = {
+            let active = active.clone();
+            let push = push.clone();
+            tokio::spawn(async move {
+                active
+                    .handle_push(&push, Instant::now() + Duration::from_secs(20))
+                    .await
+            })
+        };
+        let clear = clears.recv().await.expect("the take-down went out again");
+        assert!(
+            !retry.is_finished(),
+            "done before the take-down was confirmed"
+        );
+        active.pushes.ack(AckParams {
+            event_ids: Vec::new(),
+            read_elsewhere: vec![clear.seq],
+        });
+        assert_eq!(retry.await.unwrap(), PushOutcome::Nothing);
+
         account.shutdown().await;
         drop((account, active));
         std::fs::remove_dir_all(dir).unwrap();
