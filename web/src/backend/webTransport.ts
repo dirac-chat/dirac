@@ -679,21 +679,30 @@ export class WebTransport implements Transport {
   }
 }
 
+/**
+ * Whether this tab may run the backend: `mine` when it does, `taken` when
+ * another tab already does, `unsupported` when this browser can keep the
+ * backend to one tab neither by sharing it (shared workers) nor by taking
+ * turns (Web Locks): two tabs would each run an account, and each renew its
+ * sign-in in turn with a token the other already used.
+ */
+export type BackendClaim = 'mine' | 'taken' | 'unsupported';
+
 /** This tab's claim on the backend, once it has one. */
-let claimed: Promise<boolean> | undefined;
+let claimed: Promise<BackendClaim> | undefined;
 
 /**
- * For browsers without shared workers: resolves to true when this tab may
- * run the backend, false when another tab already does. The claim lasts as
- * long as the tab, so a start after a failed one (Retry) finds this tab
- * holding it already.
+ * For browsers without shared workers: whether this tab may run the backend.
+ * The claim lasts as long as the tab, so a start after a failed one (Retry)
+ * finds this tab holding it already.
  */
-export const claimBackend = (): Promise<boolean> => {
-  if (sharedWorkersAvailable() || !navigator.locks) return Promise.resolve(true);
+export const claimBackend = (): Promise<BackendClaim> => {
+  if (sharedWorkersAvailable()) return Promise.resolve('mine');
+  if (!navigator.locks) return Promise.resolve('unsupported');
   if (!claimed) {
-    const claim = new Promise<boolean>((resolve) => {
+    const claim = new Promise<BackendClaim>((resolve) => {
       navigator.locks.request('dirac-backend-owner', { ifAvailable: true }, (lock) => {
-        resolve(lock !== null);
+        resolve(lock ? 'mine' : 'taken');
         // Never settles while the tab lives, so the lock is held until then.
         return lock ? forever() : undefined;
       });
@@ -701,7 +710,7 @@ export const claimBackend = (): Promise<boolean> => {
     claimed = claim;
     // Refused: asked again next time, once the other tab may have closed.
     claim.then((held) => {
-      if (!held && claimed === claim) claimed = undefined;
+      if (held !== 'mine' && claimed === claim) claimed = undefined;
     });
   }
   return claimed;

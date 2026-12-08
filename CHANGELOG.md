@@ -95,6 +95,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Clicking outside or pressing Escape closes the rail menu for another account's space or avatar.
 - Account and space pictures stay visible on the rail when you switch accounts.
 - Dirac no longer signs an account out of a device on its own when its session cannot be used, for example after a reload: it says the session has ended and waits until you choose Log in again, keeping the account and its keys on the device until then.
+- In a browser too old to keep Dirac to one tab (without shared workers and Web Locks), Dirac says so instead of starting, since two tabs running the same account could end its session.
 - In the browser, encrypted search starts on a slow connection instead of failing after it tried a few times, and downloads what it needs only once.
 - If the browser's search worker fails to start, encrypted search retries using the index you already have.
 - When encrypted search cannot start its index, it says that your index is kept and that reloading (or, in the app, restarting) Dirac tries again. Resetting the index is suggested only when the stored index itself cannot be read.

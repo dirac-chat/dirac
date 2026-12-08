@@ -18,7 +18,9 @@ const UNAVAILABLE = 'this build of Dirac runs only in the desktop and mobile app
 
 export const sharedWorkersAvailable = (): boolean => false;
 
-export const claimBackend = (): Promise<boolean> => Promise.reject(new Error(UNAVAILABLE));
+export type BackendClaim = 'mine' | 'taken' | 'unsupported';
+
+export const claimBackend = (): Promise<BackendClaim> => Promise.reject(new Error(UNAVAILABLE));
 
 export class WebTransport implements Transport {
   onMessage: (down: Down) => void;

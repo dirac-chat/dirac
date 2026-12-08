@@ -17,8 +17,16 @@ import { dropAccountQueries } from './accountQueries';
  * over, in another tab, or the backend speaks another version of the
  * protocol; reloading brings this tab up to date. `blocked`: an older
  * version of the app, open in another tab, keeps the backend.
+ * `unsupported`: this browser has neither shared workers nor Web Locks, so
+ * nothing keeps a second tab from running the same accounts.
  */
-export type BackendStartReason = 'otherTab' | 'failed' | 'updated' | 'blocked' | 'storage';
+export type BackendStartReason =
+  | 'otherTab'
+  | 'failed'
+  | 'updated'
+  | 'blocked'
+  | 'storage'
+  | 'unsupported';
 
 /**
  * Why the start waits: an older version of the app, open in another tab,
@@ -118,8 +126,12 @@ const start = async (forget: () => void): Promise<AppBackend> => {
   // The desktop and mobile apps run the backend natively, in their own
   // process; the web app runs it in workers that every tab shares.
   const native = nativeHostAvailable();
-  if (!native && !(await claimBackend())) {
+  const claim = native ? 'mine' : await claimBackend();
+  if (claim === 'taken') {
     throw new BackendStartError('otherTab', 'Dirac is already open in another tab.');
+  }
+  if (claim === 'unsupported') {
+    throw new BackendStartError('unsupported', 'This browser cannot keep Dirac to one tab.');
   }
   let fatal: ((error: BackendStartError) => void) | undefined;
   const failed = new Promise<never>((_, reject) => {
