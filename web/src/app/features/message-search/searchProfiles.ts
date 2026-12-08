@@ -24,11 +24,58 @@ export const mentionedUsers = (event: SearchEvent): string[] => {
   return [...found];
 };
 
-type MemberContent = { displayname?: unknown; avatar_url?: unknown };
-type MemberEvent = { content?: MemberContent };
+type MemberContent = { displayname?: unknown; avatar_url?: unknown; membership?: unknown };
+type MemberEvent = {
+  type?: unknown;
+  state_key?: unknown;
+  content?: MemberContent;
+  unsigned?: { prev_content?: MemberContent };
+};
 type MemberRead = {
   stored: Promise<MemberContent | undefined>;
   fetched?: Promise<MemberContent | undefined>;
+  historical?: Promise<MemberContent | undefined>;
+};
+
+const departed = (content?: MemberContent) =>
+  content?.membership === 'leave' || content?.membership === 'ban';
+
+const memberContent = (event?: MemberEvent): MemberContent | undefined => {
+  const content = event?.content;
+  const previous = event?.unsigned?.prev_content;
+  if (!content || !departed(content) || !previous) return content;
+  return {
+    ...content,
+    avatar_url: content.avatar_url || previous.avatar_url,
+    displayname: content.displayname || previous.displayname,
+  };
+};
+
+const readHistoricalMember = async (
+  command: RunCommand,
+  roomId: string,
+  eventId: string,
+  userId: string
+): Promise<MemberContent | undefined> => {
+  // The member state at the hit still has the room profile when the latest
+  // membership is a leave without a copy of the previous profile.
+  const answer = (await command('raw.request', {
+    method: 'GET',
+    path: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/context/${encodeURIComponent(
+      eventId
+    )}`,
+    query: [
+      ['limit', '0'],
+      ['filter', JSON.stringify({ lazy_load_members: true })],
+    ],
+  }).catch(() => undefined)) as { state?: MemberEvent[] } | undefined;
+  return Array.isArray(answer?.state)
+    ? memberContent(
+        answer.state.find(
+          (event) => event?.type === StateEvent.RoomMember && event.state_key === userId
+        )
+      )
+    : undefined;
 };
 
 /**
@@ -48,7 +95,7 @@ export const withStoredProfiles = async (
     if (existing) return existing;
     const read = {
       stored: command('room.getState', { roomId, type: StateEvent.RoomMember, stateKey: userId })
-        .then(([event]) => (event as MemberEvent | undefined)?.content)
+        .then(([event]) => memberContent(event as MemberEvent | undefined))
         .catch(() => undefined),
     };
     memberReads.set(key, read);
@@ -84,12 +131,27 @@ export const withStoredProfiles = async (
             ).catch(() => undefined);
           }
           const content = stored ?? (sender ? await member.fetched : undefined);
-          const profile: SearchProfile = {};
-          if (typeof stored?.displayname === 'string' && stored.displayname) {
-            profile.displayname = stored.displayname;
+          let historical: MemberContent | undefined;
+          if (sender && departed(content) && (!content?.avatar_url || !content.displayname)) {
+            const event = group.items.find((item) => item.event.sender === userId)?.event;
+            if (event) {
+              member.historical ??= readHistoricalMember(
+                command,
+                group.roomId,
+                event.event_id,
+                userId
+              );
+              historical = await member.historical;
+            }
           }
-          if (sender && typeof content?.avatar_url === 'string' && content.avatar_url) {
-            profile.avatar_url = content.avatar_url;
+          const displayname = stored?.displayname || historical?.displayname;
+          const avatarUrl = content?.avatar_url || historical?.avatar_url;
+          const profile: SearchProfile = {};
+          if (typeof displayname === 'string' && displayname) {
+            profile.displayname = displayname;
+          }
+          if (sender && typeof avatarUrl === 'string' && avatarUrl) {
+            profile.avatar_url = avatarUrl;
           }
           if (profile.displayname || profile.avatar_url) found.set(userId, profile);
         })

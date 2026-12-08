@@ -173,3 +173,51 @@ test('reads an uncached sender once for the page, without reading the whole memb
     assert.deepEqual(result.items[0].context.profile_info, { [sender]: { avatar_url: avatarUrl } });
   });
 });
+
+test('keeps the previous portrait and name when a leave event omits them', async () => {
+  const sender = '@marta:example.org';
+  const previous = { displayname: 'Marta Quill', avatar_url: 'mxc://example.org/portrait' };
+  const command = (async () => [
+    { content: { membership: 'leave' }, unsigned: { prev_content: previous } },
+  ]) as unknown as RunCommand;
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: message(sender, { body: 'the rope is short' }),
+          context: { events_before: [], events_after: [], profile_info: {} },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  assert.deepEqual(group.items[0].context.profile_info, { [sender]: previous });
+});
+
+test('reads the departed sender of an old hit when the leave has no previous profile', async () => {
+  const sender = '@marta:example.org';
+  const previous = { displayname: 'Marta Quill', avatar_url: 'mxc://example.org/portrait' };
+  const command = (async (method: string, params: { path?: string; query?: string[][] }) => {
+    if (method === 'room.getState') return [{ content: { membership: 'leave' } }];
+    assert.equal(method, 'raw.request');
+    assert.match(params.path ?? '', /\/context\//);
+    assert.equal(params.query?.find(([key]) => key === 'limit')?.[1], '0');
+    return { state: [{ type: 'm.room.member', state_key: sender, content: previous }] };
+  }) as unknown as RunCommand;
+  const groups: ResultGroup[] = [
+    {
+      roomId: ROOM,
+      items: [
+        {
+          rank: 0,
+          event: message(sender, { body: 'the rope is short' }),
+          context: { events_before: [], events_after: [], profile_info: {} },
+        },
+      ],
+    },
+  ];
+  const [group] = await withStoredProfiles(command, groups);
+  assert.deepEqual(group.items[0].context.profile_info, { [sender]: previous });
+});

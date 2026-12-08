@@ -73,9 +73,10 @@ const assertPortraits = async (room, phase, { search = true } = {}) => {
   } else {
     await eventually(async () => (await rows.count()) === room.messages.length, PATIENCE);
   }
-  for (const { body, portrait } of room.messages) {
+  for (const { body, portrait, name } of room.messages) {
     const row = rows.filter({ hasText: body });
     await row.scrollIntoViewIfNeeded(PATIENCE);
+    if (name) await row.getByText(name, { exact: true }).waitFor(PATIENCE);
     const avatar = row.locator('img[data-image-loaded]');
     if (portrait) {
       try {
@@ -104,6 +105,10 @@ try {
       await sender.setAvatar(await sender.upload(png(96, [55 + i * 75, 120, 185 - i * 75])));
     })
   );
+  const departureName = 'Ola Finch';
+  await departed.put(`/profile/${encodeURIComponent(departed.userId)}/displayname`, {
+    displayname: departureName,
+  });
 
   const makeRoom = async (name, term, encrypted) => {
     const id = await first.createRoom({
@@ -122,12 +127,10 @@ try {
     await Promise.all([second.join(id), noPortrait.join(id)]);
     return { id, name, term, encrypted };
   };
-  const [harbor, pier, vault, cellar] = await Promise.all([
-    makeRoom('Harbor', 'lantern', false),
-    makeRoom('Pier', 'anchor', false),
-    makeRoom('Vault', 'compass', true),
-    makeRoom('Cellar', 'barrel', true),
-  ]);
+  const harbor = await makeRoom('Harbor', 'lantern', false);
+  const pier = await makeRoom('Pier', 'anchor', false);
+  const vault = await makeRoom('Vault', 'compass', true);
+  const cellar = await makeRoom('Cellar', 'barrel', true);
   const encryptedMessage = (body) => ({
     ...vault,
     term: body.split(' ')[0],
@@ -135,23 +138,17 @@ try {
   });
   const seed = async (room, term = room.term, confirmIndexed = undefined) => {
     const messages = [];
-    const send = async (sender, suffix, portrait) => {
+    const send = async (sender, suffix, portrait, name = undefined) => {
       const body = `${term} ${suffix}`;
       await sender.send(room.id, body);
       await confirmIndexed?.(body);
-      messages.push({ body, portrait });
+      messages.push({ body, portrait, name });
     };
     await departed.join(room.id);
     await send(first, 'one', true);
     await send(second, 'two', true);
-    await send(departed, 'three', true);
-    // Set a room-specific leave event with the person's picture still in its
-    // profile, as clients can do when they leave.
-    const profile = await departed.get(`/profile/${encodeURIComponent(departed.userId)}`);
-    await departed.setState(room.id, 'm.room.member', departed.userId, {
-      membership: 'leave',
-      avatar_url: profile.avatar_url,
-    });
+    await send(departed, 'three', true, departureName);
+    await departed.post(`/rooms/${encodeURIComponent(room.id)}/leave`, {});
     await send(noPortrait, 'four', false);
     return { ...room, term, messages };
   };
