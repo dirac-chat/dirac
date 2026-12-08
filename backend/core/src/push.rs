@@ -64,7 +64,9 @@ pub enum PushOutcome {
 pub enum CatchUpRooms {
     /// Every room of the account.
     Every,
-    /// These rooms, each with how many of its most recent alerts at most.
+    /// These rooms, each with how many of its alerts collapsed; one with
+    /// none asks nothing. A catch-up judges a room's newest messages, as
+    /// many as its conversation shows.
     Named(Vec<(String, u32)>),
 }
 

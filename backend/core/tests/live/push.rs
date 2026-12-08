@@ -2378,6 +2378,44 @@ async fn a_catch_up_announces_what_is_still_unread() {
             .then_some(())
     })
     .await;
+    // Mentions only: a newer message that is not one does not take the
+    // place of the one collapsed mention.
+    let mut mentions_only = p::notifications::UnreadRules::default();
+    mentions_only.defaults.room = p::notifications::MessageLevel::ShowUnread;
+    ui.request::<p::NotificationsSetRules>(Some(&hana), mentions_only)
+        .await;
+    let named = send(
+        &mut other_ui,
+        &kim,
+        &backlog,
+        mention("hana, only this one counts", &hana),
+    )
+    .await;
+    send(
+        &mut other_ui,
+        &kim,
+        &backlog,
+        text("after it, nothing for hana"),
+    )
+    .await;
+    assert_eq!(
+        catch_up_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            &tag,
+            CatchUpRooms::Named(vec![(backlog.clone(), 1)])
+        )
+        .await,
+        PushOutcome::Notified
+    );
+    ui.wait(n.told, "the collapsed mention, announced", |r| {
+        r.values
+            .iter()
+            .any(|v| v["eventId"] == named.as_str())
+            .then_some(())
+    })
+    .await;
     // Not a room of the account: nothing is owed, nothing holds it.
     assert_eq!(
         catch_up_through(

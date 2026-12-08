@@ -60,9 +60,11 @@ impl Active {
     }
 
     /// The alerts to judge, oldest first: each room's newest messages from
-    /// others, as many as asked for that room (at most what its conversation
-    /// shows). Whether each is unread and notifies is for the push path to
-    /// say, as for a push of its own.
+    /// others, as many as its conversation shows, for every room asked for
+    /// at all. How many alerts collapsed does not narrow it: which messages
+    /// notify is for this device's rules to say (a mentions-only room can
+    /// have newer messages that do not), and whether each is unread is for
+    /// the push path, as for a push of its own.
     async fn catch_up_alerts(
         &self,
         rooms: &CatchUpRooms,
@@ -70,10 +72,11 @@ impl Active {
         let rooms: Vec<(OwnedRoomId, u32)> = match rooms {
             CatchUpRooms::Named(named) => named
                 .iter()
-                .filter_map(|(room, count)| {
+                .filter(|(_, count)| *count > 0)
+                .filter_map(|(room, _)| {
                     Some((
                         OwnedRoomId::try_from(room.as_str()).ok()?,
-                        (*count).min(CATCH_UP_PER_ROOM),
+                        CATCH_UP_PER_ROOM,
                     ))
                 })
                 .collect(),
