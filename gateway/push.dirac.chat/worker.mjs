@@ -156,10 +156,10 @@ export function createWorker({
       }
 
       if (transientFailures) {
-        if (!delivered) return reply(502, {});
-        // Matrix retries the whole request. Report partial delivery without
-        // asking the homeserver to replay sends that FCM already accepted.
-        log({ event: 'matrix_push_partial_delivery', delivered, transientFailures });
+        if (delivered) log({ event: 'matrix_push_partial_delivery', delivered, transientFailures });
+        // Matrix retries the whole request. An accepted event can be sent again,
+        // and the app uses its event ID to recognize the same notification.
+        return reply(502, {});
       }
       return reply(200, { rejected: [...rejected] });
     },

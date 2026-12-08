@@ -13,8 +13,7 @@ An event waits in FCM for up to 24 hours for an offline phone. A count-only push
 | Case | Answer |
 | --- | --- |
 | Every device was sent, or failed permanently | HTTP 200 with `rejected` listing only the tokens FCM confirmed as unregistered. Device entries with an unknown app ID, a missing token or tag, or an oversized payload are skipped. A permanent FCM failure such as a bad argument or a sender mismatch never rejects a token. |
-| FCM accepted at least one send, and a transient failure persists for another device | HTTP 200 with the confirmed unregistered tokens in `rejected`, so the homeserver does not repeat sends FCM already accepted. |
-| FCM accepted no send, and a transient failure persists | HTTP 502, so the homeserver retries. |
+| A transient failure persists for any device | HTTP 502, so the homeserver can retry the request. Devices FCM already accepted may receive the event again. The app recognizes the same notification by its event ID. Confirmed unregistered keys are reported on a successful response. |
 | The OAuth call to Google failed before any send | HTTP 502, so the homeserver retries. |
 | The request is malformed, or lists too many devices | HTTP 400. |
 | The body is larger than 64 KiB | HTTP 413. |

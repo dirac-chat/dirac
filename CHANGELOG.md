@@ -46,6 +46,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Recent encrypted messages become readable without reloading when another device backs up the missing room key.
 - Deleted messages stay out of notifications when their encryption keys arrive late.
 - Android keeps deleted message text out of notification retries.
+- Homeservers can retry Android notifications when delivery to one device temporarily fails in a request for several devices.
 - An account stays signed in across reloads and restarts on homeservers that renew sign-ins every few minutes: Dirac saves each renewed sign-in before using it, where a reload at the wrong moment, or a save that failed, could leave the account unable to continue and shown as signed out by its homeserver.
 - Deleted text stays deleted in pinned messages, threads, and timelines opened at a message.
 - A delayed send confirmation or an older thread preview cannot bring back a deleted message.

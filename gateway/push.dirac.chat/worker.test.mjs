@@ -193,21 +193,30 @@ test('asks the homeserver to retry if there was a transient failure and FCM acce
   assert.deepEqual(logs, []);
 });
 
-test('acknowledges partial delivery with one count-only log and does not resend good devices', async () => {
+test('asks the homeserver to retry partial delivery and delivers to the recovered devices', async () => {
+  let unavailable = true;
   const { notify, messages, waits, logs } = setup(({ token }) => {
     if (token === 'old-token') return unregistered();
-    if (token === 'quota') return new Response(null, { status: 429 });
-    if (token === 'network-error') throw new TypeError('network failure');
+    if (unavailable && token === 'quota') return new Response(null, { status: 429 });
+    if (unavailable && token === 'network-error') throw new TypeError('network failure');
     return new Response(null, { status: 200 });
   });
   const pushkeys = ['good', 'quota', 'old-token', 'network-error'];
-  const response = await notify({ ...notification, devices: pushkeys.map((pushkey) => ({ ...device, pushkey })) });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { rejected: ['old-token'] });
+  const payload = { ...notification, devices: pushkeys.map((pushkey) => ({ ...device, pushkey })) };
+  const response = await notify(payload);
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), {});
   assert.deepEqual(messages.slice(0, 4).map(({ token }) => token), pushkeys);
   assert.deepEqual(messages.slice(4).map(({ token }) => token).sort(), ['network-error', 'quota']);
   assert.deepEqual(waits, [1000, 1000]);
   assert.deepEqual(logs, [{ event: 'matrix_push_partial_delivery', delivered: 1, transientFailures: 2 }]);
+
+  unavailable = false;
+  const retry = await notify(payload);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { rejected: ['old-token'] });
+  assert.deepEqual(messages.slice(6).map(({ token }) => token), pushkeys);
+
   const { observability } = JSON.parse(readFileSync(new URL('./wrangler.jsonc', import.meta.url), 'utf8'));
   assert.equal(observability.enabled, true);
   assert.deepEqual(observability.logs, { enabled: true, invocation_logs: false });
