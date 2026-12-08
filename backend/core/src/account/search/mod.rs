@@ -142,8 +142,8 @@ struct FetchFailure {
     /// The homeserver limited the rate (429, `M_LIMIT_EXCEEDED`): it is
     /// asked for no history at all until the wait is over.
     limited: bool,
-    /// The homeserver refused the request itself (400): asking again gets
-    /// the same answer.
+    /// The homeserver, or something in front of it, refused the request
+    /// itself (400).
     refused: bool,
 }
 
@@ -2472,6 +2472,10 @@ async fn recover(active: Arc<Active>) {
 /// most this many.
 const RECOVER_PAGES: usize = 50;
 
+/// The longest pause between two tries of a lost page the homeserver
+/// refused (400).
+const RECOVER_REFUSED_PAUSE: Duration = Duration::from_secs(15 * 60);
+
 /// How much a homeserver's clock may be off, for a lost page asked for
 /// from a room's newest event.
 const RECOVER_SKEW_MS: u64 = 10 * 60 * 1000;
@@ -2480,6 +2484,7 @@ const RECOVER_SKEW_MS: u64 = 10 * 60 * 1000;
 /// recorded in its place (`recover`).
 async fn recover_page(active: &Active, lost: targets::LostPage) {
     let mut pause = Duration::from_secs(1);
+    let mut longest = Duration::from_secs(60);
     loop {
         match recover_once(active, &lost).await {
             Ok(redacted) => {
@@ -2498,31 +2503,22 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                     }
                 }
             }
-            Err(Some(failure)) if failure.refused => {
-                // The homeserver will not give the page again: what the
-                // room's index holds cannot be told apart from what the
-                // page would have deleted, and the room is made again.
-                tracing::warn!(room = %lost.room_id, error = %failure.message, "a page of history a stop left cannot be asked for again: the room's index is made again");
-                if active
-                    .search
-                    .targets
-                    .recovered(lost.seq, &lost.room_id, None)
-                    .await
-                    .is_ok()
-                {
-                    active.search.wake.notify_one();
-                    return;
-                }
-            }
+            // Whatever the homeserver answers, the room stays held and its
+            // index kept, and the page is asked for again: a refusal (400)
+            // can come from something in front of the homeserver as well,
+            // and only for a while; then it is asked for less often.
             Err(failure) => {
                 if let Some(wait) = failure.as_ref().and_then(|f| f.wait_ms) {
                     pause = pause.max(Duration::from_millis(wait));
+                }
+                if failure.as_ref().is_some_and(|f| f.refused) {
+                    longest = RECOVER_REFUSED_PAUSE;
                 }
                 tracing::info!(room = %lost.room_id, error = ?failure.map(|f| f.message), "could not ask again for a page of history a stop left; trying again");
             }
         }
         sleep(pause).await;
-        pause = (pause * 2).min(Duration::from_secs(60));
+        pause = (pause * 2).min(longest);
     }
 }
 
@@ -4507,6 +4503,7 @@ mod tests {
         }
         history_page_stopped_at("answered", Again::Restarted).await;
         history_page_stopped_at("read", Again::Offline).await;
+        history_page_stopped_at("answered", Again::Refused).await;
     }
 
     /// How the lost page is asked for again after the stop.
@@ -4518,6 +4515,9 @@ mod tests {
         Restarted,
         /// The homeserver cannot be reached for the first tries.
         Offline,
+        /// Something in front of the homeserver refuses the first tries
+        /// (400): the room is still held, and its index kept.
+        Refused,
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -4564,11 +4564,12 @@ mod tests {
         let restarted = Arc::new(AtomicBool::new(false));
         let asked_again = Arc::new(AtomicUsize::new(0));
         let answer_again = Arc::new(AtomicBool::new(step == "written"));
-        let unreachable = Arc::new(AtomicUsize::new(if again == Again::Offline {
-            3
-        } else {
-            0
+        let unreachable = Arc::new(AtomicUsize::new(match again {
+            Again::Offline => 3,
+            Again::Refused => 2,
+            _ => 0,
         }));
+        let refusing = again == Again::Refused;
         let (account, active, dir, _) = crate::account::auth::tests::signed_in({
             let (arrived, release, hold) = (arrived.clone(), release.clone(), hold.clone());
             let (restarted, asked_again, answer_again, unreachable) = (
@@ -4585,7 +4586,11 @@ mod tests {
                     if restarted.load(Ordering::SeqCst) {
                         if unreachable.load(Ordering::SeqCst) > 0 {
                             unreachable.fetch_sub(1, Ordering::SeqCst);
-                            return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "away" })));
+                            return Some(if refusing {
+                                (400, json!({ "errcode": "M_INVALID_PARAM", "error": "no" }))
+                            } else {
+                                (502, json!({ "errcode": "M_UNKNOWN", "error": "away" }))
+                            });
                         }
                         asked_again.fetch_add(1, Ordering::SeqCst);
                         while !answer_again.load(Ordering::SeqCst) {
