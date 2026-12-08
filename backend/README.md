@@ -65,9 +65,9 @@ The web host fills more slowly because each page is a transaction written throug
 | Variable | Value |
 | --- | --- |
 | `DIRAC_TEST_HOMESERVER` | The homeserver's base URL. It must offer simplified sliding sync. |
-| `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least twenty-six accounts. |
+| `DIRAC_TEST_ACCOUNTS` | A JSON array of `{"user": "...", "password": "..."}`, at least thirty-four accounts. |
 
-Use a throwaway homeserver and accounts made for the purpose. Most tests create rooms and devices and never clean them up. The presence tests reserve accounts eleven through fifteen and clean up after themselves. The profile test uses the sixteenth account. The key export and identity reset test uses the seventeenth account. The backup restore test uses the eighteenth. The encrypted invite test uses the nineteenth and twentieth accounts. The unread count and restart fixtures each reserve a pair from accounts twenty-one through twenty-six. Other tests can change the backups and identities of shared accounts.
+Use a throwaway homeserver and accounts made for the purpose. Most tests create rooms and devices and never clean them up. The profile test uses the sixteenth account. The key export and identity reset test uses the seventeenth account. The backup restore test uses the eighteenth. The encrypted invite test uses the nineteenth and twentieth accounts. The unread count and restart fixtures each reserve a pair from accounts twenty-one through twenty-six. The presence tests reserve accounts twenty-seven through thirty-one and clean up after themselves. The encryption preparation test reserves accounts thirty-two through thirty-four. Other tests can change the backups and identities of shared accounts.
 
 `core/tests/cost.rs` measures what the unread counts cost in a large account (a few hundred rooms, a message edited two hundred times, an inbox of a thousand unread messages) and fails only far past what the counts need. It makes thousands of requests and does not run by default: `cargo test -p dirac-core --test cost -- --ignored --nocapture`, with the same two variables.
 

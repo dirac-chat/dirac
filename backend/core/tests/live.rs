@@ -8854,7 +8854,7 @@ async fn a_removed_account_loses_the_room_it_has_open() {
     // The first two presence accounts, which no test but the first presence
     // test uses: one at a time, each leaving nothing behind.
     assert!(
-        accounts.len() >= 15,
+        accounts.len() >= PRESENCE_ACCOUNTS.end,
         "this test needs the presence tests' accounts"
     );
     let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
@@ -9055,7 +9055,7 @@ async fn a_kick_or_a_ban_closes_the_room_at_once() {
         return;
     };
     assert!(
-        accounts.len() >= 15,
+        accounts.len() >= PRESENCE_ACCOUNTS.end,
         "this test needs the presence tests' accounts"
     );
     let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
@@ -24316,7 +24316,7 @@ fn not_tuwunel() -> Verdict {
 /// of a removed account, which takes
 /// turns with the first: another test's sessions and rooms would change
 /// what they count, and theirs what the others see.
-const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 10..15;
+const PRESENCE_ACCOUNTS: std::ops::Range<usize> = 26..31;
 
 /// Held by each test that uses the first two presence accounts: the first
 /// presence test, and the test of a removed account. Each leaves nothing
@@ -24601,8 +24601,8 @@ async fn presence_follows_another_account_and_stops_when_hidden() {
         return;
     };
     assert!(
-        accounts.len() >= 15,
-        "the presence tests need fifteen accounts"
+        accounts.len() >= PRESENCE_ACCOUNTS.end,
+        "the presence tests need thirty-one accounts"
     );
     let _turn = FIRST_PRESENCE_ACCOUNTS.lock().await;
     let viewer_account = &accounts[PRESENCE_ACCOUNTS.start];
@@ -24837,8 +24837,8 @@ async fn presence_checks_pause_while_the_homeserver_limits_them() {
         return;
     };
     assert!(
-        accounts.len() >= 15,
-        "the presence tests need fifteen accounts"
+        accounts.len() >= PRESENCE_ACCOUNTS.end,
+        "the presence tests need thirty-one accounts"
     );
     let account = &accounts[PRESENCE_ACCOUNTS.start + 2];
     let mut clean = CleanUp::new(&homeserver, &[account]);
@@ -25017,8 +25017,8 @@ async fn a_homeserver_without_presence_costs_one_look() {
         return;
     };
     assert!(
-        accounts.len() >= 15,
-        "the presence tests need fifteen accounts"
+        accounts.len() >= PRESENCE_ACCOUNTS.end,
+        "the presence tests need thirty-one accounts"
     );
     let account = &accounts[PRESENCE_ACCOUNTS.start + 3];
     let mut clean = CleanUp::new(&homeserver, &[account]);
@@ -25291,8 +25291,8 @@ async fn a_status_set_elsewhere_stays() {
         return;
     };
     assert!(
-        accounts.len() >= 15,
-        "the presence tests need fifteen accounts"
+        accounts.len() >= PRESENCE_ACCOUNTS.end,
+        "the presence tests need thirty-one accounts"
     );
     let account = &accounts[PRESENCE_ACCOUNTS.start + 4];
     let mut clean = CleanUp::new(&homeserver, &[account]);
@@ -27074,16 +27074,17 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
         eprintln!("skipped: no test homeserver configured");
         return;
     };
-    // Accounts whose devices no other test signs out: a device signed out
-    // of a member's account would change the room key on its own.
-    assert!(accounts.len() >= 16, "this test needs a sixteenth account");
+    // Each account has only the devices this test creates. Other tests'
+    // device changes would change the room key while this test measures it.
+    assert!(accounts.len() >= 34, "this test needs thirty-four accounts");
+    let (alice_account, bob_account, carol_account) = (&accounts[31], &accounts[32], &accounts[33]);
     let (proxy, traffic) = key_shares(&homeserver).await;
     let dir = data_dir("prepare-to-encrypt");
     let backend = start(&dir).await;
     let mut ui = Ui::connect(&backend);
-    let alice = login(&mut ui, &proxy.url, &accounts[15]).await;
-    let bob = login(&mut ui, &homeserver, &accounts[12]).await;
-    let carol = login(&mut ui, &homeserver, &accounts[7]).await;
+    let alice = login(&mut ui, &proxy.url, alice_account).await;
+    let bob = login(&mut ui, &homeserver, bob_account).await;
+    let carol = login(&mut ui, &homeserver, carol_account).await;
     for account in [&alice, &bob, &carol] {
         let session = ui
             .subscribe::<p::SessionStream>(Some(account), Empty {})
@@ -27325,7 +27326,7 @@ async fn an_encrypted_room_is_ready_before_the_first_message() {
         .get(&bob)
         .copied()
         .unwrap_or_default();
-    let bob_phone = login(&mut phone, &homeserver, &accounts[12]).await;
+    let bob_phone = login(&mut phone, &homeserver, bob_account).await;
     let phone_device = device_id_of(&mut phone, &bob_phone).await;
     until_devices_changed(&traffic, &bob, changes).await;
     let phone_timeline = phone
