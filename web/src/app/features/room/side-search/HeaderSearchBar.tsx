@@ -14,8 +14,8 @@ import {
   config,
   toRem,
 } from 'folds';
+import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { PopOut } from '../../../components/popout';
 import { useRoomSummary } from '../../../hooks/useRooms';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { decodeSearchParamValueArray, encodeSearchParamValueArray } from '../../../pages/pathUtils';
@@ -185,120 +185,134 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           <Icon size="50" src={Icons.Cross} />
         </IconButton>
       )}
-      <PopOut
-        anchor={anchor}
-        position="Bottom"
-        align="End"
-        offset={6}
-        content={
-          <Menu
-            ref={popRef}
-            variant="Surface"
-            data-testid="header-search-filters"
-            style={{ width: toRem(296), padding: config.space.S100 }}
-            onMouseDown={(event) => event.preventDefault()}
+      {anchor &&
+        createPortal(
+          // Not a modal popout: the bar, its chips and the page stay usable beside it.
+          <div
+            style={{
+              position: 'fixed',
+              top: anchor.y + anchor.height + 6,
+              right: Math.max(8, window.innerWidth - (anchor.x + anchor.width)),
+              zIndex: 1000,
+            }}
           >
-            <Box direction="Column" gap="100">
-              <Box style={{ padding: `${config.space.S200} ${config.space.S200} 0` }}>
-                <Text size="L400" priority="300">
-                  Search in
-                </Text>
-              </Box>
-              <MenuItem
-                size="300"
-                radii="300"
-                variant={scope === 'room' ? 'Secondary' : 'Surface'}
-                aria-pressed={scope === 'room'}
-                onClick={() => setScope('room')}
-                before={<Icon size="100" src={Icons.Hash} />}
-                after={scope === 'room' ? <Icon size="100" src={Icons.Check} /> : undefined}
-              >
-                <Text size="T300" truncate>
-                  {roomName}
-                </Text>
-              </MenuItem>
-              <MenuItem
-                size="300"
-                radii="300"
-                variant={scope === 'all' ? 'Secondary' : 'Surface'}
-                aria-pressed={scope === 'all'}
-                onClick={() => setScope('all')}
-                before={<Icon size="100" src={space ? Icons.Space : Icons.Home} />}
-                after={scope === 'all' ? <Icon size="100" src={Icons.Check} /> : undefined}
-              >
-                <Text size="T300" truncate>
-                  {`All of ${everywhere}`}
-                </Text>
-              </MenuItem>
-              <Line variant="Surface" size="300" />
-              <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
-                <Text size="L400" priority="300">
-                  Sort by
-                </Text>
-              </Box>
-              {([false, true] as const).map((byRank) => (
+            <Menu
+              ref={popRef}
+              variant="Surface"
+              data-testid="header-search-filters"
+              style={{ width: toRem(296), padding: config.space.S100 }}
+              onMouseDown={(event) => event.preventDefault()}
+            >
+              <Box direction="Column" gap="100">
+                <Box style={{ padding: `${config.space.S200} ${config.space.S200} 0` }}>
+                  <Text size="L400" priority="300">
+                    Search in
+                  </Text>
+                </Box>
                 <MenuItem
-                  key={byRank ? 'rank' : 'recent'}
                   size="300"
                   radii="300"
-                  variant={rank === byRank ? 'Secondary' : 'Surface'}
-                  aria-pressed={rank === byRank}
-                  onClick={() => setRank(byRank)}
-                  before={<Icon size="100" src={byRank ? Icons.Star : Icons.Clock} />}
-                  after={rank === byRank ? <Icon size="100" src={Icons.Check} /> : undefined}
+                  variant={scope === 'room' ? 'Secondary' : 'Surface'}
+                  aria-pressed={scope === 'room'}
+                  onClick={() => setScope('room')}
+                  before={<Icon size="100" src={Icons.Hash} />}
+                  after={scope === 'room' ? <Icon size="100" src={Icons.Check} /> : undefined}
                 >
-                  <Text size="T300">{byRank ? 'Relevance' : 'Newest first'}</Text>
+                  <Text size="T300" truncate style={{ flexGrow: 1 }}>
+                    {roomName}
+                  </Text>
                 </MenuItem>
-              ))}
-              {encrypted && (
-                <>
-                  <Line variant="Surface" size="300" />
-                  <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
-                    <Text size="L400" priority="300">
-                      Filters
-                    </Text>
-                  </Box>
+                <MenuItem
+                  size="300"
+                  radii="300"
+                  variant={scope === 'all' ? 'Secondary' : 'Surface'}
+                  aria-pressed={scope === 'all'}
+                  onClick={() => setScope('all')}
+                  before={<Icon size="100" src={space ? Icons.Space : Icons.Home} />}
+                  after={scope === 'all' ? <Icon size="100" src={Icons.Check} /> : undefined}
+                >
+                  <Text size="T300" truncate style={{ flexGrow: 1 }}>
+                    {`All of ${everywhere}`}
+                  </Text>
+                </MenuItem>
+                <Line variant="Surface" size="300" />
+                <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
+                  <Text size="L400" priority="300">
+                    Sort by
+                  </Text>
+                </Box>
+                {([false, true] as const).map((byRank) => (
                   <MenuItem
+                    key={byRank ? 'rank' : 'recent'}
                     size="300"
                     radii="300"
-                    variant={mentionsMe ? 'Secondary' : 'Surface'}
-                    aria-pressed={mentionsMe}
-                    onClick={() => setMentionsMe(!mentionsMe)}
-                    before={<Icon size="100" src={Icons.Mention} />}
-                    after={mentionsMe ? <Icon size="100" src={Icons.Check} /> : undefined}
+                    variant={rank === byRank ? 'Secondary' : 'Surface'}
+                    aria-pressed={rank === byRank}
+                    onClick={() => setRank(byRank)}
+                    before={<Icon size="100" src={byRank ? Icons.Star : Icons.Clock} />}
+                    after={rank === byRank ? <Icon size="100" src={Icons.Check} /> : undefined}
                   >
-                    <Text size="T300">Mentions you</Text>
+                    <Text size="T300" style={{ flexGrow: 1 }}>
+                      {byRank ? 'Relevance' : 'Newest first'}
+                    </Text>
                   </MenuItem>
-                  {HAS_CHOICES.map(([kind, label]) => (
+                ))}
+                {encrypted && (
+                  <>
+                    <Line variant="Surface" size="300" />
+                    <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
+                      <Text size="L400" priority="300">
+                        Filters
+                      </Text>
+                    </Box>
                     <MenuItem
-                      key={kind}
                       size="300"
                       radii="300"
-                      variant={has.includes(kind) ? 'Secondary' : 'Surface'}
-                      aria-pressed={has.includes(kind)}
-                      onClick={() => toggleHas(kind)}
-                      before={<Icon size="100" src={Icons.Attachment} />}
-                      after={has.includes(kind) ? <Icon size="100" src={Icons.Check} /> : undefined}
+                      variant={mentionsMe ? 'Secondary' : 'Surface'}
+                      aria-pressed={mentionsMe}
+                      onClick={() => setMentionsMe(!mentionsMe)}
+                      before={<Icon size="100" src={Icons.Mention} />}
+                      after={mentionsMe ? <Icon size="100" src={Icons.Check} /> : undefined}
                     >
-                      <Text size="T300">{label}</Text>
+                      <Text size="T300" style={{ flexGrow: 1 }}>
+                        Mentions you
+                      </Text>
                     </MenuItem>
-                  ))}
-                </>
-              )}
-              <Line variant="Surface" size="300" />
-              <MenuItem
-                size="300"
-                radii="300"
-                variant="Surface"
-                onClick={() => submit(true)}
-                before={<Icon size="100" src={Icons.Filter} />}
-              >
-                <Text size="T300">More filters…</Text>
-              </MenuItem>
-            </Box>
-          </Menu>
-        }
-      />
+                    {HAS_CHOICES.map(([kind, label]) => (
+                      <MenuItem
+                        key={kind}
+                        size="300"
+                        radii="300"
+                        variant={has.includes(kind) ? 'Secondary' : 'Surface'}
+                        aria-pressed={has.includes(kind)}
+                        onClick={() => toggleHas(kind)}
+                        before={<Icon size="100" src={Icons.Attachment} />}
+                        after={
+                          has.includes(kind) ? <Icon size="100" src={Icons.Check} /> : undefined
+                        }
+                      >
+                        <Text size="T300" style={{ flexGrow: 1 }}>
+                          {label}
+                        </Text>
+                      </MenuItem>
+                    ))}
+                  </>
+                )}
+                <Line variant="Surface" size="300" />
+                <MenuItem
+                  size="300"
+                  radii="300"
+                  variant="Surface"
+                  onClick={() => submit(true)}
+                  before={<Icon size="100" src={Icons.Filter} />}
+                >
+                  <Text size="T300">More filters…</Text>
+                </MenuItem>
+              </Box>
+            </Menu>
+          </div>,
+          document.getElementById('portalContainer') ?? document.body
+        )}
     </Box>
   );
 }

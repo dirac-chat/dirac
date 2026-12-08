@@ -1297,11 +1297,14 @@ export function MessageSearch({
         </IconButton>
       </ScrollTopContainer>
       <Box ref={scrollTopAnchorRef} direction="Column" gap="300">
-        <SearchModeTabs
-          value={searchMode}
-          onChange={handleSearchModeChange}
-          encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
-        />
+        {/* Beside a room searching that room alone, the room's own kind picked the search. */}
+        {!(column && msgSearchParams.rooms?.length === 1) && (
+          <SearchModeTabs
+            value={searchMode}
+            onChange={handleSearchModeChange}
+            encryptedUnavailable={searchMode === 'encrypted' && !!encryptedSearchUnavailableReason}
+          />
+        )}
         {showSearch && !noRoomsInScope && !column && (
           <>
             <SearchInput
