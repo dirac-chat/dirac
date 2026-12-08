@@ -3217,6 +3217,10 @@ async fn each_key_backup_is_restored_once_by_itself() {
     let first_backend = start(&first_dir).await;
     let mut first = Ui::connect(&first_backend);
     let me = login(&mut first, &homeserver, account).await;
+    // An earlier test of the account may have left key backups: a reset
+    // keeps one whose keys it could not carry over, and deleting the
+    // newest would then bring it back as the account's backup.
+    delete_every_backup(&mut first, &me).await;
     let recovery_key = hold_recovery(&mut first, &me, &account.password).await;
     let room_id = diary(&mut first, &me).await;
     every_key_backed_up(&mut first, &me).await;
@@ -19885,6 +19889,28 @@ async fn raw_get(ui: &mut Ui, account: &str, path: String) -> Value {
     )
     .await
     .unwrap_or_else(|error| json!({ "error": error.message }))
+}
+
+/// Deletes every key backup version of the account, newest first.
+async fn delete_every_backup(ui: &mut Ui, account: &str) {
+    let mut backup = backup_and_recovery(ui, account).await.0;
+    for _ in 0..20 {
+        let Some(version) = backup.as_str() else {
+            break;
+        };
+        ui.request::<p::RawRequest>(
+            Some(account),
+            RawRequestParams {
+                method: "DELETE".to_owned(),
+                path: format!("/_matrix/client/v3/room_keys/version/{version}"),
+                query: None,
+                body: None,
+            },
+        )
+        .await;
+        backup = backup_and_recovery(ui, account).await.0;
+    }
+    assert!(backup.is_null(), "every key backup is deleted: {backup}");
 }
 
 /// What a reset replaces besides the identity: the key backup and the
