@@ -142,6 +142,10 @@ try {
   $cli = 'node_modules/@tauri-apps/cli/tauri.js'
   $config = 'src-tauri/tauri.dev.conf.json'
   $genDir = 'src-tauri/gen/android'
+  if ($Dev) {
+    # The generated Kotlin bridge and Rust must allow the same Vite origin.
+    $env:DIRAC_DEV_URL = "http://localhost:$Port"
+  }
   # Initialize with the same identity used to build and launch. Preserve an
   # existing generated project, including any local Android Studio edits.
   $gradleFile = "$genDir/app/build.gradle.kts"
@@ -172,7 +176,6 @@ try {
   $keystore = Set-AndroidDevSigning -RepoRoot $repoRoot -GradleFile (Join-Path $repoRoot $gradleFile) -Keytool "$env:JAVA_HOME/bin/keytool.exe"
 
   if ($Dev) {
-    $env:DIRAC_DEV_URL = "http://localhost:$Port"
     Invoke-Native adb.exe ($adbArgs + @('reverse', "tcp:$Port", "tcp:$Port"))
     $liveConfigPath = Join-Path $toolRoot 'tauri-live.json'
     New-Item -ItemType Directory -Force -Path $toolRoot | Out-Null

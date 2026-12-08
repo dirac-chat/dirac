@@ -293,6 +293,13 @@ test('every Android build uses the NDK that Gradle strips with', () => {
   assert.ok(read('scripts/setup-android.ps1').includes(`'ndk;${versions.ndk}'`));
 });
 
+test('Windows Android dev sets the Vite origin before generating its Kotlin bridge', () => {
+  const script = readFileSync(new URL('./build-android.ps1', import.meta.url), 'utf8');
+  const origin = script.indexOf('$env:DIRAC_DEV_URL = "http://localhost:$Port"');
+  const prepare = script.indexOf("Invoke-Native node.exe @('scripts/prepare-android.mjs'");
+  assert.ok(origin >= 0 && origin < prepare);
+});
+
 // A level other than the one the app uses, so that a change shows.
 const other = versions.compileSdk + 1;
 
