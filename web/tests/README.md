@@ -6,7 +6,7 @@ Live browser suites open the real app and its WebAssembly backend against a home
 `account-ownership`, `account-switch`, `add-account`, `add-account-reload`, `app`, `back-button`,
 `backend`, `backup-restore`, `backup-restore-large`, `call`, `call-legacy`, `composer`, `crypto`, `devtools`,
 `encrypted-first-message`, `home-addresses`, `home-list`, `home-phone`, `inbox`, `join`,
-`long-timeline`, `mark-read`, `media-filter`, `members`, `message-details`, `multi-account-send`,
+`long-timeline`, `mark-read`, `media-filter`, `members`, `message-details`, `multi-account-send`, `name-colors`,
 `notifications`, `packs`, `people`, `private-storage`, `read-position`, `recovery`, `room`,
 `room-settings`, `search`, `search-encrypted`, `search-portraits`, `search-reload`, `senders`, `session-ended`,
 `settings`, `spaces`, `switch-details`, `switch-no-flash`, `timeline-details`, `unread`, `uploads`,

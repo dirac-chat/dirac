@@ -72,6 +72,7 @@ declare global {
     firstPaintFrames: { time: number; corner: string; center: string }[];
     editorTests: any;
     fingers: any;
+    firstNameColors: any;
     freeValues: any;
     heard: any;
     heldDatabase: any;
