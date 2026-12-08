@@ -140,8 +140,14 @@ async function serve(request, response) {
       return respond(response, 200, { room, roomName });
     }
     if (!match[2] && request.method === 'GET') {
-      const { owner, peer, done, media, syncTimeouts, ...details } = lane;
-      return respond(response, 200, { ...details, vault: media.vault, vaultName: media.vaultName, syncTimeouts: [...syncTimeouts], sfuSecret, sfuPort });
+      const { owner, peer, done, media, syncTimeouts, activeSync, ...details } = lane;
+      const activePolls = Array.from(activeSync.values(), ({ started, timeout }) => ({
+        timeout, ms: Date.now() - started,
+      }));
+      return respond(response, 200, {
+        ...details, vault: media.vault, vaultName: media.vaultName,
+        syncTimeouts: [...syncTimeouts], activePolls, sfuSecret, sfuPort,
+      });
     }
   }
   // The registration endpoint, Synapse admin API and federation listener are
@@ -151,7 +157,11 @@ async function serve(request, response) {
   }
   const sync = session && path.endsWith('/sync');
   const started = Date.now();
-  if (sync) session.syncTimeouts.add(Number(url.searchParams.get('timeout')));
+  const timeout = Number(url.searchParams.get('timeout'));
+  if (sync) {
+    session.syncTimeouts.add(timeout);
+    session.activeSync.set(request, { started, timeout });
+  }
   const forward = http.request(`${upstream}${request.url}`, {
     method: request.method,
     headers: { ...request.headers, host: new URL(upstream).host },
@@ -171,7 +181,7 @@ async function serve(request, response) {
     if (session) {
       reply.on('end', () => {
         if (sync) {
-          session.syncReplies.push({ status: reply.statusCode, ms: Date.now() - started });
+          session.syncReplies.push({ status: reply.statusCode, timeout, ms: Date.now() - started });
           if (session.syncReplies.length > 30) session.syncReplies.shift();
         }
         if (reply.statusCode >= 400) {
@@ -187,7 +197,10 @@ async function serve(request, response) {
     if (!response.headersSent) respond(response, 502);
     else response.destroy();
   });
-  response.once('close', () => forward.destroy());
+  response.once('close', () => {
+    if (sync) session.activeSync.delete(request);
+    forward.destroy();
+  });
   request.pipe(forward);
 }
 
@@ -263,7 +276,7 @@ rc_invites:
     const media = await provisionMedia(owner, peer, room, platform);
     rooms.set(platform, {
       account, owner, peer, room, roomName, media, userId: owner.userId,
-      syncTimeouts: new Set(), syncReplies: [], failures: {},
+      syncTimeouts: new Set(), activeSync: new Map(), syncReplies: [], failures: {},
       outgoing: `desktop says ${random().slice(0, 12)}`, incoming: `peer says ${random().slice(0, 12)}`,
       replied: false, inCall: false, rtcTokenIssued: false, done: false,
     });

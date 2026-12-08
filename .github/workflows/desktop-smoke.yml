@@ -181,6 +181,9 @@ jobs:
           $uri = 'https://github.com/dirac-chat/dirac/releases/download/v2.0.0-alpha.1/Dirac_x64-setup.exe'
           $installer = Join-Path $env:RUNNER_TEMP 'Dirac-alpha1-setup.exe'
           Invoke-WebRequest $uri -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne 'c30d910143a4133480e163b5f2a9e94d5fbd0ffb709842ecee67a0dd3e319a1c') {
+            throw 'The downloaded installer differs from the published alpha.1 asset'
+          }
           "SMOKE_INSTALLER=$installer" >> $env:GITHUB_ENV
       - name: Install the Windows smoke bundle
         if: runner.os == 'Windows'

@@ -575,9 +575,19 @@ await runTier(tiers[3], async () => {
   await readMediaCases(['encryptedImage']);
   await openRoom(details);
   checkpoint = 'time a message from another client';
+  const heldPoll = await eventually(async () => (await progress()).activePolls
+    .find(({ timeout, ms }) => timeout > 0 && ms >= 1_000),
+  { timeout: 5_000, what: 'a sync request held open' }).catch(() => undefined);
+  results.sync.pollBeforePeerMessage = heldPoll ?? null;
   const livePulse = await progress('/pulse', 'POST');
   const sent = performance.now();
-  await waitText(livePulse.body);
+  if (mac) await waitText(livePulse.body);
+  else {
+    await eventually(() => session.execute(
+      'return document.querySelector(\'[data-testid="timeline"]\')?.innerText.includes(arguments[0])',
+      livePulse.body,
+    ), { what: 'peer message visible in the timeline' });
+  }
   results.sync.peerAcknowledgedToVisibleMs = Math.round(performance.now() - sent);
   checkpoint = 'time cold restart until a new message updates the room list';
   await quit();
