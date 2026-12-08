@@ -916,7 +916,15 @@ impl Notifier {
             }
             before
         };
-        if before != settings {
+        // Written when they changed, and when no readable copy is kept: the
+        // page's word is what a later run must find, also when it matches
+        // what this run assumed.
+        let kept = self
+            .settings_file
+            .as_ref()
+            .and_then(|file| std::fs::read(file).ok())
+            .is_some_and(|bytes| serde_json::from_slice::<Value>(&bytes).is_ok());
+        if before != settings || !kept {
             self.settings_unsaved
                 .store(true, std::sync::atomic::Ordering::SeqCst);
         }

@@ -1872,3 +1872,31 @@ fn a_pushed_invitation_shows_once_as_the_accounts_invitations() {
         assert_eq!(acked(&notifier).0, ["$invite", "$invite"]);
     });
 }
+
+#[test]
+fn the_page_s_switches_are_kept_even_when_they_match_what_the_run_assumed() {
+    let dir = temp_dir("switches-first-word");
+    let file = dir.join(SETTINGS_FILE);
+    let notifier = Notifier::new(
+        Arc::new(Recorder::default()),
+        Trigger::Native,
+        Some(dir.clone()),
+    );
+    // A fresh install: nothing kept, and this run assumes no message text.
+    assert!(!file.exists());
+    let assumed = notifier.settings();
+    tauri::async_runtime::block_on(notifier.set_settings(assumed));
+    // The page said the same: still written, so a later run knows it.
+    assert!(file.exists(), "the page's switches were not kept");
+    tauri::async_runtime::block_on(notifier.set_settings(Settings {
+        content: true,
+        ..assumed
+    }));
+    let next = Notifier::new(
+        Arc::new(Recorder::default()),
+        Trigger::Native,
+        Some(dir.clone()),
+    );
+    assert!(next.settings().content);
+    let _ = std::fs::remove_dir_all(dir);
+}
