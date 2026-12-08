@@ -555,6 +555,20 @@ try {
     await editing.waitFor({ state: 'detached', ...PATIENCE });
     await pause(SETTLE);
     assert.equal(await escapes(), 0, 'Escape that ended the edit read the room');
+    // Escape that drops a reply being written is the reply's too.
+    const theirs = timeline
+      .locator('[data-item-id]')
+      .filter({ hasText: `${suggested.name} unread` })
+      .last();
+    await theirs.hover();
+    await theirs.getByRole('button', { name: 'Reply', exact: true }).click(PATIENCE);
+    const cancelReply = page.getByRole('button', { name: 'Cancel reply' });
+    await cancelReply.waitFor(PATIENCE).catch(() => assert.fail('no reply'));
+    await composer.focus();
+    await page.keyboard.press('Escape');
+    await cancelReply.waitFor({ state: 'detached', ...PATIENCE });
+    await pause(SETTLE);
+    assert.equal(await escapes(), 0, 'Escape that dropped the reply read the room');
     await composer.focus();
     await page.keyboard.press('Escape');
     await eventually(async () => (await escapes()) === 1, PATIENCE).catch(() =>
@@ -615,10 +629,14 @@ try {
         `a second read started beside the first: ${JSON.stringify(held.slice(-3))}`
       );
       assert.equal(held[held.length - 1].upTo, first);
+      // The second was seen: it is read once the first read ends, also when
+      // the user has looked away by then.
+      await controls('setFocus', false);
       await controls('releaseReads');
       await readUpTo(overlap, second);
     } finally {
       await controls('releaseReads');
+      await controls('setFocus', true);
     }
   });
 

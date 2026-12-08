@@ -247,7 +247,7 @@ export function RoomView({
     const onKeyDown = (evt: KeyboardEvent) => {
       const view = readViewRef.current;
       // So does one the editor with the focus used, closing its
-      // suggestions or ending an edit.
+      // suggestions, ending an edit or dropping a reply.
       if (view && isKeyHotkey('escape', evt) && !escapeTaken && !escapeUsed(evt)) {
         if (view.painted) markAsRead(roomId);
         else view.markOnPaint = true;

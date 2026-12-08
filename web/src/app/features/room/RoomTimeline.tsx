@@ -1929,13 +1929,56 @@ export function RoomTimeline({
   const failedTimerRef = useRef<number>(undefined);
   useLayoutEffect(() => () => window.clearTimeout(failedTimerRef.current), []);
 
+  // A seen message read while another read was on its way, to read next.
+  const queuedReadRef = useRef<{ eventId: string; offered: boolean }>(undefined);
+  // `sendRead`, set below.
+  const sendReadRef = useRef<(target: string, offered: boolean) => void>(() => {});
+  // Reads up to a message that was seen. It counts as read, and the offer
+  // goes, only once the read went through. A failed read is tried again,
+  // less and less often, for the newest message seen by then: it was seen,
+  // in view now or not.
+  const sendRead = useCallback(
+    (target: string, offered: boolean) => {
+      readingRef.current = target;
+      command('timeline.markRead', { ...params, private: hideActivity, upTo: target })
+        .then(() => {
+          readingRef.current = undefined;
+          markedRef.current = target;
+          // eslint-disable-next-line no-param-reassign
+          if (!inThread && target === latestEventIdRef.current) visit.readSinceDivider = true;
+          failedDelayRef.current = FAILED_READ_MS;
+          if (offered && unreadTargetRef.current) setUnreadTarget(undefined);
+          const queued = queuedReadRef.current;
+          queuedReadRef.current = undefined;
+          if (queued && queued.eventId !== target) {
+            sendReadRef.current(queued.eventId, queued.offered);
+          } else if (latestEventIdRef.current !== target) {
+            // A newer message came while this read was on its way.
+            markReadCheckRef.current();
+          }
+        })
+        .catch((error) => {
+          readingRef.current = undefined;
+          console.error('[RoomTimeline] Failed to mark as read:', error);
+          const next = queuedReadRef.current ?? { eventId: target, offered };
+          queuedReadRef.current = undefined;
+          const delay = failedDelayRef.current;
+          failedDelayRef.current = Math.min(delay * 2, FAILED_READ_MAX_MS);
+          window.clearTimeout(failedTimerRef.current);
+          failedTimerRef.current = window.setTimeout(() => {
+            if (readingRef.current === undefined) sendReadRef.current(next.eventId, next.offered);
+            else queuedReadRef.current ??= next;
+          }, delay);
+        });
+    },
+    [command, params, hideActivity, inThread, visit]
+  );
+  sendReadRef.current = sendRead;
+
   // The room is read, without the user asking, only when its newest message
   // is seen (`lookAtNewest`), and still is a frame later: it was painted.
   const markSeen = useCallback(() => {
     if (!latestEventId) return;
-    // The event seen is named: the backend reads up to it, not up to
-    // whatever came in since.
-    const read = { ...params, private: hideActivity, upTo: latestEventId };
     // Its newest message seen, the room is read, also with Jump to Unread
     // offered (it opened at the bottom before its read marker was known, or
     // the marker is further back than what is loaded): the offer goes with
@@ -1967,39 +2010,19 @@ export function RoomTimeline({
       if (markedRef.current === latestEventId && !hasUnreadRef.current && !behind) return;
     }
     // One read at a time, in the order the messages were seen: a newer one
-    // waits for the read on its way and is looked at again once that one
-    // ended, so that an older read never ends after a newer one. The event
-    // counts as read, and the offer goes, only once the read went through.
-    // A failed one is tried again, less and less often, while the newest
-    // message stays in view.
-    if (readingRef.current !== undefined) return;
-    const reading = latestEventId;
-    readingRef.current = reading;
-    command('timeline.markRead', read)
-      .then(() => {
-        readingRef.current = undefined;
-        markedRef.current = reading;
-        // eslint-disable-next-line no-param-reassign
-        if (!inThread && reading === latestEventIdRef.current) visit.readSinceDivider = true;
-        failedDelayRef.current = FAILED_READ_MS;
-        if (offered && unreadTargetRef.current) setUnreadTarget(undefined);
-        // A newer message came while this read was on its way.
-        if (latestEventIdRef.current !== reading) markReadCheckRef.current();
-      })
-      .catch((error) => {
-        readingRef.current = undefined;
-        console.error(
-          inThread
-            ? '[RoomTimeline] Failed to mark the thread as read:'
-            : '[RoomTimeline] Failed to mark the room as read:',
-          error
-        );
-        const delay = failedDelayRef.current;
-        failedDelayRef.current = Math.min(delay * 2, FAILED_READ_MAX_MS);
-        window.clearTimeout(failedTimerRef.current);
-        failedTimerRef.current = window.setTimeout(() => markReadCheckRef.current(), delay);
-      });
-  }, [inThread, command, params, focus, hideActivity, latestEventId, visit]);
+    // seen while a read is on its way waits for it, and is read once it
+    // ended, whether still in view then or not (it was seen), so that an
+    // older read never ends after a newer one.
+    if (readingRef.current !== undefined) {
+      if (readingRef.current !== latestEventId) {
+        queuedReadRef.current = { eventId: latestEventId, offered };
+      }
+      return;
+    }
+    // The event seen is named: the backend reads up to it, not up to
+    // whatever came in since.
+    sendReadRef.current(latestEventId, offered);
+  }, [inThread, focus, latestEventId]);
 
   // While something stays over the timeline, it is looked at again less and
   // less often (up to every few seconds), and at once when a dialog, menu or

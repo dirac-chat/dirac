@@ -1076,10 +1076,20 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             abortEdit();
             return;
           }
+          if (replyDraft) takeEscape(evt.nativeEvent);
           setReplyDraft(undefined);
         }
       },
-      [submit, setReplyDraft, enterForNewline, autocompleteQuery, isComposing, editing, abortEdit]
+      [
+        submit,
+        replyDraft,
+        setReplyDraft,
+        enterForNewline,
+        autocompleteQuery,
+        isComposing,
+        editing,
+        abortEdit,
+      ]
     );
 
     const handleKeyUp: KeyboardEventHandler = useCallback(
