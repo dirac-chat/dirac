@@ -932,15 +932,16 @@ fn embedded(
                 sender_profile: user_ref(event.sender.as_str(), &event.sender_profile),
                 ts: event.timestamp.0.into(),
                 // The raw content only for what the SDK shows no content of,
-                // such as a poll's end: the typed content of a message holds
-                // its latest edit. Whether someone else may end the poll is
-                // not known here.
+                // such as a poll's end, and for a poll, whose question the
+                // line shows as v1.9.3 did: the typed content of a message
+                // holds its latest edit. Whether someone else may end the
+                // poll is not known here.
                 body: body(
                     &event.content,
                     matches!(
                         &event.content,
                         TimelineItemContent::MsgLike(MsgLikeContent {
-                            kind: MsgLikeKind::Other(_),
+                            kind: MsgLikeKind::Other(_) | MsgLikeKind::Poll(_),
                             ..
                         })
                     )
