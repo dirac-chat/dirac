@@ -328,11 +328,13 @@ pub(crate) async fn announce(active: &Arc<Active>, updates: &RoomUpdates) {
     }
 }
 
-fn is_redacted(event: &TimelineEvent) -> bool {
+pub(super) fn is_redacted(event: &TimelineEvent) -> bool {
     event
         .raw()
-        .deserialize()
-        .is_ok_and(|event| event.is_redacted())
+        .get_field::<serde_json::Value>("unsigned")
+        .ok()
+        .flatten()
+        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some())
 }
 
 /// Notes that the sync judged an event, and wakes the pushes that wait on
@@ -575,8 +577,8 @@ impl Told {
     }
 
     /// The notification that went out for the event, if it is still kept.
-    pub(crate) fn sent(&self, id: &str) -> Option<Notification> {
-        self.sent.iter().rev().find(|n| n.event_id == id).cloned()
+    pub(crate) fn sent(&self, id: &str) -> Option<&Notification> {
+        self.sent.iter().rev().find(|n| n.event_id == id)
     }
 
     /// Retires the notifications the count-only push closes. The count
@@ -634,6 +636,8 @@ pub(crate) fn tell(active: &Active, notification: Notification, readable: bool) 
 pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
     let mut told = active.told.lock().unwrap();
     told.told.insert(id.clone());
+    told.sent
+        .retain(|notification| notification.event_id != id.as_str());
     told.unread.remove(id)
 }
 

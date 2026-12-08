@@ -58,11 +58,10 @@ use tokio::sync::broadcast::{self, error::RecvError};
 use super::{
     Active,
     ledger::{fully_read, notification_was_read},
-    notifications::{Recent, Telling, notice_unreadable, notice_with, settle, tell},
+    notifications::{Recent, Telling, is_redacted, notice_unreadable, notice_with, settle, tell},
 };
 use crate::{
     conn::Emitter,
-    error::Result,
     host::Host,
     push::{Push, PushOutcome},
 };
@@ -387,23 +386,107 @@ impl Active {
         if self.pushes.acked_event(id.as_str()) {
             return Some(PushOutcome::Nothing);
         }
-        let sent = {
+        let room_id = {
             let told = self.told.lock().unwrap();
             if !told.was_told(id) {
                 return None;
             }
             told.sent(id.as_str())
+                .and_then(|sent| OwnedRoomId::try_from(sent.room_id.as_str()).ok())
         };
-        let Some(notification) = sent else {
+        let Some(room_id) = room_id else {
             return Some(PushOutcome::Nothing);
         };
-        if self.notifications.send(notification).is_err() {
-            return Some(failed(
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match matrix_sdk::timeout::timeout(self.replay(id, &room_id), remaining).await {
+            Ok(Ok(true)) => Some(self.acknowledged(id, deadline).await),
+            Ok(Ok(false)) => Some(PushOutcome::Nothing),
+            Ok(Err(outcome)) => Some(outcome),
+            Err(_) => Some(failed(
+                ErrorCode::Timeout,
+                "the event could not be checked before the notification retry",
+            )),
+        }
+    }
+
+    /// Validates a retry against the homeserver even if the normal sync
+    /// has stopped. A deletion the cache already knows wins immediately.
+    async fn replay(&self, id: &OwnedEventId, room_id: &OwnedRoomId) -> Result<bool, PushOutcome> {
+        let known = self.client.get_room(room_id);
+        let cache = match &known {
+            Some(room) => crate::util::room_event_cache(room).await,
+            None => None,
+        };
+        if let Some((cache, _handles)) = &cache
+            && matches!(cache.find_event(id).await, Ok(Some(event)) if is_redacted(&event))
+        {
+            self.withdraw_retry(room_id, id);
+            return Ok(false);
+        }
+        let room = match known {
+            Some(room) if room.state() == RoomState::Joined => Some(room),
+            _ => self
+                .pushes
+                .turn
+                .lock()
+                .await
+                .as_ref()
+                .and_then(|client| room_of(self, client, room_id)),
+        }
+        .ok_or_else(|| failed(ErrorCode::NotFound, "the room is not known"))?;
+        let event = room
+            .event(id, Some(RequestConfig::short_retry()))
+            .await
+            .map_err(|error| {
+                tracing::debug!(%error, "could not check a notification retry");
+                failed(ErrorCode::Network, "could not check the pushed event again")
+            })?;
+        if is_redacted(&event) {
+            self.withdraw_retry(room_id, id);
+            return Ok(false);
+        }
+        // As with the late-key live path, hold the applied view and the
+        // cache copy through publication. A clear can also retire the row
+        // while the request is in flight, so read it under Told's lock.
+        let applied = self.client.hold_applied_sync().await;
+        if !applied.state.settled() {
+            return Err(failed(
                 ErrorCode::Cancelled,
-                "nothing listens for the account's notifications",
+                "the room's sync is still being applied",
             ));
         }
-        Some(self.acknowledged(id, deadline).await)
+        let publish = |current: Option<&TimelineEvent>| {
+            if current.is_some_and(is_redacted) {
+                self.withdraw_retry(room_id, id);
+                return Ok(false);
+            }
+            let told = self.told.lock().unwrap();
+            let Some(notification) = told.sent(id.as_str()) else {
+                return Ok(false);
+            };
+            if self.pushes.acked_event(id.as_str()) {
+                return Ok(false);
+            }
+            self.notifications.send(notification.clone()).map_err(|_| {
+                failed(
+                    ErrorCode::Cancelled,
+                    "nothing listens for the account's notifications",
+                )
+            })?;
+            Ok(true)
+        };
+        match &cache {
+            Some((cache, _handles)) => cache
+                .with_current_event(id, publish)
+                .await
+                .map_err(|_| failed(ErrorCode::Internal, "could not check the cached event"))?,
+            None => publish(None),
+        }
+    }
+
+    fn withdraw_retry(&self, room_id: &OwnedRoomId, id: &OwnedEventId) {
+        settle(self, id);
+        self.take_down(Some(room_id.to_string()), Some(id.to_string()));
     }
 
     /// Waits until a notifier acknowledged the notification of `id`.
@@ -616,7 +699,10 @@ impl Active {
         seq
     }
 
-    pub(super) async fn read_elsewhere_stream(&self, emitter: &Emitter) -> Result<()> {
+    pub(super) async fn read_elsewhere_stream(
+        &self,
+        emitter: &Emitter,
+    ) -> crate::error::Result<()> {
         // Listened to before the first value goes out: nothing is missed.
         let mut feed = self.pushes.read_elsewhere.subscribe();
         emitter.snap(&None::<ReadElsewhere>);
@@ -676,13 +762,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
         return false;
     };
     // Taken back meanwhile: nothing is told of it, whatever its key.
-    let redacted = event
-        .raw()
-        .get_field::<serde_json::Value>("unsigned")
-        .ok()
-        .flatten()
-        .is_some_and(|unsigned| unsigned.get("redacted_because").is_some());
-    if redacted || notification_was_read(&room, &event, None).await {
+    if is_redacted(&event) || notification_was_read(&room, &event, None).await {
         if settle(active, &kept.event_id) || kept.shown {
             active.take_down(
                 Some(kept.room_id.to_string()),
@@ -748,4 +828,97 @@ async fn retry(active: &Arc<Active>, pending: Vec<Kept>) {
         }
     }
     active.pushes.forget_unread(&settled).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use dirac_protocol::notifications::{MessageLevel, UnreadRules};
+    use matrix_sdk::{
+        ruma::{event_id, room_id, serde::Raw},
+        sync::{JoinedRoomUpdate, RoomUpdates},
+    };
+    use serde_json::json;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_does_not_replay_a_notification_after_its_event_is_deleted() {
+        let room_id = room_id!("!push:example.org");
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(move |request| {
+            if request.method == "POST" && request.path.contains("/join") {
+                Some((200, json!({ "room_id": room_id })))
+            } else if request.method == "GET"
+                && request.path.contains("/event/")
+                && request.path.ends_with("remote-deleted")
+            {
+                Some((200, json!({
+                    "room_id": room_id, "event_id": "$remote-deleted", "type": "m.room.message",
+                    "sender": "@writer:example.org", "origin_server_ts": 2, "content": {},
+                    "unsigned": { "redacted_because": {
+                        "event_id": "$remote-redaction", "type": "m.room.redaction",
+                        "sender": "@writer:example.org", "origin_server_ts": 3,
+                        "redacts": "$remote-deleted", "content": { "redacts": "$remote-deleted" },
+                    } },
+                })))
+            } else {
+                None
+            }
+        })
+        .await;
+        active.client.join_room_by_id(room_id).await.unwrap();
+        let mut rules = UnreadRules::default();
+        rules.defaults.room = MessageLevel::NotifyLoud;
+        account.inner.set_unread_rules(rules).await.unwrap();
+        let cache = active.client.event_cache().unwrap();
+        let cache_handles = cache.room(room_id).await.unwrap();
+        let mut feed = active.notifications.subscribe();
+        let mut clears = active.pushes.read_elsewhere.subscribe();
+        let updates = |event: serde_json::Value| {
+            let mut joined = JoinedRoomUpdate::default();
+            joined.timeline.events.push(TimelineEvent::from_plaintext(
+                Raw::from_json_string(event.to_string()).unwrap(),
+            ));
+            let mut updates = RoomUpdates::default();
+            updates.joined.insert(room_id.to_owned(), joined);
+            updates
+        };
+        let cached_id = event_id!("$deleted").to_owned();
+        let remote_id = event_id!("$remote-deleted").to_owned();
+        for id in [&cached_id, &remote_id] {
+            let message = updates(json!({
+                "event_id": id, "type": "m.room.message", "sender": "@writer:example.org",
+                "origin_server_ts": 2, "content": { "msgtype": "m.text", "body": "delete this" },
+            }));
+            cache.handle_room_updates(message.clone()).await.unwrap();
+            super::super::notifications::announce(&active, &message).await;
+            assert_eq!(feed.try_recv().unwrap().content["body"], "delete this");
+        }
+        cache
+            .handle_room_updates(updates(json!({
+                "event_id": "$redaction", "type": "m.room.redaction", "sender": "@writer:example.org",
+                "origin_server_ts": 3, "redacts": cached_id, "content": { "redacts": cached_id },
+            })))
+            .await
+            .unwrap();
+
+        for id in [&cached_id, &remote_id] {
+            let outcome = active
+                .told_already(id, Instant::now() + Duration::from_secs(3))
+                .await;
+            assert!(
+                feed.try_recv().is_err(),
+                "the retry repeated the deleted text: {outcome:?}"
+            );
+            assert_eq!(outcome, Some(PushOutcome::Nothing));
+            let clear = clears
+                .try_recv()
+                .expect("the old notification was withdrawn");
+            assert_eq!(clear.event_id.as_deref(), Some(id.as_str()));
+            assert_eq!(clear.room_id.as_deref(), Some(room_id.as_str()));
+        }
+
+        account.shutdown().await;
+        drop((account, active, cache_handles));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
