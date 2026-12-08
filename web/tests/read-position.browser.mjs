@@ -400,6 +400,38 @@ try {
     });
   });
 
+  // Moved up a little by the user (to read a line the bottom cuts off), the
+  // room stays where they put it when rows below grow: it does not snap back
+  // to the bottom.
+  await check('a small scroll up stays when rows below grow', async () => {
+    await open(origin);
+    await toBottom();
+    await timeline.hover();
+    await page.mouse.wheel(0, -30);
+    await pause(1200);
+    const up = await view();
+    assert.ok(
+      up.fromBottom >= 20 && up.fromBottom < 48,
+      `not a small scroll: ${JSON.stringify(up)}`
+    );
+    await timeline.evaluate((scroll) => {
+      const rows = scroll.querySelectorAll('[data-item-id]');
+      /** @type {HTMLElement} */ (rows[rows.length - 1]).style.paddingBottom = '200px';
+    });
+    await pause(1500);
+    const after = await view();
+    try {
+      assert.ok(after.fromBottom >= up.fromBottom, `it snapped back: ${JSON.stringify(after)}`);
+    } finally {
+      await timeline.evaluate((scroll) => {
+        const rows = scroll.querySelectorAll('[data-item-id]');
+        /** @type {HTMLElement} */ (rows[rows.length - 1]).style.paddingBottom = '';
+      });
+      // Back at the bottom, following it, for the cases after this one.
+      await toBottom();
+    }
+  });
+
   await check(
     'rows that grow just after a key pressed in the composer keep it at the bottom',
     async () => {

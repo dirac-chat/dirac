@@ -1437,16 +1437,25 @@ export function RoomTimeline({
     eventAnchorRef.current = undefined;
     if (live) {
       const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
+      const pinned = pinnedRef.current;
+      // Moved up from the bottom by the user, if only a little (to read a
+      // line the bottom cuts off): the view stops following, and follows
+      // again only once scrolled back to the very bottom.
+      const movedUp =
+        performance.now() - scrollInputAtRef.current <= SCROLL_INPUT_MS &&
+        !!pinned &&
+        scroll.scrollTop < pinned.top - 1;
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
-        distance < BOTTOM_SLACK && rangeRef.current.end === allRowsRef.current.length;
+        !movedUp &&
+        (followingRef.current ? distance < BOTTOM_SLACK : distance < 2) &&
+        rangeRef.current.end === allRowsRef.current.length;
       // Off the bottom only because rows below grew (a preview, a decrypted
       // message) since the view was last at the bottom, before this scroll's
       // event came: not moved up from there, and no scrolling by the user in
       // the meantime. The view stays at the bottom; it leaves it only when
       // the user scrolls or a jump moves it up.
-      const pinned = pinnedRef.current;
       const grew =
         !atBottom &&
         followingRef.current &&

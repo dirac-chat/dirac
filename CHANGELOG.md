@@ -118,6 +118,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - A room opened at its newest message stays there instead of drifting up while the messages below it finish loading.
 - A link preview you have already seen appears with its message when you come back to a room, instead of loading again and pushing the room's messages up.
 - A link preview's picture that has to load again keeps its place in the card, so the messages around it do not move.
+- A room scrolled up even a little from its bottom stays where you put it when a new message or a preview arrives.
 - A room whose read the homeserver refused is marked as read on the next try, and Jump to Unread stays until it is.
 - A room is marked as read only up to the newest message that was on screen: one that arrives as you open the room, or just as you look away, stays unread until it is shown.
 - Reading a room no longer marks the replies in its unopened threads as read; Mark as Read and Escape still read everything.
