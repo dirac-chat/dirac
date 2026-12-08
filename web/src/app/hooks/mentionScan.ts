@@ -31,6 +31,11 @@ export type MentionScan = {
   oldestScannedTs: number | undefined;
   /** Counts the pages that said what was found may read differently now. */
   changes: number;
+  /**
+   * The user's room nickname the scan looked for, `''` for none; unset for
+   * a scan without names, or one whose name was not known.
+   */
+  forName?: string;
 };
 
 export const emptyScan = (): MentionScan => ({

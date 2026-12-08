@@ -174,7 +174,10 @@ const RoomMentionsContent = forwardRef<
   HTMLDivElement,
   RoomMentionsMenuProps & {
     includeNames: boolean;
-    /** The user's name in the room, which a scan with names looks for. */
+    /**
+     * The user's nickname in the room, which a scan with names looks for:
+     * `''` for none, undefined until the member is known.
+     */
     displayName?: string;
     setIncludeNames: (value: boolean) => void;
     focusTab: boolean;
@@ -460,18 +463,10 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
   const screenSize = useScreenSizeContext();
   const mobile = screenSize === ScreenSize.Mobile || mobileOrTablet();
   const [includeNames, setIncludeNames] = useSetting(settingsAtom, 'recentMentionsIncludeNames');
-  // The user's name in the room. Once it is known, a new one is looked for
-  // anew: what the menu shows starts over. The name arriving after the menu
-  // opened is not a new one: the scan under way goes on.
-  const displayName = useMember(props.room.roomId, useAccount())?.displayName;
-  const [namesSeen, setNamesSeen] = useState({ name: displayName, renames: 0 });
-  if (displayName !== namesSeen.name) {
-    setNamesSeen({
-      name: displayName,
-      renames:
-        namesSeen.renames + (namesSeen.name !== undefined && displayName !== undefined ? 1 : 0),
-    });
-  }
+  // The user's nickname in the room: none (`''`) once the member is known
+  // without one, as after it was taken away.
+  const me = useMember(props.room.roomId, useAccount());
+  const displayName = me ? me.displayName ?? '' : undefined;
   const focusTab = useRef(false);
   const selectTab = (value: boolean) => {
     focusTab.current = true;
@@ -488,7 +483,7 @@ export const RoomMentionsMenu = forwardRef<HTMLDivElement, RoomMentionsMenuProps
     >
       <RoomMentionsContent
         {...props}
-        key={JSON.stringify([props.room.roomId, includeNames, includeNames && namesSeen.renames])}
+        key={JSON.stringify([props.room.roomId, includeNames])}
         includeNames={includeNames}
         displayName={displayName}
         setIncludeNames={selectTab}

@@ -32,13 +32,20 @@ test('signing an account out forgets its scans and keeps the others', () => {
   ]);
 });
 
-test('a scan kept for a former room name is not taken up again', () => {
-  const kept = { ...emptyScan(), names: ['ChannelAlias', 'me'] };
+test('a scan kept for a former room nickname is not taken up again', () => {
+  const kept = { ...emptyScan(), names: ['ChannelAlias', 'me'], forName: 'ChannelAlias' };
   assert.equal(scanForName(kept, true, 'ChannelAlias'), kept);
   assert.equal(scanForName(kept, true, 'RenamedAlias'), undefined);
-  // Without names, or before the name is known, nothing tells it apart.
+  // The nickname taken away: none any more.
+  assert.equal(scanForName(kept, true, ''), undefined);
+  const without = { ...emptyScan(), forName: '' };
+  assert.equal(scanForName(without, true, ''), without);
+  assert.equal(scanForName(without, true, 'ChannelAlias'), undefined);
+  // Without names, before the nickname is known, or for a scan whose
+  // nickname was not known, nothing tells it apart.
   assert.equal(scanForName(kept, false, 'RenamedAlias'), kept);
   assert.equal(scanForName(kept, true, undefined), kept);
-  assert.equal(scanForName({ ...emptyScan() }, true, 'RenamedAlias')?.names, undefined);
+  const unknown = { ...emptyScan() };
+  assert.equal(scanForName(unknown, true, 'RenamedAlias'), unknown);
   assert.equal(scanForName(undefined, true, 'ChannelAlias'), undefined);
 });

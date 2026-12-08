@@ -227,7 +227,8 @@ Object.assign(window, {
   mentionHarness: {
     rename: (name: string) => {
       alias = name;
-      roster.upsert(member({ userId: backend.account, displayName: name }));
+      // An empty name takes the nickname away, as a membership event without one does.
+      roster.upsert(member({ userId: backend.account, displayName: name || undefined }));
     },
   },
   deleteMention: (n: number) => {

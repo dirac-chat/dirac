@@ -42,6 +42,8 @@ try {
         // Clearing the room override uses the global profile, while keeping username matches.
         await page.evaluate(() => window.mentionHarness.rename(''));
         await highlights.locator('mark').filter({ hasText: 'GlobalAlias' }).waitFor();
+        // The open menu no longer lists what matched only the nickname taken away.
+        await result.waitFor({ state: 'detached' });
         assert.deepEqual(await highlights.locator('mark').allTextContents(), ['GlobalAlias', 'me']);
         await page.keyboard.press('Escape');
         await page.getByRole('tablist').waitFor({ state: 'detached' });

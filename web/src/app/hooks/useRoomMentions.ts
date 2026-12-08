@@ -71,17 +71,19 @@ export const liveCacheKey = (
   names: boolean
 ) => JSON.stringify([account, signIn ?? '', roomId, names]);
 /**
- * Whether a scan kept from an earlier opening still looks for the user's
- * name in the room, `displayName`: one made for a former name is not shown
- * again. While the name is not known yet, nothing tells it is not.
+ * Whether a scan kept from an earlier opening was made for the user's room
+ * nickname `displayName` (`''`: none): one made for another is not shown
+ * again. While the nickname is not known yet, nothing tells it apart.
  */
 export const scanForName = (
   scan: MentionScan | undefined,
   includeNames: boolean,
   displayName: string | undefined
 ): MentionScan | undefined => {
-  if (!scan || !includeNames || displayName === undefined || scan.names === undefined) return scan;
-  return scan.names.includes(displayName) ? scan : undefined;
+  if (!scan || !includeNames || displayName === undefined || scan.forName === undefined) {
+    return scan;
+  }
+  return scan.forName === displayName ? scan : undefined;
 };
 
 export const keepScan = (key: string, scan: MentionScan) => {
@@ -216,12 +218,29 @@ export function useRoomMentions(
   const [state, setState] = useState<RoomMentionsState>(() => initialState(false));
 
   const scanRef = useRef<MentionScan>(undefined);
-  // The user's name in the room: what was scanned for a former one is not
-  // taken up again.
+  // The user's room nickname (`''` for none; undefined until known): what
+  // was scanned for another is not taken up again, and a new one while the
+  // menu is open starts the scan over. The nickname arriving after the menu
+  // opened is the one being scanned for.
   const nameRef = useRef(displayName);
   nameRef.current = displayName;
+  const forNameRef = useRef<string>(undefined);
+  const [nameChanges, setNameChanges] = useState(0);
+  useEffect(() => {
+    if (!includeNames || displayName === undefined) return;
+    if (forNameRef.current === undefined) forNameRef.current = displayName;
+    else if (forNameRef.current !== displayName) setNameChanges((n) => n + 1);
+  }, [includeNames, displayName]);
   const kept = useCallback(
     () => scanForName(liveScanCache.get(key), includeNames, nameRef.current),
+    [key, includeNames]
+  );
+  const keep = useCallback(
+    (scan: MentionScan) => {
+      // eslint-disable-next-line no-param-reassign
+      scan.forName = includeNames ? forNameRef.current : undefined;
+      keepScan(key, scan);
+    },
     [key, includeNames]
   );
   // The mentions among the events this device held when the menu opened.
@@ -319,7 +338,7 @@ export function useRoomMentions(
       const before = new Set(scan.found.map((found) => found.eventId));
       const persist = (current: MentionScan) => {
         scanRef.current = { ...current };
-        keepScan(key, scanRef.current);
+        keep(scanRef.current);
       };
       const { hasMore, moved } = await runScan(
         scan,
@@ -343,7 +362,7 @@ export function useRoomMentions(
         hasMore,
       };
     },
-    [command, includeNames, key, kept, roomId, scanName, show]
+    [command, includeNames, keep, kept, roomId, scanName, show]
   );
 
   const loadMore = useCallback(
@@ -394,7 +413,7 @@ export function useRoomMentions(
           const scan = scanRef.current;
           if (scan) {
             forgetFound(scan, eventId);
-            if (!useIndexRef.current) keepScan(key, scan);
+            if (!useIndexRef.current) keep(scan);
           }
           show(scan ?? emptyScan());
           return null;
@@ -407,7 +426,7 @@ export function useRoomMentions(
     // `readVersion` gives the cards a new function to read with when they
     // are to read again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [command, roomId, includeNames, key, show, readVersion]
+    [command, roomId, includeNames, keep, show, readVersion]
   );
 
   // A message found that was deleted or edited since the menu opened is
@@ -508,6 +527,7 @@ export function useRoomMentions(
     indexNamesRef.current = undefined;
     const cached = indexedRoomRef.current ? undefined : kept();
     if (cached) keepScan(key, cached);
+    forNameRef.current = includeNames ? nameRef.current ?? cached?.forName : undefined;
     scanRef.current = cached ? { ...cached } : undefined;
     seenChangesRef.current = cached?.changes ?? 0;
     readsRef.current.clear();
@@ -557,7 +577,7 @@ export function useRoomMentions(
     // `loadMore` changes with the state it reads; the session starts once
     // per room, kind of scan and index decision.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [encrypted, key, indexKnown]);
+  }, [encrypted, key, indexKnown, nameChanges]);
 
   return useMemo(
     () => ({
