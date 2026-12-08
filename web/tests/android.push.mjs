@@ -9,6 +9,11 @@
 // - two accounts, each told of its own direct chat;
 // - a mention in a group room;
 // - an encrypted message the phone cannot read: told without its text;
+// - with ANDROID_TEST_SENDER (the built `push_test_sender` example of
+//   dirac-core, a client that encrypts): an encrypted message whose key the
+//   phone gets with it, shown with its text; and one whose key the suite
+//   holds back, told without its text and then shown with it once the key
+//   came;
 // - a message deleted before its push arrived: nothing shown;
 // - an invitation (told, or reported as not told);
 // - a tap opens the right account at the room and the message.
@@ -22,7 +27,9 @@
 // device once.
 
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
 import { device } from './support/homeserver.mjs';
 
@@ -35,6 +42,7 @@ if (!homeserver || accounts.length < 3) {
 const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const serial = process.env.ANDROID_SERIAL;
 const GATEWAY = 'https://push.dirac.chat/_matrix/push/v1/notify';
+const senderProgram = process.env.ANDROID_TEST_SENDER;
 const PATIENCE = 90_000;
 /** How long a push may take through the gateway and Firebase. */
 const DELIVERY = 120_000;
@@ -164,13 +172,122 @@ const close = async () => {
 /** Each case starts with the app's process ended, as in a pocket. */
 const closeIfRunning = async () => {
   if (pid()) await close();
+  // What each case's push did shows in the log from here on.
+  adb('logcat', '-c');
 };
+
+/**
+ * How Firebase delivered the case's push: at high priority the app starts
+ * its short wake service, which Android logs; at normal priority it does
+ * not.
+ */
+const priority = () =>
+  adb('logcat', '-d').includes(`${pkg}/chat.dirac.DiracPushWakeService`) ? 'high' : 'normal';
 
 /** The homeserver's port, which the device reaches through adb reverse. */
 const reversePort = new URL(homeserver).port;
 const awake = () => {
   shell('input keyevent KEYCODE_WAKEUP');
   shell('wm dismiss-keyguard');
+};
+
+/**
+ * Between the sender and the homeserver: passes everything on, except that
+ * while `hold` is set it keeps the encrypted to-device messages (the room
+ * keys) back, answering the sender as if they were sent, until `release`.
+ */
+const keyHolder = async () => {
+  const held = [];
+  const holder = { hold: false, held };
+  const server = createServer((request, response) => {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', async () => {
+      const body = Buffer.concat(chunks);
+      const headers = { ...request.headers };
+      delete headers.host;
+      delete headers['content-length'];
+      if (
+        holder.hold &&
+        request.method === 'PUT' &&
+        request.url.startsWith('/_matrix/client/v3/sendToDevice/m.room.encrypted/')
+      ) {
+        held.push({ method: request.method, url: request.url, headers, body });
+        response.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+        return;
+      }
+      try {
+        const answer = await fetch(new URL(request.url, homeserver), {
+          method: request.method,
+          headers,
+          body: ['GET', 'HEAD'].includes(request.method) ? undefined : body,
+        });
+        response
+          .writeHead(answer.status, {
+            'content-type': answer.headers.get('content-type') ?? 'application/json',
+          })
+          .end(Buffer.from(await answer.arrayBuffer()));
+      } catch {
+        response.writeHead(502).end();
+      }
+    });
+  });
+  await new Promise((resolve) => {
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  holder.url = `http://127.0.0.1:${server.address().port}`;
+  holder.release = async () => {
+    holder.hold = false;
+    // In the order the sender sent them.
+    await held.splice(0).reduce(
+      (before, { method, url, headers, body }) =>
+        before.then(async () => {
+          const answer = await fetch(new URL(url, homeserver), { method, headers, body });
+          assert.ok(answer.ok, `a held room key was refused: ${answer.status}`);
+        }),
+      Promise.resolve()
+    );
+  };
+  holder.close = () => server.close();
+  return holder;
+};
+
+/** The encrypting sender, signed in as `account` through `url`. */
+const startSender = async (url, { user, password }) => {
+  const child = spawn(senderProgram, [], {
+    env: {
+      ...process.env,
+      DIRAC_SENDER_HOMESERVER: url,
+      DIRAC_SENDER_USER: user,
+      DIRAC_SENDER_PASSWORD: password,
+    },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const answers = [];
+  const waiting = [];
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const next = waiting.shift();
+    if (next) next(line);
+    else answers.push(line);
+  });
+  const answer = () =>
+    answers.length
+      ? Promise.resolve(answers.shift())
+      : new Promise((resolve) => {
+          waiting.push(resolve);
+        });
+  assert.equal(await answer(), 'ready', 'the sender started');
+  return {
+    send: async (room, text) => {
+      child.stdin.write(`send ${room} ${text}\n`);
+      const said = await answer();
+      assert.match(said, /^sent \$/, `the sender sent: ${said}`);
+      return said.slice('sent '.length);
+    },
+    stop: () => {
+      child.stdin.end('quit\n');
+    },
+  };
 };
 
 const [mine, second, writer] = await Promise.all(
@@ -217,11 +334,20 @@ const run = async () => {
     directs.set(who, list);
     await who.setAccountData('m.direct', list);
   };
-  const directWith = async (who) => {
+  const directWith = async (who, encrypted = false) => {
     const room = await writer.createRoom({
       preset: 'trusted_private_chat',
       is_direct: true,
       invite: [who.userId],
+      initial_state: encrypted
+        ? [
+            {
+              type: 'm.room.encryption',
+              state_key: '',
+              content: { algorithm: 'm.megolm.v1.aes-sha2' },
+            },
+          ]
+        : [],
     });
     await who.join(room);
     await listDirect(who, room);
@@ -245,14 +371,15 @@ const run = async () => {
   });
   await mine.join(sealed);
   await listDirect(mine, sealed);
+  const sealedLater = senderProgram ? await directWith(mine, true) : undefined;
   // The app takes in the new rooms before it goes.
   await sleep(8_000);
 
   // The app closed.
-  await close();
+  await closeIfRunning();
   await writer.send(direct, 'Are you coming to the trailhead?');
   await shown('a message with the app closed', saying('Are you coming to the trailhead?'));
-  passed('closed: shown');
+  passed(`closed: shown (push: ${priority()} priority)`);
 
   // Swiped away from Recents.
   shell(`am start -n ${pkg}/.MainActivity`);
@@ -282,7 +409,7 @@ const run = async () => {
     assert.match(shell('dumpsys deviceidle force-idle'), /deep idle/i);
     await writer.send(direct, 'Leaving at seven');
     await shown('a message in Doze', saying('Leaving at seven'));
-    passed('doze: shown');
+    passed(`doze: shown (push: ${priority()} priority)`);
   } finally {
     shell('dumpsys deviceidle unforce');
     shell('dumpsys battery reset');
@@ -293,7 +420,7 @@ const run = async () => {
   await writer.send(directOther, 'Did you get the map?');
   const forOther = await shown('a message for the second account', saying('Did you get the map?'));
   assert.ok(roomRecord(other, directOther)(forOther), 'told under the second account');
-  passed('two accounts: shown for each');
+  passed(`two accounts: shown for each (push: ${priority()} priority)`);
 
   // A mention in a group room.
   await closeIfRunning();
@@ -304,7 +431,7 @@ const run = async () => {
   });
   const mention = await shown('a mention', saying('can you lead the hike?'));
   assert.match(mention, /channel=messages_mentions/);
-  passed('mention: shown in Mentions and keywords');
+  passed(`mention: shown in Mentions and keywords (push: ${priority()} priority)`);
 
   // An encrypted message the phone has no key for: told without its text.
   await closeIfRunning();
@@ -317,7 +444,50 @@ const run = async () => {
   });
   const unreadable = await shown('an encrypted message', roomRecord(me, sealed));
   assert.match(unreadable, /Encrypted message|New message/);
-  passed('encrypted: shown without its text');
+  passed(`encrypted: shown without its text (push: ${priority()} priority)`);
+
+  if (senderProgram) {
+    const holder = await keyHolder();
+    const sender = await startSender(holder.url, accounts[2]);
+    try {
+      // Its key comes with it: shown with its text.
+      await closeIfRunning();
+      await sender.send(sealed, 'Meet at the north gate');
+      await shown(
+        'an encrypted message the phone can read',
+        (record) => roomRecord(me, sealed)(record) && record.includes('Meet at the north gate')
+      );
+      passed(`encrypted with its key: shown with its text (push: ${priority()} priority)`);
+
+      // Its key held back: told without its text, then with it once the
+      // key came (with the next message's push).
+      await closeIfRunning();
+      holder.hold = true;
+      await sender.send(sealedLater, 'The key comes later');
+      assert.ok(holder.held.length > 0, 'the room key was held back');
+      const told = await shown(
+        'an encrypted message without its key yet',
+        roomRecord(me, sealedLater)
+      );
+      assert.match(told, /Encrypted message/);
+      assert.ok(!told.includes('The key comes later'), 'shown before its key came');
+      await holder.release();
+      await closeIfRunning();
+      await sender.send(sealedLater, 'Here is the key');
+      const replaced = await shown(
+        'the text in place of Encrypted message',
+        (record) =>
+          roomRecord(me, sealedLater)(record) &&
+          record.includes('The key comes later') &&
+          record.includes('Here is the key')
+      );
+      assert.ok(!/Encrypted message/.test(replaced), 'Encrypted message stayed');
+      passed('encrypted, key later: told without its text, then shown with it');
+    } finally {
+      sender.stop();
+      holder.close();
+    }
+  }
 
   // Deleted before its push arrived: nothing is shown.
   await closeIfRunning();
@@ -374,7 +544,7 @@ const run = async () => {
   assert.equal(pid(), '', 'the app runs after the reboot');
   await writer.send(direct, 'Back home safe');
   await shown('a message after a reboot', saying('Back home safe'), 180_000);
-  passed('after a reboot: shown');
+  passed(`after a reboot: shown (push: ${priority()} priority)`);
 
   // A tap opens the right account at the room and the message.
   const tapped = await writer.send(directOther, 'Tap to see the photos');
