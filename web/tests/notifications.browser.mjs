@@ -98,8 +98,15 @@ const run = async (context, page) => {
 
   const deliveryOf = (event) =>
     page.evaluate(
-      ({ account, eventId }) =>
-        JSON.parse(localStorage.getItem(`notificationDeliveries:${account}`) ?? '{}')[eventId],
+      ({ account, eventId }) => {
+        const key = `notificationDeliveryRecords:${encodeURIComponent(
+          `notificationDeliveries:${account}`
+        )}:${encodeURIComponent(eventId)}`;
+        return {
+          soundDeliveredAt: localStorage.getItem(`${key}:soundDeliveredAt`) ?? undefined,
+          desktopDeliveredAt: localStorage.getItem(`${key}:desktopDeliveredAt`) ?? undefined,
+        };
+      },
       { account: me.userId, eventId: event }
     );
   const delivery = await eventually(async () => {

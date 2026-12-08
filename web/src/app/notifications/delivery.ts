@@ -3,125 +3,138 @@ export type NotificationDeliveryRecord = {
   soundDeliveredAt?: number;
 };
 
+type Channel = keyof NotificationDeliveryRecord;
+type DeliveryStorage = Pick<Storage, 'getItem' | 'setItem'> &
+  Partial<Pick<Storage, 'key' | 'length' | 'removeItem'>>;
+
 /** Where a ledger keeps its records between page loads. */
-export type DeliveryStore = {
-  key: string;
-  storage: Pick<Storage, 'getItem' | 'setItem'>;
+export type DeliveryStore = { key: string; storage: DeliveryStorage };
+
+const HOUR = 60 * 60 * 1000;
+const recordPrefix = (key: string) => `notificationDeliveryRecords:${encodeURIComponent(key)}:`;
+const recordKey = (key: string, eventId: string, channel: Channel) =>
+  `${recordPrefix(key)}${encodeURIComponent(eventId)}:${channel}`;
+
+const time = (value: unknown) =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
+const storedKeys = (store: DeliveryStore): string[] => {
+  const { storage, key } = store;
+  const prefix = recordPrefix(key);
+  const keys: string[] = [];
+  for (let index = 0; index < (storage.length ?? 0); index += 1) {
+    const stored = storage.key?.(index);
+    if (stored?.startsWith(prefix)) keys.push(stored);
+  }
+  return keys;
 };
 
-/** How many events a stored ledger remembers at most: the newest. */
-const STORED_KEPT = 500;
-
-const deliveredAt = (record: NotificationDeliveryRecord) =>
-  Math.max(record.desktopDeliveredAt ?? 0, record.soundDeliveredAt ?? 0);
-
 /**
- * Which events a notification or a sound went out for, so that an event is
- * announced once. With a `store`, the records outlast the page: an event
- * announced before a reload, or by a page that was replaced (another account
- * opened and this one again), is not announced again on this device.
+ * Remembers a delivery on this page and, when available, in device storage.
+ * Each event and output has its own record. A tab writes only that record,
+ * so two tabs can save deliveries for different events at the same time.
  */
 export class NotificationDeliveryLedger {
   private readonly deliveries = new Map<string, NotificationDeliveryRecord>();
 
-  private readonly ttlMs: number;
+  private readonly legacy: Record<string, NotificationDeliveryRecord>;
 
-  private readonly store?: DeliveryStore;
+  private sweepAfter = 0;
 
-  constructor(ttlMs?: number, store?: DeliveryStore) {
-    this.ttlMs = ttlMs ?? 60 * 60 * 1000;
-    this.store = store;
-    this.load();
+  constructor(private readonly ttlMs = HOUR, private readonly store?: DeliveryStore) {
+    // The earlier account-wide records still cover deliveries made in a
+    // previous page load. New writes go to the individual event keys.
+    this.legacy = this.loadLegacy();
   }
 
-  private load() {
-    if (!this.store) return;
+  private loadLegacy(): Record<string, NotificationDeliveryRecord> {
+    if (!this.store) return {};
     try {
-      const stored = JSON.parse(this.store.storage.getItem(this.store.key) ?? '{}');
-      if (!stored || typeof stored !== 'object') return;
-      Object.entries(stored as Record<string, NotificationDeliveryRecord>).forEach(
-        ([eventId, record]) => {
-          if (record && typeof record === 'object') this.deliveries.set(eventId, record);
-        }
-      );
+      const stored: unknown = JSON.parse(this.store.storage.getItem(this.store.key) ?? '{}');
+      if (stored && typeof stored === 'object') {
+        return stored as Record<string, NotificationDeliveryRecord>;
+      }
     } catch {
-      // Unreadable or unavailable storage: the page's own records only.
+      // Recording still works for the life of this page.
     }
+    return {};
   }
 
-  private save() {
-    if (!this.store) return;
-    const newest = [...this.deliveries.entries()]
-      .sort(([, a], [, b]) => deliveredAt(b) - deliveredAt(a))
-      .slice(0, STORED_KEPT);
-    try {
-      this.store.storage.setItem(this.store.key, JSON.stringify(Object.fromEntries(newest)));
-    } catch {
-      // Storage full or unavailable: this page still remembers.
-    }
-  }
-
-  private prune(now: number) {
+  private sweep(now: number) {
+    if (now < this.sweepAfter) return;
+    this.sweepAfter = now + HOUR;
     this.deliveries.forEach((record, eventId) => {
-      const at = deliveredAt(record);
-      if (at > 0 && now - at > this.ttlMs) {
+      if (
+        now - Math.max(record.desktopDeliveredAt ?? 0, record.soundDeliveredAt ?? 0) >
+        this.ttlMs
+      ) {
         this.deliveries.delete(eventId);
       }
     });
+    const { store } = this;
+    if (!store?.storage.removeItem) return;
+    try {
+      storedKeys(store).forEach((key) => {
+        if (now - time(Number(store.storage.getItem(key))) > this.ttlMs) {
+          store.storage.removeItem?.(key);
+        }
+      });
+    } catch {
+      // Entries past the window are also ignored on read.
+    }
   }
 
-  /** Records from other pages of this device that came since. */
-  private refresh() {
-    if (!this.store) return;
-    this.load();
+  private hasDelivered(eventId: string, channel: Channel, now: number): boolean {
+    const remembered = Math.max(
+      time(this.deliveries.get(eventId)?.[channel]),
+      time(this.legacy[eventId]?.[channel])
+    );
+    if (remembered && now - remembered <= this.ttlMs) return true;
+    const { store } = this;
+    if (!store) return false;
+    try {
+      const kept = time(Number(store.storage.getItem(recordKey(store.key, eventId, channel))));
+      return kept > 0 && now - kept <= this.ttlMs;
+    } catch {
+      return false;
+    }
+  }
+
+  private markDelivered(eventId: string, channel: Channel, now: number): boolean {
+    if (this.hasDelivered(eventId, channel, now)) return false;
+    this.sweep(now);
+    this.deliveries.set(eventId, { ...this.deliveries.get(eventId), [channel]: now });
+    const { store } = this;
+    if (store) {
+      try {
+        store.storage.setItem(recordKey(store.key, eventId, channel), String(now));
+      } catch {
+        // If storage is full or unavailable, this page still remembers.
+      }
+    }
+    return true;
   }
 
   markDesktopDelivered(eventId: string, now = Date.now()): boolean {
-    this.refresh();
-    this.prune(now);
-    const record = this.deliveries.get(eventId);
-    if (record?.desktopDeliveredAt) return false;
-
-    this.deliveries.set(eventId, {
-      ...record,
-      desktopDeliveredAt: now,
-    });
-    this.save();
-
-    return true;
+    return this.markDelivered(eventId, 'desktopDeliveredAt', now);
   }
 
   markSoundDelivered(eventId: string, now = Date.now()): boolean {
-    this.refresh();
-    this.prune(now);
-    const record = this.deliveries.get(eventId);
-    if (record?.soundDeliveredAt) return false;
-
-    this.deliveries.set(eventId, {
-      ...record,
-      soundDeliveredAt: now,
-    });
-    this.save();
-
-    return true;
+    return this.markDelivered(eventId, 'soundDeliveredAt', now);
   }
 
   hasSoundDelivered(eventId: string): boolean {
-    this.refresh();
-    this.prune(Date.now());
-    return !!this.deliveries.get(eventId)?.soundDeliveredAt;
+    return this.hasDelivered(eventId, 'soundDeliveredAt', Date.now());
   }
 
   hasDesktopDelivered(eventId: string): boolean {
-    this.refresh();
-    this.prune(Date.now());
-    return !!this.deliveries.get(eventId)?.desktopDeliveredAt;
+    return this.hasDelivered(eventId, 'desktopDeliveredAt', Date.now());
   }
 }
 
 const deliveryKey = (account: string) => `notificationDeliveries:${account}`;
 
-/** The ledger of the events announced to an account on this device. */
+/** Remembers which events went out in the last 24 hours for this account. */
 export const accountDeliveryLedger = (account: string): NotificationDeliveryLedger => {
   let storage: Storage | undefined;
   try {
@@ -130,7 +143,7 @@ export const accountDeliveryLedger = (account: string): NotificationDeliveryLedg
     storage = undefined;
   }
   return new NotificationDeliveryLedger(
-    24 * 60 * 60 * 1000,
+    24 * HOUR,
     storage ? { key: deliveryKey(account), storage } : undefined
   );
 };
@@ -138,8 +151,11 @@ export const accountDeliveryLedger = (account: string): NotificationDeliveryLedg
 /** Forgets which events were announced to an account that signed out. */
 export const forgetNotificationDeliveries = (account: string) => {
   try {
-    window.localStorage.removeItem(deliveryKey(account));
+    const storage = window.localStorage;
+    const key = deliveryKey(account);
+    storage.removeItem(key);
+    storedKeys({ key, storage }).forEach((entry) => storage.removeItem(entry));
   } catch {
-    // Nothing stored.
+    // Storage is unavailable.
   }
 };

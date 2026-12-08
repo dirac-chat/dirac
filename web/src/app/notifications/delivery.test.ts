@@ -62,3 +62,62 @@ test('a ledger without storage it can use keeps its records in the page', () => 
   assert.equal(ledger.markSoundDelivered('$event', 100), true);
   assert.equal(ledger.markSoundDelivered('$event', 200), false);
 });
+
+test('a reload remembers all deliveries in a busy account within the retention window', () => {
+  const kept = new Map<string, string>();
+  const store = {
+    key: 'busy',
+    storage: {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => kept.set(key, value),
+    },
+  };
+  const before = new NotificationDeliveryLedger(60_000, store);
+  for (let event = 1; event <= 600; event += 1) {
+    assert.equal(before.markSoundDelivered(`$message${event}`, event), true);
+  }
+  const after = new NotificationDeliveryLedger(60_000, store);
+  assert.equal(after.markSoundDelivered('$message1', 601), false);
+});
+
+test('two tabs writing different events keep both records', () => {
+  const kept = new Map<string, string>();
+  let otherWrite: (() => void) | undefined;
+  const store = {
+    key: 'shared',
+    storage: {
+      getItem: (key: string) => kept.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        const write = otherWrite;
+        otherWrite = undefined;
+        write?.();
+        kept.set(key, value);
+      },
+    },
+  };
+  const first = new NotificationDeliveryLedger(60_000, store);
+  const second = new NotificationDeliveryLedger(60_000, store);
+  otherWrite = () => {
+    second.markSoundDelivered('$second', 100);
+  };
+  first.markSoundDelivered('$first', 100);
+  const reloaded = new NotificationDeliveryLedger(60_000, store);
+  assert.equal(reloaded.markSoundDelivered('$first', 200), false);
+  assert.equal(reloaded.markSoundDelivered('$second', 200), false);
+});
+
+test('account-wide records written by the previous ledger still suppress replays', () => {
+  const kept = new Map([
+    ['legacy', JSON.stringify({ $event: { desktopDeliveredAt: 100, soundDeliveredAt: 100 } })],
+  ]);
+  const ledger = new NotificationDeliveryLedger(1000, {
+    key: 'legacy',
+    storage: {
+      getItem: (key) => kept.get(key) ?? null,
+      setItem: (key, value) => kept.set(key, value),
+    },
+  });
+  assert.equal(ledger.markDesktopDelivered('$event', 200), false);
+  assert.equal(ledger.markSoundDelivered('$event', 200), false);
+  assert.equal(ledger.markSoundDelivered('$event', 1200), true);
+});
