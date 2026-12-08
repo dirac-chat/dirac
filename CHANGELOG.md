@@ -34,6 +34,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- Dirac builds on Windows and macOS with the new sign-in verification screen.
+
 - Message search leaves out messages from people you ignore, including when it counts results.
 - Search results show each sender's current room name and picture.
 - Sender portraits in the room timeline update when people change their profile pictures.

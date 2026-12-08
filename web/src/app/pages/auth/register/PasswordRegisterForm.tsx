@@ -35,7 +35,7 @@ import {
   toRegisterFailure,
 } from './registerUtil';
 import { accountSignedIn } from '../../../plugins/message-cache';
-import { markSignIn } from '../../../features/recovery/signInVerification';
+import { markSignIn } from '../../../features/recovery/signInVerificationState';
 
 const TOKEN = 'm.login.registration_token';
 const TERMS = 'm.login.terms';

@@ -22,7 +22,7 @@ import {
 } from '../src/app/features/recovery/RecoveryDialogs';
 import { MessageKeysProvider } from '../src/app/features/recovery/MessageKeysProvider';
 import { SignInVerification } from '../src/app/features/recovery/SignInVerification';
-import { markSignIn, signInToAsk } from '../src/app/features/recovery/signInVerification';
+import { markSignIn, signInToAsk } from '../src/app/features/recovery/signInVerificationState';
 import { BACKUP_DISABLED_EVENT, KEY_BACKUP_EVENT } from '../src/app/features/recovery/backupChoice';
 import { Devices } from '../src/app/features/settings/devices';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';

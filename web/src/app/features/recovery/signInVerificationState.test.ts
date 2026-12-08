@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { markSignIn, signInAsked, signInPrompt, signInToAsk } from './signInVerification';
+import { markSignIn, signInAsked, signInPrompt, signInToAsk } from './signInVerificationState';
 
 const store = new Map<string, string>();
 Object.defineProperty(globalThis, 'localStorage', {

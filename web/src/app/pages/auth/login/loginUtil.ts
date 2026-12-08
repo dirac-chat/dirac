@@ -20,7 +20,7 @@ import { CanceledSignIn, isCanceled, isClaimed, runOnSlot } from '../addAccountA
 import type { MadeSession } from '../addAccountAttempt';
 import { pathWithoutAddAccount } from '../addAccountPath';
 import { accountSignedIn } from '../../../plugins/message-cache';
-import { markSignIn } from '../../../features/recovery/signInVerification';
+import { markSignIn } from '../../../features/recovery/signInVerificationState';
 import {
   attemptToUse,
   pendingAccount,

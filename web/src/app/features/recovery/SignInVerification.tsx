@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useAccount, useSessionVerification } from '../../../backend/hooks';
 import { DamagedIdentityNotice, UnverifiedNotice, VerifyWithRecovery } from './RecoveryDialogs';
 import { deviceVerification, recoveryNeed } from './recoveryNeed';
-import { SignInPrompt, signInAsked, signInPrompt, signInToAsk } from './signInVerification';
+import { SignInPrompt, signInAsked, signInPrompt, signInToAsk } from './signInVerificationState';
 
 // As long as the sidebar waits before it says a device without recovery is
 // unverified: a new account gets its identity moments after its first
