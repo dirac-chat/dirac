@@ -86,6 +86,9 @@ internal class DiracPendingPushes(private val journal: File, private val legacy:
         append(listOf(addLine(push)))
         accounts.getOrPut(payload.tag) { TreeMap() }[push.key] = push
         if (push.isEvent) bound(payload.tag)
+        // Collapses retire lines as acknowledgments do: the journal's size
+        // follows the live records, handed over or not.
+        compactIfWorth()
         return DiracRecorded(push, true)
     }
 

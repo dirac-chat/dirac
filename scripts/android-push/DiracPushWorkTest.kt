@@ -281,6 +281,22 @@ class DiracPushWorkTest {
     }
 
     @Test
+    fun theJournalStaysSmallWhileNothingCanBeHandedOver() = runBlocking {
+        val journal = journal()
+        val store = DiracPendingPushes(journal)
+        // Pushes keep coming, each one new, and none is ever handled.
+        repeat(2_000) {
+            store.add(event("account", it))
+            if (it % 7 == 0) store.add(clear("account"))
+            if (it % 100 == 0) DiracPushDrain.drain(store, { 10_000 }) { _, _ -> false }
+        }
+        assertTrue("${journal.length()} bytes", journal.length() < 64 * 1024)
+        val live = reopened(journal).all()
+        assertEquals(DiracPendingPushes.ACCOUNT_ALERTS, live.count { it.isEvent })
+        assertEquals(1, live.count { it.isCatchUp })
+    }
+
+    @Test
     fun recordsOfTheEarlierQueueAreMovedIntoTheJournal() {
         val legacy = folder.newFolder("pending-pushes")
         File(legacy, "0000000000000000001-00000000-0000-0000-0000-000000000001").outputStream().use { stream ->
