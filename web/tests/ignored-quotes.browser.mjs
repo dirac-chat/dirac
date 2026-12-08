@@ -169,7 +169,8 @@ const run = async () => {
     // The other card has read what it shows by then.
     await delay(2000);
     const shown = await text(menu);
-    await page.keyboard.press('Escape');
+    await menu.getByRole('button', { name: 'Close', exact: true }).click();
+    await menu.waitFor({ state: 'detached', ...PATIENCE });
     return shown;
   };
   const mentions = async () => {
@@ -178,7 +179,8 @@ const run = async () => {
     await menu.waitFor(PATIENCE);
     await delay(3000);
     const shown = await text(menu);
-    await page.keyboard.press('Escape');
+    await menu.getByRole('button', { name: 'Close', exact: true }).click();
+    await menu.waitFor({ state: 'detached', ...PATIENCE });
     return shown;
   };
   const notifications = async () => {
