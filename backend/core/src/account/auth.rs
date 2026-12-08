@@ -516,31 +516,66 @@ fn now_ms() -> u64 {
     u64::from(matrix_sdk::ruma::MilliSecondsSinceUnixEpoch::now().get())
 }
 
+/// How long a refresh waits for its new pair to be stored. Past it the
+/// refresh fails and the client keeps the pair it had, which the homeserver
+/// still takes while the new access token is unused; the write itself goes
+/// on to its end (`store_refreshed`).
+#[cfg(not(test))]
+const REFRESH_STORE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+const REFRESH_STORE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// Stores `tokens`, a refreshed pair, as those of the session `sign_in`
 /// that `slot` holds, before the client uses them. Refused when the stored
 /// session is not that sign-in's any more (signed out, replaced): its tokens
-/// are then not used either.
+/// are then not used either. The write runs as the slot's one session
+/// writer to its end, also when its caller stopped waiting, so that writes
+/// land in the order they were asked for; the caller waits for it at most
+/// `REFRESH_STORE_PATIENCE`, so that a storage that stalls fails the
+/// refresh, and with it the requests waiting on the refresh, instead of
+/// holding them for good.
 async fn store_refreshed(
-    host: &dyn Host,
-    slot: &str,
-    sign_in: &str,
+    host: Arc<dyn Host>,
+    slot: String,
+    sign_in: String,
     tokens: matrix_sdk::SessionTokens,
 ) -> Result<()> {
-    let key = format!("session/{slot}");
-    let _writer = session_writer(host, slot).lock_owned().await;
-    let mut stored = host
-        .load(&key)
-        .await
-        .context("storing the refreshed session")?
-        .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
-        .filter(|stored| stored.sign_in.as_deref() == Some(sign_in))
-        .ok_or_else(|| BackendError::new(ErrorCode::Cancelled, "the session was signed out"))?;
-    let StoredAuth::Matrix(session) = &mut stored.auth;
-    session.tokens = tokens;
-    let json = serde_json::to_string(&stored).context("storing the refreshed session")?;
-    host.save(&key, &json)
-        .await
-        .context("storing the refreshed session")
+    let writer = session_writer(host.as_ref(), &slot);
+    let (done, written) = tokio::sync::oneshot::channel();
+    spawn(async move {
+        let _writer = writer.lock_owned().await;
+        let key = format!("session/{slot}");
+        let write = async {
+            let mut stored = host
+                .load(&key)
+                .await
+                .context("storing the refreshed session")?
+                .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+                .filter(|stored| stored.sign_in.as_deref() == Some(sign_in.as_str()))
+                .ok_or_else(|| {
+                    BackendError::new(ErrorCode::Cancelled, "the session was signed out")
+                })?;
+            let StoredAuth::Matrix(session) = &mut stored.auth;
+            session.tokens = tokens;
+            let json = serde_json::to_string(&stored).context("storing the refreshed session")?;
+            host.save(&key, &json)
+                .await
+                .context("storing the refreshed session")
+        };
+        let _ = done.send(write.await);
+    });
+    match matrix_sdk::timeout::timeout(written, REFRESH_STORE_PATIENCE).await {
+        Ok(Ok(result)) => result,
+        Ok(Err(_)) => Err(BackendError::internal(
+            "storing the refreshed session stopped",
+        )),
+        Err(_) => {
+            tracing::warn!("storing the refreshed session takes too long: the refresh fails");
+            Err(BackendError::internal(
+                "storing the refreshed session took too long",
+            ))
+        }
+    }
 }
 
 /// Keeps the records of sessions to end consistent: each change reads the
@@ -2382,7 +2417,7 @@ impl Inner {
                 'static,
                 std::result::Result<(), matrix_sdk::authentication::SessionCallbackError>,
             > = Box::pin(async move {
-                store_refreshed(host.as_ref(), &slot, &sign_in, tokens)
+                store_refreshed(host, slot, sign_in, tokens)
                     .await
                     .map_err(|error| error.message.into())
             });
@@ -4724,6 +4759,55 @@ pub(super) mod tests {
         assert_eq!(
             tokens_of(&left[0]),
             ("token-DEVICE".to_owned(), Some("refresh-first".to_owned()))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A refresh whose new pair cannot be stored in time fails instead of
+    /// waiting for good, and the write it began still lands, before any
+    /// write asked for after it: the stored pair is always the latest.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_stalled_write_of_a_refreshed_session_fails_the_refresh_in_time() {
+        let dir = std::env::temp_dir().join(format!("dirac-stall-{}", random_id()));
+        let host = crate::host::flaky::FlakyHost::new(&dir);
+        let mut stored = stored_session("https://example.org", "DEVICE");
+        stored.sign_in = Some("now".to_owned());
+        host.save("session/slot", &serde_json::to_string(&stored).unwrap())
+            .await
+            .unwrap();
+        let pair = |n: u8| SessionTokens {
+            access_token: format!("token-{n}"),
+            refresh_token: Some(format!("refresh-{n}")),
+        };
+        let gate = host.gate_saving("session/");
+
+        let started = std::time::Instant::now();
+        let first = tokio::time::timeout(
+            REFRESH_STORE_PATIENCE + std::time::Duration::from_secs(5),
+            store_refreshed(host.clone(), "slot".to_owned(), "now".to_owned(), pair(1)),
+        )
+        .await
+        .expect("the refresh does not wait for good");
+        assert!(first.is_err(), "not stored in time");
+        assert!(started.elapsed() >= REFRESH_STORE_PATIENCE);
+
+        // A later refresh queues behind the write under way.
+        let second = tokio::spawn(store_refreshed(
+            host.clone(),
+            "slot".to_owned(),
+            "now".to_owned(),
+            pair(2),
+        ));
+        gate.open.add_permits(1);
+        second
+            .await
+            .unwrap()
+            .expect("stored once the storage goes on");
+        let now: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&now),
+            ("token-2".to_owned(), Some("refresh-2".to_owned()))
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
