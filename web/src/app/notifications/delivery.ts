@@ -107,10 +107,14 @@ export class NotificationDeliveryLedger {
   }
 
   hasSoundDelivered(eventId: string): boolean {
+    this.refresh();
+    this.prune(Date.now());
     return !!this.deliveries.get(eventId)?.soundDeliveredAt;
   }
 
   hasDesktopDelivered(eventId: string): boolean {
+    this.refresh();
+    this.prune(Date.now());
     return !!this.deliveries.get(eventId)?.desktopDeliveredAt;
   }
 }

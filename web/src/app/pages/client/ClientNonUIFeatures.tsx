@@ -200,11 +200,11 @@ function InviteNotifications() {
     knownCountRef.current = count;
     if (known === undefined || count <= known) return;
 
-    claimNotification(`invites:${account}:${count}`).then((mine) => {
-      if (!mine || !alive()) return;
+    claimNotification(`invites:${account}:${count}`, () => {
+      if (!alive()) return;
       if (showNotifications && mayNotify()) notify(count - known);
       if (notificationSound) playSound();
-    });
+    }).catch(notificationFailed);
   }, [account, live, count, showNotifications, notificationSound, notify, playSound, alive]);
 
   return (
@@ -253,26 +253,41 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
   const alive = useAlive();
 
   const notify = useCallback(
-    (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
+    async (notification: BackendNotification, roomName: string, roomAvatar: string | undefined) => {
       const { roomId, eventId, sender, senderName } = notification;
       if (shellNotifications()) {
-        showShellNotification(account, roomId, eventId).catch(notificationFailed);
-        return;
+        await showShellNotification(account, roomId, eventId);
+        return true;
       }
       const body = `New inbox notification from ${senderName || userIdName(sender)}`;
       const icon = mediaClient ? avatarNotificationIcon(mediaClient, roomAvatar, true) : undefined;
-      const noti = new window.Notification(roomName, {
-        icon: icon?.src,
-        badge: icon?.src,
-        body,
-        silent: true,
-        // Two tabs that announce the same event to the same account show
-        // one notification; two accounts that got it show one each.
-        tag: `${account}:${eventId}`,
+      let noti: Notification;
+      try {
+        noti = new window.Notification(roomName, {
+          icon: icon?.src,
+          badge: icon?.src,
+          body,
+          silent: true,
+          tag: `${account}:${eventId}`,
+        });
+      } catch (error) {
+        icon?.release();
+        throw error;
+      }
+      const confirmed = new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => resolve(false), 5000);
+        const finish = (delivered: boolean) => {
+          clearTimeout(timer);
+          resolve(delivered);
+        };
+        const closed = () => {
+          icon?.release();
+          finish(false);
+        };
+        noti.onshow = () => finish(true);
+        noti.onclose = closed;
+        noti.onerror = closed;
       });
-
-      noti.onclose = () => icon?.release();
-      noti.onerror = () => icon?.release();
       // A click opens this account's list of notifications, whichever
       // account is on the screen by then.
       noti.onclick = () => {
@@ -281,22 +296,28 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
           switchTo(account, { kind: 'notifications' }).catch(notificationFailed);
         }
         noti.close();
-        notifRef.current = undefined;
+        if (notifRef.current === noti) notifRef.current = undefined;
       };
 
       notifRef.current?.close();
       releaseIconRef.current?.();
       releaseIconRef.current = icon?.release;
       notifRef.current = noti;
+      return confirmed;
     },
     [mediaClient, account, switchTo]
   );
 
-  const playSound = useCallback(() => {
+  const playSound = useCallback(async () => {
     const audioElement = audioRef.current;
-    if (!audioElement) return;
+    if (!audioElement) return false;
     audioElement.currentTime = 0;
-    audioElement.play().catch(() => undefined);
+    try {
+      await audioElement.play();
+      return true;
+    } catch {
+      return false;
+    }
   }, []);
 
   const current = {
@@ -325,33 +346,33 @@ function MessageNotifications({ shown, slot }: { shown: boolean; slot: string })
       }
       waiting.delete(eventId);
       if (isSpaceRoom(room)) return;
-      claimNotification(`${account}:${eventId}`)
-        .then((mine) => {
-          if (!mine || !alive()) return;
-          const now = stateRef.current;
-          if (
-            now.shown &&
-            document.hasFocus() &&
-            (now.selectedRoomId === roomId || now.notificationsSelected)
-          ) {
-            return;
-          }
-          if (
-            now.showNotifications &&
-            mayNotify() &&
-            deliveryLedger.markDesktopDelivered(eventId)
-          ) {
-            now.notify(notification, room.name, roomAvatarMxc(room, room.isDirect));
-          }
-          if (
-            notification.sound &&
-            now.notificationSound &&
-            deliveryLedger.markSoundDelivered(eventId)
-          ) {
-            playSound();
-          }
-        })
-        .catch(notificationFailed);
+      claimNotification(`${account}:${eventId}`, async () => {
+        if (!alive()) return;
+        const now = stateRef.current;
+        if (
+          now.shown &&
+          document.hasFocus() &&
+          (now.selectedRoomId === roomId || now.notificationsSelected)
+        ) {
+          return;
+        }
+        const desktop =
+          now.showNotifications && mayNotify() && !deliveryLedger.hasDesktopDelivered(eventId)
+            ? now
+                .notify(notification, room.name, roomAvatarMxc(room, room.isDirect))
+                .then((delivered) => {
+                  if (delivered && alive()) deliveryLedger.markDesktopDelivered(eventId);
+                })
+                .catch(notificationFailed)
+            : undefined;
+        const sound =
+          notification.sound && now.notificationSound && !deliveryLedger.hasSoundDelivered(eventId)
+            ? playSound().then((played) => {
+                if (played && alive()) deliveryLedger.markSoundDelivered(eventId);
+              })
+            : undefined;
+        await Promise.all([desktop, sound]);
+      }).catch(notificationFailed);
     };
     const open = () => {
       close = replica.client.subscribe(

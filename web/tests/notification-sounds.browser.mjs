@@ -289,6 +289,10 @@ try {
 
       constructor(_title, { tag }) {
         window.testNotifications.push(tag);
+        queueMicrotask(() => {
+          const notification = /** @type {Notification} */ (/** @type {unknown} */ (this));
+          notification.onshow?.(new Event('show'));
+        });
       }
 
       close() {}

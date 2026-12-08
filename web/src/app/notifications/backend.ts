@@ -9,27 +9,34 @@ const FOCUS_HEAD_START_MS = 250;
 const CLAIM_MS = 5000;
 
 /**
- * Lets one tab out of the tabs the app is open in handle an event. Every tab
- * hears about every event; the tab in front asks first, so it is the one to
- * decide, and the others find the event taken. Resolves to whether this tab
- * is the one.
+ * Lets one tab handle an event. The focused tab can claim it first, and
+ * keeps the claim until delivery finishes and the other tabs have asked.
  */
 export const claimNotification = async (
   eventId: string,
+  deliver: () => void | Promise<void>,
   focused: () => boolean = () => document.hasFocus()
-): Promise<boolean> => {
+): Promise<void> => {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
-  // A single tab, or a browser that cannot coordinate tabs: the system
-  // notification's tag keeps a second one from piling up.
-  if (!locks) return true;
-
+  if (!locks) {
+    await deliver();
+    return;
+  }
   if (!focused()) await pause(FOCUS_HEAD_START_MS);
-  return new Promise<boolean>((resolve) => {
-    locks
-      .request(`dirac-notification:${eventId}`, { ifAvailable: true }, async (lock) => {
-        resolve(lock !== null);
-        if (lock) await pause(CLAIM_MS);
-      })
-      .catch(() => resolve(true));
-  });
+  let started = false;
+  try {
+    await locks.request(`dirac-notification:${eventId}`, { ifAvailable: true }, async (lock) => {
+      if (!lock) return;
+      started = true;
+      const hold = pause(CLAIM_MS);
+      try {
+        await deliver();
+      } finally {
+        await hold;
+      }
+    });
+  } catch (error) {
+    if (started) throw error;
+    await deliver();
+  }
 };

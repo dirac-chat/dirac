@@ -79,6 +79,9 @@ const run = async (context, page) => {
 
   // A direct message is announced: the chat, who wrote, and a sound. What
   // was written stays out of the notification.
+  await page.evaluate(() => {
+    /** @type {any} */ (window).rejectNotificationSound = true;
+  });
   const hello = await friend.send(chat, 'are you there?');
   const first = await eventually(async () => {
     const { notifications } = await recorded(page);
@@ -92,6 +95,18 @@ const run = async (context, page) => {
   await eventually(async () =>
     (await recorded(page)).sounds.some((src) => /notification/.test(src))
   );
+
+  const deliveryOf = (event) =>
+    page.evaluate(
+      ({ account, eventId }) =>
+        JSON.parse(localStorage.getItem(`notificationDeliveries:${account}`) ?? '{}')[eventId],
+      { account: me.userId, eventId: event }
+    );
+  const delivery = await eventually(async () => {
+    const record = await deliveryOf(hello);
+    return record?.desktopDeliveredAt && record;
+  }, PATIENCE);
+  assert.equal(delivery.soundDeliveredAt, undefined, 'a refused sound was recorded as delivered');
 
   // The tab's icon says that something waits.
   const icon = () => page.evaluate(() => document.querySelector('#favicon').dataset.state ?? '');
@@ -125,6 +140,20 @@ const run = async (context, page) => {
   // And the icon now says that something names the user.
   await eventually(async () => /highlight/.test(await icon()), PATIENCE);
   assert.equal((await recorded(page)).notifications.filter(hasTag(plain)).length, 0);
+
+  await page.evaluate(() => {
+    /** @type {any} */ (window).rejectNotificationBanner = true;
+  });
+  const missedBanner = await stranger.sendEvent(lounge, 'm.room.message', {
+    msgtype: 'm.text',
+    body: 'A mention with a refused banner',
+    'm.mentions': { user_ids: [me.userId] },
+  });
+  const played = await eventually(async () => {
+    const record = await deliveryOf(missedBanner);
+    return record?.soundDeliveredAt && record;
+  }, PATIENCE);
+  assert.equal(played.desktopDeliveredAt, undefined, 'a failed banner was recorded as delivered');
 
   // A poll that names the user gets the same generic Inbox notification.
   const question = 'Which finish?';
@@ -353,7 +382,15 @@ try {
 
       constructor(title, options) {
         Object.assign(this, { title, ...options });
-        window.testNotifications.push(this);
+        const test = /** @type {any} */ (window);
+        const reject = test.rejectNotificationBanner;
+        test.rejectNotificationBanner = false;
+        if (!reject) window.testNotifications.push(this);
+        queueMicrotask(() => {
+          const notification = /** @type {Notification} */ (/** @type {unknown} */ (this));
+          if (reject) notification.onerror?.(new Event('error'));
+          else notification.onshow?.(new Event('show'));
+        });
       }
 
       close() {
@@ -363,6 +400,11 @@ try {
     window.Notification = /** @type {any} */ (RecordedNotification);
     HTMLMediaElement.prototype.play = function play() {
       window.testSounds.push(this.currentSrc || this.querySelector('source')?.src || '');
+      const test = /** @type {any} */ (window);
+      if (test.rejectNotificationSound) {
+        test.rejectNotificationSound = false;
+        return Promise.reject(new DOMException('Refused by browser', 'NotAllowedError'));
+      }
       return Promise.resolve();
     };
   });
