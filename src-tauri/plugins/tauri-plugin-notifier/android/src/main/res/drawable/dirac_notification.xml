@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The status bar's mark for Dirac's notifications: a speech bubble, drawn
-     in one color as Android asks of a notification's small icon. -->
+<!-- The status bar's mark for Dirac's notifications: the app's mark in one
+     color, as Android asks of a notification's small icon. The disc and the
+     ring are cut out of each other where they cross. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
@@ -8,5 +9,6 @@
     android:viewportHeight="24">
     <path
         android:fillColor="#FFFFFFFF"
-        android:pathData="M5,3h14a3,3 0,0 1,3 3v9a3,3 0,0 1,-3 3h-7.5l-4.6,3.7a0.7,0.7 0,0 1,-1.1 -0.55V18H5a3,3 0,0 1,-3 -3V6a3,3 0,0 1,3 -3z" />
+        android:fillType="evenOdd"
+        android:pathData="M3.5,13.9a7.6,7.6 0,1 0,15.2 0a7.6,7.6 0,1 0,-15.2 0ZM9.7,7.9a5.4,5.4 0,1 0,10.8 0a5.4,5.4 0,1 0,-10.8 0ZM11.7,7.9a3.4,3.4 0,1 0,6.8 0a3.4,3.4 0,1 0,-6.8 0Z" />
 </vector>

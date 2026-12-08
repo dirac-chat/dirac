@@ -1,4 +1,4 @@
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
@@ -60,6 +60,22 @@ dependencies {
 const verifierRules = `# rustls-platform-verifier's Kotlin component, called from Rust over JNI only
 # (scripts/prepare-android.mjs).
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+`;
+
+// The launcher icon's layers (src-tauri/icons/android); the system splash
+// shows it too.
+export const adaptiveIcon = `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/dirac_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
+</adaptive-icon>
+`;
+
+const launcherColors = `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="dirac_launcher_background">#FFFFFF</color>
+</resources>
 `;
 
 // Shared by Windows local development and the Bash/CI entry points.
@@ -189,13 +205,29 @@ ${everything}
         if (!manifest.includes('android:icon="@mipmap/ic_launcher"')) throw new Error('Launcher icon reference missing');
         manifest = manifest.replace('android:icon="@mipmap/ic_launcher"', 'android:icon="@mipmap/ic_launcher"\n        android:roundIcon="@mipmap/ic_launcher_round"');
       }
-      for (const [density, size] of Object.entries({ mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 })) {
-        const source = join(repoRoot, `web/public/res/android/android-chrome-${size}x${size}.png`);
-        const dest = join(genDir, `app/src/main/res/mipmap-${density}`);
+      // An adaptive icon: the mark on a white field, and the mark in one
+      // color for the launcher's themed icons. The framed icon is the plain
+      // picture for launchers that take one.
+      const res = join(genDir, 'app/src/main/res');
+      for (const density of ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi', 'xxxhdpi']) {
+        const source = join(repoRoot, `src-tauri/icons/android/${density}`);
+        const dest = join(res, `mipmap-${density}`);
         mkdirSync(dest, { recursive: true });
-        for (const name of ['ic_launcher', 'ic_launcher_round', 'ic_launcher_foreground']) {
-          copyFileSync(source, join(dest, `${name}.png`));
+        copyFileSync(join(source, 'ic_launcher.png'), join(dest, 'ic_launcher.png'));
+        copyFileSync(join(source, 'ic_launcher.png'), join(dest, 'ic_launcher_round.png'));
+        for (const layer of ['foreground', 'monochrome']) {
+          copyFileSync(join(source, `ic_launcher_${layer}.png`), join(dest, `ic_launcher_${layer}.png`));
         }
+      }
+      mkdirSync(join(res, 'mipmap-anydpi-v26'), { recursive: true });
+      for (const name of ['ic_launcher', 'ic_launcher_round']) {
+        writeFileSync(join(res, `mipmap-anydpi-v26/${name}.xml`), adaptiveIcon);
+      }
+      mkdirSync(join(res, 'values'), { recursive: true });
+      writeFileSync(join(res, 'values/dirac_launcher.xml'), launcherColors);
+      // The template's own layers, which nothing uses any more.
+      for (const layer of ['drawable/ic_launcher_background.xml', 'drawable-v24/ic_launcher_foreground.xml']) {
+        rmSync(join(res, layer), { force: true });
       }
     }
     writeFileSync(manifestPath, manifest);

@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
-import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
+import { CAPTURE_QUEUE, CAPTURE_QUEUE_TEST, adaptiveIcon, lockedVersion, prepareAndroid, revocationHosts } from './prepare-android.mjs';
 import { DIRAC_APPLICATION, DIRAC_BACKEND, DIRAC_BACKEND_RULES, RESTART, START_RECEIVER } from './prepare-android-backend.mjs';
 import { prepareAndroidToolchain, versions } from './prepare-android-toolchain.mjs';
 
@@ -19,6 +19,10 @@ function fixture(t, identity = 'chat.dirac.dev') {
   mkdirSync(java, { recursive: true });
   const manifest = join(main, 'AndroidManifest.xml');
   const activity = join(java, 'MainActivity.kt');
+  for (const layer of ['drawable/ic_launcher_background.xml', 'drawable-v24/ic_launcher_foreground.xml']) {
+    mkdirSync(dirname(join(main, 'res', layer)), { recursive: true });
+    writeFileSync(join(main, 'res', layer), '<vector />');
+  }
   const tooling = {
     'build.gradle.kts': 'classpath("com.android.tools.build:gradle:8.11.0")\nclasspath("org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.25")\n// local customization\n',
     'buildSrc/build.gradle.kts': 'implementation("com.android.tools.build:gradle:8.11.0")\n',
@@ -144,7 +148,22 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
       const icon = readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher.png`));
       assert.deepEqual(icon.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
       assert.deepEqual(readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher_round.png`)), icon);
+      for (const layer of ['foreground', 'monochrome']) {
+        const png = readFileSync(join(f.main, `res/mipmap-${density}/ic_launcher_${layer}.png`));
+        assert.deepEqual(png.subarray(0, 8), Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+        assert.notDeepEqual(png, icon);
+      }
     }
+    for (const name of ['ic_launcher', 'ic_launcher_round']) {
+      assert.equal(readFileSync(join(f.main, `res/mipmap-anydpi-v26/${name}.xml`), 'utf8'), adaptiveIcon);
+    }
+    assert.match(adaptiveIcon, /<monochrome android:drawable="@mipmap\/ic_launcher_monochrome" \/>/);
+    assert.ok(!existsSync(join(f.main, 'res/drawable/ic_launcher_background.xml')));
+    assert.ok(!existsSync(join(f.main, 'res/drawable-v24/ic_launcher_foreground.xml')));
+    assert.match(
+      readFileSync(join(f.main, 'res/values/dirac_launcher.xml'), 'utf8'),
+      /<color name="dirac_launcher_background">#FFFFFF<\/color>/
+    );
     prepareAndroid(f.root);
     assert.equal(readFileSync(f.manifest, 'utf8'), manifest);
     assert.equal(readFileSync(f.activity, 'utf8'), activity);
