@@ -12,7 +12,7 @@ type Receipt = { finishedAt: number; outputs: NotificationDeliveryRecord };
 type Signal = { event: string } & (
   | ({ kind: 'ask' | 'offer' } & Contender)
   | { kind: 'receipt'; receipt: Receipt }
-  | { kind: 'left'; tab: string }
+  | { kind: 'left'; tab: string; receipt?: Receipt }
 );
 
 type Deliver = (
@@ -72,6 +72,7 @@ export class TabClaims {
           if (data.receipt.finishedAt) claim?.wake?.();
           break;
         case 'left':
+          if (data.receipt) this.remember(event, data.receipt);
           claim?.peers.delete(data.tab);
           claim?.wake?.();
           break;
@@ -180,7 +181,14 @@ export class TabClaims {
       }
     } finally {
       this.pending.delete(event);
-      this.send({ kind: 'left', event, tab: this.tab });
+      // Share partial success even if this tab must leave the other output
+      // for a peer that joined while delivery was in progress.
+      this.send({
+        kind: 'left',
+        event,
+        tab: this.tab,
+        receipt: offer.delivering ? this.receipts.get(event) : undefined,
+      });
     }
   }
 }
