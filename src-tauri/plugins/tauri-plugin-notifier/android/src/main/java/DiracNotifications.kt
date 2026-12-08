@@ -57,6 +57,8 @@ object DiracNotifications {
   const val EXTRA_EVENT_ID = "chat.dirac.extra.EVENT_ID"
   /** `room`, `invites` or `account`. */
   const val EXTRA_OPENS = "chat.dirac.extra.OPENS"
+  /** Which tap this is: one taken is not taken again (`TapsTaken`). */
+  const val EXTRA_TAP_ID = "chat.dirac.extra.TAP_ID"
   /** What a notification names on a lock screen that hides the rest. */
   private const val EXTRA_PUBLIC_NAME = "chat.dirac.extra.PUBLIC_NAME"
   /** Which version of a notification this is (`PostGate`). */
@@ -111,9 +113,17 @@ object DiracNotifications {
     ).also { gate = it }
   }
 
+  private var appContext: Context? = null
+
+  private fun taps(): TapsTaken? = appContext?.let { app ->
+    val prefs = app.getSharedPreferences("chat.dirac.notifications", Context.MODE_PRIVATE)
+    TapsTaken({ prefs.getString("taps_taken", null) }, { prefs.edit().putString("taps_taken", it).commit() })
+  }
+
   /** Creates Dirac's notification channels; cheap once they exist. */
   @JvmStatic
   fun ensureChannels(context: Context) {
+    appContext = context.applicationContext
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     val manager = context.getSystemService(NotificationManager::class.java) ?: return
     val notification = AudioAttributes.Builder()
@@ -351,6 +361,9 @@ object DiracNotifications {
   fun offerTap(intent: Intent?, launch: Boolean = false): Boolean {
     if (intent?.action != ACTION_OPEN || intent.getStringExtra(EXTRA_ACCOUNT) == null) return false
     if (launch && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return false
+    // An activity recreated from its task's first intent: a tap taken before.
+    val id = intent.getStringExtra(EXTRA_TAP_ID)
+    if (launch && id != null && taps()?.taken(id) == true) return false
     val listener = synchronized(tapLock) {
       pendingTap = Intent(intent)
       tapListener
@@ -361,7 +374,12 @@ object DiracNotifications {
 
   /** The tap kept for the page, once. */
   @JvmStatic
-  fun takeTap(): Intent? = synchronized(tapLock) { pendingTap.also { pendingTap = null } }
+  fun takeTap(): Intent? = synchronized(tapLock) {
+    pendingTap.also { tap ->
+      pendingTap = null
+      tap?.getStringExtra(EXTRA_TAP_ID)?.let { id -> taps()?.take(id) }
+    }
+  }
 
   @JvmStatic
   fun hasTap(): Boolean = synchronized(tapLock) { pendingTap != null }
@@ -455,6 +473,7 @@ object DiracNotifications {
       data = Uri.Builder().scheme("dirac-notification").opaquePart(tag).build()
       putExtra(EXTRA_OPENS, opens)
       putExtra(EXTRA_ACCOUNT, account)
+      putExtra(EXTRA_TAP_ID, java.util.UUID.randomUUID().toString())
       room?.let { putExtra(EXTRA_ROOM_ID, it) }
       event?.let { putExtra(EXTRA_EVENT_ID, it) }
     }
