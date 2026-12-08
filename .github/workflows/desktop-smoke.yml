@@ -11,7 +11,7 @@ on:
       mode:
         description: Desktop smoke, focused media, released Windows media, or the macOS bundle
         type: choice
-        options: [smoke, media, media-alpha1, mac-smoke, mac-bundle]
+        options: [smoke, media, media-compare, media-alpha1, mac-smoke, mac-bundle]
         default: smoke
 
 permissions:
@@ -58,7 +58,7 @@ jobs:
       - name: Start disposable Synapse, peer and quick tunnel
         timeout-minutes: 10
         env:
-          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || inputs.mode == 'media-alpha1' && 'windows' || 'windows,macos,linux' }}
+          SMOKE_LANES: ${{ inputs.mode == 'mac-smoke' && 'macos' || inputs.mode == 'media-alpha1' && 'windows' || inputs.mode == 'media-compare' && 'windows,macos,linux,windowscontrol' || 'windows,macos,linux' }}
         run: |
           fixture="$RUNNER_TEMP/desktop-smoke-fixture"
           mkdir -m 700 "$fixture"
@@ -119,11 +119,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || inputs.mode == 'media-alpha1' && '["windows"]' || '["windows","macos","linux"]') }}
+        platform: ${{ fromJSON(inputs.mode == 'mac-smoke' && '["macos"]' || inputs.mode == 'media-alpha1' && '["windows"]' || inputs.mode == 'media-compare' && '["windows","macos","linux","windowscontrol"]' || '["windows","macos","linux"]') }}
     env:
       SMOKE_PLATFORM: ${{ matrix.platform }}
       SMOKE_SHARE: ${{ inputs.mac_share }}
-      SMOKE_MEDIA_ONLY: ${{ inputs.mode == 'media' || inputs.mode == 'media-alpha1' }}
+      SMOKE_MEDIA_ONLY: ${{ inputs.mode == 'media' || inputs.mode == 'media-compare' || inputs.mode == 'media-alpha1' }}
     steps:
       - name: Set smoke paths
         shell: bash
@@ -134,6 +134,19 @@ jobs:
         with:
           submodules: true
           persist-credentials: false
+          fetch-depth: ${{ matrix.platform == 'windowscontrol' && '20' || '1' }}
+      - name: Restore the pinned app source for the Windows sync control
+        if: matrix.platform == 'windowscontrol'
+        shell: bash
+        run: |
+          baseline=913f82dc2fe44277a27f548cc233809f822f36cb
+          git merge-base --is-ancestor "$baseline" HEAD
+          git diff --exit-code "$baseline" HEAD -- . \
+            ':(exclude).github/workflows/desktop-smoke.yml' ':(exclude)scripts/desktop-smoke/**' \
+            ':(exclude)scripts/desktop-smoke.test.mjs' ':(exclude)web/tests/support/webdriver.mjs' \
+            ':(exclude)CHANGELOG.md' ':(exclude)backend/host-tauri/src/lib.rs' \
+            ':(exclude)backend/host-tauri/src/media.rs'
+          git restore --source "$baseline" -- CHANGELOG.md backend/host-tauri/src/{lib,media}.rs
       - uses: actions/setup-node@v7
         with:
           node-version-file: .nvmrc
