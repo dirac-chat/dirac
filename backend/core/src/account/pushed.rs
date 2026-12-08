@@ -603,7 +603,21 @@ impl Active {
                 room,
                 fresh,
             } => (raw, info, room, fresh),
-            Fresh::Redacted | Fresh::FilteredOut | Fresh::Refused => {
+            // Written down first, as for a first push: what told it is
+            // gone once this retry is settled.
+            Fresh::Redacted => {
+                if !self
+                    .search_deleted_seen(room_id.as_str(), [id.to_string()])
+                    .await
+                {
+                    return Err(failed(
+                        ErrorCode::Internal,
+                        "could not write down that the event was deleted",
+                    ));
+                }
+                return Ok(Replayed::Withdraw);
+            }
+            Fresh::FilteredOut | Fresh::Refused => {
                 return Ok(Replayed::Withdraw);
             }
             Fresh::Invite => return Ok(Replayed::Nothing),
@@ -874,12 +888,19 @@ impl Active {
                     RawNotificationEvent::Timeline(raw) => raw.clone(),
                     RawNotificationEvent::Invite(_) => continue,
                 },
-                // Deleted, or its sender ignored: it shows no more.
-                Some(Ok(
-                    NotificationStatus::EventRedacted | NotificationStatus::EventFilteredOut,
-                )) => {
+                // Deleted, or its sender ignored: it shows no more. A
+                // deletion is written down first; until it is, it counts
+                // as unread, and is checked again.
+                Some(Ok(NotificationStatus::EventRedacted)) => {
+                    if !self
+                        .search_deleted_seen(room_id.as_str(), [event_id.to_string()])
+                        .await
+                    {
+                        unread.insert(event_id.clone());
+                    }
                     continue;
                 }
+                Some(Ok(NotificationStatus::EventFilteredOut)) => continue,
                 _ => {
                     unread.insert(event_id.clone());
                     continue;
@@ -1182,8 +1203,18 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
             fresh,
         }) => (TimelineEvent::from_plaintext(raw), info, room, fresh),
         // Taken back meanwhile, its sender ignored, or gone: nothing is
-        // told of it, whatever its key.
-        Ok(Fresh::Redacted | Fresh::FilteredOut | Fresh::Refused) => return take_down(),
+        // told of it, whatever its key. A deletion is written down first,
+        // or the event is tried again later.
+        Ok(Fresh::Redacted) => {
+            if !active
+                .search_deleted_seen(kept.room_id.as_str(), [kept.event_id.to_string()])
+                .await
+            {
+                return false;
+            }
+            return take_down();
+        }
+        Ok(Fresh::FilteredOut | Fresh::Refused) => return take_down(),
         Ok(Fresh::Invite) => return true,
         Ok(Fresh::Failed(_)) | Err(_) => return false,
     };
@@ -1470,6 +1501,29 @@ mod tests {
             .unwrap();
 
         let _notifier = active.pushes.acknowledger();
+        // A deletion the retry finds but cannot write down fails the retry,
+        // which comes again; nothing is taken down meanwhile.
+        let mut window = active.pushes.read_elsewhere.subscribe();
+        active
+            .search
+            .failing_record
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let outcome = active
+            .told_already(&remote_id, Instant::now() + Duration::from_secs(3))
+            .await;
+        assert!(
+            matches!(outcome, Some(PushOutcome::Failed(_))),
+            "a deletion that was not written down settled the retry: {outcome:?}"
+        );
+        assert!(feed.try_recv().is_err());
+        while let Ok(clear) = window.try_recv() {
+            assert_ne!(clear.event_id.as_deref(), Some(remote_id.as_str()));
+        }
+        active
+            .search
+            .failing_record
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+
         for id in [&cached_id, &remote_id] {
             let (outcome, clear) = retried_with_notifier(&active, &mut clears, id).await;
             assert!(
