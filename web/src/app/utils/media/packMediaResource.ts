@@ -293,7 +293,11 @@ const drive = (entry: Resource) => {
     ...demand.options,
     persist: persisting.length > 0,
     persistLimit: Number.isFinite(persistLimit) ? persistLimit : undefined,
-    allowNetwork: !!eligible.length && !!online(),
+    // Not held back while the browser says it is offline: it can say so
+    // with the homeserver in reach (a homeserver on the local network, a
+    // machine without a default route), as every other picture loads then.
+    // A failed load is tried again once it says it is online.
+    allowNetwork: !!eligible.length,
   };
   const signature = JSON.stringify([
     options.info,

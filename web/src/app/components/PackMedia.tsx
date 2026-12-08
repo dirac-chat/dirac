@@ -45,7 +45,10 @@ export function PackMedia({
       button.removeEventListener('blur', blur);
     };
   }, [element]);
-  let content = <span className={css.Placeholder}>{alt ? `:${alt}:` : 'View'}</span>;
+  // The shortcode in colons, once, whether `alt` has them or not.
+  const shortcode = alt?.replace(/^:+|:+$/g, '');
+  const label = shortcode ? `:${shortcode}:` : 'View';
+  let content = <span className={css.Placeholder}>{label}</span>;
   if (src)
     content = (
       <>
@@ -102,7 +105,7 @@ export function PackMedia({
           load();
         }}
       >
-        {alt ? `:${alt}:` : 'View'}
+        {label}
       </button>
     );
   return (

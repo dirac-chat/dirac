@@ -57,6 +57,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Sender portraits in the room timeline update when people change their profile pictures.
 - Unencrypted search shows an edited message only when its current text matches.
 - Deleted messages disappear from open unencrypted search results.
+- Custom emoji in messages and search results load when the browser reports being offline but the homeserver can still be reached, and an emoji whose picture has not loaded shows its shortcode once, as :star: instead of ::star::.
 - Recent encrypted messages keep looking for their keys when the homeserver is temporarily unavailable or asks Dirac to slow down.
 - Message search results show senders’ pictures in encrypted and unencrypted rooms.
 - Message search keeps a sender’s picture and name when they leave the room.
