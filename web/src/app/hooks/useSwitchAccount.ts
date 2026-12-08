@@ -191,6 +191,19 @@ export const useWarmAccounts = (accounts: readonly AccountSummary[], shown?: str
  * Works anywhere below the router, also outside the signed-in pages (the
  * sign-in pages after Add Account).
  */
+/**
+ * The key of the history entry the browser is on, as the router keeps it in
+ * the entry's state: read when asked, not from a render. A switch asked for
+ * from a page that has gone since (Add Account's dialog, closed over the
+ * page under it before the new account is ready) still sees where the user
+ * is now. `fallback` where the entry has no key of the router's (the first
+ * one), which is then the rendered location's.
+ */
+const entryKey = (fallback: string): string => {
+  const state = window.history.state as { key?: unknown } | null;
+  return typeof state?.key === 'string' ? state.key : fallback;
+};
+
 export const useSwitchAccount = () => {
   const backend = useAppBackend();
   const navigate = useNavigate();
@@ -219,7 +232,7 @@ export const useSwitchAccount = () => {
         signal.aborted = true;
         signal.onAbort?.();
       };
-      const startKey = here.current.key;
+      const startKey = entryKey(here.current.key);
 
       const summary = backend.accounts.get(account);
       if (!summary || !showableAccount(summary)) return unavailable(summary, account);
@@ -250,7 +263,7 @@ export const useSwitchAccount = () => {
           return unavailable(backend.accounts.get(account), account);
         }
         // The user went elsewhere while the account got ready.
-        if (here.current.key !== startKey) return { status: 'superseded' };
+        if (entryKey(here.current.key) !== startKey) return { status: 'superseded' };
         // Checked again right before the address changes.
         if (!stillShowable(backend, summary)) {
           return unavailable(backend.accounts.get(account), account);
@@ -271,7 +284,7 @@ export const useSwitchAccount = () => {
             account,
             signIn: summary.signIn,
             path,
-            fromKey: here.current.key,
+            fromKey: entryKey(here.current.key),
             settle: (ok) => {
               window.clearTimeout(timer);
               resolve(ok);

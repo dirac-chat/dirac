@@ -10,7 +10,8 @@
 // app did not send out for it, a single sign-on the user left before it came
 // back, a login canceled while the homeserver's answer is on its way (and
 // its device on the homeserver is signed out again), and a Cancel in one tab
-// while another tab signs in. No login token is left anywhere the browser
+// while another tab signs in. Going elsewhere while the new account gets its
+// rooms keeps the user there. No login token is left anywhere the browser
 // keeps things. It needs a homeserver and four accounts; see the README.
 // `ADD_ACCOUNT_SCREENSHOTS` names a directory for pictures of the dialog at
 // desktop and phone width, light and dark.
@@ -621,6 +622,56 @@ const leftInFlight = async (gate, holds) => {
 };
 
 /**
+ * The user goes elsewhere while the account they just signed in gets its
+ * rooms: the dialog has closed over the page under it, and the switch to the
+ * new account, still waiting, is given up. The page the user went to stays,
+ * in the account it belongs to, also once the new account is ready.
+ */
+const wentElsewhere = async (gate, syncHolds) => {
+  const [first, , , target] = accounts;
+  const mine = await device(homeserver, first);
+  const recipes = await mine.createRoom({ name: 'Recipes', preset: 'public_chat' });
+  const garden = await mine.createRoom({ name: 'Garden', preset: 'public_chat' });
+  const theirs = await (
+    await device(homeserver, target)
+  ).createRoom({ name: 'Never opened', preset: 'public_chat' });
+  const { context, page } = await newContext([homeserver, gate.url]);
+  try {
+    await firstLogin(page, first);
+    await row(page, recipes).click(PATIENCE);
+    await page.waitForFunction((id) => decodeURIComponent(location.hash).includes(id), recipes);
+    // Each room list sync of the new account waits, shorter than the switch
+    // waits for its rooms: the dialog closes over the page under it, and the
+    // switch to the new account is still on its way.
+    syncHolds.set(target.user, 7_000);
+    // From the rail's tile, as a user opens it: the dialog's pages follow
+    // the page under it in the history.
+    await page.getByTestId('add-account-tab').click(PATIENCE);
+    const dialog = page.getByTestId('add-account');
+    await dialog.locator('input[name="usernameInput"]').waitFor(PATIENCE);
+    await pickServer(page, dialog, gate.url);
+    await signIn(dialog, target);
+    // Signed in: the dialog closes over the page under it, and the switch
+    // waits for the new account's rooms.
+    await page.getByTestId('add-account').waitFor({ state: 'detached', ...PATIENCE });
+    await page.waitForFunction((id) => decodeURIComponent(location.hash).includes(id), recipes);
+    await row(page, garden).click(PATIENCE);
+    await page.waitForFunction((id) => decodeURIComponent(location.hash).includes(id), garden);
+    // Past the holds, with the new account's rooms in.
+    await sleep(15_000);
+    assert.ok(showsRoom(page.url(), garden), `went on to ${scrubbed(page.url())}`);
+    await row(page, garden).waitFor({ timeout: 5000 });
+    assert.equal(await row(page, theirs).count(), 0, "the new account's page opened");
+  } catch (error) {
+    await explain([page]);
+    throw error;
+  } finally {
+    syncHolds.clear();
+    await context.close();
+  }
+};
+
+/**
  * Two tabs with Add Account open: one is left (by Back) while the other
  * signs in. The account the other tab signed in stays signed in.
  */
@@ -702,7 +753,11 @@ const takeScreenshots = async () => {
 };
 
 const holds = new Map();
-gate = await ssoGate(homeserver, accounts[2], { holdLogin: (user) => holds.get(user) });
+const syncHolds = new Map();
+gate = await ssoGate(homeserver, accounts[2], {
+  holdLogin: (user) => holds.get(user),
+  holdSync: (user) => syncHolds.get(user),
+});
 // `ADD_ACCOUNT_ONLY` names the cases to run, comma-separated; all by default.
 const only = process.env.ADD_ACCOUNT_ONLY?.split(',');
 const cases = {
@@ -712,6 +767,7 @@ const cases = {
   ssoAfterSignOut: () => ssoAfterSignOut(gate),
   leftInFlight: () => leftInFlight(gate, holds),
   twoTabs: () => twoTabs(gate, holds),
+  wentElsewhere: () => wentElsewhere(gate, syncHolds),
 };
 try {
   for (const [name, runCase] of Object.entries(cases)) {
@@ -735,6 +791,7 @@ try {
       ssoAfterSignOut: true,
       leftInFlight: true,
       twoTabs: true,
+      wentElsewhere: true,
       otherServer: withOther,
       screenshots: !!screenshots,
     })

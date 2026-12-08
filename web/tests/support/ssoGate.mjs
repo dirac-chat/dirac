@@ -3,6 +3,9 @@
 // `holdLogin(user)`, when given, says how many milliseconds the answer to a
 // login of `user` waits after the homeserver gave it, or a promise to await.
 // The session exists on the homeserver while the app still waits for it.
+// `holdSync(user)`, when given, says how many milliseconds each room list
+// sync of a session a login of `user` made through the gate waits before it
+// goes on: the account is signed in, and its rooms come only after that.
 import http from 'node:http';
 import { once } from 'node:events';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -10,10 +13,15 @@ import { setTimeout as sleep } from 'node:timers/promises';
 /**
  * @param {string} upstream
  * @param {{ user: string, password: string }} account
- * @param {{ holdLogin?: (user: string | undefined) => number | Promise<void> | undefined }} [options]
+ * @param {{
+ *   holdLogin?: (user: string | undefined) => number | Promise<void> | undefined,
+ *   holdSync?: (user: string | undefined) => number | undefined,
+ * }} [options]
  */
-export const ssoGate = async (upstream, account, { holdLogin } = {}) => {
+export const ssoGate = async (upstream, account, { holdLogin, holdSync } = {}) => {
   const token = 'fixture-token';
+  /** Milliseconds each sync waits, by the access token of its session. */
+  const syncHolds = new Map();
   const server = http.createServer(async (incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
     const headers = { 'access-control-allow-origin': '*' };
@@ -61,6 +69,10 @@ export const ssoGate = async (upstream, account, { holdLogin } = {}) => {
             body: JSON.stringify(login),
           });
           const answer = await response.text();
+          const syncHold = holdSync?.(login.identifier?.user) ?? 0;
+          if (response.ok && syncHold > 0) {
+            syncHolds.set(JSON.parse(answer).access_token, syncHold);
+          }
           const hold = holdLogin?.(login.identifier?.user) ?? 0;
           if (typeof hold === 'number') {
             if (hold > 0) await sleep(hold);
@@ -71,6 +83,32 @@ export const ssoGate = async (upstream, account, { holdLogin } = {}) => {
           outgoing.end(answer);
           return;
         }
+      }
+      const bearer = /^Bearer (.+)$/.exec(incoming.headers.authorization ?? '')?.[1];
+      const syncHold = bearer && /\/sync$/.test(target.pathname) ? syncHolds.get(bearer) : 0;
+      if (syncHold && incoming.method === 'POST') {
+        // Only the room list's sync waits: the encryption's goes on, so the
+        // account signs in and verifies as usual and has no rooms yet.
+        const chunks = [];
+        // eslint-disable-next-line no-restricted-syntax
+        for await (const chunk of incoming) chunks.push(chunk);
+        const body = Buffer.concat(chunks);
+        if (/"conn_id"\s*:\s*"room-list"/.test(body.toString())) await sleep(syncHold);
+        const request = http.request(
+          target,
+          {
+            method: incoming.method,
+            headers: { ...incoming.headers, host: target.host, 'content-length': body.length },
+          },
+          (response) => {
+            outgoing.writeHead(response.statusCode, response.headers);
+            response.pipe(outgoing);
+          }
+        );
+        request.on('error', () => outgoing.destroy());
+        outgoing.once('close', () => request.destroy());
+        request.end(body);
+        return;
       }
       const request = http.request(
         target,
