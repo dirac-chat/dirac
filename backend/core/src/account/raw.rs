@@ -293,7 +293,17 @@ impl Active {
         if let Some((room_id, _)) = &read_room
             && let Some(room) = self.client.get_room(room_id)
         {
-            self.search_saw_answer(&room, &answer).await;
+            let request = match &params.query {
+                Some(query) => format!(
+                    "{}?{}",
+                    params.path,
+                    url::form_urlencoded::Serializer::new(String::new())
+                        .extend_pairs(query)
+                        .finish()
+                ),
+                None => params.path.clone(),
+            };
+            self.search_saw_answer(&room, &request, &answer).await;
         }
         // A room's encryption event read here, in any answer about the
         // room, counts as one sync brought.

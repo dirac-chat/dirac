@@ -356,7 +356,7 @@ fn index_thread(
     failed: Arc<Mutex<Option<String>>>,
 ) -> std::io::Result<(std::sync::mpsc::SyncSender<Queued>, oneshot::Receiver<()>)> {
     #[cfg(test)]
-    if FAIL_SPAWN.lock().unwrap().as_ref() == Some(&path) {
+    if FAIL_SPAWN.lock().unwrap().contains(&path) {
         return Err(std::io::Error::other("the thread could not be started"));
     }
     let (requests, received) = std::sync::mpsc::sync_channel::<Queued>(INDEX_QUEUE);
@@ -402,9 +402,10 @@ fn index_thread(
     Ok((requests, closed))
 }
 
-/// For tests: the index file whose thread cannot be started.
+/// For tests: the index files whose thread cannot be started, one for each
+/// test that wants it, so that tests running at once leave each other's.
 #[cfg(all(test, not(target_family = "wasm")))]
-static FAIL_SPAWN: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+static FAIL_SPAWN: Mutex<Vec<std::path::PathBuf>> = Mutex::new(Vec::new());
 
 /// Why an index could not be opened, from the error its opening gave.
 #[cfg(not(target_family = "wasm"))]
@@ -530,6 +531,13 @@ pub(crate) struct SearchIndex {
     #[cfg(test)]
     stop_fetch_at: Mutex<Option<(&'static str, Arc<Notify>)>>,
     /// For tests: held, the drainer applies nothing (`drain_targets`).
+    /// The rooms whose lost pages or fetches a stop left are not found
+    /// again yet (`recover`), with how many: `None` until they were read.
+    /// What such a page said was deleted is not known yet, so a copy of
+    /// one of their events is not known to be undeleted.
+    lost_rooms: Mutex<Option<HashMap<String, usize>>>,
+    /// Moves to `true` once `lost_rooms` is known.
+    lost_known: watch::Sender<bool>,
     #[cfg(test)]
     drain_held: tokio::sync::RwLock<()>,
     /// For tests: a reader (`Active::as_known_here`) tells the first and
@@ -611,6 +619,8 @@ impl SearchIndex {
             queue_told: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             stop_fetch_at: Mutex::new(None),
+            lost_rooms: Mutex::new(None),
+            lost_known: watch::channel(false).0,
             #[cfg(test)]
             drain_held: tokio::sync::RwLock::new(()),
             #[cfg(test)]
@@ -1770,9 +1780,15 @@ impl Active {
     /// the events it holds where the endpoint puts them, bundled ones
     /// included, written down as the index's targets before the answer is
     /// shown.
-    pub(crate) async fn search_saw_answer(&self, room: &matrix_sdk::Room, answer: &Value) {
+    /// `request` is the path asked for, with its query.
+    pub(crate) async fn search_saw_answer(
+        &self,
+        room: &matrix_sdk::Room,
+        request: &str,
+        answer: &Value,
+    ) {
         let rules = room.clone_info().room_version_rules_or_default().redaction;
-        let found = answer_targets(answer, &rules);
+        let found = answer_targets(request, answer, &rules);
         self.search_deleted_seen(
             room.room_id().as_str(),
             found.into_iter().map(|id| id.to_string()),
@@ -2475,12 +2491,25 @@ async fn recover(active: Arc<Active>) {
             }
         }
     };
+    {
+        let mut rooms = HashMap::new();
+        for page in &lost {
+            *rooms.entry(page.room_id.clone()).or_insert(0) += 1;
+        }
+        *search.lost_rooms.lock().unwrap() = Some(rooms);
+        search.lost_known.send_replace(true);
+    }
     futures_util::future::join_all(
         lost.into_iter()
             .map(|lost| Box::pin(recover_page(&active, lost))),
     )
     .await;
 }
+
+/// How long a reader of a copy held here waits, at a start, for the pages
+/// and fetches a stop left to be known (`SearchIndex::lost_rooms`) before
+/// it takes the copy as not known undeleted.
+const LOST_KNOWN_WAIT: Duration = Duration::from_secs(5);
 
 /// How many refusals in a row of a lost page asked for again end the
 /// asking: the room's history is walked from its newest event instead
@@ -2511,9 +2540,7 @@ enum Recovered {
 /// room's history for a page of the index's, through the fetch's own list
 /// for one of the SDK's. One that the homeserver refused
 /// [`RECOVER_REFUSALS`] times in a row, or whose request is not known, is
-/// found by a walk through the room's history from its newest event past
-/// every event the index keeps of the room, and through what deleted
-/// them. The room stays held, and its index kept, until then.
+/// found by a walk through the room's whole history from its newest event. The room stays held, and its index kept, until then.
 async fn recover_page(active: &Active, lost: targets::LostPage) {
     let targets = &active.search.targets;
     let mut walk = match targets.rescan(lost.seq).await {
@@ -2592,6 +2619,14 @@ async fn recover_page(active: &Active, lost: targets::LostPage) {
                     .await
                 {
                     Ok(()) => {
+                        if let Some(rooms) = active.search.lost_rooms.lock().unwrap().as_mut()
+                            && let Some(count) = rooms.get_mut(&lost.room_id)
+                        {
+                            *count -= 1;
+                            if *count == 0 {
+                                rooms.remove(&lost.room_id);
+                            }
+                        }
                         if walk.is_some()
                             && let Err(error) = targets.set_rescan(lost.seq, None).await
                         {
@@ -2677,8 +2712,8 @@ fn replay_kind(path: &str) -> ReplayKind {
 /// The walk from the room's newest event that stands for `lost` once
 /// asking for it, or for where its walk got to, was refused: a walk going
 /// on starts again from the newest event; one that begins goes through the
-/// room's history past every event the index keeps of the room. `None`
-/// while the index cannot say what it keeps.
+/// room's whole history, to its first event, where the index keeps anything
+/// of the room. `None` while the index cannot say whether it does.
 async fn start_walk(
     active: &Active,
     lost: &targets::LostPage,
@@ -2707,9 +2742,11 @@ async fn start_walk(
         origin: lost.path.clone(),
         endpoint: None,
         from: None,
-        // Nothing kept: nothing a deletion could still take.
-        before: oldest.map_or(u64::MAX, |oldest| oldest.min(lost.at)),
-        need: 1,
+        // To the room's first event: a time an event says it was sent tells
+        // nothing of where it is. Nothing kept: nothing a deletion could
+        // still take, and the first page will do.
+        before: if oldest.is_some() { 0 } else { u64::MAX },
+        need: if oldest.is_some() { u32::MAX } else { 1 },
         seen: 0,
     })
 }
@@ -2724,7 +2761,7 @@ async fn replay_page(
     let room = joined_room(active, &lost.room_id)?;
     if let Some(path) = &lost.path {
         let answer = get_listed(active, path, None).await?;
-        return Ok(read_answer_targets(active, &room, &answer)
+        return Ok(read_answer_targets(active, &room, path, &answer)
             .await
             .into_iter()
             .collect());
@@ -2757,7 +2794,7 @@ async fn walk_page(
                 .flatten()
                 .map(latest_time)
                 .collect();
-            let found = read_answer_targets(active, &room, &answer).await;
+            let found = read_answer_targets(active, &room, path, &answer).await;
             (found, next, times)
         }
         None => {
@@ -2886,14 +2923,15 @@ async fn get_listed(
 async fn read_answer_targets(
     active: &Active,
     room: &Room,
+    request: &str,
     answer: &Value,
 ) -> std::collections::BTreeSet<String> {
     let rules = room.clone_info().room_version_rules_or_default().redaction;
-    let mut found: std::collections::BTreeSet<String> = answer_targets(answer, &rules)
+    let mut found: std::collections::BTreeSet<String> = answer_targets(request, answer, &rules)
         .into_iter()
         .map(|id| id.to_string())
         .collect();
-    let sealed: Vec<Raw<AnyTimelineEvent>> = answer_events(answer)
+    let sealed: Vec<Raw<AnyTimelineEvent>> = answer_events(request, answer)
         .into_iter()
         .filter(|event| is_sealed(event))
         .filter_map(|event| serde_json::value::to_raw_value(event).ok())
@@ -3330,36 +3368,61 @@ async fn page_of(
         })
 }
 
-/// The events an answer about a room holds where the client-server API
-/// puts them: the answer itself as one event or a list of them, and its
-/// `chunk`, `state`, `events_before`, `events_after`, `event` and
-/// `original_event`. What an event carries in its own content is the
-/// sender's, never evidence of a deletion: an object there shaped like a
-/// redaction says nothing.
-fn answer_events(answer: &Value) -> Vec<&Value> {
+/// The events an answer about a room holds where the endpoint asked
+/// (`request`: its path, with its query) puts them: an event
+/// (`/event/{id}`, `/state/{type}/{key}?format=event`), a context's center,
+/// its sides and state, a page's `chunk` and `state` (`/messages`,
+/// `/relations/…`, `/threads`, `/members`), a room's state (`/state`). Any
+/// other answer holds none: what a state event or an account's data says
+/// in its content is the sender's, never evidence of a deletion, whatever
+/// it is shaped like.
+fn answer_events<'a>(request: &str, answer: &'a Value) -> Vec<&'a Value> {
     let is_event = |value: &Value| {
         value.get("event_id").is_some_and(Value::is_string)
             && value.get("type").is_some_and(Value::is_string)
     };
+    let (path, query) = request.split_once('?').unwrap_or((request, ""));
+    let Some((_, rest)) = path.split_once("/rooms/") else {
+        return Vec::new();
+    };
+    let parts: Vec<&str> = rest.split('/').skip(1).collect();
+    let as_event = |query: &str| {
+        url::form_urlencoded::parse(query.as_bytes())
+            .any(|(key, value)| key == "format" && value == "event")
+    };
+    let (whole, lists, singles): (bool, &[&str], &[&str]) = match parts.as_slice() {
+        ["event", _] => (true, &[], &[]),
+        ["state", _, ..] if as_event(query) => (true, &[], &[]),
+        ["state"] | ["state", ""] => (false, &[], &[]),
+        ["context", _] => (
+            false,
+            &["events_before", "events_after", "state"],
+            &["event"],
+        ),
+        ["messages"] | ["threads"] | ["members"] => (false, &["chunk", "state"], &[]),
+        ["relations", ..] => (false, &["chunk"], &["original_event"]),
+        _ => return Vec::new(),
+    };
     let mut events = Vec::new();
-    match answer {
-        Value::Array(items) => events.extend(items.iter().filter(|item| is_event(item))),
-        Value::Object(object) => {
-            if is_event(answer) {
-                events.push(answer);
-            }
-            for key in ["chunk", "state", "events_before", "events_after"] {
-                if let Some(items) = object.get(key).and_then(Value::as_array) {
-                    events.extend(items.iter().filter(|item| is_event(item)));
-                }
-            }
-            for key in ["event", "original_event"] {
-                if let Some(event) = object.get(key).filter(|event| is_event(event)) {
-                    events.push(event);
-                }
-            }
+    if whole {
+        if is_event(answer) {
+            events.push(answer);
         }
-        _ => {}
+        return events;
+    }
+    if let Value::Array(items) = answer {
+        events.extend(items.iter().filter(|item| is_event(item)));
+        return events;
+    }
+    for key in lists {
+        if let Some(items) = answer.get(*key).and_then(Value::as_array) {
+            events.extend(items.iter().filter(|item| is_event(item)));
+        }
+    }
+    for key in singles {
+        if let Some(event) = answer.get(*key).filter(|event| is_event(event)) {
+            events.push(event);
+        }
     }
     events
 }
@@ -3367,11 +3430,12 @@ fn answer_events(answer: &Value) -> Vec<&Value> {
 /// What the events of an answer about a room say was redacted
 /// ([`answer_events`]), their server bundles included.
 fn answer_targets(
+    request: &str,
     answer: &Value,
     rules: &matrix_sdk::ruma::room_version_rules::RedactionRules,
 ) -> std::collections::BTreeSet<matrix_sdk::ruma::OwnedEventId> {
     let mut found = std::collections::BTreeSet::new();
-    for event in answer_events(answer) {
+    for event in answer_events(request, answer) {
         if let Ok(raw) = serde_json::value::to_raw_value(event) {
             targets_of_json(&raw, rules, &mut found);
         }
@@ -3453,6 +3517,21 @@ pub(crate) async fn known_redacted(
         .pending_rooms()
         .is_none_or(|pending| pending.contains(room_id))
     {
+        // A page or fetch a stop left may have been all that told of a
+        // deletion here: until it was found again, nothing is known.
+        // At a start, they are known a moment after the targets are read.
+        let mut lost_known = search.lost_known.subscribe();
+        let _ = matrix_sdk::timeout::timeout(lost_known.wait_for(|known| *known), LOST_KNOWN_WAIT)
+            .await;
+        if search
+            .lost_rooms
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_none_or(|rooms| rooms.contains_key(room_id))
+        {
+            return None;
+        }
         known.extend(waiting_targets(&room.client(), room.room_id(), &ids).await?);
     }
     #[cfg(test)]
@@ -3745,6 +3824,9 @@ async fn history(active: Arc<Active>) {
     let mut enabled = search.enabled.subscribe();
     let mut settled = search.settled.subscribe();
     let mut failures: HashMap<String, u32> = HashMap::new();
+    // The soonest retry this fetcher set: idle, it wakes for it rather than
+    // after a minute.
+    let mut soonest: Option<u64> = None;
     let server = active.client.homeserver().to_string();
     loop {
         if !(*enabled.borrow_and_update() && *settled.borrow_and_update()) {
@@ -3765,9 +3847,16 @@ async fn history(active: Arc<Active>) {
             _ => None,
         };
         let Some(job) = job else {
+            let idle = match soonest.take() {
+                Some(at) if at > now => {
+                    soonest = Some(at);
+                    Duration::from_millis(at - now).min(IDLE)
+                }
+                _ => IDLE,
+            };
             tokio::select! {
                 _ = search.wake.notified() => {}
-                _ = sleep(IDLE) => {}
+                _ = sleep(idle) => {}
             }
             continue;
         };
@@ -3790,15 +3879,17 @@ async fn history(active: Arc<Active>) {
                 *count += 1;
                 let count = *count;
                 tracing::info!(%room_id, error = %message, "could not fetch a page of history to index");
+                let at = if refused {
+                    refused_retry_at(now_ms(), count, wait_ms)
+                } else {
+                    retry_at(now_ms(), count, wait_ms)
+                };
+                soonest = Some(soonest.map_or(at, |soonest| soonest.min(at)));
                 let recorded = search
                     .change(Op::JobFailed {
                         room_id,
                         error: message,
-                        retry_at: if refused {
-                            refused_retry_at(now_ms(), count, wait_ms)
-                        } else {
-                            retry_at(now_ms(), count, wait_ms)
-                        },
+                        retry_at: at,
                         refused,
                         gap: match &job {
                             Job::Gap { id, .. } => Some(*id),
@@ -4140,15 +4231,38 @@ mod tests {
             "type": "org.example.widget", "event_id": "$s", "state_key": "", "sender": "@b:x",
             "origin_server_ts": 2, "content": { "copy": planted },
         });
-        for answer in [
-            json!({ "chunk": [carrier("$c1")], "state": [state], "end": "t" }),
-            json!({ "event": carrier("$c2"), "events_before": [carrier("$c3")],
+        let room = "/_matrix/client/v3/rooms/!r:x";
+        for (request, answer) in [
+            (
+                format!("{room}/messages?dir=b"),
+                json!({ "chunk": [carrier("$c1")], "state": [state], "end": "t" }),
+            ),
+            (
+                format!("{room}/context/$c2"),
+                json!({ "event": carrier("$c2"), "events_before": [carrier("$c3")],
                 "events_after": [], "state": [state] }),
-            carrier("$c4"),
-            json!([state]),
-            json!({ "custom": [planted, copied], "rooms": [{ "children_state": [planted] }] }),
+            ),
+            (format!("{room}/event/$c4"), carrier("$c4")),
+            (format!("{room}/state"), json!([state])),
+            (
+                format!("{room}/hierarchy"),
+                json!({ "custom": [planted, copied], "rooms": [{ "children_state": [planted] }] }),
+            ),
+            // A state event's content alone, whatever it is shaped like.
+            (
+                format!("{room}/state/org.example.widget/"),
+                json!({ "event": planted, "chunk": [copied] }),
+            ),
+            (format!("{room}/state/org.example.widget/"), planted.clone()),
+            (
+                format!("{room}/account_data/org.example"),
+                json!({ "chunk": [planted] }),
+            ),
         ] {
-            assert!(answer_targets(&answer, &rules).is_empty(), "{answer}");
+            assert!(
+                answer_targets(&request, &answer, &rules).is_empty(),
+                "{request}: {answer}"
+            );
         }
 
         // What the endpoint returns as events does.
@@ -4163,11 +4277,21 @@ mod tests {
                 } } },
             })],
         });
-        let ids: Vec<String> = answer_targets(&real, &rules)
+        let ids: Vec<String> = answer_targets(&format!("{room}/messages"), &real, &rules)
             .into_iter()
             .map(|id| id.to_string())
             .collect();
         assert_eq!(ids, ["$edit", "$victim"]);
+        // A state event asked for whole is one.
+        let ids: Vec<String> = answer_targets(
+            &format!("{room}/state/m.room.message/x?format=event"),
+            &copied,
+            &rules,
+        )
+        .into_iter()
+        .map(|id| id.to_string())
+        .collect();
+        assert_eq!(ids, ["$victim"]);
     }
 
     #[test]
@@ -4499,6 +4623,15 @@ mod tests {
 
     /// A message of `room`, for the tests below.
     #[cfg(not(target_family = "wasm"))]
+    fn said_at(id: &str, room: &str, text: &str, ts: u64) -> Change {
+        match said(id, room, text) {
+            Change::Message(message) => {
+                Change::Message(dirac_index::model::Message { ts, ..message })
+            }
+            other => other,
+        }
+    }
+
     fn said(id: &str, room: &str, text: &str) -> Change {
         use dirac_index::model::{Body, Message, MessageKind};
         Change::Message(Message {
@@ -5657,10 +5790,12 @@ mod tests {
                             json!({ "errcode": "M_INVALID_PARAM", "error": "Invalid token" }),
                         )
                     }
+                    // Sent since, with the oldest of times: it ends nothing.
                     (Lost::Refused, "") => (
                         200,
                         json!({
-                            "chunk": [redaction, event("$new", now)], "start": "w0", "end": "w1",
+                            "chunk": [event("$new", now), event("$forged", 0)],
+                            "start": "w0", "end": "w1",
                         }),
                     ),
                     (Lost::Refused, "w1") => {
@@ -5672,7 +5807,9 @@ mod tests {
                         }
                         (
                             200,
-                            json!({ "chunk": [event("$older", 1)], "start": "w1", "end": "w2" }),
+                            json!({
+                                "chunk": [redaction, event("$older", 1)], "start": "w1", "end": "w2",
+                            }),
                         )
                     }
                     (Lost::Grown | Lost::OldTime, "") => {
@@ -5715,8 +5852,8 @@ mod tests {
                 .search
                 .apply(
                     vec![
-                        said("$old", HALL, "zqxsecret"),
-                        said("$keep", HALL, "zqxkept")
+                        said_at("$old", HALL, "zqxsecret", now),
+                        said_at("$keep", HALL, "zqxkept", now)
                     ],
                     Vec::new(),
                     None,
@@ -5832,6 +5969,7 @@ mod tests {
 
         const HALL: &str = "!hall:example.org";
         let restarted = Arc::new(AtomicBool::new(false));
+        let release = Arc::new(AtomicBool::new(false));
         let (context_asked, event_asked) =
             (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
         let redaction = |id: &str, of: &str| {
@@ -5842,7 +5980,7 @@ mod tests {
             })
         };
         let (account, active, dir, _) = crate::account::auth::tests::signed_in({
-            let restarted = restarted.clone();
+            let (restarted, release) = (restarted.clone(), release.clone());
             let (context_asked, event_asked) = (context_asked.clone(), event_asked.clone());
             move |received| {
                 let path = received.path.as_str();
@@ -5861,6 +5999,9 @@ mod tests {
                     if !again {
                         return Some((502, json!({ "errcode": "M_UNKNOWN", "error": "gone" })));
                     }
+                    while !release.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     assert!(received.target.contains("limit=2"), "{}", received.target);
                     return Some((
                         200,
@@ -5872,6 +6013,17 @@ mod tests {
                             },
                             "events_before": [redaction("$r1", "$old1")],
                             "events_after": [], "state": [],
+                        }),
+                    ));
+                }
+                if path.contains("/event/") && path.contains("old1") {
+                    // The homeserver's copy: deleted.
+                    return Some((
+                        200,
+                        json!({
+                            "type": "m.room.message", "event_id": "$old1", "room_id": HALL,
+                            "sender": "@other:example.org", "origin_server_ts": 1, "content": {},
+                            "unsigned": { "redacted_because": redaction("$r1", "$old1") },
                         }),
                     ));
                 }
@@ -5914,6 +6066,28 @@ mod tests {
                 )
                 .await
         );
+        // This device's copy of the first, from before its deletion.
+        {
+            use matrix_sdk::deserialized_responses::TimelineEvent;
+            use matrix_sdk_base::event_cache::store::EventCacheStoreLockState;
+            let store = match active.client.event_cache_store().lock().await.unwrap() {
+                EventCacheStoreLockState::Clean(store) | EventCacheStoreLockState::Dirty(store) => {
+                    store
+                }
+            };
+            let copy = json!({
+                "type": "m.room.message", "event_id": "$old1", "room_id": HALL,
+                "sender": "@other:example.org", "origin_server_ts": 1,
+                "content": { "msgtype": "m.text", "body": "zqxcachedcopy" },
+            });
+            store
+                .save_event(
+                    &hall,
+                    TimelineEvent::from_plaintext(Raw::from_json_string(copy.to_string()).unwrap()),
+                )
+                .await
+                .unwrap();
+        }
         // Both are on their way when the app stops.
         let room = active.client.get_room(&hall).unwrap();
         let fetching = tokio::spawn({
@@ -5945,6 +6119,25 @@ mod tests {
         let (account, active) = crate::account::auth::tests::restarted(account, &dir).await;
         active.search.known_for_tests().await;
         assert!(held(&active), "not held at the start");
+        // While the fetch that may have told of a deletion is not found
+        // again, a copy held here is not shown as it is.
+        let shown = active
+            .event_raw(dirac_protocol::timeline::EventParams {
+                room_id: HALL.to_owned(),
+                event_id: "$old1".to_owned(),
+                fresh: false,
+            })
+            .await
+            .unwrap_or(Value::Null);
+        let still_held = held(&active);
+        // Let go before asserting: a failure must not leave the fixture's
+        // answer waiting for ever.
+        release.store(true, Ordering::SeqCst);
+        assert!(
+            !shown.to_string().contains("zqxcachedcopy"),
+            "shown before the lost fetch was found again: {shown}"
+        );
+        assert!(still_held, "let go before the fetch was asked for again");
         let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
         while held(&active) {
             assert!(
@@ -7880,9 +8073,12 @@ mod tests {
             panic!("not an index of its own");
         };
         let path = path.clone();
-        *FAIL_SPAWN.lock().unwrap() = Some(path.clone());
+        FAIL_SPAWN.lock().unwrap().push(path.clone());
         active.search.start_again_for_tests().await;
-        *FAIL_SPAWN.lock().unwrap() = None;
+        FAIL_SPAWN
+            .lock()
+            .unwrap()
+            .retain(|failing| *failing != path);
         let before = std::fs::read(&path).expect("the index's file");
         assert!(matches!(
             active.search.run(Op::State).await,
@@ -7924,9 +8120,12 @@ mod tests {
         };
         let path = path.clone();
         let stop = || async {
-            *FAIL_SPAWN.lock().unwrap() = Some(path.clone());
+            FAIL_SPAWN.lock().unwrap().push(path.clone());
             active.search.start_again_for_tests().await;
-            *FAIL_SPAWN.lock().unwrap() = None;
+            FAIL_SPAWN
+                .lock()
+                .unwrap()
+                .retain(|failing| *failing != path);
         };
 
         // Its thread does not start: nothing was read, and nothing changed.
