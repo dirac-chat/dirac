@@ -171,7 +171,7 @@ const run = async (page) => {
   const madeOn = await page.evaluate((ts) => {
     const day = new Date(ts);
     return `${day.getDate()} ${day.toLocaleString('en-US', {
-      month: 'long',
+      month: 'short',
     })} ${day.getFullYear()}`;
   }, made);
   await timeline
