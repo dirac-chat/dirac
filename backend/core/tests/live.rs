@@ -14533,9 +14533,24 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     use std::sync::atomic::{AtomicBool, Ordering};
     let expire = Arc::new(AtomicBool::new(false));
     let tokens = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let login_refresh = Arc::new(std::sync::Mutex::new(None));
     let proxy = Proxy::start(&homeserver, {
         let (expire, tokens) = (expire.clone(), tokens.clone());
+        let login_refresh = login_refresh.clone();
         move |seen| {
+            if seen.method == "POST" && seen.path.ends_with("/login") {
+                let requested = seen.body["refresh_token"] == true;
+                let login_refresh = login_refresh.clone();
+                return Verdict::Edit(Box::new(move |status, body| {
+                    if status == 200 {
+                        let granted = body["refresh_token"]
+                            .as_str()
+                            .is_some_and(|token| !token.is_empty());
+                        *login_refresh.lock().unwrap() = Some((requested, granted));
+                    }
+                    (status, body)
+                }));
+            }
             if let Some(token) = seen.token {
                 let mut tokens = tokens.lock().unwrap();
                 if !tokens.iter().any(|t| t == token) {
@@ -14580,6 +14595,33 @@ async fn a_refreshed_session_is_stored_before_its_new_token_is_used() {
     .expect("a request with the access token");
     let before: Vec<String> = tokens.lock().unwrap().clone();
     assert_eq!(before.len(), 1, "one access token before the refresh");
+
+    let (requested, granted) = login_refresh
+        .lock()
+        .unwrap()
+        .expect("the homeserver answered the password login");
+    assert!(requested, "the password login requests a refresh token");
+    if !granted {
+        // A homeserver can decline to issue a refresh token. In that case
+        // the expired session needs a new sign-in.
+        expire.store(true, Ordering::SeqCst);
+        ui.wait(
+            accounts_sub,
+            "the expired account to ask for a new sign-in",
+            |r| {
+                (r.keyed
+                    .get(&mxid)
+                    .is_some_and(|s| s["attention"] == "softLogout"))
+                .then_some(())
+            },
+        )
+        .await;
+        assert_eq!(refreshes(), 0, "no refresh without a refresh token");
+        eprintln!("the homeserver issued no refresh token. The expired account asked for sign-in");
+        drop(ui);
+        backend.shutdown().await;
+        return;
+    }
 
     // The refresh's write of the session is held.
     host.arm();
