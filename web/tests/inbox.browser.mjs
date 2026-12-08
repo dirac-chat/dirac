@@ -761,6 +761,62 @@ const checkIgnoredSender = async (me, other) => {
   assert.equal(await row.count(), 0, 'the ignored sender came back');
 };
 
+// A message already read that its author edits to mention the account is
+// listed: the edit is unread although the message it changed was read.
+const checkEditedMention = async (me, friend) => {
+  const room = await friend.createRoom({ name: 'Signal Tower', preset: 'public_chat' });
+  await me.join(room);
+  const message = await friend.send(room, 'The tower light is out');
+  await me.readUpTo(room, message);
+  const localpart = me.userId.slice(1).split(':')[0];
+  const edit = await friend.sendEvent(room, 'm.room.message', {
+    msgtype: 'm.text',
+    body: `* ${localpart}: the tower light is out`,
+    'm.new_content': {
+      msgtype: 'm.text',
+      body: `${localpart}: the tower light is out`,
+      'm.mentions': { user_ids: [me.userId] },
+    },
+    'm.mentions': { user_ids: [me.userId] },
+    'm.relates_to': { rel_type: 'm.replace', event_id: message },
+  });
+  listNotifications = async (from) => {
+    if (from) return { body: { notifications: [] } };
+    const events = (await friend.latest(room, 10)).filter((event) => event.event_id === edit);
+    return {
+      body: {
+        notifications: events.map((event) => ({
+          room_id: room,
+          ts: event.origin_server_ts,
+          event,
+          read: false,
+        })),
+      },
+    };
+  };
+  await page.getByTestId('home-tab').click();
+  await navRow(page, room).waitFor(PATIENCE);
+  await openHomeNotifications(page);
+  const list = page.getByTestId('inbox-notifications');
+  await list.waitFor(PATIENCE);
+  const shown = roomGroup(list, room).getByText(`${localpart}: the tower light is out`);
+  await eventually(
+    async () => {
+      if ((await shown.count()) > 0) return true;
+      await page.getByRole('button', { name: 'Refresh' }).click();
+      return false;
+    },
+    { ...PATIENCE, every: 3000 },
+  ).catch(() => {
+    throw new Error('the edit that mentions the account is not listed');
+  });
+  // It stays once the homeserver's row is checked, and after a refresh.
+  await delay(3000);
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await delay(3000);
+  assert.ok((await shown.count()) > 0, 'the edit that mentions the account left the list');
+};
+
 const run = async () => {
   const me = await device(homeserver, accounts[0]);
   const friend = await device(homeserver, accounts[1]);
@@ -869,6 +925,7 @@ const run = async () => {
   await checkLocalReceipts(me, friend);
   if (neighbor) await checkSharedInviter(me, neighbor);
   await checkNoEmptyFlash(me, friend);
+  await checkEditedMention(me, friend);
   if (accounts.length > 3) await checkIgnoredSender(me, await device(homeserver, accounts[3]));
   assert.deepEqual(errors, []);
 };
@@ -898,6 +955,7 @@ try {
       scrollToTop: true,
       sharedInviter: accounts.length > 2,
       noEmptyFlash: true,
+      editedMention: true,
       ignoredSender: accounts.length > 3,
     }),
   );

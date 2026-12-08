@@ -44,6 +44,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On a narrow phone, the image viewer's zoom buttons no longer sit under its gallery button.
 - Home's Notifications shows its loading cards until it has its answer, instead of briefly saying you have read everything, and keeps what it shows while it checks again.
 - Home's Notifications drops a message as soon as you ignore its sender, also on another device.
+- Home's Notifications lists a message its author edited to mention you, also when you had read it before the edit.
 - In Home, a renamed room moves to its place, a direct chat with new activity moves to the top of People, and a room's link follows a change of its address.
 - The menu of a space of another signed-in account on the rail has the same entries as for the open account: Invite and Space Settings open that account at the space first, and Unpin takes the space off that account's rail right away.
 - Jump to Time shows its date in the date format chosen in Settings, like the rest of the app.

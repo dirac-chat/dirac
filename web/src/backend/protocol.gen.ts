@@ -1047,7 +1047,13 @@ event: JsonValue,
 /**
  * The sender as the room knows them, when it does.
  */
-senderName?: string, senderAvatarUrl?: string, };
+senderName?: string, senderAvatarUrl?: string,
+/**
+ * The event the homeserver notified about, when `event` is another:
+ * the message an edit changed, shown as it reads with the edit. Whether
+ * the notification is still unread is a question about this event.
+ */
+notifiedEventId?: string, };
 
 /**
  * The result of a successful login: the account's permanent key.

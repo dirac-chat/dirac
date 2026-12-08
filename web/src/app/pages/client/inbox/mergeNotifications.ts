@@ -16,8 +16,9 @@ export const notifiedMessage = (notification: ListedNotification): string => {
 
 /**
  * The event a notification of the homeserver's list is (an edit's own, not
- * the message it edits), with the thread it is a reply in: what the backend
- * is asked about to tell whether it is still unread.
+ * the message it edits, also where the row shows that message), with the
+ * thread it is a reply in: what the backend is asked about to tell whether
+ * it is still unread.
  */
 export const notifiedSource = (notification: ListedNotification): NotifiedMessage | undefined => {
   const event = notification.event as {
@@ -30,7 +31,9 @@ export const notifiedSource = (notification: ListedNotification): NotifiedMessag
     relation?.rel_type === 'm.thread' && typeof relation.event_id === 'string'
       ? relation.event_id
       : undefined;
-  return { roomId: notification.roomId, eventId: event.event_id, threadRootId };
+  // An edit shown as the message it changed is asked about as the edit.
+  const eventId = notification.notifiedEventId ?? event.event_id;
+  return { roomId: notification.roomId, eventId, threadRootId };
 };
 
 /** A key for a notification's own event (`notifiedSource`). */

@@ -62,6 +62,7 @@ fn removed_row(room_id: &str, message: &str, ts: u64) -> ListedNotification {
         }),
         sender_name: None,
         sender_avatar_url: None,
+        notified_event_id: None,
     }
 }
 
@@ -1008,6 +1009,7 @@ impl Active {
                     event,
                     sender_name,
                     sender_avatar_url,
+                    notified_event_id: None,
                 });
             }
         }
@@ -1306,11 +1308,18 @@ impl Active {
                 Some(sender) => room.get_member_no_sync(sender).await.ok().flatten(),
                 None => None,
             };
+            // An edit is shown as the message it changed: the page asks
+            // whether the edit itself is read, not the message, which can be
+            // read while the edit that added a mention is not.
+            let notified_event_id = (!event_id.is_empty()
+                && event["event_id"].as_str() != Some(event_id))
+            .then(|| event_id.to_owned());
             notifications.push(ListedNotification {
                 room_id: room_id.to_owned(),
                 read,
                 ts,
                 highlight: shows.mentions > 0,
+                notified_event_id,
                 event,
                 sender_name: member
                     .as_ref()

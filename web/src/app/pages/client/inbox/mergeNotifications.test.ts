@@ -161,3 +161,20 @@ test('rows of a sender the account ignores leave, whoever listed them', () => {
   );
   assert.equal(withoutIgnored(rows, new Set()), rows);
 });
+
+test('a row showing the message an edit changed is asked about as the edit', () => {
+  const edited = { ...row('$message', 10), notifiedEventId: '$edit' };
+  assert.deepEqual(notifiedSource(edited), {
+    roomId: '!room:example.org',
+    eventId: '$edit',
+    threadRootId: undefined,
+  });
+  // The message itself read does not take the row of its edit with it.
+  const answer = {
+    asked: new Set([sourceKey(notifiedSource(edited)!)]),
+    readNow: new Set(['!room:example.org $message']),
+    listedAt: new Map([['!room:example.org', 1]]),
+  };
+  const { read } = checkedRows([edited], answer, new Map([['!room:example.org', 1]]));
+  assert.equal(markReadSince([edited], read)[0].read, false);
+});

@@ -170,6 +170,12 @@ pub struct ListedNotification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub sender_avatar_url: Option<String>,
+    /// The event the homeserver notified about, when `event` is another:
+    /// the message an edit changed, shown as it reads with the edit. Whether
+    /// the notification is still unread is a question about this event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub notified_event_id: Option<String>,
 }
 
 /// A page of the homeserver's record of notifications, newest first.
