@@ -645,6 +645,8 @@ const run = async () => {
   const href = await page.evaluate(() => window.location.href);
   assert.ok(href.startsWith(origin), `loaded from ${href}`);
   assert.ok(!(await page.evaluate(() => !!navigator.serviceWorker?.controller)));
+  // Let the login page attach before the suite takes over its connection.
+  await page.locator('input[name="usernameInput"]').waitFor(PATIENCE);
 
   if (tlsStep) {
     // Android's own verifier decides, with what the device trusts: the
@@ -697,9 +699,6 @@ const run = async () => {
       const refused = await discoverInApp(untrustedTls);
       assert.equal(refused.error?.code, 'certificate', JSON.stringify(refused));
       assert.ok(adb('shell', 'pidof', pkg).trim(), 'the app stopped');
-      // The suite's own connection took the page's place: the page connects
-      // again.
-      await page.reload();
       console.log(
         `https: ${trustedTls} trusted, ${untrustedTls} refused; note: the login screen part needs both addresses in config.json's homeserverList`
       );
@@ -717,7 +716,6 @@ const run = async () => {
   const offDevice = await discoverInApp('http://192.0.2.10:8008');
   assert.equal(offDevice.error?.code, 'insecure', JSON.stringify(offDevice));
   assert.equal(offDevice.error?.message, 'This server does not use a secure connection.');
-  await page.reload();
   console.log(`http: refused off the device, used on it (${homeserver})`);
 
   // The packaged test config allows only the rig's homeservers. Add the
@@ -735,6 +733,7 @@ const run = async () => {
       });
     };
   }, appHomeserver);
+  // The probes replaced the app's connection. Reload once to attach again.
   await page.reload();
 
   // The form must be the one of the homeserver under test before anything
@@ -803,7 +802,23 @@ const run = async () => {
   const running = async () => (await phone.shell(`pidof ${pkg}`)).toString().trim();
   const appProcess = await running();
   await row.click();
-  await page.getByTestId('timeline').getByText('morning from the other side').waitFor(PATIENCE);
+  const message = page.getByTestId('timeline').getByText('morning from the other side');
+  await message.waitFor(PATIENCE);
+  await message.scrollIntoViewIfNeeded(PATIENCE);
+  // Send a stationary hold through Android's input dispatcher. The
+  // landscape test below exercises the drawer's insets separately.
+  const target = await message.boundingBox();
+  assert.ok(target, 'the message has a screen position');
+  const ratio = await page.evaluate(() => window.devicePixelRatio);
+  const x = Math.round((target.x + target.width / 2) * ratio);
+  const y = Math.round((target.y + target.height / 2) * ratio);
+  await phone.shell(`input touchscreen swipe ${x} ${y} ${x} ${y} 750`);
+  const heldDrawer = page.locator('[data-vaul-drawer][data-state="open"]');
+  await heldDrawer.waitFor(PATIENCE);
+  await phone.shell('input keyevent 4');
+  await heldDrawer.waitFor({ ...PATIENCE, state: 'hidden' });
+  await message.waitFor(PATIENCE);
+  console.log('native long press: message actions opened and closed');
   // With the keyboard up, Back would only close the keyboard.
   await page.evaluate(() => /** @type {HTMLElement | null} */ (document.activeElement)?.blur());
   await eventually(
@@ -1074,8 +1089,8 @@ const run = async () => {
   await row.click();
   // Long-press a message to open its bottom sheet, which is portaled
   // outside the already-inset app root.
-  const message = page.getByTestId('timeline').getByText('morning from the other side');
   await message.waitFor(PATIENCE);
+  await message.scrollIntoViewIfNeeded(PATIENCE);
   const box = await message.boundingBox();
   assert.ok(box);
   const touch = await page.context().newCDPSession(page);
