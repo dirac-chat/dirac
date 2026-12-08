@@ -32,7 +32,12 @@ import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
 import { stopPropagation } from '../../utils/keyboard';
-import { useAccount, useCommand, useStreamValue, useSessionVerification } from '../../../backend/hooks';
+import {
+  useAccount,
+  useCommand,
+  useStreamValue,
+  useSessionVerification,
+} from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import type { BackupDeletionPlan, RecoveryKey, ResetProgress } from '../../../backend/protocol.gen';
 import { hasCamera } from '../verification/qr';
@@ -231,7 +236,16 @@ export function VerifyWithRecovery({
   const recovering = state.status === AsyncStatus.Loading;
   const waitingForVerification =
     state.status === AsyncStatus.Success && verified !== true && !replaced;
-  const loading = recovering || waitingForVerification || checking;
+  // While this device's verification is being checked, a recovery can still
+  // be tried: it answers itself whether it could check the device.
+  const loading = recovering || waitingForVerification;
+  // Success is the recovery's own, once this device is verified: a recovery
+  // under way or one that failed never shows it, whatever the session says
+  // meanwhile. Before any was tried, a device verified otherwise (another
+  // device verified it) is shown as such.
+  const succeeded =
+    verified === true &&
+    (state.status === AsyncStatus.Success || (state.status === AsyncStatus.Idle && !recoverKeys));
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
@@ -244,7 +258,7 @@ export function VerifyWithRecovery({
     if (key?.trim()) recover(key).catch(() => undefined);
   };
 
-  if (verified && (!recoverKeys || state.status === AsyncStatus.Success)) {
+  if (succeeded) {
     return (
       <RecoveryDialog title="Device Verified" phase="done" onClose={onClose}>
         <Text size="T300" role="status">
