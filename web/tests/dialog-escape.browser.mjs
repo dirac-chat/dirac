@@ -32,6 +32,14 @@ const contact = await device(homeserver, accounts[2]);
 const roomId = await me.createRoom({ name: 'Escape Hatch', preset: 'public_chat' });
 await friend.join(roomId);
 await friend.send(roomId, 'Something to report');
+// A pinned message and a mention, for the header's menus.
+const pinned = await friend.send(roomId, 'Pinned for the header');
+await me.setState(roomId, 'm.room.pinned_events', '', { pinned: [pinned] });
+await friend.sendEvent(roomId, 'm.room.message', {
+  msgtype: 'm.text',
+  body: `${me.userId}: a mention for the header`,
+  'm.mentions': { user_ids: [me.userId] },
+});
 // A space, for its settings.
 const spaceId = await me.createRoom({
   name: 'Escape Space',
@@ -90,7 +98,7 @@ try {
           (child) =>
             !child.matches('[role="tooltip"]') &&
             !(child.children.length === 1 && child.firstElementChild?.matches('[role="tooltip"]'))
-        ).length
+        ).length + document.querySelectorAll('[data-vaul-drawer][data-state="open"]').length
     );
   const header = page.locator('header').filter({ has: page.getByTestId('room-title') });
   const openRoom = async () => {
@@ -180,6 +188,73 @@ try {
     assert.equal(await roomReads(), readsBefore, `${name}: Escape read the room behind`);
     results[name] = hasField ? 'closed from its field' : 'closed';
   }
+
+  // The header's menus close on Escape, with the focus still on the button
+  // that opened them (its tooltip takes Escape too) and after a click inside;
+  // at phone width they are sheets.
+  const headerMenus = {
+    'Pinned Messages': /^Pinned messages$/i,
+    'Recent Mentions': /^Recent Mentions$/i,
+    'More options': /^More options$/,
+  };
+  for (const width of [1280, 390]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.setViewportSize({ width, height: 860 });
+    for (const [menu, button] of Object.entries(headerMenus)) {
+      for (const inside of [false, true]) {
+        const label = `${menu} at ${width} px${inside ? ', after a click inside' : ''}`;
+        // eslint-disable-next-line no-await-in-loop
+        await openRoom();
+        // eslint-disable-next-line no-await-in-loop
+        const readsBefore = await roomReads();
+        // eslint-disable-next-line no-await-in-loop
+        await header.getByRole('button', { name: button }).first().click();
+        // eslint-disable-next-line no-await-in-loop
+        await eventually(async () => (await overlays()) > 0, `${label} opens`);
+        if (inside) {
+          // A point inside the open menu, on its heading: the menu's own box
+          // (a desktop menu's outer layer covers the window), near its left
+          // edge (its Close button is on the right).
+          // eslint-disable-next-line no-await-in-loop
+          const point = await page.evaluate(() => {
+            const roots = [
+              ...document.querySelectorAll('[data-vaul-drawer][data-state="open"]'),
+              ...Array.from(document.getElementById('portalContainer')?.children ?? []).filter(
+                (child) =>
+                  !child.matches('[role="tooltip"]') && !child.querySelector('[role="tooltip"]')
+              ),
+            ];
+            const box = roots
+              .flatMap((root) => [root, ...root.querySelectorAll('*')])
+              .map((element) => element.getBoundingClientRect())
+              .find(
+                (rect) =>
+                  rect.width > 40 &&
+                  rect.height > 40 &&
+                  (rect.width < window.innerWidth * 0.9 || rect.height < window.innerHeight * 0.9)
+              );
+            return { x: box.left + 30, y: box.top + 16 };
+          });
+          // eslint-disable-next-line no-await-in-loop
+          await page.mouse.click(point.x, point.y);
+          // eslint-disable-next-line no-await-in-loop
+          await pause(300);
+          // eslint-disable-next-line no-await-in-loop
+          assert.ok((await overlays()) > 0, `${label}: the click inside left it open`);
+        }
+        // eslint-disable-next-line no-await-in-loop
+        await page.keyboard.press('Escape');
+        // eslint-disable-next-line no-await-in-loop
+        await eventually(async () => (await overlays()) === 0, `${label} closes on Escape`);
+        // eslint-disable-next-line no-await-in-loop
+        await pause(SETTLE);
+        // eslint-disable-next-line no-await-in-loop
+        assert.equal(await roomReads(), readsBefore, `${label}: Escape read the room behind`);
+        results[label] = 'closed';
+      }
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 860 });
 
   // An Escape that cancels an input method's composition belongs to it: the
   // dialog stays and keeps what was typed. A plain Escape then closes it.

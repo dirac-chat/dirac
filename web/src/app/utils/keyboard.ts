@@ -36,13 +36,13 @@ export const onEnterOrSpace =
 /**
  * For a dialog's or a menu's `escapeDeactivates`: Escape closes it, also
  * from one of its text fields, and goes no further (the room behind is not
- * read). It stays open when the Escape was already taken inside it: a field
- * that closed its own suggestion list (and prevented the default), an input
- * method's composition, or a rich text editor, which cancels an edit or a
- * reply itself.
+ * read). It stays open when the Escape belongs to something inside it: an
+ * input method's composition, or a rich text editor, which cancels an edit or
+ * a reply itself. A field that closes a list of its own with Escape stops the
+ * event, so that it never reaches here. Whether the default was prevented
+ * says nothing: a focused button's tooltip prevents it for every Escape.
  */
 export const stopPropagation = (evt: KeyboardEvent): boolean => {
-  if (evt.defaultPrevented) return false;
   // An Escape that cancels an input method's composition belongs to it (some
   // browsers send it with the composition's key code once it has ended).
   if (evt.isComposing || evt.keyCode === 229) return false;

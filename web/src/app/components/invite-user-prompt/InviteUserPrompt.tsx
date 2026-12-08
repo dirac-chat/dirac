@@ -162,7 +162,7 @@ export function InviteUserPrompt({ roomId, requestClose }: InviteUserProps) {
   const handleKeyDown: KeyboardEventHandler<HTMLInputElement> = (evt) => {
     // Escape closes the open suggestions first, and the dialog only then.
     if (isKeyHotkey('escape', evt)) {
-      if (result && result.items.length > 0) evt.preventDefault();
+      if (result && result.items.length > 0) evt.stopPropagation();
       resetSearch();
       return;
     }
