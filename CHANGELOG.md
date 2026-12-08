@@ -78,6 +78,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An unencrypted search still shows its results when Dirac cannot check one of them with the homeserver; that result shows as the homeserver found it.
 - Search results keep the sender's name and picture that the homeserver supplied when Dirac cannot read the sender's room profile.
 - Going back from a message you opened in message search, with Back, the back gesture on Android or the back arrow, shows the search as you left it: the same results at the same place, without loading them again.
+- Where you are in message search results is kept in the address: reloading the page, restarting the app at that address, or going back to a search after a reload opens it with the same result on screen (it reads up to 10 pages, 200 results, to find it).
 - Custom emoji in messages and search results load when the browser reports being offline but the homeserver can still be reached, and an emoji whose picture has not loaded shows its shortcode once, as :star: instead of ::star::.
 - Recent encrypted messages keep looking for their keys when the homeserver is temporarily unavailable or asks Dirac to slow down.
 - Message search results show senders’ pictures in encrypted and unencrypted rooms.

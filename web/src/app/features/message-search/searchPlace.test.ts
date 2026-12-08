@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dropPlaces, keepPlace, placeKey, placeOf } from './searchPlace';
+import { dropPlaces, keepPlace, placeKey, placeOf, withCursor } from './searchPlace';
 
-test('a search is named by its address', () => {
-  const a = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('term=anchor&order=rank'));
-  const b = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('order=rank&term=anchor'));
+test('a search is named by its address without the cursor', () => {
+  const a = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('term=anchor&at=$1'));
+  const b = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('at=$2&term=anchor'));
   assert.equal(a, b);
   assert.notEqual(a, placeKey('@a:x', 's2', '/home/search/', new URLSearchParams('term=anchor')));
   assert.notEqual(a, placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('term=rope')));
@@ -27,4 +27,19 @@ test('the last few places are kept, the older let go, and an account takes its o
   dropPlaces('@a:x');
   assert.deepEqual(released, [0, 1, 2, 3, 4, 5, 6]);
   assert.equal(placeOf('@b:x\ns\n/p\n0')?.scrollTop, 9);
+});
+
+test('the cursor goes into the address, in the hash or the search', () => {
+  assert.equal(
+    withCursor('https://app.test/#/home/search/?term=anchor', '$e1'),
+    'https://app.test/#/home/search/?term=anchor&at=%24e1'
+  );
+  assert.equal(
+    withCursor('https://app.test/#/home/search/?term=anchor&at=%24e1', undefined),
+    'https://app.test/#/home/search/?term=anchor'
+  );
+  assert.equal(
+    withCursor('https://app.test/home/search/?term=anchor', '$e2'),
+    'https://app.test/home/search/?term=anchor&at=%24e2'
+  );
 });

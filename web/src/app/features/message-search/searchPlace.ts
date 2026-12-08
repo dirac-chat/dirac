@@ -1,9 +1,24 @@
 // Where a search was left, for the way back to it from a result opened in
-// its room, within the running app: the list's scroll offset and measured
-// rows, and where the open results' rooms' changes stood, by the search's
-// address. The pages themselves stay in the query cache. A search shown
-// again from here is shown as it was, without a fetch.
+// its room. Two layers:
+//
+// - In memory, for Back within the running app: the list's scroll offset
+//   and measured rows, and where the open results' rooms' changes stood, by
+//   the search's address. The pages themselves stay in the query cache. A
+//   search shown again from here is shown as it was, without a fetch.
+// - In the address, the cursor `at`: the event at the top of the list when
+//   scrolling stopped, or the result opened. It covers what memory does not:
+//   a reload, a restart of the app, a copied link. The search then reads its
+//   pages again until that event is among them, and opens there.
 import type { VirtualItem } from '@tanstack/react-virtual';
+
+/** The address parameter holding the cursor. */
+export const CURSOR_PARAM = 'at';
+
+/**
+ * How many pages a search loads at most to reach its cursor: past them it
+ * stays at its top, as before.
+ */
+export const CURSOR_PAGES = 10;
 
 /** How long a search's pages stay in memory unseen: longer than a visit to a room. */
 export const SEARCH_KEEP_MS = 30 * 60_000;
@@ -29,7 +44,10 @@ export type SearchPlace = {
 const MAX_PLACES = 5;
 const places = new Map<string, SearchPlace>();
 
-/** Names a search: its account and login, its page and its address. */
+/**
+ * Names a search: its account and login, its page and its address without
+ * the cursor, which moves as it is scrolled.
+ */
 export const placeKey = (
   account: string,
   slot: string | undefined,
@@ -37,6 +55,7 @@ export const placeKey = (
   params: URLSearchParams
 ): string => {
   const rest = new URLSearchParams(params);
+  rest.delete(CURSOR_PARAM);
   rest.sort();
   return [account, slot ?? '', path, rest.toString()].join('\n');
 };
@@ -64,4 +83,33 @@ export const dropPlaces = (account: string, slot?: string): void => {
     places.delete(key);
     place.release?.();
   });
+};
+
+/** The address `href` with the cursor set to `eventId`, or without one. */
+export const withCursor = (href: string, eventId: string | undefined): string => {
+  const url = new URL(href);
+  const set = (params: URLSearchParams) => {
+    if (eventId) params.set(CURSOR_PARAM, eventId);
+    else params.delete(CURSOR_PARAM);
+  };
+  // The hash router keeps the address, and its search, in the hash.
+  if (url.hash.startsWith('#/')) {
+    const [path, query = ''] = url.hash.slice(1).split('?');
+    const params = new URLSearchParams(query);
+    set(params);
+    const search = params.toString();
+    url.hash = `${path}${search ? `?${search}` : ''}`;
+  } else {
+    set(url.searchParams);
+  }
+  return url.toString();
+};
+
+/**
+ * Writes the cursor into the current history entry, keeping its state: no
+ * new entry, no navigation, nothing shown again.
+ */
+export const writeCursor = (eventId: string | undefined): void => {
+  const next = withCursor(window.location.href, eventId);
+  if (next !== window.location.href) window.history.replaceState(window.history.state, '', next);
 };

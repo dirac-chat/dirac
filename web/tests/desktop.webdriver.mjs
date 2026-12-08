@@ -516,7 +516,8 @@ const run = async () => {
   await shot('2-room-list');
 
   // Search, open a result far down, and go back: the same search at the same
-  // place, its rows drawn in every frame.
+  // place, its rows drawn in every frame; after a reload in the room, Back
+  // opens the search again with that result on screen.
   {
     const logbook = await me.createRoom({ name: 'Logbook', preset: 'public_chat' });
     for (let i = 1; i <= 70; i += 1) {
@@ -615,7 +616,22 @@ const run = async () => {
       after.row !== null && Math.abs(after.row - before.row) < 4,
       `the opened result came back at ${after.row} px, left at ${before.row}`
     );
-    console.log(`search: Back returned to the same place (${after.top} px)`);
+    // A reload while the room is open: Back opens the search again there.
+    await js(
+      `Array.from(document.querySelector('[data-testid="search-result"][data-event-id="' + arguments[0] + '"]')
+         .querySelectorAll('button, [role="button"]')).find((el) => el.innerText?.trim() === 'Open').click();`,
+      target
+    );
+    await waitFor('[data-testid="room-title"]');
+    await reload();
+    await waitFor('[data-testid="room-title"]');
+    await js('history.back()');
+    await waitFor('input[name="searchInput"]');
+    await eventually(async () => (await place()).inView || null, {
+      timeout: 60_000,
+      what: 'the opened result on screen after a reload and Back',
+    });
+    console.log(`search: Back returned to the same place (${after.top} px), also after a reload`);
     await js("location.hash = '#/home/'");
     await waitFor(`[data-room-id="${talk}"]`);
   }

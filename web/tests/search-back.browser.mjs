@@ -2,7 +2,7 @@
 // a result opened in its room, and Back to the search, which is to show the
 // same results at the same place, without loading them again. Phone widths,
 // a long list of several pages, encrypted and unencrypted search, filters, a
-// result in a thread, Forward and Back again. It needs what the
+// result in a thread, Back twice and a reload in between. It needs what the
 // `search` suite needs; see the README.
 
 import assert from 'node:assert/strict';
@@ -377,6 +377,36 @@ const run = async () => {
     await roundTrip('far down a long list', middle(await rowIds()));
     // A second result from the same place.
     await roundTrip('second result', middle(await rowIds(), 1));
+    // A reload while in the room: the search comes back from its address.
+    await roundTrip('reload in the room', middle(await rowIds(), 2), { reload: true });
+    // A reload of the search itself, scrolled far down: the same place.
+    {
+      await loadRows(60);
+      await scrollResults(p, 'end');
+      await p.waitForTimeout(400);
+      const ids = await rowIds();
+      const target = p.locator(`[data-testid="search-result"][data-event-id="${ids.at(-8)}"]`);
+      await target.scrollIntoViewIfNeeded();
+      await target.evaluate((row) => row.scrollIntoView({ block: 'start' }));
+      // Scrolling has stopped: the place is in the address.
+      await p.waitForTimeout(1_500);
+      const topBefore = (await shown(p)).inView[0];
+      const url = await p.evaluate(() => window.location.hash);
+      await p.reload();
+      await p.locator('input[name="searchInput"]').waitFor(PATIENCE);
+      await eventually(async () => (await shown(p)).inView.includes(topBefore), {
+        timeout: 60_000,
+      }).catch(() => {});
+      const after = await shown(p);
+      const seen = { url, topBefore, inView: after.inView.slice(0, 3) };
+      results[`${form} reload of the search`] = seen;
+      check(url.includes('at='), `${form} reload of the search: place in the address`, seen);
+      check(
+        after.inView.slice(0, 2).includes(topBefore),
+        `${form} reload of the search: same place`,
+        seen
+      );
+    }
     if (form === 'phone-360') {
       // A result in a thread, opened from a search with a room filter.
       await openSearch(`term=anchor&rooms=${encodeURIComponent(harbor)}`, 'anchor chain');

@@ -76,12 +76,24 @@ import { SearchInput } from './SearchInput';
 import { SearchFilters } from './SearchFilters';
 import { VirtualTile } from '../../components/virtualizer';
 import { unchangedSearchGroups, usePublicSearchChanges } from './usePublicSearchChanges';
-import { SEARCH_KEEP_MS, keepPlace, PlaceAnchor, placeKey, placeOf } from './searchPlace';
+import {
+  CURSOR_PAGES,
+  CURSOR_PARAM,
+  SEARCH_KEEP_MS,
+  keepPlace,
+  PlaceAnchor,
+  placeKey,
+  placeOf,
+  writeCursor,
+} from './searchPlace';
 
 const SEARCH_MODE_STORAGE_KEY = 'message_search_mode';
 const ENCRYPTED_COUNT_STORAGE_KEY = 'message_search_encrypted_show_count';
 
 type SearchMode = 'unencrypted' | 'encrypted';
+
+/** How long scrolling rests before the search's place is written into the address. */
+const CURSOR_SETTLE_MS = 400;
 
 /**
  * The row of `opened`, else the top row on screen, in the scrolling list
@@ -439,7 +451,17 @@ export function MessageSearch({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const scrollTopAnchorRef = useRef<HTMLDivElement>(null);
   const encryptedRefreshRetryKeyRef = useRef<string>(undefined);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setRouteSearchParams] = useSearchParams();
+  // A changed search starts at its top: the cursor goes.
+  const setSearchParams = useCallback(
+    (change: (prev: URLSearchParams) => URLSearchParams) =>
+      setRouteSearchParams((prev) => {
+        const next = change(prev);
+        next.delete(CURSOR_PARAM);
+        return next;
+      }),
+    [setRouteSearchParams]
+  );
   const searchPathSearchParams = useSearchPathSearchParams(searchParams);
   const { navigateRoom } = useRoomNavigate();
   const isGlobal = searchPathSearchParams.global === 'true';
@@ -833,7 +855,72 @@ export function MessageSearch({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bound]);
 
-  // Where the list is, as it is scrolled.
+  // The search's cursor: the result the address names (`at`), when the
+  // search was not kept in memory, as after a reload. Its pages are read
+  // until it is among them, at most `CURSOR_PAGES`, and the list opens
+  // there; until then the cursor is not written over.
+  const [cursor] = useState(() =>
+    restored ? undefined : searchParams.get(CURSOR_PARAM) ?? undefined
+  );
+  const cursorPending = useRef(!!cursor);
+  const loadedPages = data?.pages.length ?? 0;
+  useEffect(() => {
+    if (!cursorPending.current || !cursor || status !== 'success') return;
+    const index = groups.findIndex((group) =>
+      group.items.some((item) => item.event.event_id === cursor)
+    );
+    if (index < 0) {
+      if (hasNextPage && loadedPages < CURSOR_PAGES) {
+        if (!isFetching) fetchNextPage();
+      } else if (!isFetching) {
+        cursorPending.current = false;
+      }
+      return;
+    }
+    virtualizer.scrollToIndex(index, { align: 'start' });
+    // Then onto the row itself, again each frame while the rows around it
+    // are measured, until it holds still at the top.
+    let frame = 0;
+    let still = 0;
+    let tries = 0;
+    const settle = () => {
+      const scroll = scrollRef.current;
+      const row = scroll?.querySelector(
+        `[data-testid="search-result"][data-event-id="${CSS.escape(cursor)}"]`
+      );
+      if (scroll && row) {
+        const off = row.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+        if (Math.abs(off) > 1) {
+          scroll.scrollTop += off;
+          still = 0;
+        } else {
+          still += 1;
+        }
+      }
+      tries += 1;
+      if (still >= 3 || tries > 60) {
+        cursorPending.current = false;
+        return;
+      }
+      frame = requestAnimationFrame(settle);
+    };
+    frame = requestAnimationFrame(settle);
+    // eslint-disable-next-line consistent-return
+    return () => cancelAnimationFrame(frame);
+  }, [
+    cursor,
+    groups,
+    status,
+    hasNextPage,
+    isFetching,
+    loadedPages,
+    fetchNextPage,
+    virtualizer,
+    scrollRef,
+  ]);
+
+  // Where the list is, as it is scrolled; written into the address as the
+  // cursor once scrolling stops, never while it goes on.
   const placeNow = useRef<{ scrollTop: number; anchor?: PlaceAnchor }>({
     scrollTop: restored?.scrollTop ?? 0,
     anchor: restored?.anchor,
@@ -851,9 +938,26 @@ export function MessageSearch({
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
-    const onScroll = () => notePlace(undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = () => {
+      if (cursorPending.current || restoringPlace.current) return;
+      if (scroll.scrollTop < 8) {
+        writeCursor(undefined);
+        return;
+      }
+      const eventId = topRow(scroll)?.eventId;
+      if (eventId) writeCursor(eventId);
+    };
+    const onScroll = () => {
+      notePlace(undefined);
+      clearTimeout(timer);
+      timer = setTimeout(settled, CURSOR_SETTLE_MS);
+    };
     scroll.addEventListener('scroll', onScroll, { passive: true });
-    return () => scroll.removeEventListener('scroll', onScroll);
+    return () => {
+      clearTimeout(timer);
+      scroll.removeEventListener('scroll', onScroll);
+    };
   }, [scrollRef, notePlace]);
 
   // Where the search is left, for the way back to it: kept as it goes, with
@@ -1466,6 +1570,8 @@ export function MessageSearch({
                     items={group.items}
                     onOpen={(roomId, eventId, threadRootId) => {
                       notePlace(eventId);
+                      // Back from the result comes to it.
+                      writeCursor(eventId);
                       navigateRoom(roomId, eventId, undefined, threadRootId);
                     }}
                     showReplyContext
