@@ -604,7 +604,7 @@ await runTier(tiers[3], async () => {
   await openMediaRoom(details);
   checkpoint = 'decode the custom emoji from the emoji board';
   try {
-    const opener = ['button[aria-label="Emoji"]', nativeButton('Emoji')];
+    const opener = ['button[aria-label="Emoji"]', nativeButton('Open smoke emoji board')];
     await eventually(async () => {
       const [button] = await findControl(session, mac, opener);
       if (!button) return false;

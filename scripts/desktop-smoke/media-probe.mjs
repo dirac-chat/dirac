@@ -25,6 +25,19 @@ export function exposeMediaDimensions() {
   region.style.cssText =
     'position:fixed;bottom:0;left:0;opacity:.05;pointer-events:none;z-index:2147483647;font:11px monospace';
   document.body.append(region);
+
+  // XCTest cannot consistently find the icon-only composer control in the
+  // WKWebView tree. This smoke-only button activates that real control.
+  const emojiBoard = document.createElement('button');
+  emojiBoard.type = 'button';
+  emojiBoard.textContent = 'Open smoke emoji board';
+  emojiBoard.style.cssText =
+    'position:fixed;left:8px;top:50%;opacity:.1;z-index:2147483647';
+  emojiBoard.addEventListener('click', () => {
+    document.querySelector('button[aria-label="Emoji"]:enabled')?.click();
+  });
+  document.body.append(emojiBoard);
+
   function update() {
     const sizes = Object.entries(mediaDimensions())
       .map(([name, size]) => `smoke-${name}-${size?.join('x') ?? 'waiting'}`);
