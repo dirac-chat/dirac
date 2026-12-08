@@ -110,7 +110,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When encrypted search cannot start its index, it says that your index is kept and that reloading (or, in the app, restarting) Dirac tries again. Resetting the index is suggested only when the stored index itself cannot be read.
 - A reload or exit while Dirac fetches a room's messages no longer clears the room's search index or restarts its history download.
 - Pinned messages, reply previews and View Source no longer show a deleted message's text while Dirac is still taking it out of search, and a message that quotes a deletion in its own content no longer disappears from search.
-- If the homeserver stops accepting the place where a room's search history download had got to, Dirac downloads that room's history again from its newest message, keeping what is already indexed, instead of retrying the same place and leaving the room out of search for good.
+- If the homeserver stops accepting the place where a room's search history download had got to, Dirac asks the homeserver where the history before the oldest indexed message begins and goes on from there, keeping what is already indexed, instead of retrying the same place and leaving the room out of search for good.
 - A message deleted while Dirac was stopped in the middle of loading it no longer stays searchable.
 - Messages in public rooms send promptly and rooms are marked read promptly in the browser when several accounts use the same homeserver.
 - A room you have read to the end opens at its end, without a "New Messages" line, also when its newest message is your own or another app marked it read: scrolling to the bottom now moves your read position there.

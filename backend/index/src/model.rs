@@ -339,8 +339,9 @@ pub enum Op {
     NextJob {
         now: u64,
     },
-    /// A job failed and is tried again at `retry_at`. The same report twice
-    /// counts once. With `refused`, the homeserver refused the page itself
+    /// A job failed and is tried again at `retry_at`; `Reply::Count`, 1
+    /// where this report started the job again, else 0. The same report
+    /// twice counts once. With `refused`, the homeserver refused the page itself
     /// (its token, most likely): after [`REFUSALS_BEFORE_RESTART`] such
     /// reports in a row, the job starts again from the room's newest event
     /// at once, the stretch to fill (`gap`) or the walk back, keeping what
@@ -356,6 +357,19 @@ pub enum Op {
         /// back.
         #[serde(default)]
         gap: Option<i64>,
+    },
+    /// The oldest message the index has of `room_id`, by its time:
+    /// `Reply::Strings`, empty where it has none.
+    OldestMessage {
+        room_id: String,
+    },
+    /// The walk back through `room_id`'s history, started again from its
+    /// newest event (`Op::JobFailed`), goes on from `token` instead: where
+    /// the history before what the index has begins. Only while the walk
+    /// has not moved since, and is not done.
+    ResumeBack {
+        room_id: String,
+        token: String,
     },
     /// The time of the oldest event the index keeps anything of in
     /// `room_id`, a message, an edit, a reaction or one waiting for its

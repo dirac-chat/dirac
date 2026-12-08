@@ -23366,6 +23366,270 @@ async fn a_history_token_the_homeserver_refuses_is_read_again_from_the_newest_ev
     backend.shutdown().await;
 }
 
+/// What the refused history position costs in a large room, measured, not
+/// run by default: `DIRAC_LARGE_ROOM` names a file with the room and the
+/// account that wrote it (`homeserver`, `user`, `password`, `room`, `sent`),
+/// a room of some 150,000 messages. The index fetches the room's history
+/// until it holds `DIRAC_LARGE_STOP_AT` messages (default: all but 5,000),
+/// the app stops with the next page on its way, and the homeserver refuses
+/// that page's token from then on. The next start holds the room, keeping
+/// its index, gives the page up, reads the room's history again from its
+/// newest message, and lets the room go; the app stops once more in the
+/// middle of that and goes on. Says how long each part took, how many
+/// requests went to the homeserver and at what rate, and the most memory
+/// the process held; fails if the index ever held fewer messages than
+/// before, or does not end with every message once.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "a measurement on a large room: DIRAC_LARGE_ROOM"]
+async fn a_refused_position_in_a_large_room_is_read_again_keeping_the_index() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
+
+    let Some(path) = std::env::var_os("DIRAC_LARGE_ROOM") else {
+        eprintln!("skipped: DIRAC_LARGE_ROOM names no room");
+        return;
+    };
+    let fixture: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let homeserver = fixture["homeserver"].as_str().unwrap().to_owned();
+    let room_id = fixture["room"].as_str().unwrap().to_owned();
+    let total = fixture["sent"].as_u64().unwrap();
+    let account = TestAccount {
+        user: fixture["user"].as_str().unwrap().to_owned(),
+        password: fixture["password"].as_str().unwrap().to_owned(),
+    };
+    let stop_at = std::env::var("DIRAC_LARGE_STOP_AT")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(total.saturating_sub(5_000));
+    let rss = || {
+        std::fs::read_to_string("/proc/self/status")
+            .ok()
+            .and_then(|status| {
+                status
+                    .lines()
+                    .find(|line| line.starts_with("VmRSS:"))
+                    .and_then(|line| line.split_whitespace().nth(1)?.parse::<u64>().ok())
+            })
+            .unwrap_or(0)
+    };
+
+    // Armed, the next page's token is one of the proxy's own, and the page
+    // asked for from it never comes back; refusing, that token is refused.
+    let armed = Arc::new(AtomicBool::new(false));
+    let refusing = Arc::new(AtomicBool::new(false));
+    let dead = Arc::new(std::sync::Mutex::new(None::<String>));
+    let (hung, refused, limited) = (
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicUsize::new(0)),
+    );
+    let proxy = Proxy::start(&homeserver, {
+        let (armed, refusing, dead) = (armed.clone(), refusing.clone(), dead.clone());
+        let (hung, refused, limited) = (hung.clone(), refused.clone(), limited.clone());
+        move |request| {
+            if request.method != "GET"
+                || !request.path.ends_with("/messages")
+                || !request.query.contains("limit=100")
+            {
+                return Verdict::Forward;
+            }
+            let from = url::form_urlencoded::parse(request.query.as_bytes())
+                .find(|(key, _)| key == "from")
+                .map(|(_, value)| value.into_owned());
+            if from.is_some() && from == *dead.lock().unwrap() {
+                if refusing.load(Ordering::SeqCst) {
+                    refused.fetch_add(1, Ordering::SeqCst);
+                    return Verdict::Answer(
+                        400,
+                        json!({ "errcode": "M_INVALID_PARAM", "error": "Invalid token" }),
+                    );
+                }
+                hung.fetch_add(1, Ordering::SeqCst);
+                return Verdict::Hang;
+            }
+            let (armed, dead, limited) = (armed.clone(), dead.clone(), limited.clone());
+            Verdict::Edit(Box::new(move |status, mut body| {
+                if status == 429 {
+                    limited.fetch_add(1, Ordering::SeqCst);
+                }
+                if body["end"].is_string() && armed.swap(false, Ordering::SeqCst) {
+                    *dead.lock().unwrap() = Some("dirac-dead-large".to_owned());
+                    body["end"] = json!("dirac-dead-large");
+                }
+                (status, body)
+            }))
+        }
+    })
+    .await;
+    let dir = data_dir("search-large");
+    let mut backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let me = login(&mut ui, &proxy.url, &account).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&me), Empty {}).await;
+    ui.wait(rooms, "the room", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.unsubscribe(rooms);
+    let mut index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    stored_index_choice(&mut ui, &me, true).await;
+    ui.wait(index, "the index to be on", |r| {
+        (r.value.get("unavailable").is_none_or(Value::is_null)
+            && r.value["settled"] == true
+            && r.value["enabled"] == true)
+            .then_some(())
+    })
+    .await;
+    let in_room = p::search::SearchFilter {
+        rooms: vec![room_id.clone()],
+        terms: "logbook".to_owned(),
+        ..Default::default()
+    };
+    let filled = Instant::now();
+    pick_for_search(&mut ui, &me, &room_id).await;
+    let (reached, _) = ui
+        .until_within(
+            Duration::from_secs(4 * 3600),
+            "the history to reach the stop",
+            |ui| {
+                room_indexed(&ui.replica(index).value, &room_id)
+                    .filter(|(messages, _)| *messages >= stop_at)
+            },
+        )
+        .await;
+    let fill_secs = filled.elapsed().as_secs_f64();
+    let fill_requests = proxy.lines("/messages").len();
+    eprintln!(
+        "first fetch: {reached} messages in {fill_secs:.0} s, {fill_requests} pages, {:.1} pages/s, rss {} MiB",
+        fill_requests as f64 / fill_secs,
+        rss() / 1024
+    );
+    armed.store(true, Ordering::SeqCst);
+    let (before, _) = ui
+        .until_within(Duration::from_secs(600), "a page to hang", |ui| {
+            room_indexed(&ui.replica(index).value, &room_id)
+                .filter(|_| hung.load(Ordering::SeqCst) > 0)
+        })
+        .await;
+    backend.shutdown().await;
+    drop(ui);
+    drop(backend);
+
+    // The start after the stop, and the one in the middle of the reading.
+    refusing.store(true, Ordering::SeqCst);
+    let restarted = Instant::now();
+    let asked_before = proxy.lines("/messages").len();
+    let mut peak_rss = rss();
+    let mut fewest = u64::MAX;
+    let mut held_until = None;
+    let mut searched_while_held = 0u64;
+    let mut stopped_again = false;
+    let mut samples = Vec::new();
+    backend = start(&dir).await;
+    ui = Ui::connect(&backend);
+    index = ui
+        .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+        .await;
+    loop {
+        let state = ui.replica(index).value.clone();
+        let indexed = room_indexed(&state, &room_id);
+        if let Some((messages, _)) = indexed {
+            fewest = fewest.min(messages);
+            assert!(
+                messages >= before,
+                "the index held {messages} messages, fewer than the {before} before the stop"
+            );
+        }
+        // Not readable yet, or held: nothing found.
+        let found = ui
+            .try_request::<p::SearchCount>(Some(&me), in_room.clone())
+            .await
+            .map_or(0, |total| total.count);
+        let held = found == 0;
+        if held && held_until.is_none() {
+            searched_while_held += 1;
+        } else if !held && held_until.is_none() {
+            held_until = Some(restarted.elapsed().as_secs_f64());
+            assert!(found >= before, "searched {found} of {before} once let go");
+        }
+        peak_rss = peak_rss.max(rss());
+        let asked = proxy.lines("/messages").len() - asked_before;
+        samples.push((restarted.elapsed().as_secs(), asked, indexed.map(|i| i.0)));
+        if indexed.is_some_and(|(_, complete)| complete) && held_until.is_some() {
+            break;
+        }
+        // The app stops again a while into the reading, and goes on.
+        if !stopped_again && asked >= 300 {
+            stopped_again = true;
+            eprintln!(
+                "stopped again after {asked} pages, {:.0} s",
+                restarted.elapsed().as_secs_f64()
+            );
+            backend.shutdown().await;
+            drop(ui);
+            drop(backend);
+            backend = start(&dir).await;
+            ui = Ui::connect(&backend);
+            index = ui
+                .subscribe::<p::SearchIndexStream>(Some(&me), Empty {})
+                .await;
+            let _ = ui
+                .wait(index, "the index to open again", |r| {
+                    room_indexed(&r.value, &room_id)
+                })
+                .await;
+            continue;
+        }
+        assert!(
+            restarted.elapsed() < Duration::from_secs(4 * 3600),
+            "not complete: {state}"
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    let secs = restarted.elapsed().as_secs_f64();
+    let asked = proxy.lines("/messages").len() - asked_before;
+    let (messages, _) = room_indexed(&ui.replica(index).value, &room_id).unwrap();
+    // The rate over each minute, at its highest.
+    let times: Vec<Instant> = proxy
+        .lines("/messages")
+        .into_iter()
+        .skip(asked_before)
+        .map(|(at, _)| at)
+        .collect();
+    let busiest = times
+        .iter()
+        .map(|start| {
+            times
+                .iter()
+                .filter(|at| **at >= *start && at.duration_since(*start) < Duration::from_secs(60))
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    eprintln!(
+        "{}",
+        json!({
+            "messages": total,
+            "before": before,
+            "fewest": fewest,
+            "after": messages,
+            "refused": refused.load(Ordering::SeqCst),
+            "limited": limited.load(Ordering::SeqCst),
+            "held_seconds": held_until,
+            "searches_while_held": searched_while_held,
+            "seconds": secs,
+            "pages": asked,
+            "pages_per_second": asked as f64 / secs,
+            "busiest_minute_pages": busiest,
+            "peak_rss_mib": peak_rss / 1024,
+            "samples": samples.iter().step_by(15).collect::<Vec<_>>(),
+        })
+    );
+    assert!(fewest >= before);
+    assert_eq!(messages, total, "each message once");
+    backend.shutdown().await;
+}
+
 /// How many messages a search for `filter` counts, as the UI would ask.
 async fn indexed_count(ui: &mut Ui, account: &str, filter: &p::search::SearchFilter) -> u64 {
     ui.request::<p::SearchCount>(Some(account), filter.clone())

@@ -3806,6 +3806,12 @@ async fn history(active: Arc<Active>) {
                         },
                     })
                     .await;
+                // Started again from the newest event: the walk back goes
+                // on from before what the index has instead, where that
+                // can be told.
+                if matches!(recorded, Ok(Reply::Count(1))) && matches!(job, Job::Back { .. }) {
+                    resume_back(&active, job_room(&job)).await;
+                }
                 if recorded.is_err() {
                     // The index takes no writes, as when the disk is full,
                     // and would hand out the same job at once: the fetcher
@@ -3816,6 +3822,64 @@ async fn history(active: Arc<Active>) {
             }
         }
         sleep(PAGE_PAUSE).await;
+    }
+}
+
+/// The room a job is of.
+fn job_room(job: &Job) -> &str {
+    match job {
+        Job::Back { room_id, .. } | Job::Gap { room_id, .. } => room_id,
+    }
+}
+
+/// The walk back through `room_id`'s history was started again from its
+/// newest event, its page refused: it goes on from where the history before
+/// the oldest message the index has of the room begins, as the homeserver
+/// gives that message's place (`/context`), instead of reading again the
+/// whole history the index has. The index holds everything after that
+/// message: its walk back and the stretches it filled came down to it.
+/// Where the place cannot be had, the walk reads from the newest event.
+async fn resume_back(active: &Active, room_id: &str) {
+    let oldest = match active
+        .search
+        .run(Op::OldestMessage {
+            room_id: room_id.to_owned(),
+        })
+        .await
+    {
+        Ok(Reply::Strings(oldest)) => oldest,
+        _ => return,
+    };
+    let Some(event_id) = oldest
+        .first()
+        .and_then(|id| matrix_sdk::ruma::OwnedEventId::try_from(id.as_str()).ok())
+    else {
+        return;
+    };
+    let Ok(room) = joined_room(active, room_id) else {
+        return;
+    };
+    let config = super::auth::at_once().timeout(PAGE_DEADLINE);
+    let token = match room
+        .event_with_context(&event_id, false, 0u32.into(), Some(config))
+        .await
+    {
+        Ok(context) => context.prev_batch_token,
+        Err(error) => {
+            tracing::info!(%room_id, %error, "could not find where a room's history before its index begins; read from its newest event");
+            None
+        }
+    };
+    if let Some(token) = token
+        && let Err(error) = active
+            .search
+            .change(Op::ResumeBack {
+                room_id: room_id.to_owned(),
+                token,
+            })
+            .await
+    {
+        tracing::info!(%room_id, ?error, "could not go on with a room's history from before its index; read from its newest event");
     }
 }
 

@@ -2632,7 +2632,7 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
                 refused: true,
                 gap,
             })
-            .unwrap();
+            .unwrap()
     };
     let back_token = |index: &Index| index_room(index).progress.back_token;
     // Other failures and a report given twice count nothing; a page
@@ -2657,9 +2657,21 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
     }
     assert_eq!(back_token(&index).as_deref(), Some("dead"));
     assert_eq!(index.next_job(50).unwrap(), None, "waits for its retry");
-    refused(&mut index, 200, None);
+    assert_eq!(
+        refused(&mut index, 200, None),
+        Reply::Count(1),
+        "started again"
+    );
     // From the newest event, at once, the room's index as it was.
     assert_eq!(back_token(&index), None);
+    assert_eq!(
+        index
+            .handle(Op::OldestMessage {
+                room_id: ROOM.to_owned()
+            })
+            .unwrap(),
+        Reply::Strings(ids(&["$5"]))
+    );
     assert_eq!(
         index.next_job(0).unwrap(),
         Some(Job::Back {
@@ -2685,6 +2697,18 @@ fn a_refused_page_starts_its_job_again_from_the_newest_event() {
     assert_eq!(index_room(&index).messages, 2);
     assert_eq!(find(&index, filter("zqxnewest")), ids(&["$9"]));
     assert!(find(&index, filter("zqxdeleted")).is_empty());
+    // Resuming from where the history before the index begins counts only
+    // while the walk has not moved since.
+    let resume = |index: &mut Index, token: &str| {
+        index
+            .handle(Op::ResumeBack {
+                room_id: ROOM.to_owned(),
+                token: token.to_owned(),
+            })
+            .unwrap();
+    };
+    resume(&mut index, "late");
+    assert_eq!(back_token(&index).as_deref(), Some("t2"));
 
     // A stretch to fill whose token is refused starts from the newest
     // event, back to the same head.
@@ -2759,4 +2783,51 @@ fn the_oldest_event_kept_counts_every_kind() {
             .unwrap(),
         Reply::Oldest(Some(2_000))
     );
+}
+
+/// The walk back started again from the newest event goes on from a token
+/// given for it, as long as it has not moved since.
+#[test]
+fn a_walk_started_again_can_go_on_from_a_token_given() {
+    let mut index = Index::in_memory().unwrap();
+    index.pick(ROOM, true).unwrap();
+    index
+        .apply(
+            &[Change::Message(message("$5", ROOM, ALICE, 5_000, "kept"))],
+            &[],
+            Some(&Progress::Back {
+                room_id: ROOM.to_owned(),
+                token: Some("dead".to_owned()),
+                done: false,
+                epoch: 1,
+            }),
+        )
+        .unwrap();
+    for at in 1..=REFUSALS_BEFORE_RESTART {
+        index
+            .handle(Op::JobFailed {
+                room_id: ROOM.to_owned(),
+                error: "refused".to_owned(),
+                retry_at: at,
+                refused: true,
+                gap: None,
+            })
+            .unwrap();
+    }
+    assert_eq!(index_room(&index).progress.back_token, None);
+    index
+        .handle(Op::ResumeBack {
+            room_id: ROOM.to_owned(),
+            token: "before-5".to_owned(),
+        })
+        .unwrap();
+    assert_eq!(
+        index.next_job(0).unwrap(),
+        Some(Job::Back {
+            room_id: ROOM.to_owned(),
+            token: Some("before-5".to_owned()),
+            epoch: 1,
+        })
+    );
+    assert_eq!(index_room(&index).messages, 1);
 }

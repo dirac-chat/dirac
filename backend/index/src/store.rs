@@ -514,8 +514,26 @@ impl Index {
                 retry_at,
                 refused,
                 gap,
-            } => {
-                self.job_failed(&room_id, &error, retry_at, refused, gap)?;
+            } => Reply::Count(u64::from(
+                self.job_failed(&room_id, &error, retry_at, refused, gap)?,
+            )),
+            Op::OldestMessage { room_id } => Reply::Strings(
+                self.conn
+                    .query_row(
+                        "SELECT event_id FROM messages WHERE room_id = ?1 ORDER BY ts, id LIMIT 1",
+                        [&room_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .into_iter()
+                    .collect(),
+            ),
+            Op::ResumeBack { room_id, token } => {
+                self.conn.execute(
+                    "UPDATE rooms SET back_token = ?2 WHERE room_id = ?1 AND picked = 1 \
+                     AND back_state < 2 AND back_token IS NULL",
+                    params![room_id, token],
+                )?;
                 Reply::Done
             }
             Op::Oldest { room_id } => Reply::Oldest(self.oldest(&room_id)?),
@@ -1111,7 +1129,8 @@ impl Index {
         retry_at: u64,
         refused: bool,
         gap: Option<i64>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
+        let mut restarted = false;
         let tx = self.conn.transaction()?;
         let counted = tx.execute(
             "UPDATE rooms SET failures = failures + 1, error = ?2, retry_at = ?3 \
@@ -1142,11 +1161,13 @@ impl Index {
                     [room_id],
                 )?;
                 tx.execute("DELETE FROM meta WHERE key = ?1", [&key])?;
+                restarted = true;
             } else {
                 set_meta_in(&tx, &key, &refusals.to_string())?;
             }
         }
-        tx.commit()
+        tx.commit()?;
+        Ok(restarted)
     }
 
     /// See [`Op::Oldest`].
