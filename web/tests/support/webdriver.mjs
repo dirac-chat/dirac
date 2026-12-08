@@ -68,6 +68,7 @@ export const webdriver = (origin) => {
         },
         click: (element) => call('POST', s(`/element/${element}/click`), {}),
         type: (element, text) => call('POST', s(`/element/${element}/value`), { text }),
+        attribute: (element, name) => call('GET', s(`/element/${element}/attribute/${name}`)),
         screenshot: async () => Buffer.from(await call('GET', s('/screenshot')), 'base64'),
         url: () => call('GET', s('/url')),
       };
