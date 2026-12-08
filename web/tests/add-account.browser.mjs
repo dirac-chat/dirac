@@ -11,7 +11,8 @@
 // back, a login canceled while the homeserver's answer is on its way (and
 // its device on the homeserver is signed out again), and a Cancel in one tab
 // while another tab signs in. Going elsewhere while the new account gets its
-// rooms keeps the user there. No login token is left anywhere the browser
+// rooms keeps the user there, and an account the list names late still
+// opens. No login token is left anywhere the browser
 // keeps things. It needs a homeserver and four accounts; see the README.
 // `ADD_ACCOUNT_SCREENSHOTS` names a directory for pictures of the dialog at
 // desktop and phone width, light and dark.
@@ -672,6 +673,62 @@ const wentElsewhere = async (gate, syncHolds) => {
 };
 
 /**
+ * The account list names the new account a while after its sign-in
+ * answered, as on a busy device (the answer comes from the account's worker,
+ * the list from the hub): the account opens all the same once it is listed,
+ * where the dialog once stayed open for good.
+ */
+const listLate = async () => {
+  const [first, , , target] = accounts;
+  const theirs = await (
+    await device(homeserver, target)
+  ).createRoom({ name: 'Listed late', preset: 'public_chat' });
+  const { context, page } = await newContext([homeserver]);
+  // What the hub sends of its lists waits, while the page says so.
+  await context.addInitScript(() => {
+    const scope = /** @type {any} */ (window);
+    const Real = window.SharedWorker;
+    if (!Real) return;
+    scope.SharedWorker = function SharedWorker(/** @type {any} */ url, /** @type {any} */ options) {
+      const worker = new Real(url, options);
+      const name = typeof options === 'string' ? options : options?.name;
+      if (name === 'dirac-hub') {
+        const { port } = worker;
+        let handler = null;
+        port.addEventListener('message', (event) => {
+          const hold = scope.diracTestHoldHubDiffs;
+          if (hold && event.data?.t === 'diff') setTimeout(() => handler?.(event), hold);
+          else handler?.(event);
+        });
+        Object.defineProperty(port, 'onmessage', {
+          get: () => handler,
+          set: (next) => {
+            handler = next;
+            port.start();
+          },
+        });
+      }
+      return worker;
+    };
+  });
+  try {
+    await firstLogin(page, first);
+    const dialog = await openAddAccount(page);
+    await page.evaluate(() => {
+      /** @type {any} */ (window).diracTestHoldHubDiffs = 4000;
+    });
+    await signIn(dialog, target);
+    await row(page, theirs).waitFor(PATIENCE);
+    await page.getByTestId('add-account').waitFor({ state: 'detached', ...PATIENCE });
+  } catch (error) {
+    await explain([page]);
+    throw error;
+  } finally {
+    await context.close();
+  }
+};
+
+/**
  * Two tabs with Add Account open: one is left (by Back) while the other
  * signs in. The account the other tab signed in stays signed in.
  */
@@ -768,6 +825,7 @@ const cases = {
   leftInFlight: () => leftInFlight(gate, holds),
   twoTabs: () => twoTabs(gate, holds),
   wentElsewhere: () => wentElsewhere(gate, syncHolds),
+  listLate: () => listLate(),
 };
 try {
   for (const [name, runCase] of Object.entries(cases)) {
@@ -792,6 +850,7 @@ try {
       leftInFlight: true,
       twoTabs: true,
       wentElsewhere: true,
+      listLate: true,
       otherServer: withOther,
       screenshots: !!screenshots,
     })

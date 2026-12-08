@@ -93,7 +93,14 @@ export const ssoGate = async (upstream, account, { holdLogin, holdSync } = {}) =
         // eslint-disable-next-line no-restricted-syntax
         for await (const chunk of incoming) chunks.push(chunk);
         const body = Buffer.concat(chunks);
+        // A sync whose page went away while it waited goes nowhere: nothing
+        // is left open behind it.
+        let gone = false;
+        outgoing.once('close', () => {
+          gone = true;
+        });
         if (/"conn_id"\s*:\s*"room-list"/.test(body.toString())) await sleep(syncHold);
+        if (gone) return;
         const request = http.request(
           target,
           {

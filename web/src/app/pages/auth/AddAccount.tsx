@@ -334,13 +334,22 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
     ({ account, switched, sessionLeft }: SignedIn) => {
       const mine = attempt.current;
       if (!mine || mine.canceled || openingFor.current === account) return;
-      // A sign-in of an attempt given up is not this one's to open (its own
-      // end signs it out again).
-      if (!switched && `pending:${backend.accounts.get(account)?.slot}` !== mine.taken) return;
       openingFor.current = account;
       setFailure(undefined);
       const run = async () => {
-        if (!switched) await waitForAccount(backend, account);
+        if (!switched) {
+          // The account list names the account by its user a moment after
+          // the sign-in answered (the account's worker answers, the list
+          // comes from another): waited for, never taken for a sign-in of
+          // someone else's.
+          await waitForAccount(backend, account);
+          // A sign-in of an attempt given up is not this one's to open (its
+          // own end signs it out again).
+          if (`pending:${backend.accounts.get(account)?.slot}` !== mine.taken) {
+            openingFor.current = undefined;
+            return;
+          }
+        }
         // Given up while the account started: signed out again by that.
         if (mine.canceled || attempt.current !== mine) return;
         opening.current = true;
