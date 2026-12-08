@@ -33,15 +33,16 @@ export const onEnterOrSpace =
     }
   };
 
+/**
+ * For a dialog's or a menu's `escapeDeactivates`: Escape closes it, also
+ * from one of its text fields, and goes no further (the room behind is not
+ * read). It stays open when the Escape was already taken inside it: a field
+ * that closed its own suggestion list (and prevented the default), or a rich
+ * text editor, which cancels an edit or a reply itself.
+ */
 export const stopPropagation = (evt: KeyboardEvent): boolean => {
-  const ae = document.activeElement;
-  const editableActiveElement = ae
-    ? ae.nodeName.toLowerCase() === 'input' ||
-      ae.nodeName.toLowerCase() === 'textarea' ||
-      ae.getAttribute('contenteditable') === 'true'
-    : false;
-
-  if (editableActiveElement) return false;
+  if (evt.defaultPrevented) return false;
+  if (document.activeElement?.getAttribute('contenteditable') === 'true') return false;
 
   evt.stopPropagation();
   return true;

@@ -37,6 +37,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ### Fixed
 
+- Escape closes a dialog or menu also while you type in one of its fields, such as Invite, Report, Join with Address, Add Account, the room and space settings and the emoji board's search; an open list of suggestions closes first.
 - Dirac builds on Windows and macOS with the new sign-in verification screen.
 
 - On a phone, the room list beside the rail no longer shifts sideways out of place, and a room slid aside lets go of the keyboard.

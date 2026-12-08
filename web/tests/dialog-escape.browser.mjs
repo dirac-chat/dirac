@@ -1,0 +1,222 @@
+// Escape in a dialog's text field, on a desktop, against a real homeserver:
+// it closes the dialog (Invite, Report, Join with Address, Add Account, Room
+// and Space Settings while their name is edited, Jump to Time) and the emoji
+// board, as it does with the focus anywhere else in them; a field's open
+// suggestion list closes first and the dialog with the next Escape. Escape
+// there never reads the room behind (the room's own reads are held, so that
+// only Escape could read it). It needs what the `app` suite needs; see the
+// README.
+import assert from 'node:assert/strict';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, goOnUnverified } from './support/homeserver.mjs';
+import { installReadControls } from './support/readControls.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 3) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and three DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const PATIENCE = { timeout: 60_000 };
+const SETTLE = 1500;
+const pause = (ms) =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+const me = await device(homeserver, accounts[0]);
+const friend = await device(homeserver, accounts[1]);
+const contact = await device(homeserver, accounts[2]);
+// The room behind every dialog, with a message to report and one unread.
+const roomId = await me.createRoom({ name: 'Escape Hatch', preset: 'public_chat' });
+await friend.join(roomId);
+await friend.send(roomId, 'Something to report');
+// A space, for its settings.
+const spaceId = await me.createRoom({
+  name: 'Escape Space',
+  preset: 'private_chat',
+  creation_content: { type: 'm.space' },
+});
+await me.setState(spaceId, 'm.space.child', roomId, { via: [me.server] });
+// A direct chat with someone not in the room: Invite suggests them.
+const chat = await contact.createRoom({
+  is_direct: true,
+  preset: 'trusted_private_chat',
+  invite: [me.userId],
+});
+await me.join(chat);
+await me.setAccountData('m.direct', { [contact.userId]: [chat] });
+await contact.send(chat, 'Hello there');
+
+const browser = await launchBackendBrowser(process.env.BACKEND_TEST_BROWSER ?? 'chromium');
+const errors = [];
+try {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 } });
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [homeserver],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  await context.addInitScript(installReadControls);
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(error.message));
+  await goOnUnverified(page);
+  await page.goto(`${base}/#/login/${encodeURIComponent(homeserver)}/`);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+
+  const controls = (name, ...args) =>
+    page.evaluate(
+      ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+      [name, args]
+    );
+  const roomReads = async () =>
+    (await controls('reads')).filter(
+      (read) => read.roomId === roomId && read.method === 'room.markRead'
+    ).length;
+  // What `overlayOpen` (utils/dom.ts) counts: anything in the portal but a
+  // tooltip.
+  const overlays = () =>
+    page.evaluate(
+      () =>
+        Array.from(document.getElementById('portalContainer')?.children ?? []).filter(
+          (child) =>
+            !child.matches('[role="tooltip"]') &&
+            !(child.children.length === 1 && child.firstElementChild?.matches('[role="tooltip"]'))
+        ).length
+    );
+  const header = page.locator('header').filter({ has: page.getByTestId('room-title') });
+  const openRoom = async () => {
+    await page.evaluate((id) => {
+      window.location.hash = `#/home/${encodeURIComponent(id)}`;
+    }, roomId);
+    await page.getByText('Something to report').first().waitFor(PATIENCE);
+    await pause(SETTLE);
+  };
+  const fromMenu = async (item) => {
+    await header.getByRole('button', { name: 'More options' }).click();
+    await page.getByText(item, { exact: true }).last().click();
+  };
+  const edit = () =>
+    page
+      .locator('#portalContainer')
+      .getByRole('button', { name: 'Edit', exact: true })
+      .first()
+      .click();
+
+  const cases = {
+    Invite: async () => fromMenu('Invite'),
+    'Jump to Time': async () => fromMenu('Jump to Time'),
+    'Room Settings': async () => {
+      await fromMenu('Room Settings');
+      await edit();
+    },
+    Report: async () => {
+      await page.getByText('Something to report').first().click({ button: 'right' });
+      await page.getByText('Report', { exact: true }).last().click();
+    },
+    'Join with Address': async () => {
+      await page.getByTestId('create-tab').first().click();
+      await page.getByText('Join with Address', { exact: true }).last().click();
+    },
+    'Add Account': async () => page.getByTestId('add-account-tab').click(),
+    'Space Settings': async () => {
+      await page
+        .getByTestId('client-rail')
+        .getByRole('button', { name: 'Escape Space' })
+        .first()
+        .click({ button: 'right' });
+      await page.getByText('Space Settings', { exact: true }).last().click();
+      await edit();
+    },
+    'emoji board': async () => page.getByRole('button', { name: /emoji/i }).last().click(),
+  };
+
+  await openRoom();
+  await controls('holdReads');
+  const results = {};
+  for (const [name, open] of Object.entries(cases)) {
+    // eslint-disable-next-line no-await-in-loop
+    await openRoom();
+    // eslint-disable-next-line no-await-in-loop
+    const readsBefore = await roomReads();
+    // eslint-disable-next-line no-await-in-loop
+    await open().catch(async (error) => {
+      await page.screenshot({ path: `tmp/dialog-escape-${name.replace(/ /g, '-')}.png` });
+      throw error;
+    });
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(async () => (await overlays()) > 0, `${name} opens`);
+    const field = page
+      .locator(
+        '#portalContainer input:visible:not([type="checkbox"]):not([type="radio"]), #portalContainer textarea:visible'
+      )
+      .first();
+    // eslint-disable-next-line no-await-in-loop
+    const hasField = (await field.count()) > 0;
+    if (hasField) {
+      // eslint-disable-next-line no-await-in-loop
+      await field.click();
+      assert.ok(
+        // eslint-disable-next-line no-await-in-loop
+        await field.evaluate((element) => element === document.activeElement),
+        `${name}: the field has the focus`
+      );
+    }
+    // eslint-disable-next-line no-await-in-loop
+    await page.keyboard.press('Escape');
+    // eslint-disable-next-line no-await-in-loop
+    await eventually(async () => (await overlays()) === 0, `${name} closes on Escape`);
+    // eslint-disable-next-line no-await-in-loop
+    await pause(SETTLE);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await roomReads(), readsBefore, `${name}: Escape read the room behind`);
+    results[name] = hasField ? 'closed from its field' : 'closed';
+  }
+
+  // A field's open suggestions close first, the dialog with the next Escape.
+  await openRoom();
+  await fromMenu('Invite');
+  const userId = page.locator('input[name="userIdInput"]');
+  await userId.waitFor(PATIENCE);
+  await userId.pressSequentially(contact.userId.slice(1, 8), { delay: 50 });
+  const localpart = contact.userId.slice(1, contact.userId.indexOf(':'));
+  const suggestion = page
+    .locator('#portalContainer')
+    .getByRole('button', { name: new RegExp(localpart) });
+  await suggestion.first().waitFor(PATIENCE);
+  await page.keyboard.press('Escape');
+  await suggestion.first().waitFor({ state: 'detached', ...PATIENCE });
+  await pause(SETTLE);
+  assert.ok((await overlays()) > 0, 'the first Escape closed the suggestions only');
+  await page.keyboard.press('Escape');
+  await eventually(async () => (await overlays()) === 0, 'Invite closes on the second Escape');
+  results['Invite suggestions'] = 'suggestions, then the dialog';
+  await controls('releaseReads');
+
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify(results));
+  await context.close();
+} finally {
+  await browser.close();
+}
+
+/** Waits until `check` returns true, or fails with `what`. */
+async function eventually(check, what) {
+  const until = Date.now() + PATIENCE.timeout;
+  // eslint-disable-next-line no-restricted-syntax
+  for (;;) {
+    // eslint-disable-next-line no-await-in-loop
+    if (await check()) return;
+    assert.ok(Date.now() < until, what);
+    // eslint-disable-next-line no-await-in-loop
+    await pause(200);
+  }
+}
