@@ -126,6 +126,10 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - After you verify a new sign-in, messages in the rooms you open are readable as soon as their keys come from your key backup, also with a large backup, while the homeserver asks Dirac to slow down, or after your key backup was replaced, instead of showing "no key on this device" until you reload or open the room again.
 - Right after you delete your key backup, changing your Recovery Key works, where it could fail until Dirac was restarted.
 - Restoring your key backup goes on when the homeserver briefly fails to answer, instead of starting over from the beginning, so a finished restore is not run again when you reload and the message keys status in the sidebar ends by itself.
+- A restore of your key backup that a reload or a closed window interrupts goes on where it was, instead of reading every key again.
+- A restore of your key backup counts as finished only once the homeserver has sent every key the backup holds; when it sends only part of them, the restore is tried again instead of leaving the rest of your messages unreadable. An automatic restore also no longer counts as finished when your trust in the device that signed the backup ends during it.
+- Restore Backup in Settings > Devices no longer waits forever when you press it just as Dirac checks the backup by itself.
+- On desktop and Android, a message key that your key backup once filed under the wrong room no longer keeps a corrected copy from being restored.
 - Settings > About lists Cinny and its license in Credits.
 - The desktop app opens in your theme from its first frame, with no white or gray window before Dirac appears, and so does the single sign-on window.
 - On Android, the splash screen, the window before Dirac appears and the status and navigation bar icons follow your theme, also when it differs from the system's and when you change it while Dirac is open. On Android 10 to 12 the splash screen is drawn in the system's theme.

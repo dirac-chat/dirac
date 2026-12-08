@@ -186,11 +186,52 @@ impl Restoring {
         self.status.set_if_not_eq(RestoreStatus::Failed);
     }
 
+    /// Whose turn a restore asked for is: the outcome of one that ran while
+    /// it waited, or its own turn, once no restore holds the lock. A lock
+    /// held without a restore running (the automatic restore looking at what
+    /// was restored, and finding nothing to do) gives its turn when it lets
+    /// go, without an outcome.
+    async fn take_turn(&self) -> Turn<'_> {
+        let mut done = self.done.subscribe();
+        done.mark_unchanged();
+        if let Ok(lock) = self.lock.try_lock() {
+            return Turn::Run(lock);
+        }
+        let outcome = |done: &tokio::sync::watch::Receiver<Option<Result<RestoredBackup>>>| {
+            Turn::Outcome(done.borrow().clone().unwrap_or_else(|| {
+                Err(BackendError::internal(
+                    "the restore under way ended without an outcome",
+                ))
+            }))
+        };
+        tokio::select! {
+            changed = done.changed() => match changed {
+                Ok(()) => outcome(&done),
+                Err(_) => Turn::Outcome(Err(BackendError::internal("the restore under way was dropped"))),
+            },
+            lock = self.lock.lock() => {
+                // A restore that ended just as the lock came free is taken.
+                if done.has_changed().unwrap_or(false) {
+                    outcome(&done)
+                } else {
+                    Turn::Run(lock)
+                }
+            }
+        }
+    }
+
     pub(super) fn check_failed(&self) {
         if let Ok(_lock) = self.lock.try_lock() {
             self.failed();
         }
     }
+}
+
+/// What a restore asked for gets: the outcome of the one that ran meanwhile,
+/// or the turn to run.
+enum Turn<'a> {
+    Outcome(Result<RestoredBackup>),
+    Run(tokio::sync::MutexGuard<'a, ()>),
 }
 
 /// What a restore came to, as the protocol says it; whether it may be tried
@@ -572,17 +613,9 @@ impl Active {
     /// time: a request made while one runs, asked for or automatic, gets
     /// that one's outcome, and one made after it fetches again.
     pub(super) async fn restore_backup(&self) -> Result<RestoredBackup> {
-        let mut done = self.restoring.done.subscribe();
-        done.mark_unchanged();
-        let Ok(_restoring) = self.restoring.lock.try_lock() else {
-            return match done.changed().await {
-                Ok(()) => done.borrow().clone().unwrap_or_else(|| {
-                    Err(BackendError::internal(
-                        "the restore under way ended without an outcome",
-                    ))
-                }),
-                Err(_) => Err(BackendError::internal("the restore under way was dropped")),
-            };
+        let _restoring = match self.restoring.take_turn().await {
+            Turn::Outcome(outcome) => return outcome,
+            Turn::Run(lock) => lock,
         };
         let run = self.run_restore(RestorePolicy::MatchingKey).await;
         if let Err(error) = run.recorded {
@@ -981,6 +1014,57 @@ fn incomplete_restores_keep_the_failure_visible() {
     );
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn a_restore_asked_for_runs_when_the_lock_is_let_go_without_an_outcome() {
+    use std::time::Duration;
+    let restoring = Restoring::default();
+
+    // The automatic restore holds the lock, finds nothing to do and lets go.
+    let held = restoring.lock.lock().await;
+    let turn = restoring.take_turn();
+    tokio::pin!(turn);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut turn)
+            .await
+            .is_err()
+    );
+    drop(held);
+    let turn = tokio::time::timeout(Duration::from_secs(1), turn)
+        .await
+        .expect("the request takes its turn");
+    assert!(matches!(turn, Turn::Run(_)));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_restore_asked_for_takes_the_outcome_of_the_one_running() {
+    use std::time::Duration;
+    let restoring = Restoring::default();
+    let held = restoring.lock.lock().await;
+    let turn = restoring.take_turn();
+    tokio::pin!(turn);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut turn)
+            .await
+            .is_err()
+    );
+    let restored = RestoredBackup {
+        total: 3,
+        imported: 2,
+        skipped: 1,
+        failed: 0,
+    };
+    restoring.done.send_replace(Some(Ok(restored)));
+    drop(held);
+    let turn = tokio::time::timeout(Duration::from_secs(1), turn)
+        .await
+        .expect("the request takes the outcome");
+    assert!(
+        matches!(turn, Turn::Outcome(Ok(outcome)) if outcome.total == 3 && outcome.imported == 2)
+    );
+}
+
 /// What a restore brought, as the protocol says it.
 fn restored_backup(restore: &BackupRestore) -> RestoredBackup {
     RestoredBackup {
@@ -1007,6 +1091,9 @@ fn restore_error(error: RestoreError) -> BackendError {
         RestoreError::Changed => BackendError::bad_request(
             "the key backup changed while it was being restored; try again",
         ),
+        RestoreError::Incomplete { read, listed } => BackendError::internal(format!(
+            "the homeserver sent {read} of the {listed} keys of the backup; try again"
+        )),
         RestoreError::Malformed(error) => {
             BackendError::internal(format!("fetching keys from the backup: {error}"))
         }

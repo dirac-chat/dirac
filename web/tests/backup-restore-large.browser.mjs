@@ -123,6 +123,8 @@ const downloads = [];
 /** The restore's checks of the backup's version, and those failed once. */
 const REFUSED_CHECKS = [1, 3, 6];
 let checks = 0;
+/** The room keys the second device uploads to the backup. */
+let uploadedKeys = 0;
 const upstreamAgent = new http.Agent();
 const gate = http.createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
@@ -188,6 +190,22 @@ const gate = http.createServer((request, response) => {
   );
   forwarded.on('error', () => response.destroy());
   response.on('close', () => forwarded.destroy());
+  if (request.method === 'PUT' && /\/room_keys\/keys$/.test(url.pathname)) {
+    const chunks = [];
+    request.on('data', (chunk) => chunks.push(chunk));
+    request.on('end', () => {
+      const body = Buffer.concat(chunks);
+      try {
+        Object.values(JSON.parse(body.toString()).rooms ?? {}).forEach(({ sessions }) => {
+          uploadedKeys += Object.keys(sessions ?? {}).length;
+        });
+      } catch {
+        uploadedKeys += 1;
+      }
+      forwarded.end(body);
+    });
+    return;
+  }
   request.pipe(forwarded);
 });
 await new Promise((resolve) => {
@@ -396,6 +414,9 @@ const run = async () => {
   await second.getByTestId('account-tab').waitFor(PATIENCE);
   await second.waitForTimeout(15_000);
   assert.equal(downloads.length, 1, 'no second restore after a reload');
+  // The keys restored from the backup are not uploaded to it again.
+  console.log('Large backup: room keys uploaded by the second device', uploadedKeys);
+  assert.ok(uploadedKeys <= ROOMS.length * 2, `${uploadedKeys} room keys were uploaded again`);
   assert.equal(await loading.count(), 0, 'no message keys status after a reload');
   assert.deepEqual(errors, []);
 };
