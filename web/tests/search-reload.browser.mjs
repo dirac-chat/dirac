@@ -26,6 +26,7 @@ if (!homeserver || accounts.length < 1) {
   process.exit(0);
 }
 const TOTAL = Number(process.env.SEARCH_RELOAD_MESSAGES ?? 3000);
+const PAGE_SIZE = 100;
 /** How long the homeserver takes over each page of history the index asks for. */
 const PAGE_MS = 1_000;
 
@@ -34,7 +35,9 @@ const browser = await launchBackendBrowser(browserName);
 
 const PATIENCE = { timeout: 60_000 };
 /** Long enough for the whole room's history. */
-const HISTORY_PATIENCE = { timeout: 600_000 };
+const HISTORY_PATIENCE = {
+  timeout: Math.max(600_000, Math.ceil(TOTAL / PAGE_SIZE) * PAGE_MS * 2),
+};
 
 const errors = [];
 const consoleLines = [];
@@ -96,7 +99,11 @@ const run = async () => {
   gate = await syncGate(homeserver, {
     waitForRequest: (method, url) => {
       const path = decodeURIComponent(url.pathname);
-      if (method !== 'GET' || !path.endsWith(roomPath) || url.searchParams.get('limit') !== '100') {
+      if (
+        method !== 'GET' ||
+        !path.endsWith(roomPath) ||
+        url.searchParams.get('limit') !== String(PAGE_SIZE)
+      ) {
         return undefined;
       }
       if (!holdNext) return pause(PAGE_MS);
@@ -215,7 +222,18 @@ const run = async () => {
   // 1. A page of history on its way to the index.
   holdNext = true;
   await eventually(() => held, PATIENCE);
-  last = await count();
+  // The settings can still be rendering the preceding page's count.
+  last = await watch(await count(), 'before the live sync');
+  // A sync can write a new event and its deletion while the independent
+  // history request is held. Neither sync should advance that request.
+  const concurrent = await outside.send(log, 'An entry added while a history page is held');
+  await eventually(async () => (await count()).messages === last.messages + 1, PATIENCE);
+  await outside.put(
+    `/rooms/${encodeURIComponent(log)}/redact/${encodeURIComponent(concurrent)}/concurrent-sync`,
+    {}
+  );
+  await eventually(async () => (await count()).messages === last.messages, PATIENCE);
+  console.log('a live message and its deletion applied while the history response was held');
   await reload();
   last = await check('a page on its way', last);
 
