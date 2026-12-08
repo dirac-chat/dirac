@@ -405,14 +405,16 @@ impl AccountKnown {
         new
     }
 
-    /// Takes every invitation there now as seen.
+    /// Takes every invitation there now as seen, with those seen before
+    /// (an invitation a push told, which the rooms may not show yet).
     fn see_invites(&mut self) {
-        self.seen_invites = self
+        let invited: Vec<String> = self
             .rooms
             .iter()
             .filter(|(_, room)| room.invited)
             .map(|(id, _)| id.clone())
             .collect();
+        self.seen_invites.extend(invited);
     }
 
     /// The room was read or left: what was announced of it is old news, and
@@ -653,6 +655,12 @@ fn decide(
 /// What names `account` beside its notifications: nothing while it is the
 /// only account followed; its display name otherwise, or its Matrix ID
 /// where another account has the same display name.
+/// Whether the backend told an invitation (from a push) rather than a
+/// message.
+fn is_invitation(notification: &Notification) -> bool {
+    notification.event_type == "m.room.member" && notification.content["membership"] == "invite"
+}
+
 fn account_label(state: &State, account: &str) -> Option<String> {
     if state.accounts.len() < 2 {
         return None;
@@ -683,6 +691,7 @@ fn message(
         account_label: account_label(state, account),
         room_name: room
             .map(|room| room.name.clone())
+            .or_else(|| notification.room_name.clone())
             .filter(|name| !name.trim().is_empty()),
         direct: room.is_some_and(|room| room.direct),
         unread: room.map(|room| room.count).unwrap_or(0).max(1),
@@ -1491,6 +1500,9 @@ impl Notifier {
     /// acknowledged too; a post Android refused is not, so that a push of it
     /// is handed over again.
     async fn consider(&self, account: &str, notification: &Notification) {
+        if is_invitation(notification) {
+            return self.consider_invitation(account, notification).await;
+        }
         let _turn = self.turn.lock().await;
         self.keep_settings();
         self.pay_owed().await;
@@ -1525,6 +1537,66 @@ impl Notifier {
             }
             Decision::Seen => self.record(&slot, &notification.event_id, now, false),
             Decision::Skip => {}
+        }
+        self.ack(account, vec![notification.event_id.clone()], Vec::new());
+    }
+
+    /// Shows an invitation a push told (the account did not sync), as the
+    /// account's invitations, unless it was shown already, from the push or
+    /// from the rooms; recorded, then acknowledged, as a message is.
+    async fn consider_invitation(&self, account: &str, notification: &Notification) {
+        let _turn = self.turn.lock().await;
+        let now = now_ms();
+        let shown = {
+            let mut state = self.state.lock().unwrap();
+            let enabled = state.settings.enabled;
+            let label = account_label(&state, account);
+            let shown_before = |state: &State, slot: &str| {
+                state
+                    .ledger
+                    .get(slot, &notification.event_id, now)
+                    .is_some()
+            };
+            match state.accounts.get(account).map(|known| known.slot.clone()) {
+                None => return,
+                Some(slot) if !enabled || shown_before(&state, &slot) => Err(()),
+                Some(slot) => {
+                    let known = state.accounts.get_mut(account).expect("followed");
+                    if known.seen_invites.insert(notification.room_id.clone()) {
+                        let name = known
+                            .rooms
+                            .get(&notification.room_id)
+                            .map(|room| room.name.clone())
+                            .or_else(|| notification.room_name.clone())
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or_else(|| notification.room_id.clone());
+                        Ok((
+                            slot,
+                            Shown::Invites {
+                                account: account.to_owned(),
+                                account_name: known.name.clone(),
+                                account_label: label,
+                                new: vec![name],
+                            },
+                        ))
+                    } else {
+                        Err(())
+                    }
+                }
+            }
+        };
+        // Not to be shown (off, or shown already): only acknowledged.
+        if let Ok((slot, shown)) = shown {
+            let settings = self.settings();
+            if let Err(error) = self.output.show(&shown, settings).await {
+                tracing::warn!("an invitation was not shown: {error}");
+                // Shown by the next push of it.
+                if let Some(known) = self.state.lock().unwrap().accounts.get_mut(account) {
+                    known.seen_invites.remove(&notification.room_id);
+                }
+                return;
+            }
+            self.record(&slot, &notification.event_id, now, false);
         }
         self.ack(account, vec![notification.event_id.clone()], Vec::new());
     }

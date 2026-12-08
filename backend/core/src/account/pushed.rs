@@ -50,7 +50,9 @@ use matrix_sdk::{
     config::RequestConfig,
     deserialized_responses::{EncryptionInfo, TimelineEvent},
     ruma::{
-        EventId, OwnedEventId, OwnedRoomId, RoomId, events::AnySyncTimelineEvent, serde::Raw,
+        EventId, OwnedEventId, OwnedRoomId, OwnedUserId, RoomId,
+        events::{AnySyncTimelineEvent, room::member::StrippedRoomMemberEvent},
+        serde::Raw,
         time::Instant,
     },
 };
@@ -181,7 +183,14 @@ pub(crate) struct Pushes {
     /// last written.
     posted_gen: AtomicU64,
     posted_saved: AtomicU64,
+    /// The invitations pushes told, the newest, to tell again for a push
+    /// handed over again before a notifier acknowledged them: an
+    /// invitation has no event this device can fetch again.
+    invites: Mutex<std::collections::VecDeque<Notification>>,
 }
+
+/// How many invitations told by a push are kept to tell again.
+const INVITES_KEPT: usize = 64;
 
 /// A subscriber that acknowledges, for as long as it is held.
 pub(crate) struct Acknowledger(Arc<AtomicUsize>);
@@ -207,6 +216,7 @@ impl Pushes {
             acknowledgers: Default::default(),
             acked: Default::default(),
             wake: Default::default(),
+            invites: Default::default(),
             posted: Default::default(),
             posted_loaded: Default::default(),
             posted_changed: Default::default(),
@@ -618,7 +628,7 @@ enum Fresh {
     Redacted,
     /// From someone ignored.
     FilteredOut,
-    Invite,
+    Invite(Raw<StrippedRoomMemberEvent>),
     /// The homeserver answered that the event is gone or not to be seen
     /// (a room left since, say): nothing is owed for it.
     Refused,
@@ -783,7 +793,11 @@ impl Active {
         }
         let room_id = room_id.clone();
         let remaining = deadline.saturating_duration_since(Instant::now());
-        match matrix_sdk::timeout::timeout(self.replay(id, &room_id), remaining).await {
+        let replayed = match self.invitation_again(id).await {
+            Some(replayed) => Ok(replayed),
+            None => matrix_sdk::timeout::timeout(self.replay(id, &room_id), remaining).await,
+        };
+        match replayed {
             Ok(Ok(Replayed::Told)) => Some(self.acknowledged(id, deadline).await),
             Ok(Ok(Replayed::Nothing)) => Some(PushOutcome::Nothing),
             Ok(Ok(Replayed::Withdraw)) => {
@@ -843,7 +857,7 @@ impl Active {
             Fresh::FilteredOut | Fresh::Refused => {
                 return Ok(Replayed::Withdraw);
             }
-            Fresh::Invite => return Ok(Replayed::Nothing),
+            Fresh::Invite(_) => return Ok(Replayed::Nothing),
             Fresh::Failed(outcome) => return Err(outcome),
         };
         let event = TimelineEvent::from_plaintext(raw);
@@ -1224,10 +1238,9 @@ impl Active {
             }
             // From someone ignored, or refused (kept, the push would hold
             // its account's later ones): what an earlier run of the process
-            // told of it goes. An invitation is told by the invitations
-            // themselves.
+            // told of it goes. An invitation is told as one.
             Fresh::FilteredOut | Fresh::Refused => return Fetched::Withdraw,
-            Fresh::Invite => return Fetched::Nothing,
+            Fresh::Invite(raw) => return self.invitation(room_id, event_id, &raw).await,
             Fresh::Failed(outcome) => return Fetched::Failed(outcome),
         };
         let event = TimelineEvent::from_plaintext(raw.clone());
@@ -1319,7 +1332,7 @@ impl Active {
         let fetched = match client.get_notification(room_id, event_id).await {
             Ok(NotificationStatus::Event(item)) => match item.raw_event {
                 RawNotificationEvent::Timeline(raw) => Some((raw, item.encryption_info)),
-                RawNotificationEvent::Invite(_) => return Fresh::Invite,
+                RawNotificationEvent::Invite(raw) => return Fresh::Invite(raw),
             },
             Ok(NotificationStatus::EventRedacted) => return Fresh::Redacted,
             Ok(NotificationStatus::EventFilteredOut) => return Fresh::FilteredOut,
@@ -1378,6 +1391,126 @@ impl Active {
             room,
             fresh: client.get_room(room_id),
         }
+    }
+
+    /// Tells an invitation a push brought: while the account does not sync,
+    /// nothing else would until it does (with the sync running, the
+    /// account's invitations tell it). Not one from someone ignored, nor of
+    /// a room the account is in by now.
+    async fn invitation(
+        &self,
+        room_id: &OwnedRoomId,
+        event_id: &OwnedEventId,
+        raw: &Raw<StrippedRoomMemberEvent>,
+    ) -> Fetched {
+        if matches!(self.sync.state().get(), State::Running) {
+            return Fetched::Nothing;
+        }
+        if self
+            .client
+            .get_room(room_id)
+            .is_some_and(|room| room.state() != RoomState::Invited)
+        {
+            return Fetched::Nothing;
+        }
+        let Ok(client) = notification_client(self).await else {
+            return Fetched::Failed(failed(
+                ErrorCode::Internal,
+                "could not set up the notification client",
+            ));
+        };
+        let Some(room) = client
+            .get_room(room_id)
+            .filter(|room| room.state() == RoomState::Invited)
+        else {
+            return Fetched::Nothing;
+        };
+        let Ok(Some(inviter)) = raw.get_field::<OwnedUserId>("sender") else {
+            return Fetched::Failed(failed(
+                ErrorCode::Internal,
+                "an invitation without its sender",
+            ));
+        };
+        if inviter == self.user_id || self.client.is_user_ignored(&inviter).await {
+            return Fetched::Nothing;
+        }
+        let sender_name = match room.invite_details().await {
+            Ok(details) => details
+                .inviter
+                .and_then(|member| member.display_name().map(str::to_owned)),
+            Err(_) => None,
+        };
+        let room_name = match room.display_name().await {
+            Ok(matrix_sdk::RoomDisplayName::Empty | matrix_sdk::RoomDisplayName::EmptyWas(_))
+            | Err(_) => None,
+            Ok(name) => Some(name.to_string()),
+        };
+        let mut content = serde_json::json!({ "membership": "invite" });
+        if raw
+            .get_field::<serde_json::Value>("content")
+            .ok()
+            .flatten()
+            .is_some_and(|c| c["is_direct"] == true)
+        {
+            content["is_direct"] = true.into();
+        }
+        let notification = Notification {
+            room_id: room_id.to_string(),
+            event_id: event_id.to_string(),
+            sender: inviter.to_string(),
+            sender_name,
+            event_type: "m.room.member".to_owned(),
+            content,
+            sound: false,
+            highlight: false,
+            matched: None,
+            ts: raw.get_field::<u64>("origin_server_ts").ok().flatten(),
+            shield: None,
+            seq: None,
+            room_name,
+        };
+        {
+            let mut invites = self.pushes.invites.lock().unwrap();
+            invites.retain(|kept| kept.event_id != notification.event_id);
+            invites.push_back(notification.clone());
+            if invites.len() > INVITES_KEPT {
+                invites.pop_front();
+            }
+        }
+        let telling = super::notifications::tell(self, notification, true);
+        let told = self.told.lock().unwrap().was_told(event_id);
+        fetched_of(Some(telling), told)
+    }
+
+    /// An invitation a push told and no notifier acknowledged, told again
+    /// while the account is still invited and the inviter not ignored.
+    async fn invitation_again(&self, id: &OwnedEventId) -> Option<Result<Replayed, PushOutcome>> {
+        let kept = self
+            .pushes
+            .invites
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|kept| kept.event_id == id.as_str())
+            .cloned()?;
+        let room_id = OwnedRoomId::try_from(kept.room_id.as_str()).ok()?;
+        let inviter = OwnedUserId::try_from(kept.sender.as_str()).ok()?;
+        let answered = self
+            .client
+            .get_room(&room_id)
+            .is_some_and(|room| room.state() != RoomState::Invited);
+        if answered || self.client.is_user_ignored(&inviter).await {
+            settle(self, id);
+            return Some(Ok(Replayed::Nothing));
+        }
+        Some(match super::notifications::tell_again(self, kept) {
+            Telling::Sent => Ok(Replayed::Told),
+            Telling::Nobody => Err(failed(
+                ErrorCode::Cancelled,
+                "nothing listens for the account's notifications",
+            )),
+            Telling::Already | Telling::Removed => Ok(Replayed::Nothing),
+        })
     }
 
     /// Takes down notifications: of an event, of a room, or with neither,
@@ -1530,7 +1663,7 @@ async fn read_again(active: &Arc<Active>, kept: &Kept) -> bool {
             return take_down();
         }
         Ok(Fresh::FilteredOut | Fresh::Refused) => return take_down(),
-        Ok(Fresh::Invite) => return true,
+        Ok(Fresh::Invite(_)) => return true,
         Ok(Fresh::Failed(_)) | Err(_) => return false,
     };
     match notification_judged(&room, &event, fresh.as_ref()).await {
@@ -1836,7 +1969,7 @@ mod tests {
             Fresh::Event { .. } => "event".to_owned(),
             Fresh::Redacted => "redacted".to_owned(),
             Fresh::FilteredOut => "filtered out".to_owned(),
-            Fresh::Invite => "invite".to_owned(),
+            Fresh::Invite(_) => "invite".to_owned(),
             Fresh::Refused => "refused".to_owned(),
             Fresh::Failed(outcome) => format!("{outcome:?}"),
         }
@@ -2126,6 +2259,7 @@ mod tests {
                     ts: Some(3),
                     shield: None,
                     seq: None,
+                    room_name: None,
                 },
                 true,
             );

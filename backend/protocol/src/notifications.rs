@@ -9,6 +9,11 @@ use crate::Json;
 /// one: every new value is a new notification, and the value a subscription
 /// starts with is `null`, so that nothing is announced twice.
 ///
+/// An invitation a push brought (while the account does not sync) is one
+/// too: `type` `m.room.member`, `content` `{ "membership": "invite" }`,
+/// `sender` the user who invited, and `roomName`; it never asks for the
+/// message sound (`sound` false).
+///
 /// The backend matched the event against this device's rules
 /// (`notifications.setRules`): the event notifies. The UI decides whether to
 /// show it: the room may be on screen, and notifications or their sound may
@@ -56,6 +61,12 @@ pub struct Notification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub seq: Option<u64>,
+    /// The room's name as this device knows it, when it does: for a room
+    /// this device does not show yet (an invitation, a room joined on
+    /// another device), what a notifier names the room by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub room_name: Option<String>,
 }
 
 /// The `notifications` stream's parameters.

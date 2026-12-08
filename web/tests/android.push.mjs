@@ -15,7 +15,7 @@
 //   holds back, told without its text and then shown with it once the key
 //   came;
 // - a message deleted before its push arrived: nothing shown;
-// - an invitation (told, or reported as not told);
+// - an invitation to each account;
 // - a tap opens the right account at the room and the message.
 //
 // Needs a test build with Firebase (`src-tauri/google-services.json` for its
@@ -543,16 +543,21 @@ const cases = async (holder, sender) => {
   );
   passed('deleted before its push: nothing shown');
 
-  // An invitation.
-  await closeIfRunning();
-  const invitedTo = await writer.createRoom({ preset: 'private_chat', name: 'Summit dinner' });
-  await writer.invite(invitedTo, mine.userId);
-  const invitation = await shown(
-    'an invitation',
-    (record) => record.includes(`tag=invites|${me}`),
-    60_000
-  ).catch(() => undefined);
-  passed(invitation ? 'invitation: shown' : 'invitation: not shown while the app is closed');
+  // An invitation to each account, by the room's name, with the app closed.
+  for (const [who, account, name] of [
+    [mine, me, 'Summit dinner'],
+    [second, other, 'Ridge cleanup'],
+  ]) {
+    await closeIfRunning();
+    const invitedTo = await writer.createRoom({ preset: 'private_chat', name });
+    await writer.invite(invitedTo, who.userId);
+    const invitation = await shown(
+      `an invitation for ${account}`,
+      (record) => record.includes(`tag=invites|${account}`) && record.includes(name)
+    );
+    assert.match(invitation, /channel=invitations/);
+  }
+  passed('invitation: shown for each account while the app is closed');
 
   // After a reboot, before the app is opened.
   adb('reboot');

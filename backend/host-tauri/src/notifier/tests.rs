@@ -95,6 +95,7 @@ fn notification(room_id: &str, event_id: &str) -> Notification {
         ts: None,
         shield: None,
         seq: None,
+        room_name: None,
     }
 }
 
@@ -1824,4 +1825,50 @@ fn switches_are_written_in_place_when_the_folder_takes_no_new_file() {
     );
     assert!(notifier.settings_kept());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An invitation a push told, before the account's first sync of the run,
+/// shows as the account's invitations by its room's name, once: the rooms
+/// showing it later, or the push again, are no news. It is acknowledged.
+#[test]
+fn a_pushed_invitation_shows_once_as_the_accounts_invitations() {
+    let recorder = Arc::new(Recorder::default());
+    let notifier = Notifier::new(recorder.clone(), Trigger::Native, None);
+    tauri::async_runtime::block_on(async {
+        let id = notifier.state.lock().unwrap().subscribe(Sub::Accounts);
+        notifier
+            .take_in(snap(id, json!([account(ANA, "ready")])))
+            .await;
+        let rooms = sub_of(&notifier, "rooms", ANA);
+        notifier.take_in(snap(rooms, json!([]))).await;
+        let told = sub_of(&notifier, "notifications", ANA);
+        let mut invitation = notification("!porch", "$invite");
+        invitation.event_type = "m.room.member".into();
+        invitation.content = json!({ "membership": "invite" });
+        invitation.sound = false;
+        invitation.room_name = Some("Porch".into());
+        let value = serde_json::to_value(&invitation).unwrap();
+        notifier.take_in(snap(told, value.clone())).await;
+        {
+            let shown = recorder.shown.lock().unwrap();
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            let Shown::Invites { new, .. } = &shown[0] else {
+                panic!("not shown as an invitation: {:?}", shown[0]);
+            };
+            assert_eq!(new, &["Porch".to_owned()]);
+        }
+        assert_eq!(acked(&notifier).0, ["$invite"]);
+        // The same push again, then the first sync and the rooms with it.
+        notifier.take_in(snap(told, value)).await;
+        let session = sub_of(&notifier, "session", ANA);
+        notifier.take_in(snap(session, session_value(true))).await;
+        notifier
+            .take_in(diff(
+                rooms,
+                vec![json!({"op": "upsert", "value": invite("!porch", "Porch")})],
+            ))
+            .await;
+        assert_eq!(recorder.shown.lock().unwrap().len(), 1);
+        assert_eq!(acked(&notifier).0, ["$invite", "$invite"]);
+    });
 }

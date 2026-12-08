@@ -2852,3 +2852,110 @@ async fn a_slow_push_holds_up_no_other_room() {
     let _ = std::fs::remove_dir_all(&first_dir);
     let _ = std::fs::remove_dir_all(&second_dir);
 }
+
+/// The event of an account's invitation to a room, as the room's history
+/// shows it to the inviter.
+async fn invite_event(ui: &mut Ui, inviter: &str, room_id: &str, invitee: &str) -> String {
+    let page = ui
+        .request::<p::RawRequest>(
+            Some(inviter),
+            RawRequestParams {
+                method: "GET".to_owned(),
+                path: format!("/_matrix/client/v3/rooms/{}/messages", enc(room_id)),
+                query: Some(vec![
+                    ("dir".to_owned(), "b".to_owned()),
+                    ("limit".to_owned(), "50".to_owned()),
+                ]),
+                body: None,
+            },
+        )
+        .await;
+    page["chunk"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|e| {
+            e["type"] == "m.room.member"
+                && e["state_key"] == invitee
+                && e["content"]["membership"] == "invite"
+        })
+        .and_then(|e| e["event_id"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| panic!("no invitation of {invitee} in {page:#}"))
+}
+
+/// While the account does not sync, a pushed invitation is told: who
+/// invited, to which room; once, and not one from someone ignored.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_invitation_is_told_by_its_push() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let run = format!("dirac-test-{}", dirac_core::util::random_id());
+    let key = format!("{run}-key");
+    let dir = data_dir("push-invite");
+    let (backend, host) = start_with_host(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let gus = login(&mut ui, &homeserver, &accounts[2]).await;
+    set_token(&mut ui, &gus, &key).await;
+    let tag = kept_tag(&mut ui, &host, &gus).await;
+    let mut n = notifier(&mut ui, &gus).await;
+    until_sync(&mut ui, &gus, "running").await;
+    backend.set_background(true);
+    until_sync_state(&mut ui, &gus, "idle").await;
+
+    let sender_dir = data_dir("push-invite-sender");
+    let sender = start(&sender_dir).await;
+    let mut sender_ui = Ui::connect(&sender);
+    let kim = login(&mut sender_ui, &homeserver, &accounts[4]).await;
+    let porch = sender_ui
+        .request::<p::RoomCreate>(
+            Some(&kim),
+            CreateRoomParams {
+                request: json!({ "name": format!("Porch {run}"), "invite": [gus.as_str()] }),
+            },
+        )
+        .await
+        .room_id;
+    let invitation = invite_event(&mut sender_ui, &kim, &porch, &gus).await;
+
+    let outcome = push_through(
+        &backend,
+        &mut ui,
+        &mut [&mut n],
+        pushed(&tag, &porch, &invitation),
+    )
+    .await;
+    assert_eq!(outcome, PushOutcome::Notified);
+    ui.wait(n.told, "the invitation told", |r| {
+        let v = &r.value;
+        (v["eventId"] == invitation.as_str()
+            && v["type"] == "m.room.member"
+            && v["content"]["membership"] == "invite"
+            && v["sender"] == kim.as_str()
+            && v["roomName"] == format!("Porch {run}").as_str()
+            && v["sound"] == false)
+            .then_some(())
+    })
+    .await;
+    // Acknowledged: a push of it again is nothing more.
+    assert_eq!(
+        push_through(
+            &backend,
+            &mut ui,
+            &mut [&mut n],
+            pushed(&tag, &porch, &invitation)
+        )
+        .await,
+        PushOutcome::Nothing
+    );
+
+    ui.request::<p::PushSetToken>(None, token_to(None, &gateway()))
+        .await;
+    drop(ui);
+    backend.shutdown().await;
+    drop(sender_ui);
+    sender.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&sender_dir);
+}

@@ -4,7 +4,7 @@ import { pushStateWords } from './pushStateWords';
 
 test('a set pusher says that messages, not invitations, come while Dirac is closed', () => {
   assert.deepEqual(pushStateWords('set'), {
-    text: 'Messages arrive also while Dirac is closed. Invitations show once Dirac is open.',
+    text: 'Messages and invitations arrive also while Dirac is closed.',
     problem: false,
   });
 });

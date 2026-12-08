@@ -635,7 +635,16 @@ pub(super) async fn notice_by(
         ts: parsed.origin_server_ts.as_u64(),
         shield,
         seq: None,
+        room_name: room_name(room),
     })
+}
+
+/// The room's name as the SDK computed it, if it did and the room has one.
+pub(super) fn room_name(room: &Room) -> Option<String> {
+    match room.cached_display_name()? {
+        matrix_sdk::RoomDisplayName::Empty | matrix_sdk::RoomDisplayName::EmptyWas(_) => None,
+        name => Some(name.to_string()),
+    }
 }
 
 /// Whether anything of `sender` in `room` may be told now: the account is
@@ -848,6 +857,22 @@ pub(crate) fn tell(active: &Active, mut notification: Notification, readable: bo
     Telling::Sent
 }
 
+/// Sends a notification told before again, as it is: an invitation a push
+/// told, for a push handed over again before a notifier acknowledged it.
+pub(crate) fn tell_again(active: &Active, notification: Notification) -> Telling {
+    let Ok(id) = OwnedEventId::try_from(notification.event_id.as_str()) else {
+        return Telling::Already;
+    };
+    let told = active.told.lock().unwrap();
+    if told.settled.contains(&id) {
+        return Telling::Already;
+    }
+    if active.notifications.send(notification).is_err() {
+        return Telling::Nobody;
+    }
+    Telling::Sent
+}
+
 /// Notes that an event told unread was read and does not notify: it is
 /// told no more. Says whether it had been told unread.
 pub(crate) fn settle(active: &Active, id: &OwnedEventId) -> bool {
@@ -914,6 +939,7 @@ pub(super) async fn notice_unreadable_by(
         ts: parsed.origin_server_ts.as_u64(),
         shield: None,
         seq: None,
+        room_name: room_name(room),
     })
 }
 

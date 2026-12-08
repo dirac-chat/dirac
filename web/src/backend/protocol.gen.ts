@@ -1352,6 +1352,11 @@ export type MuteRoomParams = { roomId: string, muted: boolean, };
  * one: every new value is a new notification, and the value a subscription
  * starts with is `null`, so that nothing is announced twice.
  *
+ * An invitation a push brought (while the account does not sync) is one
+ * too: `type` `m.room.member`, `content` `{ "membership": "invite" }`,
+ * `sender` the user who invited, and `roomName`; it never asks for the
+ * message sound (`sound` false).
+ *
  * The backend matched the event against this device's rules
  * (`notifications.setRules`): the event notifies. The UI decides whether to
  * show it: the room may be on screen, and notifications or their sound may
@@ -1401,7 +1406,13 @@ shield?: Shield,
  * state says it is read with `told` at or above it has read it
  * (`Unread::told`): it is old news, whenever it arrives.
  */
-seq?: number, };
+seq?: number,
+/**
+ * The room's name as this device knows it, when it does: for a room
+ * this device does not show yet (an invitation, a room joined on
+ * another device), what a notifier names the room by.
+ */
+roomName?: string, };
 
 export type NotificationMode = "all" | "mentionsAndKeywords" | "mute";
 

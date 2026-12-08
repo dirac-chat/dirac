@@ -125,6 +125,7 @@ mod tests {
             ts: None,
             shield: None,
             seq: None,
+            room_name: None,
         }
     }
 

@@ -14,7 +14,7 @@ export function pushStateWords(
   switch (pusher) {
     case 'set':
       return {
-        text: 'Messages arrive also while Dirac is closed. Invitations show once Dirac is open.',
+        text: 'Messages and invitations arrive also while Dirac is closed.',
         problem: false,
       };
     case 'setting':
