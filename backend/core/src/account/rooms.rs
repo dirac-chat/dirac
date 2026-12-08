@@ -490,6 +490,98 @@ impl Active {
 mod tests {
     use super::{CallDevice, members};
 
+    #[tokio::test]
+    async fn deleting_the_only_message_clears_the_room_preview() {
+        use matrix_sdk::{
+            config::SyncSettings,
+            ruma::{event_id, room_id},
+            test_utils::mocks::MatrixMockServer,
+        };
+        use serde_json::json;
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        let room_id = room_id!("!room:example.org");
+        let room = server.sync_joined_room(&client, room_id).await;
+        let mut room_updates = client.room_info_notable_update_receiver();
+        client
+            .latest_events()
+            .await
+            .unwrap()
+            .listen_to_room(room_id)
+            .await
+            .unwrap();
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "message",
+                "rooms": { "join": { room_id: { "timeline": { "events": [{
+                    "type": "m.room.message", "event_id": "$message",
+                    "sender": "@writer:example.org", "origin_server_ts": 1,
+                    "content": { "msgtype": "m.text", "body": "delete this" },
+                }] } } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        tokio::time::timeout(super::Duration::from_secs(3), async {
+            while super::latest(&room).is_none() {
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("the message became the room preview");
+        assert!(matches!(
+            super::latest(&room).unwrap().body,
+            super::EventBody::Message { content, .. } if content["body"] == "delete this"
+        ));
+
+        let queue = room.send_queue();
+        queue.set_enabled(false);
+        let queued = queue
+            .redact(event_id!("$message").to_owned(), None)
+            .await
+            .unwrap();
+        tokio::time::timeout(super::Duration::from_secs(3), async {
+            while super::latest(&room).is_some() {
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("the pending deletion hid the preview");
+        assert!(queued.abort().await.unwrap());
+        tokio::time::timeout(super::Duration::from_secs(3), async {
+            while super::latest(&room).is_none() {
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("canceling the pending deletion showed the preview");
+
+        server
+            .mock_sync()
+            .ok_json(json!({
+                "next_batch": "redaction",
+                "rooms": { "join": { room_id: { "timeline": { "events": [{
+                    "type": "m.room.redaction", "event_id": "$redaction",
+                    "sender": "@writer:example.org", "origin_server_ts": 2,
+                    "redacts": "$message", "content": { "redacts": "$message" },
+                }] } } } }
+            }))
+            .mock_once()
+            .mount()
+            .await;
+        client.sync_once(SyncSettings::default()).await.unwrap();
+        tokio::time::timeout(super::Duration::from_secs(3), async {
+            while super::latest(&room).is_some() {
+                room_updates.recv().await.unwrap();
+            }
+        })
+        .await
+        .expect("the deletion cleared the room preview");
+    }
+
     fn device(user: &str, device: &str, intent: Option<&str>) -> CallDevice {
         CallDevice {
             user_id: format!("@{user}:example.org"),
