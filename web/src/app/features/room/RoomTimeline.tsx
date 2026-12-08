@@ -177,6 +177,12 @@ const PAUSED_ROWS = LATEST_ROWS + PAGE_ROWS;
 const LOAD_MORE_DISTANCE = 600;
 // Let opening history settle before allowing the automatic read receipt.
 const UNREAD_LOOK_DELAY = 800;
+/**
+ * How long a room that opens waits, at most, for this run to have counted
+ * its unread messages before it shows: the "New Messages" line is decided
+ * on that count. Past it the room shows, with its line decided once counted.
+ */
+const OPENING_COUNT_WAIT_MS = 4000;
 const TIMELINE_CONTENT = '[data-item-id], [data-room-intro]';
 /** How long a thread's seek, at the thread's start, waits for the thread's
  * root before it shows the event in the room anyway. */
@@ -980,13 +986,31 @@ export function RoomTimeline({
   );
   const opensUnread = room.unread.dot || room.unread.messages > 0 || room.unread.markedUnread;
   const { fullyReadEventId: openingReadId } = details;
+  // The line is decided on this run's count of the room: a count still
+  // provisional (the room's record from the last run, or what the SDK
+  // counted before) can say nothing where there is something.
+  const countSettled = !room.unread.provisional;
   const opening = useMemo((): DividerBoundary | null | undefined => {
     if (!mainTimeline || visitDivider !== undefined || status !== 'ready') return undefined;
+    if (!countSettled) return undefined;
     return openingDivider(items, opensUnread, openingReadId);
-  }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId]);
-  // Once taken, the visit's line holds, `null` (no line) as well.
+  }, [mainTimeline, visitDivider, status, items, opensUnread, openingReadId, countSettled]);
+  // Once taken, the visit's line holds, `null` (no line) as well. Until then
+  // there is none.
   const visitOrOpening = visitDivider !== undefined ? visitDivider : opening;
-  const rowDivider = mainTimeline ? visitOrOpening : undefined;
+  const rowDivider = mainTimeline ? visitOrOpening ?? null : undefined;
+  // While the line is undecided, the room is not placed or shown (the
+  // previous view stays), up to `OPENING_COUNT_WAIT_MS`; it is not read
+  // either, as nothing reads a room before it shows.
+  const deciding =
+    mainTimeline && status === 'ready' && visitDivider === undefined && opening === undefined;
+  const [waitedOut, setWaitedOut] = useState(false);
+  useEffect(() => {
+    if (!deciding || waitedOut) return undefined;
+    const timer = window.setTimeout(() => setWaitedOut(true), OPENING_COUNT_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [deciding, waitedOut]);
+  const holdOpening = deciding && !waitedOut;
   useLayoutEffect(() => {
     if (visitDivider !== undefined || opening === undefined) return;
     // eslint-disable-next-line no-param-reassign
@@ -1637,6 +1661,7 @@ export function RoomTimeline({
       if (positionedRef.current) exposePositionedTimeline();
       return;
     }
+    if (!positionedRef.current && holdOpening) return;
     if (!positionedRef.current) {
       positionedRef.current = true;
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
@@ -1665,6 +1690,7 @@ export function RoomTimeline({
     recordAnchor,
     setFollowingState,
     exposePositionedTimeline,
+    holdOpening,
   ]);
 
   // The handoff captures only the already positioned viewport. Keyed

@@ -31,6 +31,8 @@ const pending = { roomId: pendingRoom, name: 'Pending', latest: pendingRead };
 // Open at their "New Messages" line, with more unread than a screen holds.
 const holding = await room('Holding');
 const escaping = await room('Escaping');
+// Unread, but shown to the page as not counted yet (a provisional nothing).
+const counting = await room('Counting');
 await markers(origin.roomId, origin.latest, origin.latest);
 const cases = [
   { name: 'plain', target: await room('Plain') },
@@ -62,6 +64,10 @@ const { page, timeline, fullyRead, readUpTo, open, view, toBottom, check, signIn
   await readPage(me);
 
 try {
+  // From the first the page hears of the room, its count is not made yet.
+  await page
+    .context()
+    .addInitScript((id) => Reflect.get(window, 'readControls').unsettleUnread(id), counting.roomId);
   await signIn(origin);
 
   // eslint-disable-next-line no-restricted-syntax
@@ -249,7 +255,7 @@ try {
         );
         return (
           (below?.innerText ?? '').match(
-            /(?:Typing|Holding|Escaping|Pending) (?:live|away|unread|newest)(?: \d+)?/
+            /(?:Typing|Holding|Escaping|Pending|Counting) (?:live|away|unread|newest)(?: \d+)?/
           )?.[0] ?? ''
         );
       });
@@ -268,7 +274,7 @@ try {
           );
           return (
             (below?.innerText ?? '').match(
-              /(?:Typing|Holding|Escaping|Pending) (?:live|away|unread|newest)(?: \d+)?/
+              /(?:Typing|Holding|Escaping|Pending|Counting) (?:live|away|unread|newest)(?: \d+)?/
             )?.[0] ?? ''
           );
         });
@@ -438,6 +444,41 @@ try {
     await pause(SETTLE);
     assert.deepEqual(await lines(), ['Pending away 1'], 'the read on its way took the new line');
     await setFocus(true);
+  });
+
+  // A room opens on this run's count of it: while the count is not made
+  // yet (it says nothing), nothing reads the room, and once the count says
+  // unread, the line is above the first unread message.
+  await check('a room opens on its count, not on a count still being made', async () => {
+    const before = await fullyRead(counting);
+    const readsOf = () =>
+      page.evaluate(
+        (id) =>
+          Reflect.get(window, 'readControls')
+            .reads()
+            .filter(({ roomId }) => roomId === id),
+        counting.roomId
+      );
+    await page.evaluate((id) => {
+      window.location.hash = `#/home/${id}`;
+    }, counting.roomId);
+    await page.getByTestId('room-title').getByText('Counting', { exact: true }).waitFor(PATIENCE);
+    // Longer than the room waits before it reads what it shows.
+    await pause(1500);
+    assert.deepEqual(await readsOf(), [], 'read before its count was made');
+    assert.equal(await fullyRead(counting), before);
+    await page.evaluate(
+      (id) => Reflect.get(window, 'readControls').settleUnread(id),
+      counting.roomId
+    );
+    counting.latest = await friend.send(counting.roomId, 'Counting newest');
+    await showsLine('Counting newest');
+    // The line is above the first unread message, once the count says
+    // unread (and the messages before it are loaded).
+    await eventually(
+      async () => JSON.stringify(await lines()) === JSON.stringify(['Counting unread 1']),
+      PATIENCE
+    ).catch(async () => assert.fail(`the line: ${JSON.stringify(await lines())}`));
   });
 } finally {
   await finish('read position');

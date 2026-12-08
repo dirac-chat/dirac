@@ -31,6 +31,26 @@ export function installReadControls() {
     Object.values(value).forEach((entry) => noteUnread(entry, depth + 1));
   };
   let focused = true;
+  /** Rooms whose unread state the page is told is a provisional nothing. */
+  const unsettled = new Set();
+  const unsettle = (value, depth = 0) => {
+    if (!value || typeof value !== 'object' || depth > 6) return;
+    if (Array.isArray(value)) {
+      value.forEach((entry) => unsettle(entry, depth + 1));
+      return;
+    }
+    if (unsettled.has(value.roomId) && value.unread && typeof value.unread === 'object') {
+      Object.assign(value.unread, {
+        messages: 0,
+        notifications: 0,
+        mentions: 0,
+        dot: false,
+        activity: false,
+        provisional: true,
+      });
+    }
+    Object.values(value).forEach((entry) => unsettle(entry, depth + 1));
+  };
 
   const deliverUntil = (roomId, marker) => {
     const held = heldRooms.get(roomId);
@@ -91,6 +111,17 @@ export function installReadControls() {
     unreadOf: (roomId) => unread.get(roomId),
     /** Every `timeline.markRead` and `room.markRead` the page sent. */
     reads: () => reads.slice(),
+    /**
+     * The page is told the room's count is a provisional nothing (what a
+     * room shows before this run has counted it), until `settleUnread`; the
+     * next update after that carries the real one.
+     */
+    unsettleUnread: (roomId) => {
+      unsettled.add(roomId);
+    },
+    settleUnread: (roomId) => {
+      unsettled.delete(roomId);
+    },
     /** The window loses or gets back the focus. */
     setFocus: (value) => {
       focused = value;
@@ -113,6 +144,7 @@ export function installReadControls() {
           listener &&
           ((event) => {
             const down = event.data;
+            if ((down?.t === 'snap' || down?.t === 'diff') && unsettled.size > 0) unsettle(down);
             if (down?.t === 'snap' || down?.t === 'diff') noteUnread(down);
             if (down?.t === 'res') {
               const read = reads.find(({ id }) => id === down.id);
