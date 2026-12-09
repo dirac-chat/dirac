@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.3] - 2026-12-08
+
 ### Fixed
 
 - An open thread removes a deleted reply even if the deletion reaches this device before the reply finishes syncing, or the thread misses an update while reconnecting.
