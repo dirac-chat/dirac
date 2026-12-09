@@ -571,6 +571,8 @@ pub(crate) struct Inner {
     /// under way, a restore of the stored session above all, does not start
     /// it again, and a login waiting on the homeserver or the user gives up.
     closing: watch::Sender<Closing>,
+    /// Drained before another worker can restore the stored session.
+    refresh_gate: matrix_sdk::authentication::RefreshGate,
     /// What `auth.discover` found, by server, kept for the login that
     /// follows. Lookups of several servers can be in flight at once and
     /// finish in any order, so a login names the server it is for.
@@ -903,6 +905,7 @@ impl AccountBackend {
             phase: watch::channel(Phase::Starting).0,
             lifecycle,
             closing: watch::channel(Closing::Open).0,
+            refresh_gate: Default::default(),
             discovered: Mutex::new(Vec::new()),
             summary: SharedObservable::new(summary),
             sso_waiting: Mutex::new(None),
@@ -1340,6 +1343,7 @@ impl AccountBackend {
 
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
+        self.inner.refresh_gate.close().await;
         // A logout or a removal can take a while on a slow homeserver. The
         // process is exiting: past the patience, the sync is stopped
         // whatever else is under way.

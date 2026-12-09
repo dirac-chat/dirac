@@ -517,8 +517,7 @@ fn now_ms() -> u64 {
 }
 
 /// How long a refresh waits for its new pair to be stored. Past it the
-/// refresh fails and the client keeps the pair it had, which the homeserver
-/// still takes while the new access token is unused; the write itself goes
+/// refresh fails and the client keeps the pair it had. The write itself goes
 /// on to its end (`store_refreshed`).
 #[cfg(not(test))]
 const REFRESH_STORE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
@@ -2413,6 +2412,9 @@ impl Inner {
         sign_in: &str,
     ) -> tokio::sync::broadcast::Receiver<SessionChange> {
         let changes = client.subscribe_to_session_changes();
+        if client.set_refresh_gate(self.refresh_gate.clone()).is_err() {
+            tracing::warn!("the client's renewals already have a shutdown gate");
+        }
         let (host, slot, sign_in) = (self.host.clone(), self.slot.clone(), sign_in.to_owned());
         let store = move |tokens: matrix_sdk::SessionTokens| {
             let (host, slot, sign_in) = (host.clone(), slot.clone(), sign_in.clone());
@@ -4936,6 +4938,76 @@ pub(super) mod tests {
             )
         );
         account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn shutdown_persists_a_renewal_even_if_its_request_was_cancelled() {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let received = started.clone();
+        let (answer, hold) = std::sync::mpsc::channel();
+        let hold = Mutex::new(hold);
+        let (account, active, dir, _) = signed_in_asking(
+            |request| {
+                (request.method == "POST" && request.path == "/_matrix/client/v3/login").then(
+                    || {
+                        (
+                            200,
+                            json!({
+                                "user_id": "@me:example.org",
+                                "device_id": "DEVICE",
+                                "access_token": "access-first",
+                                "refresh_token": "refresh-first",
+                            }),
+                        )
+                    },
+                )
+            },
+            move |request| {
+                if request.path != "/_matrix/client/v3/refresh" {
+                    return None;
+                }
+                received.notify_one();
+                hold.lock().unwrap().recv_timeout(WAIT).unwrap();
+                Some((
+                    200,
+                    json!({
+                        "access_token": "access-renewed",
+                        "refresh_token": "refresh-renewed",
+                    }),
+                ))
+            },
+        )
+        .await;
+        let host = account.inner.host.clone();
+        let refreshing = tokio::spawn(async move { active.client.refresh_access_token().await });
+        tokio::time::timeout(WAIT, started.notified())
+            .await
+            .expect("the homeserver is renewing the session");
+        refreshing.abort();
+        let _ = refreshing.await;
+
+        let mut shutting_down = tokio::spawn(async move { account.shutdown().await });
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut shutting_down)
+                .await
+                .is_err(),
+            "shutdown has to wait for the homeserver's answer"
+        );
+        answer.send(()).unwrap();
+        tokio::time::timeout(WAIT, shutting_down)
+            .await
+            .expect("shutdown completes after renewal")
+            .unwrap();
+        let stored: StoredSession =
+            serde_json::from_str(&host.load("session/slot").await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            tokens_of(&stored),
+            (
+                "access-renewed".to_owned(),
+                Some("refresh-renewed".to_owned())
+            )
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
