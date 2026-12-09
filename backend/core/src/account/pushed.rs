@@ -105,6 +105,25 @@ pub(crate) fn posted_key(slot: &str) -> String {
     format!("push-posted/{slot}")
 }
 
+/// The key the deletions learned before the list of what was told was taken
+/// in are written under, until it is: a process that stops first leaves
+/// them to the next.
+pub(crate) fn early_key(slot: &str) -> String {
+    format!("push-deleted-early/{slot}")
+}
+
+/// A deletion learned before the list of an earlier run was taken in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Early {
+    room_id: OwnedRoomId,
+    event_id: OwnedEventId,
+    /// What was told of the event itself is owed a take-down, not only
+    /// what was told of its edits.
+    #[serde(default)]
+    itself: bool,
+}
+
 /// How many notifications told are listed per room, the newest (a room's
 /// newest read reads the older ones), and for how many rooms, those told
 /// last: more than Android shows at once.
@@ -199,7 +218,13 @@ pub(crate) struct Pushes {
     /// The events deleted before an earlier run's list was taken in, to
     /// mark what it lists of them, and of their edits, once it is
     /// (`mark_deleted`). Locked after `posted`.
-    deleted_early: Mutex<Vec<OwnedEventId>>,
+    deleted_early: Mutex<Vec<Early>>,
+    /// Keeps the writes of `deleted_early` in order; whether what an earlier
+    /// process wrote of it was taken in.
+    early_saving: tokio::sync::Mutex<bool>,
+    /// What is written of `deleted_early` may still be on disk, to remove
+    /// once the list that took it in is.
+    early_stale: AtomicBool,
     /// Woken when `posted` changed, to write it.
     posted_changed: tokio::sync::Notify,
     /// Woken when an event told was deleted, to take it down.
@@ -246,6 +271,8 @@ impl Pushes {
             posted_loaded: Default::default(),
             posted_in: AtomicBool::new(false),
             deleted_early: Default::default(),
+            early_saving: Default::default(),
+            early_stale: AtomicBool::new(false),
             posted_changed: Default::default(),
             withdrawn: Default::default(),
             posted_gen: AtomicU64::new(0),
@@ -294,7 +321,15 @@ impl Pushes {
             let mut posted = self.posted.lock().unwrap();
             let taken_in = self.posted_in.load(Ordering::SeqCst);
             if !taken_in {
-                self.deleted_early.lock().unwrap().push(id.to_owned());
+                let mut early = self.deleted_early.lock().unwrap();
+                let one = Early {
+                    room_id: room_id.to_owned(),
+                    event_id: id.to_owned(),
+                    itself,
+                };
+                if !early.contains(&one) {
+                    early.push(one);
+                }
             }
             let mut listed = false;
             let mut changed = false;
@@ -326,6 +361,81 @@ impl Pushes {
             self.withdrawn.notify_one();
         }
         listed
+    }
+
+    /// `mark_deleted`; before the list is taken in, what is learned is on
+    /// disk before this returns: a process stopped before the list could be
+    /// read leaves it to the next.
+    pub(crate) async fn note_deleted(&self, room_id: &RoomId, id: &EventId, itself: bool) -> bool {
+        let listed = self.mark_deleted(room_id, id, itself);
+        if !self.posted_in.load(Ordering::SeqCst) {
+            self.save_deleted_early().await;
+        }
+        listed
+    }
+
+    /// Takes in what an earlier process wrote of `deleted_early`, once, with
+    /// `early_saving` held (`read`). Says whether it is in.
+    async fn read_early(&self, read: &mut bool) -> bool {
+        if *read {
+            return true;
+        }
+        let stored = match self.host.load(&early_key(&self.slot)).await {
+            Ok(Some(json)) => serde_json::from_str::<Vec<Early>>(&json).unwrap_or_default(),
+            Ok(None) => Vec::new(),
+            Err(error) => {
+                tracing::warn!(%error, "could not read the deletions owed");
+                return false;
+            }
+        };
+        if !stored.is_empty() {
+            self.early_stale.store(true, Ordering::SeqCst);
+            let mut early = self.deleted_early.lock().unwrap();
+            for one in stored {
+                if !early.contains(&one) {
+                    early.push(one);
+                }
+            }
+        }
+        *read = true;
+        true
+    }
+
+    /// Writes `deleted_early` down, with what an earlier process wrote.
+    async fn save_deleted_early(&self) {
+        let mut read = self.early_saving.lock().await;
+        if !self.read_early(&mut read).await {
+            return;
+        }
+        let early = self.deleted_early.lock().unwrap().clone();
+        if early.is_empty() {
+            return;
+        }
+        let saved = match serde_json::to_string(&early) {
+            Ok(json) => self.host.save(&early_key(&self.slot), &json).await,
+            Err(error) => Err(error.to_string()),
+        };
+        match saved {
+            Ok(()) => self.early_stale.store(true, Ordering::SeqCst),
+            Err(error) => tracing::warn!(%error, "could not write down the deletions owed"),
+        }
+    }
+
+    /// Removes what is written of `deleted_early`, once the list that took
+    /// it in is on disk.
+    async fn drop_early(&self) {
+        if !self.early_stale.load(Ordering::SeqCst) {
+            return;
+        }
+        let _order = self.early_saving.lock().await;
+        if !self.posted_in.load(Ordering::SeqCst) || !self.deleted_early.lock().unwrap().is_empty()
+        {
+            return;
+        }
+        match self.host.remove(&early_key(&self.slot)).await {
+            Ok(()) => self.early_stale.store(false, Ordering::SeqCst),
+            Err(error) => tracing::warn!(%error, "could not remove the deletions owed"),
+        }
     }
 
     /// The notifications told of events deleted since, still to be taken
@@ -389,6 +499,11 @@ impl Pushes {
         if *loaded {
             return true;
         }
+        // What an earlier process learned deleted before it could read the
+        // list, first: it goes with the list.
+        if !self.read_early(&mut *self.early_saving.lock().await).await {
+            return false;
+        }
         let stored = match self.host.load(&posted_key(&self.slot)).await {
             // One that cannot be parsed can never be.
             Ok(Some(json)) => serde_json::from_str::<Vec<Posted>>(&json).unwrap_or_default(),
@@ -413,14 +528,24 @@ impl Pushes {
                     None => posted.push(p),
                 }
             }
-            // Deleted before it came in: what it lists of them, and of
-            // their edits, is owed a take-down too.
+            // Deleted before it came in, in this process or one before:
+            // what it lists of them, and of their edits, is owed a take-down
+            // too, and an event itself, listed or not.
             let early = std::mem::take(&mut *self.deleted_early.lock().unwrap());
+            for one in early.iter().filter(|one| one.itself) {
+                if !posted.iter().any(|p| p.event_id == one.event_id) {
+                    posted.push(Posted {
+                        room_id: one.room_id.clone(),
+                        event_id: one.event_id.clone(),
+                        edits: None,
+                        deleted: true,
+                    });
+                }
+            }
             for p in posted.iter_mut() {
-                if early
-                    .iter()
-                    .any(|id| *id == p.event_id || p.edits.as_ref() == Some(id))
-                {
+                if early.iter().any(|one| {
+                    one.event_id == p.event_id || p.edits.as_ref() == Some(&one.event_id)
+                }) {
                     p.deleted = true;
                 }
             }
@@ -432,6 +557,8 @@ impl Pushes {
         self.posted_changed.notify_one();
         // What an earlier run owed taken down.
         self.withdrawn.notify_one();
+        // On disk with what it took in before that is let go.
+        self.write_posted().await;
         true
     }
 
@@ -440,6 +567,12 @@ impl Pushes {
         if !*self.posted_loaded.lock().await {
             return false;
         }
+        self.write_posted().await
+    }
+
+    /// Writes the list as it is now; then what it took in of the deletions
+    /// learned before it is no longer needed on disk.
+    async fn write_posted(&self) -> bool {
         let _order = self.saving.lock().await;
         let (count, json) = {
             let posted = self.posted.lock().unwrap();
@@ -458,6 +591,8 @@ impl Pushes {
             Ok(()) => {
                 self.posted_saved.fetch_max(count, Ordering::SeqCst);
                 self.wake();
+                drop(_order);
+                self.drop_early().await;
                 true
             }
             Err(error) => {
@@ -908,7 +1043,7 @@ impl Active {
             told.redacted.contains(id)
         };
         if redacted {
-            self.withdraw_edits_of_deleted(room_id, id);
+            self.withdraw_edits_of_deleted(room_id, id).await;
             return Some(self.withdraw_confirmed(room_id, id, deadline).await);
         }
         // After the pushes of its room before it.
@@ -1395,7 +1530,7 @@ impl Active {
             Fresh::Redacted => {
                 self.told.lock().unwrap().redacted.insert(event_id.clone());
                 // What was told of its edits goes with it.
-                self.withdraw_edits_of_deleted(room_id, event_id);
+                self.withdraw_edits_of_deleted(room_id, event_id).await;
                 if let Fetched::Failed(outcome) =
                     self.pushed_event_redacted(room_id, event_id).await
                 {
@@ -1689,16 +1824,16 @@ impl Active {
     /// Takes down what was told of a deleted event, and of the edits of it,
     /// whichever run told it: those listed again and again, until a notifier
     /// acknowledges it (`withdrawn_task`); the event, not listed, once.
-    pub(super) fn withdraw_deleted(&self, room_id: &RoomId, id: &EventId) {
-        if !self.pushes.mark_deleted(room_id, id, true) {
+    pub(super) async fn withdraw_deleted(&self, room_id: &RoomId, id: &EventId) {
+        if !self.pushes.note_deleted(room_id, id, true).await {
             self.send_take_down(Some(room_id.to_string()), Some(id.to_string()));
         }
     }
 
     /// `withdraw_deleted` for the edits of a deleted event, which a push
     /// takes down itself (`withdraw_confirmed`).
-    fn withdraw_edits_of_deleted(&self, room_id: &RoomId, id: &EventId) {
-        self.pushes.mark_deleted(room_id, id, false);
+    async fn withdraw_edits_of_deleted(&self, room_id: &RoomId, id: &EventId) {
+        self.pushes.note_deleted(room_id, id, false).await;
     }
 
     /// Takes down notifications: of an event, of a room, or with neither,
@@ -2046,6 +2181,55 @@ pub(super) async fn withdrawn_task(active: Arc<Active>) {
                 () = withdrawn => {}
             }
             backoff = (backoff * 2).min(WITHDRAWN_BACKOFF_MAX);
+        }
+    }
+}
+
+/// Once the list of what was told is taken in, takes what it lists of
+/// events the device knows deleted, or of edits of them, as owed a
+/// take-down: a deletion learned in a run that stopped before it wrote it
+/// down, or before the list could be read, is not lost. Asked of the search
+/// index, again while it cannot answer.
+pub(super) async fn posted_deletions_task(active: Arc<Active>) {
+    while !active.pushes.load_posted().await {
+        matrix_sdk::sleep::sleep(Duration::from_secs(5)).await;
+    }
+    let mut rooms: std::collections::BTreeMap<OwnedRoomId, Vec<String>> = Default::default();
+    for p in active
+        .pushes
+        .posted
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|p| !p.deleted)
+    {
+        let ids = rooms.entry(p.room_id.clone()).or_default();
+        ids.push(p.event_id.to_string());
+        if let Some(edits) = &p.edits {
+            ids.push(edits.to_string());
+        }
+    }
+    for (room_id, ids) in rooms {
+        for _ in 0..60 {
+            let known = match active.client.get_room(&room_id) {
+                Some(room) => {
+                    super::search::known_redacted(&active.search, &room, ids.clone()).await
+                }
+                None => {
+                    active
+                        .search_known_redacted(room_id.as_str(), ids.clone())
+                        .await
+                }
+            };
+            if let Some(gone) = known {
+                for id in gone {
+                    if let Ok(id) = OwnedEventId::try_from(id) {
+                        active.pushes.mark_deleted(&room_id, &id, true);
+                    }
+                }
+                break;
+            }
+            matrix_sdk::sleep::sleep(Duration::from_secs(10)).await;
         }
     }
 }
@@ -2532,8 +2716,8 @@ mod tests {
 
         let _notifier = active.pushes.acknowledger();
         let room = room_id!("!push:example.org");
-        active.withdraw_deleted(room, event_id!("$plain"));
-        active.withdraw_deleted(room, event_id!("$original"));
+        active.withdraw_deleted(room, event_id!("$plain")).await;
+        active.withdraw_deleted(room, event_id!("$original")).await;
         // Two rounds, nothing acknowledged: each is taken down again.
         let mut seen: Vec<(String, u64)> = Vec::new();
         let until = Instant::now() + Duration::from_secs(20);
@@ -2715,6 +2899,95 @@ mod tests {
         }
         account.shutdown().await;
         drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A deletion learned while the list of an earlier run cannot be read is
+    /// on disk before anything else is done with it: a process stopped then
+    /// leaves it to the next, which marks what the list holds of the message
+    /// and of its edits once it can read it, and then lets the record go.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_deletion_learned_before_the_list_is_read_survives_the_process() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let slot = "early-stop";
+        let file_of = |key: String| {
+            let name: String = key
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            dir.join("values").join(format!("{name}.json"))
+        };
+        let file = file_of(posted_key(slot));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(file_of(early_key(slot)));
+        // Unreadable for now: a directory where the file goes.
+        std::fs::create_dir_all(&file).unwrap();
+        let host = active.pushes.host.clone();
+        let room = room_id!("!push:example.org");
+        {
+            let first = Pushes::new(host.clone(), slot.to_owned());
+            assert!(!first.load_posted().await);
+            assert!(!first.note_deleted(room, event_id!("$m"), true).await);
+            // The process stops here: only what is on disk is left.
+        }
+        assert!(host.load(&early_key(slot)).await.unwrap().is_some());
+        let posted = |id: &str, edits: Option<&str>| Posted {
+            room_id: OwnedRoomId::try_from(ROOM).unwrap(),
+            event_id: OwnedEventId::try_from(id).unwrap(),
+            edits: edits.map(|e| OwnedEventId::try_from(e).unwrap()),
+            deleted: false,
+        };
+        let earlier = vec![posted("$e", Some("$m")), posted("$b", None)];
+        // The next process: its first read fails too, the second does not.
+        let next = Pushes::new(host.clone(), slot.to_owned());
+        assert!(!next.load_posted().await);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, serde_json::to_string(&earlier).unwrap()).unwrap();
+        assert!(next.load_posted().await);
+        let mut owed: Vec<String> = next
+            .owed_withdrawals()
+            .into_iter()
+            .map(|p| p.event_id.to_string())
+            .collect();
+        owed.sort();
+        assert_eq!(owed, ["$e", "$m"]);
+        let stored: Vec<Posted> =
+            serde_json::from_str(&host.load(&posted_key(slot)).await.unwrap().unwrap()).unwrap();
+        assert!(stored.iter().any(|p| p.event_id == "$e" && p.deleted));
+        assert_eq!(host.load(&early_key(slot)).await.unwrap(), None);
+
+        account.shutdown().await;
+        drop((account, active));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The list taken in, what it lists of messages the device knows
+    /// deleted, or of edits of them, is owed a take-down, however that
+    /// deletion was learned.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_list_taken_in_is_checked_against_the_deletions_known() {
+        let (account, active, dir, cache, handles) = in_room(|_| None).await;
+        let room = room_id!("!push:example.org");
+        assert!(active.search_deleted_seen(ROOM, ["$gone".to_owned()]).await);
+        active.pushes.note_posted(
+            room.to_owned(),
+            event_id!("$edit-of-gone").to_owned(),
+            Some(event_id!("$gone").to_owned()),
+        );
+        active
+            .pushes
+            .note_posted(room.to_owned(), event_id!("$still").to_owned(), None);
+        posted_deletions_task(active.clone()).await;
+        let owed: Vec<String> = active
+            .pushes
+            .owed_withdrawals()
+            .into_iter()
+            .map(|p| p.event_id.to_string())
+            .collect();
+        assert_eq!(owed, ["$edit-of-gone"]);
+
+        account.shutdown().await;
+        drop((account, active, cache, handles));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

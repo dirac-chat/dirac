@@ -13,6 +13,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - When the homeserver stops accepting the place a room's search history download had got to, Dirac goes on from where the page before it started, so no messages of the room are left out of search.
 - Resetting a search index that cannot be read keeps your choice to index messages.
 - Right after Dirac restarts, pinned messages and View Source no longer show a deleted message's text while the deletion is still being found again.
+- Android removes deleted message notifications after a restart even if Dirac could not read its notification list when the deletion arrived.
 
 ## [v2.0.0-alpha.2] - 2026-12-08
 

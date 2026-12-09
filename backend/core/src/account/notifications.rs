@@ -273,7 +273,7 @@ pub(super) async fn announce_task(
         // Deleted: whatever was told of it goes, in this run or an earlier
         // one, before anything else of the sync is told.
         for (room_id, event_id) in removed {
-            active.withdraw_deleted(&room_id, &event_id);
+            active.withdraw_deleted(&room_id, &event_id).await;
         }
         // The names the rules read may have changed with these rooms: the
         // sync task forgets them too, but this may come first.

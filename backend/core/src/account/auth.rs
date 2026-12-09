@@ -995,6 +995,9 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         host.remove(&super::pushed::posted_key(slot))
             .await
             .context("removing the notifications told")?;
+        host.remove(&super::pushed::early_key(slot))
+            .await
+            .context("removing the deletions owed")?;
     }
     drop(writer);
     // Nothing waits for an old client to let go of its files: requests the
@@ -2621,6 +2624,7 @@ impl Inner {
         active.keep(spawn(super::pushed::unread_task(active.clone())));
         active.keep(spawn(super::pushed::posted_task(active.clone())));
         active.keep(spawn(super::pushed::withdrawn_task(active.clone())));
+        active.keep(spawn(super::pushed::posted_deletions_task(active.clone())));
         let mut background = self.background.subscribe();
         if !*background.borrow_and_update() {
             active.sync.start().await;
