@@ -1341,6 +1341,11 @@ impl AccountBackend {
         }
     }
 
+    /// Whether a renewal still needs this account to stay alive.
+    pub fn renewing_session(&self) -> bool {
+        self.inner.refresh_gate.in_flight()
+    }
+
     pub async fn shutdown(&self) {
         self.inner.close(Closing::ShutDown);
         self.inner.refresh_gate.close().await;

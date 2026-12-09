@@ -865,6 +865,15 @@ impl Worker {
         })
     }
 
+    /// Whether closing this worker could interrupt a session renewal.
+    #[wasm_bindgen(js_name = renewingSession)]
+    pub fn renewing_session(&self) -> bool {
+        match &self.role {
+            Role::Account { account, .. } => account.renewing_session(),
+            Role::Hub(_) => false,
+        }
+    }
+
     /// Stops the backend, for a newer version of the app to take over: an
     /// account stops syncing and lets go of its stores, the hub stops
     /// answering. Every tab's streams end. Once this returns, which the

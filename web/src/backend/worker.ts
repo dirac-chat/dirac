@@ -156,9 +156,16 @@ function stop(reason: WorkerControl) {
   giveUpLock.abort();
   const stopping = backend;
   backend = undefined;
-  // The backend bounds each step of its shutdown. Should it still not end,
-  // this worker does, and its lock goes with it: nothing of it writes on.
-  const stuck = setTimeout(() => scope.close(), SHUTDOWN_PATIENCE_MS);
+  // Leave the worker and its lock in place until any renewal is durable.
+  // The homeserver may have spent the old refresh token already.
+  const closeIfStuck = () => {
+    if (stopping?.renewingSession()) {
+      stuck = setTimeout(closeIfStuck, SHUTDOWN_PATIENCE_MS);
+    } else {
+      scope.close();
+    }
+  };
+  let stuck = setTimeout(closeIfStuck, SHUTDOWN_PATIENCE_MS);
   (stopping ? stopping.shutdown() : Promise.resolve())
     .catch(() => undefined)
     .finally(() => {
