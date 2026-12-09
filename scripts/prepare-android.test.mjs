@@ -79,14 +79,15 @@ for (const identity of ['chat.dirac', 'chat.dirac.dev']) {
   assert.match(activity, /bars.bottom - ime/);
   assert.match(activity, /--android-cutout-bottom-scale/);
     // A capture request is asked of the app when it comes, and again with
-    // that request's own token right before either grant of the webview's
-    // client; canceled or denied, its token is dropped.
+    // that request's own token right before the WebView receives a grant.
     assert.match(activity, /class GatedChromeClient/);
-    assert.match(activity, /webView.webChromeClient = GatedChromeClient\(inner, webView\.context\)/);
+    assert.match(activity, /webView.webChromeClient = GatedChromeClient\(inner, capturePermissions\)/);
     assert.match(activity, /queue\.request\(request, request\.origin\.toString\(\), request\.resources\)/);
     assert.match(activity, /override fun onPermissionRequestCanceled\(request: PermissionRequest\) = queue\.canceled\(request\)/);
-    assert.match(activity, /RESOURCE_VIDEO_CAPTURE -> has\(Manifest\.permission\.CAMERA\)/);
-    assert.match(activity, /RESOURCE_AUDIO_CAPTURE -> has\(Manifest\.permission\.RECORD_AUDIO\)/);
+    assert.match(activity, /RESOURCE_VIDEO_CAPTURE -> Manifest\.permission\.CAMERA/);
+    assert.match(activity, /RESOURCE_AUDIO_CAPTURE -> Manifest\.permission\.RECORD_AUDIO/);
+    assert.match(activity, /addWebMessageListener\(webView, "__diracCapturePermissions", insetOrigins\)/);
+    assert.match(activity, /if \(!mainFrame\) return@addWebMessageListener/);
     // The only grant in the activity is the queue's, and the app's answers
     // are its native methods.
     assert.equal(activity.split('request.grant(').length, 2);

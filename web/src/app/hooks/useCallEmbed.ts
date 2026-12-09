@@ -161,7 +161,7 @@ export const useCallErrorMessage = (embed?: CallEmbed): string | undefined => {
   const attemptMessage = getCallAttemptMessage(useCallAttempt(embed?.roomId ?? ''));
   if (attemptMessage) return attemptMessage;
   if (error === 'timeout') return "Call couldn't connect";
-  if (error === 'failed') return embed?.errorTitle ?? 'Call failed';
+  if (error === 'failed' || error === 'permission') return embed?.errorTitle ?? 'Call failed';
   return undefined;
 };
 

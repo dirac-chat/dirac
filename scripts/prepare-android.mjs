@@ -255,6 +255,7 @@ function prepareMainActivity(genDir, devUrl) {
   const gateDir = join(javaDir, 'chat/dirac/capture');
   mkdirSync(gateDir, { recursive: true });
   writeFileSync(join(gateDir, 'CaptureGate.kt'), CAPTURE_GATE);
+  writeFileSync(join(gateDir, 'CapturePermissions.kt'), CAPTURE_PERMISSIONS);
   writeFileSync(join(gateDir, 'CaptureQueue.kt'), CAPTURE_QUEUE);
   // Its test, run on the build machine's JVM (`gradlew testUniversalDebugUnitTest`).
   const gateTests = join(genDir, 'app/src/test/java/chat/dirac/capture');
@@ -270,8 +271,6 @@ function prepareMainActivity(genDir, devUrl) {
 
 /** MainActivity.kt after its package line. */
 const mainActivity = `import android.Manifest
-import android.content.Context
-import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -295,9 +294,11 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import chat.dirac.appearance.Appearance
 import chat.dirac.capture.CaptureGate
+import chat.dirac.capture.CapturePermissions
 import chat.dirac.capture.CaptureQueue
 
 class MainActivity : TauriActivity() {
+  private val capturePermissions = CapturePermissions(this)
   private var webView: WebView? = null
   private var insetsScript: ScriptHandler? = null
   private var insetsJs: String? = null
@@ -342,6 +343,16 @@ class MainActivity : TauriActivity() {
     super.onWebViewHistoryChanged(webView)
     dropTauriBack()
     insetsJs?.let { webView.evaluateJavascript(it, null) }
+  }
+
+  override fun onPostResume() {
+    super.onPostResume()
+    capturePermissions.resumeRequests()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) capturePermissions.resumeRequests()
   }
 
   // Tauri's app plugin adds a Back handler that goes back in the WebView's
@@ -415,37 +426,60 @@ class MainActivity : TauriActivity() {
     dropTauriBack()
     insetsJs = null
     showInsets(initialInsets())
+    if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+      WebViewCompat.addWebMessageListener(webView, "__diracCapturePermissions", insetOrigins) {
+        _, message, _, mainFrame, reply ->
+        if (!mainFrame) return@addWebMessageListener
+        val (id, media) = message.data?.split(':', limit = 2)?.takeIf { it.size == 2 }
+          ?: return@addWebMessageListener
+        if (media == "cancel") {
+          capturePermissions.cancel(id)
+          return@addWebMessageListener
+        }
+        val needed = when (media) {
+          "audio" -> listOf(Manifest.permission.RECORD_AUDIO)
+          "video" -> listOf(Manifest.permission.CAMERA)
+          "both" -> listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+          else -> return@addWebMessageListener
+        }
+        capturePermissions.ask(needed, id) { allowed -> reply.postMessage("$id:$allowed") }
+      }
+    }
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
     webView.post {
       val inner = webView.webChromeClient ?: return@post
-      if (inner !is GatedChromeClient) webView.webChromeClient = GatedChromeClient(inner, webView.context)
+      if (inner !is GatedChromeClient) webView.webChromeClient = GatedChromeClient(inner, capturePermissions)
     }
   }
 }
 
-// Asks the app about each capture request of the webview before Android's own
-// prompt, and again right before a grant (CaptureQueue, which also keeps the
-// webview's client to one prompt at a time).
+// Rechecks the app's capture grant when the WebView asks and after the
+// activity answers. The activity also handles prompts from the app's page.
 class GatedChromeClient(
   private val inner: WebChromeClient,
-  private val context: Context
+  private val permissions: CapturePermissions
 ) : WebChromeClient() {
   private val queue = CaptureQueue(NativeGate, object : CaptureQueue.Webview<PermissionRequest> {
     override fun allows(resources: Array<String>): Boolean = allowedByAndroid(resources)
 
-    override fun ask(request: PermissionRequest, answer: (Array<String>?) -> Unit) =
-      inner.onPermissionRequest(object : PermissionRequest() {
-        override fun getOrigin(): Uri = request.origin
-        override fun getResources(): Array<String> = request.resources
-        override fun deny() = answer(null)
-        override fun grant(resources: Array<String>) = answer(resources)
-      })
+    override fun ask(request: PermissionRequest, answer: (Array<String>?) -> Unit) {
+      val resources = request.resources
+      val needed = resources.mapNotNull(::androidPermission)
+      if (needed.size != resources.size) {
+        answer(null)
+        return
+      }
+      permissions.ask(needed, request) { allowed -> answer(if (allowed) resources else null) }
+    }
 
     override fun grant(request: PermissionRequest, resources: Array<String>) = request.grant(resources)
 
     override fun deny(request: PermissionRequest) = request.deny()
 
-    override fun canceled(request: PermissionRequest) = inner.onPermissionRequestCanceled(request)
+    override fun canceled(request: PermissionRequest) {
+      permissions.cancel(request)
+      inner.onPermissionRequestCanceled(request)
+    }
   })
 
   override fun onPermissionRequest(request: PermissionRequest) {
@@ -462,16 +496,14 @@ class GatedChromeClient(
   override fun onPermissionRequestCanceled(request: PermissionRequest) = queue.canceled(request)
 
   // Whether Android lets the app capture each of \`resources\` now.
-  private fun allowedByAndroid(resources: Array<String>): Boolean = resources.all {
-    when (it) {
-      PermissionRequest.RESOURCE_VIDEO_CAPTURE -> has(Manifest.permission.CAMERA)
-      PermissionRequest.RESOURCE_AUDIO_CAPTURE -> has(Manifest.permission.RECORD_AUDIO)
-      else -> false
-    }
-  }
+  private fun allowedByAndroid(resources: Array<String>): Boolean =
+    resources.all { androidPermission(it)?.let(permissions::has) == true }
 
-  private fun has(permission: String): Boolean =
-    context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+  private fun androidPermission(resource: String): String? = when (resource) {
+    PermissionRequest.RESOURCE_VIDEO_CAPTURE -> Manifest.permission.CAMERA
+    PermissionRequest.RESOURCE_AUDIO_CAPTURE -> Manifest.permission.RECORD_AUDIO
+    else -> null
+  }
 
   override fun onShowCustomView(view: View, callback: CustomViewCallback) =
     inner.onShowCustomView(view, callback)
@@ -537,23 +569,130 @@ object CaptureGate {
 }
 `;
 
+/** Runtime permission requests for both the app and its WebView. */
+const CAPTURE_PERMISSIONS = `package chat.dirac.capture
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.Lifecycle
+
+class CapturePermissions(private val activity: AppCompatActivity) {
+  private class Request(val needed: List<String>, val owner: Any, val answer: (Boolean) -> Unit) {
+    var canceled = false
+  }
+
+  private val waiting = ArrayDeque<Request>()
+  private var current: Request? = null
+  private var rationale = emptyList<String>()
+  private var blocked = emptyList<String>()
+  private var settingsDialog: AlertDialog? = null
+  private val preferences by lazy { activity.getSharedPreferences("capture-permissions", 0) }
+  private val launcher = activity.registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    val request = current ?: return@registerForActivityResult
+    val missing = request.needed.filterNot(::has)
+    val saved = preferences.edit()
+    request.needed.filter(::has).forEach { saved.remove(it) }
+    // A real denial with another prompt available leaves the rationale true.
+    // A dismissal leaves it unchanged. Only a transition from true to false
+    // tells us Android now expects the user to go to Settings.
+    val fixed = missing.filter {
+      !activity.shouldShowRequestPermissionRationale(it) && (it in rationale || preferences.getBoolean(it, false))
+    }
+    fixed.forEach { saved.putBoolean(it, true) }
+    saved.apply()
+    if (!request.canceled) blocked = fixed
+    current = null
+    request.answer(missing.isEmpty())
+    resumeRequests()
+  }
+
+  fun has(permission: String): Boolean =
+    activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+
+  fun ask(needed: List<String>, owner: Any, answer: (Boolean) -> Unit) {
+    val granted = needed.filter(::has)
+    if (granted.isNotEmpty()) preferences.edit().apply { granted.forEach { remove(it) } }.apply()
+    if (needed.size == granted.size) {
+      answer(true)
+      return
+    }
+    waiting.addLast(Request(needed, owner, answer))
+    resumeRequests()
+  }
+
+  fun cancel(owner: Any) {
+    current?.takeIf { it.owner == owner }?.canceled = true
+    waiting.firstOrNull { it.owner == owner }?.let {
+      waiting.remove(it)
+      it.answer(false)
+    }
+  }
+
+  fun resumeRequests() {
+    // The WebView and ActivityResult callbacks are on the UI thread. Post so
+    // a previous permission result and its window can finish before we ask.
+    activity.window.decorView.post { next() }
+  }
+
+  private fun next() {
+    if (current != null || settingsDialog != null || activity.isFinishing ||
+      !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !activity.hasWindowFocus()) return
+    if (blocked.isNotEmpty()) {
+      val media = when {
+        blocked.size > 1 -> "The microphone and camera for Dirac are"
+        blocked.single() == Manifest.permission.CAMERA -> "The camera for Dirac is"
+        else -> "The microphone for Dirac is"
+      }
+      blocked = emptyList()
+      settingsDialog = AlertDialog.Builder(activity)
+        .setMessage("$media turned off in Android's settings.")
+        .setPositiveButton("Open Settings") { _, _ ->
+          activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", activity.packageName, null)))
+        }
+        .setNegativeButton(android.R.string.cancel, null)
+        .setOnDismissListener {
+          settingsDialog = null
+          resumeRequests()
+        }
+        .show()
+      return
+    }
+    val request = waiting.removeFirstOrNull() ?: return
+    val missing = request.needed.filterNot(::has)
+    if (missing.isEmpty()) {
+      request.answer(true)
+      resumeRequests()
+      return
+    }
+    current = request
+    rationale = missing.filter(activity::shouldShowRequestPermissionRationale)
+    launcher.launch(missing.toTypedArray())
+  }
+}
+`;
+
 /**
- * The webview's capture requests between the app and the webview's client
+ * The WebView's capture requests between the app and the activity
  * (MainActivity's GatedChromeClient). Plain Kotlin, so that its test runs
  * without Android.
  */
 export const CAPTURE_QUEUE = `package chat.dirac.capture
 
 // Asks the app when a capture request comes, and again right before it is
-// granted, at either of the webview client's grants (at once, or once
+// granted, at either of the activity's answers (at once, or once
 // Android has answered its own prompt): it is granted only if the call frame
 // or scanner it came under is still open in the same page
 // (src-tauri/src/media_permission.rs), and only what Android itself allows
 // the app now. The app's token for the request is kept for that request
 // alone; a request the webview canceled is never granted, and each is
-// answered once. The webview's client keeps one Android prompt at a time,
-// answering the last request it asked for: capture requests go to it one by
-// one, the next once the one before was answered.
+// answered once. Requests go to the activity one by one so that a later
+// request cannot consume the result of an earlier one.
 class CaptureQueue<R : Any>(private val gate: Gate, private val webview: Webview<R>) {
   // The app's answers (CaptureGate).
   interface Gate {

@@ -56,6 +56,10 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const origin = process.env.ANDROID_TEST_ORIGIN ?? 'http://tauri.localhost';
 const shots = process.env.ANDROID_TEST_SCREENSHOTS;
 const focus = process.env.DIRAC_TEST_RTC_FOCUS;
+// Run just the sign-in and call permission checks with the JWT fixture.
+const callPermissionsOnly = process.env.ANDROID_TEST_CALL_PERMISSIONS_ONLY === '1';
+if (callPermissionsOnly && !focus)
+  throw new Error('The call permission checks require a JWT service');
 const pushGateway = process.env.DIRAC_TEST_PUSH_URL;
 const pushCapture = process.env.DIRAC_TEST_PUSH_CAPTURE;
 const pushWake = process.env.ANDROID_TEST_PUSH_WAKE === '1';
@@ -269,7 +273,7 @@ const cleanDevice = async () => {
 });
 // The first frames of a start in each theme (support/androidStart.mjs). The
 // app goes on running with no theme chosen and the system's light.
-await checkAndroidStarts({ adb, android, serial, pkg, shots });
+if (!callPermissionsOnly) await checkAndroidStarts({ adb, android, serial, pkg, shots });
 const { phone, page } = await (async () => {
   try {
     if (tlsStep) {
@@ -366,6 +370,116 @@ const pressSystemButton = async (label, { timeout, press = true }) => {
       setTimeout(resolve, 1000);
     });
   }
+};
+
+const callMemberships = async (who) =>
+  (await me.get(`/rooms/${encodeURIComponent(talk)}/state`)).filter(
+    (event) =>
+      event.type === MEMBER &&
+      event.state_key.includes(who.userId) &&
+      Object.keys(event.content ?? {}).length > 0
+  ).length;
+
+/** A permission activity must own the visible window within two seconds of the tap. */
+const startCallWithPermissionPrompt = async (callButton, media) => {
+  await callButton.click({ trial: true, ...PATIENCE });
+  const started = performance.now();
+  await callButton.click({ timeout: 2_000 });
+  const shown = await eventually(
+    async () => {
+      const windows = (await phone.shell('dumpsys window')).toString();
+      const id = /mCurrentFocus=Window\{(\w+)[^\n]*GrantPermissionsActivity/.exec(windows)?.[1];
+      if (!id) return undefined;
+      const window = windows
+        .split(/\n\s*Window #\d+/)
+        .find((entry) => entry.includes(`Window{${id} `) && entry.includes('mHasSurface=true'));
+      return window ? performance.now() - started : undefined;
+    },
+    { timeout: Math.max(0, 2_000 - (performance.now() - started)), every: 50 }
+  );
+  assert.ok(shown <= 2_000, `${media} permission prompt took ${Math.round(shown)} ms`);
+  console.log(`call permission: ${media} dialog showed in ${Math.round(shown)} ms`);
+};
+
+/** Starts calls after a fresh runtime permission state, and leaves the granted call open. */
+const checkCallPermissions = async (callButton) => {
+  const microphone = 'android.permission.RECORD_AUDIO';
+  await phone.shell(`pm revoke ${pkg} ${microphone}`);
+  const reset = () =>
+    phone.shell(`pm clear-permission-flags ${pkg} ${microphone} user-set user-fixed`);
+  await reset();
+
+  const failed = async () => {
+    await page.getByText('Call failed', { exact: true }).waitFor({ timeout: 5_000 });
+    assert.equal(await callMemberships(me), 0, 'a refusal ends the call before joining');
+  };
+  const close = async () => {
+    await page.getByRole('button', { name: 'Close', exact: true }).click(PATIENCE);
+    await callButton.waitFor(PATIENCE);
+  };
+  await startCallWithPermissionPrompt(callButton, 'microphone');
+  await phone.shell('input keyevent KEYCODE_BACK');
+  await failed();
+  await close();
+  console.log('call permission: dismiss ends the attempt');
+
+  await startCallWithPermissionPrompt(callButton, 'microphone');
+  await pressSystemButton(/^Don.t allow$/i, PATIENCE);
+  await failed();
+  await close();
+  console.log('call permission: denial ends the attempt');
+
+  await startCallWithPermissionPrompt(callButton, 'microphone');
+  await pressSystemButton(/^Don.t allow$/i, PATIENCE);
+  await pressSystemButton(/^Open Settings$/i, { timeout: 10_000 });
+  await eventually(async () =>
+    /mCurrentFocus=.*com\.android\.settings/.test((await phone.shell('dumpsys window')).toString())
+  );
+  await phone.shell('input keyevent KEYCODE_BACK');
+  await failed();
+  await close();
+  console.log('call permission: a second denial offers Android settings');
+
+  await callButton.click(PATIENCE);
+  await pressSystemButton(/^Open Settings$/i, { timeout: 10_000, press: false });
+  await pressSystemButton(/^Cancel$/i, { timeout: 10_000 });
+  await failed();
+  await close();
+  console.log('call permission: a blocked microphone offers settings on the next attempt');
+
+  await reset();
+  await startCallWithPermissionPrompt(callButton, 'microphone');
+  await pressSystemButton(/^While using the app$/i, PATIENCE);
+  const state = (await phone.shell(`dumpsys package ${pkg}`)).toString();
+  assert.match(state, /android\.permission\.RECORD_AUDIO: granted=true/, 'the microphone');
+  await eventually(async () => (await callMemberships(me)) === 1, PATIENCE);
+  console.log('call permission: granting connects the call');
+};
+
+const endPermissionTestCall = async () => {
+  await page.getByRole('button', { name: 'End', exact: true }).first().click(PATIENCE);
+  await eventually(async () => (await callMemberships(me)) === 0, PATIENCE);
+  await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'detached', ...PATIENCE });
+};
+
+const checkVideoCallPermission = async () => {
+  const camera = 'android.permission.CAMERA';
+  await phone.shell(`pm revoke ${pkg} ${camera}`);
+  await phone.shell(`pm clear-permission-flags ${pkg} ${camera} user-set user-fixed`);
+  await page.evaluate((user) => {
+    localStorage.setItem(
+      `callPreferences${user}`,
+      JSON.stringify({ microphone: true, video: true, sound: true })
+    );
+  }, me.userId);
+  await page.reload(PATIENCE);
+  await startCallWithPermissionPrompt(page.getByTestId('room-call'), 'camera');
+  await pressSystemButton(/^While using the app$/i, PATIENCE);
+  const state = (await phone.shell(`dumpsys package ${pkg}`)).toString();
+  assert.match(state, /android\.permission\.CAMERA: granted=true/, 'the camera');
+  await eventually(async () => (await callMemberships(me)) === 1, PATIENCE);
+  await endPermissionTestCall();
+  console.log('call permission: granting the camera connects the video call');
 };
 const shot = async (name) => {
   if (shots) writeFileSync(join(shots, `${name}.png`), await page.screenshot());
@@ -819,6 +933,14 @@ const run = async () => {
   await prompt.waitFor(PATIENCE);
   await page.getByRole('button', { name: 'Always', exact: true }).click();
   await prompt.waitFor({ ...PATIENCE, state: 'hidden' });
+
+  if (callPermissionsOnly) {
+    await row.click(PATIENCE);
+    await checkCallPermissions(page.getByTestId('room-call'));
+    await endPermissionTestCall();
+    await checkVideoCallPermission();
+    return;
+  }
 
   await phone.shell('settings put system accelerometer_rotation 0');
   await phone.shell('settings put system user_rotation 0');
@@ -2538,30 +2660,8 @@ const run = async () => {
   } else {
     const webUrl = process.env.CALL_TEST_WEB_URL;
     assert.ok(webUrl, 'CALL_TEST_WEB_URL: the web client, for the other side of the call');
-    const memberships = async (who) =>
-      (await me.get(`/rooms/${encodeURIComponent(talk)}/state`)).filter(
-        (each) =>
-          each.type === MEMBER &&
-          each.state_key.includes(who.userId) &&
-          Object.keys(each.content ?? {}).length > 0
-      ).length;
-    await callButton.click();
-    // Android asks for the microphone, which the app must declare to ask for
-    // it at all; a person allows it (and the camera, if it is asked for).
-    const allow = async (left) => {
-      if (left === 0) return;
-      const asked = await pressSystemButton(/^(While using the app|Allow)$/i, { timeout: 20_000 })
-        .then(() => true)
-        .catch(() => false);
-      if (asked) await allow(left - 1);
-    };
-    await allow(2);
-    const granted = (await phone.shell(`dumpsys package ${pkg}`)).toString();
-    // A call starts with the camera off unless the person turned it on, so
-    // only the microphone is asked for.
-    assert.match(granted, /android\.permission\.RECORD_AUDIO: granted=true/, 'the microphone');
+    await checkCallPermissions(callButton);
     await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'attached', ...PATIENCE });
-    await eventually(async () => (await memberships(me)) === 1, PATIENCE);
     await shot('4-call');
     // Dirac's script in the call's frame, as the app packages it: loaded
     // before Element Call's module, and a token request at an older
@@ -2616,7 +2716,7 @@ const run = async () => {
         PATIENCE
       );
       await peerButton.click();
-      await eventually(async () => (await memberships(friend)) === 1, PATIENCE);
+      await eventually(async () => (await callMemberships(friend)) === 1, PATIENCE);
       // A remote track turns unmuted once its media arrives.
       const heard = await eventually(
         async () => {
@@ -2640,13 +2740,11 @@ const run = async () => {
       );
       console.log(`call: the phone joined, and the other side hears it (${heard} audio)`);
       await peer.getByRole('button', { name: 'End', exact: true }).first().click();
-      await eventually(async () => (await memberships(friend)) === 0, PATIENCE);
+      await eventually(async () => (await callMemberships(friend)) === 0, PATIENCE);
     } finally {
       await browser.close();
     }
-    await page.getByRole('button', { name: 'End', exact: true }).first().click();
-    await eventually(async () => (await memberships(me)) === 0, PATIENCE);
-    await page.locator('iframe[title="Call Embed"]').waitFor({ state: 'detached', ...PATIENCE });
+    await endPermissionTestCall();
   }
   // The same, encrypted (ANDROID_TEST_LARGE_ENCRYPTED: "<mxc> <sha256 of the
   // plaintext> <size> <the event's file, as base64url JSON, without url>"):
@@ -2825,6 +2923,7 @@ const run = async () => {
 try {
   await run();
   if (pushWithoutNotifier || pushOnly) console.log('android push steps: ok');
+  else if (callPermissionsOnly) console.log('android call permission steps: ok');
   else if (tlsStep) console.log('android app: ok');
   else
     console.log(

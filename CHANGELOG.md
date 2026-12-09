@@ -11,6 +11,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On phones, profile chip menus open over the profile. Back closes the menu and leaves the profile open.
 - Profile chips are the same height on phones.
 - Bottom sheets have a short, centered drag handle.
+- Android asks for microphone and camera access when you start a call or open the verification scanner. Declining or dismissing the prompt ends the call attempt. If Android stops asking after repeated denials, Dirac offers to open Android's settings.
 
 ## [v2.0.0-alpha.3] - 2026-12-08
 

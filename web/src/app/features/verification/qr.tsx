@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, color, config, toRem } from 'folds';
 import { QrCode } from '../../../backend/protocol.gen';
 import { CameraHold, cameraFrame } from './camera';
-import { captureGrant } from '../../utils/captureGrant';
+import { captureGrant, requestAndroidCapture } from '../../utils/captureGrant';
 
 /** The light modules around a QR code that a camera needs to find it. */
 const MARGIN = 4;
@@ -93,6 +93,7 @@ export function QrScanner({ onScan }: QrScannerProps) {
     // Asked from a frame of its own, which goes when the camera is let go of.
     const frame = cameraFrame(document);
     const hold = new CameraHold(grant, frame);
+    const permission = new AbortController();
     let timer: number | undefined;
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -116,6 +117,9 @@ export function QrScanner({ onScan }: QrScannerProps) {
         // while it is open.
         await grant.ready;
         if (hold.ended) return;
+        const allowed = await requestAndroidCapture(false, true, permission.signal);
+        if (hold.ended) return;
+        if (!allowed) throw new DOMException('Camera permission denied', 'NotAllowedError');
         const devices = frame.contentWindow?.navigator.mediaDevices;
         if (!devices) throw new Error('The camera frame did not open.');
         const media = await devices.getUserMedia({
@@ -154,6 +158,7 @@ export function QrScanner({ onScan }: QrScannerProps) {
 
     return () => {
       hold.end();
+      permission.abort();
       window.clearTimeout(timer);
     };
   }, []);

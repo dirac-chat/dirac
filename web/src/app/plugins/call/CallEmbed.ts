@@ -4,6 +4,7 @@ import {
   callCapture,
   keepLateScreensOut,
   offersScreenSharing,
+  requestAndroidCapture,
 } from '../../utils/captureGrant';
 import type { BackendClient } from '../../../backend/client';
 import type { RingRef } from '../../../backend/protocol.gen';
@@ -50,8 +51,7 @@ export type CallEmbedOptions = {
 
 /** Whether the webview's engine gives the app's page `getDisplayMedia`. */
 const engineCanShareScreen = (): boolean =>
-  typeof navigator !== 'undefined' &&
-  typeof navigator.mediaDevices?.getDisplayMedia === 'function';
+  typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
 /**
  * Element Call's own log store. It starts at load, whatever its URL says, and
@@ -81,6 +81,8 @@ export class CallEmbed {
   public readonly answering?: RingRef;
 
   public readonly control: CallControl;
+
+  public readonly permissionReady: Promise<boolean>;
 
   private readonly container: HTMLElement;
 
@@ -233,14 +235,25 @@ export class CallEmbed {
     const controlState = initialControlState ?? new CallControlState(true, false, true);
     this.capture = callCapture();
     this.control = new CallControl(controlState, this.call, iframe);
+    const permission = new AbortController();
+    this.disposables.push(() => permission.abort());
+    this.permissionReady = this.capture.ready.then(() =>
+      requestAndroidCapture(controlState.microphone, controlState.video, permission.signal)
+    );
     let loading = false;
-    this.capture.ready.then(() => {
+    this.permissionReady.then((allowed) => {
       if (this.disposed) return;
+      if (!allowed) {
+        this.call.stop();
+        this.teardown.onPermissionDenied();
+        return;
+      }
       // The macOS app's shell always says; no word from it (an older shell, a failed
       // request) is no screen sharing there, whatever the page itself has.
       const shell = this.capture.screen ?? (isDesktopApp() && isMacOS() ? false : undefined);
       const shareScreen = offersScreenSharing(engineCanShareScreen(), shell);
       this.control.setScreenshareOffered(shareScreen);
+      this.teardown.start();
       loading = true;
       iframe.src = shareScreen
         ? url
@@ -422,7 +435,6 @@ export class CallEmbed {
   }
 
   private start() {
-    this.teardown.start();
     this.disposables.push(
       this.listenAction(ElementWidgetActions.JoinCall, this.onCallJoined.bind(this))
     );

@@ -9,6 +9,52 @@ export type Invoke = <T>(command: string, args: Record<string, unknown>) => Prom
  */
 export type CapturePurpose = 'call' | 'scan';
 
+type AndroidPermissionBridge = Pick<MessagePort, 'addEventListener' | 'removeEventListener'> & {
+  postMessage: (message: string) => void;
+};
+
+/** Ask the Android activity for the devices before the frame starts capturing. */
+export const requestAndroidCapture = (
+  audio: boolean,
+  video: boolean,
+  signal: AbortSignal
+): Promise<boolean> => {
+  const { __diracCapturePermissions: bridge } = window as Window & {
+    __diracCapturePermissions?: AndroidPermissionBridge;
+  };
+  if (signal.aborted) return Promise.resolve(false);
+  if (!bridge || (!audio && !video)) return Promise.resolve(true);
+
+  return new Promise<boolean>((resolve, reject) => {
+    const id = crypto.randomUUID();
+    let media = 'video';
+    if (audio) media = video ? 'both' : 'audio';
+    let cleanup: () => void;
+    const receive = (event: MessageEvent<string>) => {
+      if (typeof event.data !== 'string' || !event.data.startsWith(`${id}:`)) return;
+      cleanup();
+      resolve(event.data === `${id}:true`);
+    };
+    const cancel = () => {
+      cleanup();
+      resolve(false);
+      bridge.postMessage(`${id}:cancel`);
+    };
+    cleanup = () => {
+      bridge.removeEventListener('message', receive);
+      signal.removeEventListener('abort', cancel);
+    };
+    bridge.addEventListener('message', receive);
+    signal.addEventListener('abort', cancel);
+    try {
+      bridge.postMessage(`${id}:${media}`);
+    } catch (error) {
+      cleanup();
+      reject(error);
+    }
+  }).catch(() => false);
+};
+
 /**
  * The desktop and Android shells' entry for one call frame or one scanner
  * (`capture_begin`, `capture_loaded`, `capture_end` in
