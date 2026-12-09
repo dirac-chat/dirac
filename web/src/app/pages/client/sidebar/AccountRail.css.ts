@@ -32,6 +32,12 @@ export const Head = style({
   margin: `0 ${toRem(6)}`,
   borderRadius: `${toRem(16)} ${toRem(16)} 0 0`,
   selectors: {
+    '&:has(> [data-testid="recovery-tab"][data-variant=tile])': {
+      height: 'auto',
+      flexDirection: 'column',
+      gap: toRem(6),
+      padding: `${toRem(5)} 0`,
+    },
     // The open account's group: a lifted background with a hairline edge.
     '&[data-active-group=true]': {
       backgroundColor: diracColor.RailGroup,

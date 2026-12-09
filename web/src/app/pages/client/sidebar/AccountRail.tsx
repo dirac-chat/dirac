@@ -249,7 +249,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
             unread={collapsed ? counts.all : counts.home}
             current={!!selectedSpace}
           />
-          <UnverifiedTab variant="shield" />
+          <UnverifiedTab />
         </>
       )}
     >
@@ -401,7 +401,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}
           {homeMenu.menu}
-          <AccountShieldMark account={account} />
+          <AccountShieldMark account={account} onClick={() => open({ kind: 'home' })} />
         </>
       )}
     >

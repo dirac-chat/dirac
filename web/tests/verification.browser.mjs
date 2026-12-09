@@ -168,7 +168,11 @@ const toEmoji = async (page) => {
 const ask = async (from, to, { fromSidebar = false } = {}) => {
   if (fromSidebar) {
     await from.locator('[data-testid="recovery-tab"][data-need="verify"]').waitFor(PATIENCE);
-    await from.getByTestId('recovery-tab').click();
+    const control = from.getByTestId('recovery-tab');
+    assert.equal(await control.count(), 1);
+    const openAccount = from.locator('[data-testid="account-group"][data-active="true"]');
+    const tile = openAccount.locator('[data-testid="home-tab"] + [data-variant="tile"]');
+    await tile.click();
   }
   const dialog = fromSidebar ? from.getByTestId('recovery-dialog') : signInPrompt(from);
   await dialog.getByRole('button', { name: 'Use Another Device' }).click(PATIENCE);
@@ -304,6 +308,29 @@ const run = async () => {
   // where it stands.
   await second.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
   await timeline.getByText(SECRET).waitFor(PATIENCE);
+
+  // Watch from document start so a tile removed before Home loads still fails.
+  await second.addInitScript(() => {
+    const selector = '[data-testid="recovery-tab"][data-variant="tile"]';
+    const observer = new MutationObserver((records) => {
+      for (const { addedNodes } of records) {
+        for (const node of addedNodes) {
+          if (node instanceof Element && (node.matches(selector) || node.querySelector(selector))) {
+            document.documentElement.dataset.verificationTileFlashed = 'true';
+          }
+        }
+      }
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  await second.reload();
+  await openVault(second);
+  await timeline.getByText(SECRET).waitFor(PATIENCE);
+  assert.equal(await second.getByTestId('recovery-tab').count(), 0);
+  assert.equal(
+    await second.evaluate(() => document.documentElement.dataset.verificationTileFlashed),
+    undefined
+  );
 
   // A freshly verified sign-in learns its first reaction once the homeserver
   // has it. Both menus show it on the next opening, in this same session.

@@ -1,11 +1,6 @@
 import React, { useEffect, useReducer, useState } from 'react';
-import { Badge, color, Icon, Icons, Text } from 'folds';
-import {
-  SidebarAvatar,
-  SidebarItem,
-  SidebarItemBadge,
-  SidebarItemTooltip,
-} from '../../../components/sidebar';
+import { color, Icon, Icons } from 'folds';
+import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
 import * as css from './UnverifiedTab.css';
 import { onSignInsChanged } from '../../../state/signIns';
 import * as railCss from './AccountRail.css';
@@ -118,14 +113,6 @@ function useSettled(account: string | undefined, waiting: boolean) {
 }
 
 /**
- * `tile`: a tile of its own on the rail. `shield`: a small shield on the
- * corner of the account's avatar, amber, red only for a damaged identity,
- * dimmed while the verification is still being checked. Both open the same
- * dialogs.
- */
-export type UnverifiedTabVariant = 'tile' | 'shield';
-
-/**
  * Once this device needs nothing, points to the other devices of the account
  * that are not verified, with their count, and opens Settings > Devices.
  */
@@ -175,19 +162,13 @@ const useOtherDevicesState = (account: string | undefined) => {
   return { count, status, label };
 };
 
-function UnverifiedOthersTab({
-  account,
-  variant,
-}: {
-  account: string | undefined;
-  variant: UnverifiedTabVariant;
-}) {
+function UnverifiedOthersTab({ account }: { account: string | undefined }) {
   const { count, status, label } = useOtherDevicesState(account);
   const [settings, setSettings] = useState(false);
   const closeSettings = () => setSettings(false);
   return (
     <>
-      {(count > 0 || status) && variant === 'shield' && (
+      {(count > 0 || status) && (
         <button
           type="button"
           className={railCss.Shield}
@@ -201,35 +182,6 @@ function UnverifiedOthersTab({
         >
           <Icon size="50" src={Icons.ShieldUser} filled />
         </button>
-      )}
-      {(count > 0 || status) && variant === 'tile' && (
-        <SidebarItem
-          active={settings}
-          as="button"
-          type="button"
-          data-testid="unverified-devices-tab"
-          data-count={count}
-          data-status={status}
-          aria-label={label}
-          onClick={() => setSettings(true)}
-        >
-          <SidebarItemTooltip tooltip={label}>
-            {(triggerRef) => (
-              <SidebarAvatar className={css.UnverifiedOtherAvatar} ref={triggerRef} outlined>
-                <Icon style={{ color: color.Warning.Main }} src={Icons.ShieldUser} />
-              </SidebarAvatar>
-            )}
-          </SidebarItemTooltip>
-          {count > 0 && (
-            <SidebarItemBadge hasCount>
-              <Badge variant="Warning" size="400" fill="Solid" radii="Pill" outlined={false}>
-                <Text as="span" size="L400">
-                  {count}
-                </Text>
-              </Badge>
-            </SidebarItemBadge>
-          )}
-        </SidebarItem>
       )}
       {settings && (
         <SettingsModal requestClose={closeSettings}>
@@ -245,7 +197,7 @@ function UnverifiedOthersTab({
  * encrypted history, or while the account has no recovery to fall back on;
  * otherwise, while other devices of the account are not verified.
  */
-export function UnverifiedTab({ variant = 'tile' }: { variant?: UnverifiedTabVariant }) {
+export function UnverifiedTab() {
   const account = useAccount();
   const session = useSessionVerification(account);
   const current = recoveryNeed(session);
@@ -284,19 +236,19 @@ export function UnverifiedTab({ variant = 'tile' }: { variant?: UnverifiedTabVar
   // This device's own need comes first; the other devices can be verified
   // only from a verified one.
   if (!need && !dialog && verified) {
-    return <UnverifiedOthersTab account={account} variant={variant} />;
+    return <UnverifiedOthersTab account={account} />;
   }
   return (
     <>
-      {need && label && variant === 'shield' && (
+      {need && label && !critical && (
         <button
           type="button"
           className={railCss.Shield}
-          data-damaged={need === 'damaged'}
           data-checking={need === 'checking' || undefined}
           aria-label={label}
           title={label}
           data-testid="recovery-tab"
+          data-variant="shield"
           data-need={need}
           data-keys={keys}
           onClick={() => setDialog(need === 'checking' ? 'devices' : need)}
@@ -304,29 +256,23 @@ export function UnverifiedTab({ variant = 'tile' }: { variant?: UnverifiedTabVar
           <Icon size="50" src={Icons.ShieldUser} filled />
         </button>
       )}
-      {need && label && variant === 'tile' && (
+      {need && label && critical && (
         <SidebarItem
           active={!!dialog}
-          className={critical ? css.UnverifiedTab : undefined}
+          className={css.UnverifiedTab}
           as="button"
           type="button"
           aria-label={label}
           data-testid="recovery-tab"
+          data-variant="tile"
           data-need={need}
           data-keys={keys}
           onClick={() => setDialog(need === 'checking' ? 'devices' : need)}
         >
           <SidebarItemTooltip tooltip={label}>
             {(triggerRef) => (
-              <SidebarAvatar
-                className={critical ? css.UnverifiedAvatar : css.UnverifiedOtherAvatar}
-                ref={triggerRef}
-                outlined
-              >
-                <Icon
-                  style={{ color: critical ? color.Critical.Main : color.Warning.Main }}
-                  src={Icons.ShieldUser}
-                />
+              <SidebarAvatar className={css.UnverifiedAvatar} ref={triggerRef} outlined>
+                <Icon style={{ color: color.Critical.Main }} src={Icons.ShieldUser} />
               </SidebarAvatar>
             )}
           </SidebarItemTooltip>
@@ -357,7 +303,7 @@ export function UnverifiedTab({ variant = 'tile' }: { variant?: UnverifiedTabVar
  * Its other devices are counted once it is opened (that needs its device
  * list, which is not kept for an account off the screen).
  */
-export function AccountShieldMark({ account }: { account: string }) {
+export function AccountShieldMark({ account, onClick }: { account: string; onClick: () => void }) {
   const session = useSessionVerification(account);
   const current = recoveryNeed(session);
   const checking = deviceVerification(session) === undefined;
@@ -371,16 +317,18 @@ export function AccountShieldMark({ account }: { account: string }) {
   }
   if (!need || !label) return null;
   return (
-    <span
+    <button
+      type="button"
       className={railCss.Shield}
       data-damaged={need === 'damaged'}
       data-checking={need === 'checking' || undefined}
       data-testid="account-shield"
       data-need={need}
       title={label}
-      aria-hidden
+      aria-label={label}
+      onClick={onClick}
     >
       <Icon size="50" src={Icons.ShieldUser} filled />
-    </span>
+    </button>
   );
 }
