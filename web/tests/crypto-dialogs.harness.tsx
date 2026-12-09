@@ -33,6 +33,7 @@ import type {
   BackendError as BackendErrorData,
   Device,
   DeviceListStatus,
+  KeyBackup,
   Session,
   Verification,
 } from '../src/backend/protocol.gen';
@@ -117,7 +118,7 @@ const devices = backend.value(
     devices: [device('MOCKDEVICE', true), device('PHONE', false), device('TABLET', false)],
   }
 );
-backend.value(
+const backup = backend.value(
   'keyBackup',
   {},
   { state: 'enabled', waiting: 0, uploadFailed: false, restoreFailed: false }
@@ -159,6 +160,9 @@ backend.handle('devices.delete', (_params, _account, requestId) => {
 });
 
 const api = {
+  backup(fields: Partial<KeyBackup>) {
+    backup.set({ ...backup.get(), ...fields });
+  },
   /** Shows a verification, as the backend's stream would. */
   show(next: Verification | null) {
     verification.set(next);
@@ -288,12 +292,18 @@ function Page() {
     return <Closable>{(close) => <VerifyWithRecovery onClose={close} />}</Closable>;
   }
   if (view === 'sign-in') return <SignInVerification />;
-  if (view === 'rail') return <UnverifiedTab />;
+  if (view === 'rail' || view === 'message-keys-rail') {
+    return (
+      <MessageKeysProvider>
+        <UnverifiedTab />
+      </MessageKeysProvider>
+    );
+  }
   if (view === 'devices') {
     return (
-      <ScreenSizeProvider value={ScreenSize.Desktop}>
+      <MessageKeysProvider>
         <Devices key={generation} requestClose={() => undefined} />
-      </ScreenSizeProvider>
+      </MessageKeysProvider>
     );
   }
   return <DeviceVerification key={generation} />;
@@ -301,6 +311,8 @@ function Page() {
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <MockBackendProvider backend={backend}>
-    <Page />
+    <ScreenSizeProvider value={ScreenSize.Desktop}>
+      <Page />
+    </ScreenSizeProvider>
   </MockBackendProvider>
 );

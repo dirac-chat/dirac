@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Devices shows how many message keys could not be loaded from a completed backup restore. Done dismisses the Message Keys warning.
 - Drag account pictures to reorder accounts on this device.
 - A large verification button appears below your account picture when this device needs to be verified.
 - Device verification prompts open over Settings. On Android, Back closes the prompt first.

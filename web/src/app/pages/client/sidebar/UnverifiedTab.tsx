@@ -204,12 +204,15 @@ export function UnverifiedTab() {
   const session = useSessionVerification(account);
   const current = recoveryNeed(session);
   const verified = deviceVerification(session);
-  const { status: keys } = useMessageKeys();
+  const { status: keys, acknowledged } = useMessageKeys();
 
   const checking = verified === undefined;
   const settled = useSettled(account, checking || current === 'unverified');
   const visibleNeed = current === 'unverified' && !settled ? undefined : current;
-  const need = (keys && 'keys') || visibleNeed || (checking && settled ? 'checking' : undefined);
+  const need =
+    (keys && !acknowledged && 'keys') ||
+    visibleNeed ||
+    (checking && settled ? 'checking' : undefined);
 
   // The dialog outlives the need: setting recovery up ends the need while
   // the dialog is still showing the key.

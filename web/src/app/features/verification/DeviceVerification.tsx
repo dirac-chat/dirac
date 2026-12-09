@@ -146,7 +146,7 @@ export function DeviceVerification() {
   // A verified device asks one other device, from Settings > Devices.
   const session = useSessionVerification(account);
   const verifiedHere = deviceVerification(session);
-  const { status: messageKeys, progress, error: messageKeysError } = useMessageKeys();
+  const { status: messageKeys, progress, error: messageKeysError, partial } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
   const [scanning, setScanning] = useState<string>();
@@ -611,7 +611,7 @@ export function DeviceVerification() {
                   name={other}
                 />
               ) : (
-                messageKeysDescription(messageKeys, messageKeysError)
+                messageKeysDescription(messageKeys, messageKeysError, partial)
               )}
             </Text>
           )}

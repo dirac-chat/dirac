@@ -1,4 +1,4 @@
-import { KeyBackup, Session } from '../../../backend/protocol.gen';
+import { KeyBackup, PartialBackupRestore, Session } from '../../../backend/protocol.gen';
 import { deviceVerification } from './recoveryNeed';
 
 export type MessageKeysStatus = 'waiting' | 'loading' | 'stalled' | 'failed';
@@ -43,7 +43,8 @@ export const messageKeysStatus = (
 
 export const messageKeysDescription = (
   state: MessageKeysStatus | undefined,
-  error?: string
+  error?: string,
+  partial?: PartialBackupRestore
 ): string => {
   switch (state) {
     case 'waiting':
@@ -55,6 +56,8 @@ export const messageKeysDescription = (
     case 'failed':
       return error
         ? `This device is verified. ${error}`
+        : partial
+        ? `This device is verified. ${partial.failed} of ${partial.total} message keys could not be loaded.`
         : 'This device is verified. Some message keys could not be loaded.';
     default:
       return 'This device is verified.';

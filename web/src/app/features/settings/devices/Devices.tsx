@@ -641,7 +641,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
   const account = useAccount();
   const command = useCommand();
   const session = useSessionVerification(account);
-  const { status: messageKeys, error: recoveryError } = useMessageKeys();
+  const { status, error: recoveryError, partial } = useMessageKeys();
   const list = useStreamValue('devices', {}, account);
   const listStreamReady = useStreamStatus('devices', {}, account) === 'ready';
   const devices = list?.devices ?? EMPTY_DEVICES;
@@ -725,6 +725,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
 
   const need = recoveryNeed(session);
   const verified = deviceVerification(session);
+  const messageKeys = status ?? (verified && partial ? 'failed' : undefined);
   const verificationFailed = session?.verificationError;
   const currentRowProof = verified === true && listReady ? current?.verified : undefined;
   const verificationErrors = [
@@ -777,7 +778,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                     title="Device Verification"
                     description={
                       verificationErrors ||
-                      (verified && messageKeysDescription(messageKeys, recoveryError)) ||
+                      (verified && messageKeysDescription(messageKeys, recoveryError, partial)) ||
                       (need === 'damaged' && (
                         <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
                       )) ||

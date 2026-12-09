@@ -865,6 +865,28 @@ try {
   await keysDialog.getByText(identityReplaced).waitFor(PATIENCE);
   assert.equal(await keysDialog.getByText('This device is verified.').count(), 0);
 
+  const keysRail = await open('message-keys-rail');
+  const restoreFailure = { total: 10, failed: 2 };
+  const failedBadge = '[data-testid="recovery-tab"][data-keys="failed"]';
+  await keysRail.evaluate(
+    (restorePartial) => window.cryptoDialogs.backup({ restoreFailed: true, restorePartial }),
+    restoreFailure
+  );
+  await keysRail.locator(failedBadge).click(PATIENCE);
+  const warning = keysRail.getByTestId('message-keys-dialog');
+  await warning
+    .getByText('This device is verified. 2 of 10 message keys could not be loaded.')
+    .waitFor(PATIENCE);
+  await warning.getByRole('button', { name: 'Done' }).click();
+  await keysRail.locator(failedBadge).waitFor({ state: 'detached', ...PATIENCE });
+  await keysRail.evaluate(() => {
+    window.cryptoDialogs.backup({
+      restorePartial: undefined,
+      restoreError: 'The homeserver did not answer.',
+    });
+  });
+  await keysRail.locator(failedBadge).waitFor(PATIENCE);
+
   const recover = await open('verify-with-recovery');
   await recover.evaluate(() => {
     window.cryptoDialogs.session({ verified: false, recovery: 'incomplete' });

@@ -318,7 +318,7 @@ export function VerifyWithRecovery({
     return (
       <RecoveryDialog title="Device Verified" phase="done" onClose={onClose}>
         <Text size="T300" role="status">
-          {messageKeysDescription(keys.status, keys.error)}
+          {messageKeysDescription(keys.status, keys.error, keys.partial)}
         </Text>
         {keys.progress && <BackupProgress {...keys.progress} />}
         <Button variant="Primary" onClick={onClose}>
@@ -418,7 +418,7 @@ export function MessageKeysDialog({
 }) {
   const account = useAccount();
   const session = useSessionVerification(account);
-  const { status, progress, error } = useMessageKeys();
+  const { status, progress, error, partial, acknowledge } = useMessageKeys();
   const [recover, setRecover] = useState(false);
   if (recover) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
   const verified = deviceVerification(session);
@@ -430,7 +430,9 @@ export function MessageKeysDialog({
     <RecoveryDialog title="Message Keys" testId="message-keys-dialog" onClose={onClose}>
       <Text size="T300" role="status">
         {(verified === undefined && verificationCheckDescription(session?.verificationError)) ||
-          (verified ? messageKeysDescription(status, error) : unverified)}
+          (verified
+            ? messageKeysDescription(status ?? (partial ? 'failed' : undefined), error, partial)
+            : unverified)}
       </Text>
       {verified && progress && <BackupProgress {...progress} />}
       {needsHelp && (
@@ -443,7 +445,13 @@ export function MessageKeysDialog({
           </Text>
         </Button>
       )}
-      <Button variant="Primary" onClick={onClose}>
+      <Button
+        variant="Primary"
+        onClick={() => {
+          acknowledge?.();
+          onClose();
+        }}
+      >
         <Text size="B400">Done</Text>
       </Button>
     </RecoveryDialog>

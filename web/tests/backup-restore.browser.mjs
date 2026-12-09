@@ -55,6 +55,7 @@ let refuseSecret = false;
 let refuseBackupInfo = false;
 let refusedBackupInfo = 0;
 const download = holdRequests();
+let replaceDownload;
 const upstreamAgent = new http.Agent();
 const gate = http.createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://gate');
@@ -92,6 +93,11 @@ const gate = http.createServer(async (request, response) => {
     const asked = { version: url.searchParams.get('version'), answered: false };
     whole.push(asked);
     await download.pending;
+    if (replaceDownload) {
+      answer(200, replaceDownload);
+      asked.answered = true;
+      return;
+    }
     response.on('finish', () => {
       asked.answered = true;
     });
@@ -360,6 +366,35 @@ const run = async () => {
     )
     .waitFor(PATIENCE);
   assert.equal(whole.length, automaticRequests + 1, 'Restore Backup fetches the backup again');
+
+  // The key stays readable on this device when the backup's answer has
+  // extra entries that cannot be imported. Refuse only the answer through
+  // the gate so the homeserver's backup itself stays intact.
+  const intact = await outside.get(`/room_keys/keys?version=${encodeURIComponent(version)}`);
+  const room = intact.rooms[vault];
+  const known = Object.values(room.sessions)[0];
+  const broken = {
+    ...known,
+    session_data: { ...known.session_data, mac: 'AAAAAAAAAAA' },
+  };
+  replaceDownload = structuredClone(intact);
+  replaceDownload.rooms[vault].sessions['bad-mac'] = broken;
+  replaceDownload.rooms[vault].sessions['bad-envelope'] = {};
+  const count = Object.values(intact.rooms).reduce(
+    (total, entry) => total + Object.keys(entry.sessions).length,
+    2
+  );
+  const firstFailure = `This device is verified. 2 of ${count} message keys could not be loaded.`;
+  await backup.getByLabel('Backup Options').click();
+  await second
+    .locator('button[aria-disabled="false"]', { hasText: 'Restore Backup' })
+    .click(PATIENCE);
+  await security.getByText(firstFailure, { exact: true }).waitFor(PATIENCE);
+  await second.keyboard.press('Escape');
+  assert.equal(await second.locator('[data-testid="recovery-tab"][data-keys="failed"]').count(), 0);
+  await second.getByTestId('timeline').getByText(MESSAGES[0], { exact: true }).waitFor(PATIENCE);
+  assert.equal((await outside.get('/room_keys/version')).version, version);
+  replaceDownload = undefined;
 
   // Keep the third device's recovery under the gate by closing the device
   // that could independently send it the backup secret.
