@@ -13,6 +13,7 @@ import {
   RectCords,
   Text,
   config,
+  toRem,
 } from 'folds';
 import { Opts as LinkifyOpts } from 'linkifyjs';
 import { useQuery } from '@tanstack/react-query';
@@ -83,6 +84,8 @@ type SearchResultGroupProps = {
   items: ResultItem[];
   onOpen: (roomId: string, eventId: string, threadRootId?: string) => void;
   headerAction?: ReactNode;
+  /** The room named in a small line, as in a list that mixes rooms row by row. */
+  compactHeader?: boolean;
   showReplyContext?: boolean;
   /** Every sender in a color of their own, from their user ID, as in direct chats. */
   legacyUsernameColor?: boolean;
@@ -235,6 +238,7 @@ export function SearchResultGroup({
   items,
   onOpen,
   headerAction,
+  compactHeader,
   showReplyContext,
   legacyUsernameColor,
   hour24Clock,
@@ -451,9 +455,13 @@ export function SearchResultGroup({
 
   return (
     <Box direction="Column" gap="200" data-testid="search-result-group" data-room-id={room.roomId}>
-      <Header size="300">
-        <Box gap="200" grow="Yes">
-          <Avatar size="200" radii="300">
+      <Header size="300" style={compactHeader ? { minHeight: 0 } : undefined}>
+        <Box gap="200" grow="Yes" alignItems="Center">
+          <Avatar
+            size="200"
+            radii="300"
+            style={compactHeader ? { width: toRem(18), height: toRem(18) } : undefined}
+          >
             <RoomAvatar
               roomId={room.roomId}
               src={mediaUrl(roomAvatarMxc(room, direct), 96)}
@@ -468,7 +476,11 @@ export function SearchResultGroup({
               )}
             />
           </Avatar>
-          <Text size="H4" truncate>
+          <Text
+            size={compactHeader ? 'L400' : 'H4'}
+            priority={compactHeader ? '300' : undefined}
+            truncate
+          >
             {room.name}
           </Text>
         </Box>
