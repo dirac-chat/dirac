@@ -238,6 +238,7 @@ export function MergedSearch({ rooms, scrollRef, onClose, onFullPage }: MergedSe
             </Text>
           </Box>
           <Button
+            style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
             size="300"
             radii="300"
             variant="Secondary"
