@@ -397,6 +397,7 @@ const useDnDMonitor = (
       }),
       autoScrollForElements({
         element: scrollElement,
+        canScroll: ({ source }) => isSidebarDragSource(source.data),
       })
     );
   }, [scrollRef, onDragging, onReorder]);

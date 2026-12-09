@@ -1,4 +1,5 @@
 import React, {
+  Fragment,
   ReactNode,
   RefObject,
   useCallback,
@@ -11,10 +12,18 @@ import React, {
 import { Link, useLocation } from 'react-router-dom';
 import { Icon, Icons, Text } from 'folds';
 import { useAtom, useSetAtom } from 'jotai';
+import {
+  draggable,
+  dropTargetForElements,
+  monitorForElements,
+} from '@atlaskit/pragmatic-drag-and-drop/adapter/element-adapter';
+import { autoScrollForElements } from '@atlaskit/pragmatic-drag-and-drop-auto-scroll/element';
+import { combine } from '@atlaskit/pragmatic-drag-and-drop/utils/combine';
 import type { AccountSummary } from '../../../../backend/protocol.gen';
 import {
   AccountProvider,
   useAccount,
+  useBackend,
   useCommand,
   useStreamItems,
   useStreamValue,
@@ -99,6 +108,34 @@ function AccountPicture({ summary, own = true }: { summary: AccountSummary; own?
   );
 }
 
+const isAccountDrag = (data: Record<string, unknown>) => data.type === 'account-group';
+
+function AccountDropGap({ before }: { before?: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [over, setOver] = useState(false);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return undefined;
+    return dropTargetForElements({
+      element,
+      canDrop: ({ source }) => isAccountDrag(source.data),
+      getData: () => ({ before }),
+      onDragEnter: () => setOver(true),
+      onDragLeave: () => setOver(false),
+      onDrop: () => setOver(false),
+    });
+  }, [before]);
+  return (
+    <div
+      ref={ref}
+      className={css.DropGap}
+      data-testid="account-drop-gap"
+      data-drop-above={over}
+      aria-hidden
+    />
+  );
+}
+
 type GroupProps = {
   summary: AccountSummary;
   active: boolean;
@@ -106,7 +143,7 @@ type GroupProps = {
   /** The user toggled the group in this session: it slides. */
   animate: boolean;
   onToggle: (account: string) => void;
-  head: ReactNode;
+  head: (ref: RefObject<HTMLButtonElement | null>) => ReactNode;
   children: ReactNode;
 };
 
@@ -124,15 +161,19 @@ function AccountGroup({
   children,
 }: GroupProps) {
   const name = nameOf(summary);
+  const handle = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const element = handle.current;
+    if (!element) return undefined;
+    return draggable({
+      element,
+      getInitialData: () => ({ type: 'account-group', account: summary.account }),
+    });
+  }, [summary.account]);
   return (
-    <div
-      className={css.Group}
-      data-testid="account-group"
-      data-account={summary.account}
-      data-active={active}
-    >
+    <div data-testid="account-group" data-account={summary.account} data-active={active}>
       <div className={css.Head} data-active-group={active} data-collapsed={collapsed}>
-        {head}
+        {head(handle)}
       </div>
       <div
         className={css.Collapsible}
@@ -198,9 +239,10 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
     <AccountGroup
       {...props}
       active
-      head={
+      head={(ref) => (
         <>
           <HomeTab
+            buttonRef={ref}
             avatar={<AccountPicture summary={summary} />}
             avatarClassName={css.AccountAvatar}
             label={nameOf(summary)}
@@ -209,7 +251,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
           />
           <UnverifiedTab variant="shield" />
         </>
-      }
+      )}
     >
       <SpaceTabs scrollRef={scrollRef} embedded />
       <SidebarStack className={css.AddStack}>
@@ -336,9 +378,10 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
     <AccountGroup
       {...props}
       active={false}
-      head={
+      head={(ref) => (
         <>
           <SidebarItem
+            ref={ref}
             as="button"
             type="button"
             onClick={() => open({ kind: 'home' })}
@@ -360,7 +403,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
           {homeMenu.menu}
           <AccountShieldMark account={account} />
         </>
-      }
+      )}
     >
       {overview.items.length > 0 && (
         <SidebarStack className={css.SpacesStack}>
@@ -454,11 +497,73 @@ function AddAccountTab() {
 
 /**
  * The scrolling part of the rail: one group per signed-in account, in the
- * order they were added, then Add Account. One plain column: nothing sticks
+ * saved device order, then Add Account. One plain column: nothing sticks
  * and nothing scrolls by itself.
  */
 export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement | null> }) {
-  const accounts = loggedInAccounts(useStreamItems('accounts', {}, undefined));
+  const streamed = useStreamItems('accounts', {}, undefined);
+  const saved = useMemo(() => loggedInAccounts(streamed), [streamed]);
+  const backend = useBackend();
+  const [pending, setPending] = useState<string[]>();
+  const saving = useRef(false);
+  const accounts = useMemo(() => {
+    if (!pending) return saved;
+    const rank = new Map(pending.map((account, index) => [account, index]));
+    return [...saved].sort(
+      (a, b) => (rank.get(a.account) ?? pending.length) - (rank.get(b.account) ?? pending.length)
+    );
+  }, [pending, saved]);
+  const accountsRef = useRef(accounts);
+  useEffect(() => {
+    accountsRef.current = accounts;
+  }, [accounts]);
+  const order = JSON.stringify(saved.map(({ account }) => account));
+  useEffect(() => {
+    if (pending && order === JSON.stringify(accounts.map(({ account }) => account))) {
+      setPending(undefined);
+    }
+  }, [accounts, order, pending]);
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return undefined;
+    return combine(
+      autoScrollForElements({ element, canScroll: ({ source }) => isAccountDrag(source.data) }),
+      monitorForElements({
+        canMonitor: ({ source }) => isAccountDrag(source.data),
+        onDrop: ({ source, location }) => {
+          const target = location.current.dropTargets[0];
+          if (!target || !element.contains(target.element) || saving.current) return;
+          const { account } = source.data;
+          const { before } = target.data;
+          const current = accountsRef.current.map((entry) => entry.account);
+          if (typeof account !== 'string' || !current.includes(account) || account === before) {
+            return;
+          }
+          const next = current.filter((entry) => entry !== account);
+          const index = typeof before === 'string' ? next.indexOf(before) : next.length;
+          if (index < 0) return;
+          next.splice(index, 0, account);
+          if (next.every((entry, i) => entry === current[i])) return;
+          saving.current = true;
+          setPending(next);
+          backend
+            .request('accounts.reorder', { accounts: next })
+            .then(() => {
+              // Give the accounts stream time to acknowledge the save. Another
+              // window may already have superseded it.
+              window.setTimeout(
+                () => setPending((value) => (value === next ? undefined : value)),
+                2000
+              );
+            })
+            .catch(() => setPending(undefined))
+            .finally(() => {
+              saving.current = false;
+            });
+        },
+      })
+    );
+  }, [backend, scrollRef]);
   const open = useAccount();
   const [collapsed, setCollapsed] = useState(readCollapsed);
   // Groups the user toggled in this session slide; the first render and the
@@ -488,15 +593,20 @@ export function AccountRail({ scrollRef }: { scrollRef: RefObject<HTMLDivElement
           animate: animated.has(summary.account),
           onToggle,
         };
-        if (summary.account === open) {
-          return <OpenAccountGroup key={summary.account} scrollRef={scrollRef} {...group} />;
-        }
         return (
-          <OtherAccount key={summary.account} summary={summary}>
-            <OtherAccountGroup {...group} />
-          </OtherAccount>
+          <Fragment key={summary.account}>
+            <AccountDropGap before={summary.account} />
+            {summary.account === open ? (
+              <OpenAccountGroup scrollRef={scrollRef} {...group} />
+            ) : (
+              <OtherAccount summary={summary}>
+                <OtherAccountGroup {...group} />
+              </OtherAccount>
+            )}
+          </Fragment>
         );
       })}
+      <AccountDropGap />
       <div className={css.Separator} />
       <SidebarStack className={css.AddStack}>
         <AddAccountTab />

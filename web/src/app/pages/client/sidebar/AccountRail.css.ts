@@ -1,5 +1,6 @@
 import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
+import { DropTarget } from '../../../components/sidebar/Sidebar.css';
 import { diracColor } from '../../../../colors.css';
 
 const touch = '(pointer: coarse)';
@@ -7,15 +8,18 @@ const reducedMotion = '(prefers-reduced-motion: reduce)';
 // The spaces of an account slide shut and open over 150 ms, easing out.
 const slide = '150ms cubic-bezier(0, 0, 0.2, 1)';
 
-// An account's group. The first one keeps the rail's distance from the top
-// of the window.
-export const Group = style({
-  selectors: {
-    '&:first-child': {
-      paddingTop: config.space.S200,
+export const DropGap = style([
+  DropTarget,
+  {
+    position: 'relative',
+    height: toRem(4),
+    flexShrink: 0,
+    selectors: {
+      '&:first-child': { height: `calc(${config.space.S200} + ${toRem(4)})` },
+      '&[data-drop-above=true]::after': { top: '50%', zIndex: 1, pointerEvents: 'none' },
     },
   },
-});
+]);
 
 // An account's avatar row: the avatar opens the account's Home.
 export const Head = style({
@@ -25,7 +29,7 @@ export const Head = style({
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'center',
-  margin: `${toRem(4)} ${toRem(6)} 0`,
+  margin: `0 ${toRem(6)}`,
   borderRadius: `${toRem(16)} ${toRem(16)} 0 0`,
   selectors: {
     // The open account's group: a lifted background with a hairline edge.

@@ -1,4 +1,4 @@
-import React, { MouseEventHandler, ReactNode, forwardRef, useState } from 'react';
+import React, { MouseEventHandler, ReactNode, RefObject, forwardRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Box, Icon, Icons, Menu, RectCords, config, toRem } from 'folds';
 import { useAtomValue } from 'jotai';
@@ -57,6 +57,7 @@ const HomeMenu = forwardRef<HTMLDivElement, HomeMenuProps>(({ requestClose, mobi
 });
 
 type HomeTabProps = {
+  buttonRef?: RefObject<HTMLButtonElement | null>;
   /** What the tile shows: the account's avatar on the account rail. */
   avatar?: ReactNode;
   /** The tile's name, for its tooltip. */
@@ -69,7 +70,14 @@ type HomeTabProps = {
   current?: boolean;
 };
 
-export function HomeTab({ avatar, label, avatarClassName, unread, current }: HomeTabProps = {}) {
+export function HomeTab({
+  avatar,
+  label,
+  avatarClassName,
+  unread,
+  current,
+  buttonRef,
+}: HomeTabProps = {}) {
   const navigate = useNavigate();
   const screenSize = useScreenSizeContext();
   const navToActivePath = useAtomValue(useNavToActivePathAtom());
@@ -105,6 +113,7 @@ export function HomeTab({ avatar, label, avatarClassName, unread, current }: Hom
 
   return (
     <SidebarItem
+      ref={buttonRef}
       active={homeSelected}
       as="button"
       type="button"

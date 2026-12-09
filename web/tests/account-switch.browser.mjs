@@ -1108,6 +1108,99 @@ const run = async (context, page) => {
     assert.equal(gone.status, 'opened');
     assert.match(gone.path, /^\/home\/$/);
   }
+  if (devices.length === 3) {
+    const [a, b, c] = devices;
+    const ids = devices.map(({ me }) => me.userId);
+    const group = (entry) =>
+      page.locator(`[data-testid="account-group"][data-account="${entry.me.userId}"]`);
+    const expectOrder = (tab, expected) =>
+      tab.waitForFunction(
+        (order) =>
+          JSON.stringify(
+            [...document.querySelectorAll('[data-testid="account-group"]')].map(
+              (element) => element.dataset.account
+            )
+          ) === JSON.stringify(order),
+        expected,
+        PATIENCE
+      );
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await until(() => open(b, { kind: 'home' }));
+    await expectOrder(page, ids);
+
+    const studio = group(b).locator(`button[data-id="${b.space}"]`);
+    const club = group(b).locator(`button[data-id="${b.clubs[2]}"]`);
+    const spaceIds = () =>
+      group(b)
+        .locator('button[data-id]')
+        .evaluateAll((buttons) => buttons.map((button) => button.dataset.id));
+    const firstOrder = await spaceIds();
+    await club.dragTo(studio, { targetPosition: { x: 16, y: 1 } });
+    await until(async () => assert.equal((await spaceIds())[0], b.clubs[2]));
+    const moved = await spaceIds();
+    assert.notDeepEqual(moved, firstOrder);
+    await club.dragTo(group(a).locator(`button[data-id="${a.space}"]`));
+    assert.deepEqual(await spaceIds(), moved);
+    assert.equal(await group(a).locator(`button[data-id="${b.clubs[2]}"]`).count(), 0);
+    await expectOrder(page, ids);
+    console.log('CASE space drag stays within its account: pass');
+
+    const second = await context.newPage();
+    await second.goto(page.url());
+    await expectOrder(second, ids);
+    await page.bringToFront();
+    const handle = group(c).getByTestId('account-home');
+    const beforeFirst = page.getByTestId('account-drop-gap').first();
+    // Keep both ends visible before pressing the mouse. Dragging to an
+    // initially clipped locator can scroll the rail during the native drag.
+    await page.setViewportSize({ width: 1280, height: 1100 });
+    await beforeFirst.scrollIntoViewIfNeeded();
+    const captures = process.env.ROOM_TEST_SCREENSHOT;
+    const theme = async (colorScheme) => {
+      await page.emulateMedia({ colorScheme });
+      await page.locator(`html.${colorScheme}-theme`).waitFor(PATIENCE);
+    };
+    if (captures) {
+      await theme('dark');
+      await page.screenshot({ path: `${captures}/rail-before.png` });
+    }
+    const source = await handle.boundingBox();
+    await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2);
+    await page.mouse.down();
+    const moveToGap = async (gap) => {
+      const box = await gap.boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 20 });
+      await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 2);
+      await gap.locator('xpath=self::*[@data-drop-above="true"]').waitFor(PATIENCE);
+    };
+    if (captures) {
+      await moveToGap(page.getByTestId('account-drop-gap').nth(1));
+      await page.screenshot({ path: `${captures}/drop-dark.png` });
+      await theme('light');
+      await page.screenshot({ path: `${captures}/drop-light.png` });
+    }
+    await moveToGap(beforeFirst);
+    await page.mouse.up();
+    const reordered = [ids[2], ids[0], ids[1]];
+    await expectOrder(page, reordered);
+    await expectOrder(second, reordered);
+    if (captures) {
+      await theme('dark');
+      await page.screenshot({ path: `${captures}/rail-after.png` });
+    }
+    await second.close();
+    await page.reload();
+    await expectOrder(page, reordered);
+    await group(c).getByTestId('account-home').click();
+    await page.waitForFunction(
+      (id) =>
+        document.documentElement.dataset.account === id &&
+        /^\/home\//.test(document.documentElement.dataset.path ?? ''),
+      c.me.userId,
+      PATIENCE
+    );
+    console.log('CASE account drag persists and follows across tabs: pass');
+  }
   assert.deepEqual(errors, []);
 };
 
