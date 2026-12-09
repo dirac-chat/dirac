@@ -73,7 +73,11 @@ import { getHomeSearchPath, getSpaceSearchPath, withSearchParam } from '../../pa
 import { _SearchPathSearchParams } from '../../pages/paths';
 import { HeaderSearchBar } from './side-search/HeaderSearchBar';
 import {
+  COMPACT_HEADER_BELOW,
   HEADER_BAR_MIN,
+  SEARCH_COLUMN_MAX,
+  SEARCH_COLUMN_MIN,
+  TIMELINE_MIN,
   SIDE_PARAM,
   SIDE_SEARCH_MIN,
   useRoomWidth,
@@ -420,7 +424,12 @@ export function RoomViewHeader({
 
   // A phone's header keeps the call, the search and the menu beside the
   // room's name; the menu offers the members, pins and mentions first.
-  const phone = screenSize === ScreenSize.Mobile;
+  // So does a header narrowed by a column beside the timeline.
+  const besideWidth = sideSearch.open
+    ? Math.min(SEARCH_COLUMN_MAX, Math.max(SEARCH_COLUMN_MIN, roomWidth - TIMELINE_MIN))
+    : 0;
+  const narrowHeader = roomWidth > 0 && roomWidth - besideWidth < COMPACT_HEADER_BELOW;
+  const phone = screenSize === ScreenSize.Mobile || narrowHeader;
   const menuButtonRef = useRef<HTMLButtonElement | null>(null);
   const menuButtonRect = (): RectCords | undefined =>
     menuButtonRef.current?.getBoundingClientRect();

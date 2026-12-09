@@ -18,6 +18,8 @@ export const SEARCH_COLUMN_MAX = 420;
 export const SEARCH_COLUMN_MIN = 300;
 /** The least the timeline goes down to beside the column, its composer still usable. */
 export const TIMELINE_MIN = 380;
+/** A timeline narrower than this has a phone's header: members, pins and mentions in its menu. */
+export const COMPACT_HEADER_BELOW = 520;
 /** The room's width (timeline and column) from which the column is offered beside it. */
 export const SIDE_SEARCH_MIN = SEARCH_COLUMN_MIN + TIMELINE_MIN;
 /** The room's width from which the header has room for the search bar. */

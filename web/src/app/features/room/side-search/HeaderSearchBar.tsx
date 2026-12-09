@@ -52,10 +52,13 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const spaceId = useSpaceIdOptionally();
   const space = useRoomSummary(spaceId ?? '');
   const open = params.get(SIDE_PARAM) === '1';
-  const [scope, setScope] = useState<'room' | 'all'>(
-    // A search sent without a room (the column opened empty is not one).
-    open && params.has('mode') && !params.get('rooms') ? 'all' : 'room'
-  );
+  // A room in a space searches the whole space, as a server is searched;
+  // the room is one choice away. A room in no space searches itself.
+  const sent = open && params.has('mode');
+  const [scope, setScope] = useState<'room' | 'all'>(() => {
+    if (sent) return params.get('rooms') ? 'room' : 'all';
+    return spaceId ? 'all' : 'room';
+  });
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
   const [has, setHas] = useState<string[]>(
     open && params.get('has') ? decodeSearchParamValueArray(params.get('has') ?? '') : []
@@ -227,7 +230,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                   after={scope === 'room' ? <Icon size="100" src={Icons.Check} /> : undefined}
                 >
                   <Text size="T300" truncate style={{ flexGrow: 1 }}>
-                    {roomName}
+                    {`This room, ${roomName}`}
                   </Text>
                 </MenuItem>
                 <MenuItem
