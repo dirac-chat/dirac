@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve, sep } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { FILE_LIMIT, MiB, filesBySize, sizeProblem } from './check-web-dist.mjs';
+import { FILE_LIMIT, MiB, filesBySize, sizeProblem } from './web-dist-files.mjs';
 import { verifyPublishedRelease } from './release-publication.mjs';
 
 const HOUR = 60 * 60 * 1000;

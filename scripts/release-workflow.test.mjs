@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ASSETS } from './release-assets.mjs';
+import { hostedDigest, releaseMarker } from './release-publication.mjs';
 
 const workflow = (name) => readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
 
@@ -21,7 +23,8 @@ function jobs(workflowText) {
 function shellStep(job, name) {
   const step = job.split(/^      - /m).find((section) => section.startsWith(`name: ${name}\n`));
   assert.ok(step, name);
-  return step.split(/^        run: \|\n/m)[1].replace(/^ {10}/gm, '');
+  const [, run] = step.match(/^        run: (.+)$/m);
+  return run === '|' ? step.split(/^        run: \|\n/m)[1].replace(/^ {10}/gm, '') : run;
 }
 
 function scratch(t) {
@@ -101,6 +104,120 @@ test('release and staging use the existing repository secrets without environmen
     assert.ok(web.includes(`      ${name}:\n        required: true\n`));
     assert.ok(releaseJobs.get('web').includes(`      ${name}: ${secret}\n`));
   }
+});
+
+test('production deploy shell steps work in a checkout with no installed packages', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const cwd = scratch(t);
+  const copy = (path) => cpSync(new URL(`../${path}`, import.meta.url), join(cwd, path), {
+    recursive: true,
+    filter: (source) => !source.endsWith('/node_modules'),
+  });
+  copy('scripts');
+  mkdirSync(join(cwd, 'web'));
+  copy('web/element-call');
+  copy('web/deploymentHeaders.mjs');
+  copy('web/wrangler.jsonc');
+  assert.ok(!existsSync(join(cwd, 'node_modules')));
+  assert.ok(!existsSync(join(cwd, 'web/node_modules')));
+
+  const repository = 'example/dirac';
+  const commit = 'a'.repeat(40);
+  const previous = 'b'.repeat(40);
+  const tag = 'v2.0.0-alpha.2';
+  const assets = [...ASSETS.map(({ name }) => name), 'latest.json'].map((name) => ({
+    name, size: 10, state: 'uploaded', digest: `sha256:${'c'.repeat(64)}`,
+  }));
+  const release = (tag_name, sha, run, artifact) => ({
+    tag_name, draft: false, prerelease: false, assets,
+    body: releaseMarker({ commit: sha, run, artifact, assets: hostedDigest(assets) }),
+  });
+  const api = `repos/${repository}`;
+  const created = '2026-01-01T00:00:00Z';
+  const outputs = {
+    [`release view ${tag} --json apiUrl`]: { apiUrl: `https://api.github.com/${api}/releases/1` },
+    [`api ${api}/releases/1`]: release(tag, commit, '10', '20'),
+    [`api --include ${api}/releases/latest`]: `HTTP/2 200 OK\n\n${JSON.stringify({ tag_name: tag })}`,
+    [`api ${api}/actions/workflows/release.yml/runs?event=push&status=success&per_page=1`]: {
+      workflow_runs: [{ id: 8, head_branch: 'v2.0.0-alpha.1', head_sha: previous }],
+    },
+    [`api ${api}/releases/tags/v2.0.0-alpha.1`]: release('v2.0.0-alpha.1', previous, '8', '9'),
+    [`api ${api}/actions/artifacts/9`]: {
+      id: 9, expired: false, workflow_run: { id: 8 }, created_at: created,
+    },
+    [`ls-remote --exit-code origin refs/tags/${tag} refs/tags/${tag}^{}`]: `${commit}\trefs/tags/${tag}\n`,
+  };
+  const bin = join(cwd, 'bin');
+  mkdirSync(bin);
+  const fixture = `#!/usr/bin/env node
+const answer = ${JSON.stringify(outputs)}[process.argv.slice(2).join(' ')];
+if (answer === undefined) process.exit(1);
+console.log(typeof answer === 'string' ? answer : JSON.stringify(answer));
+`;
+  for (const command of ['gh', 'git']) writeFileSync(join(bin, command), fixture, { mode: 0o755 });
+
+  const temp = join(cwd, 'runner');
+  const dist = join(temp, 'dirac-web/dist');
+  const prior = join(temp, 'dirac-web-previous');
+  const oldChunk = 'assets/previous-abcdefgh.js';
+  const buildId = Date.parse(created) + 60_000;
+  for (const [dir, file] of [[dist, 'assets/current-abcdefgh.js'], [prior, oldChunk]]) {
+    mkdirSync(join(dir, 'assets'), { recursive: true });
+    writeFileSync(join(dir, file), file);
+    writeFileSync(join(dir, 'index.html'), dir === prior ? '<p>Previous</p>' : '<p>Current</p>');
+  }
+  writeFileSync(join(dist, 'web-build.json'), JSON.stringify({
+    commit, version: tag.slice(1), protocol: 45, builtAt: buildId,
+  }));
+  writeFileSync(join(cwd, 'site.mjs'), `
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+globalThis.fetch = async (url, options) => {
+  assert.equal(url.origin, 'https://app.dirac.chat');
+  if (!process.env.FIXTURE_DEPLOYED) {
+    if (url.pathname === '/') return new Response('<p>Previous</p>');
+    assert.equal(url.pathname, '/web-asset-history.json');
+    return new Response(null, { status: 404 });
+  }
+  if (url.pathname === '/web-build.json') {
+    return new Response(readFileSync(join(process.env.FIXTURE_DEPLOYED, 'web-build.json')), {
+      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+    });
+  }
+  assert.equal(url.pathname, '/${oldChunk}');
+  assert.equal(options.method, 'HEAD');
+  assert.equal(readFileSync(join(process.env.FIXTURE_DEPLOYED, url.pathname), 'utf8'), '${oldChunk}');
+  return new Response(null, { status: 200 });
+};
+`);
+  const output = join(temp, 'output');
+  const env = {
+    PATH: [bin, dirname(process.execPath), process.env.PATH].join(delimiter),
+    NODE_OPTIONS: '--import=./site.mjs',
+    GITHUB_EVENT_NAME: 'push', GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: tag, GITHUB_SHA: commit,
+    GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: '10', GITHUB_RUN_ATTEMPT: '1',
+    WEB_ARTIFACT_ID: '20', GITHUB_OUTPUT: output, RUNNER_TEMP: temp,
+  };
+  const job = jobs(workflow('web')).get('production');
+  const step = (name, extra) => execFileSync(
+    'bash', ['-eo', 'pipefail', '-c', shellStep(job, name)], { cwd, env: { ...env, ...extra } }
+  );
+  step('Verify the published release and original web artifact');
+  assert.equal(readFileSync(output, 'utf8'), 'deploy=true\n');
+  step('Copy the production deployment configuration');
+  assert.ok(existsSync(join(temp, 'dirac-web/wrangler.jsonc')));
+  step("Find the previous release's web artifact for the first deployment with retention");
+  assert.match(readFileSync(output, 'utf8'), new RegExp(`run=8\nartifact=9\ncreated=${Date.parse(created)}\n$`));
+  step('Keep recently deployed assets', {
+    PREVIOUS_ARTIFACT: 'success',
+    PREVIOUS_CREATED: String(Date.parse(created)),
+  });
+  assert.deepEqual(JSON.parse(readFileSync(join(temp, 'web-assets-to-verify.json'), 'utf8')), {
+    id: buildId, paths: [oldChunk],
+  });
+  step('Check that the previous build still loads', { FIXTURE_DEPLOYED: dist });
 });
 
 test('the ancestry step approves master and its ancestor but rejects an existing side commit', { skip: process.platform === 'win32' }, (t) => {

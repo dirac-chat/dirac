@@ -29,7 +29,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { FILE_LIMIT, MiB } from "./check-web-dist.mjs";
+import { FILE_LIMIT, MiB } from "./web-dist-files.mjs";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 

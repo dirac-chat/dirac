@@ -14,6 +14,7 @@ on:
       - backend/**
       - scripts/build-backend-web.mjs
       - scripts/check-web-dist.mjs
+      - scripts/web-dist-files.mjs
       - scripts/web-asset-history.mjs
       - .github/actions/backend-web/**
       - .github/workflows/web.yml
