@@ -85,6 +85,9 @@ export class WebTransport implements Transport {
   /** The sign-in each account key runs now (`AccountSummary.signIn`). */
   private readonly signIns = new Map<string, string>();
 
+  /** All registry keys, including pending slots which may have a worker. */
+  private readonly registered = new Map<string, string>();
+
   /**
    * Index workers ended in a row, by slot, without any of them having
    * answered a request to its end. Past `INDEX_RESTARTS`, the tab reports
@@ -593,6 +596,9 @@ export class WebTransport implements Transport {
         );
         this.options.onUpdated?.();
         break;
+      case 'retired':
+        this.lose(worker, 'the account was removed');
+        break;
       case 'blocked':
         this.options.onBlocked?.(control.call === true);
         break;
@@ -655,7 +661,9 @@ export class WebTransport implements Transport {
   }
 
   private trackAccounts(message: Extract<Down, { t: 'snap' | 'diff' }>) {
+    const previouslyListed = new Set(this.registered.values());
     const learn = (summary: AccountSummary) => {
+      this.registered.set(summary.account, summary.slot);
       // By the registry's key, never by the user a worker reports: a slot
       // whose login switched to another account may still name that user,
       // and is not where its requests go.
@@ -668,6 +676,7 @@ export class WebTransport implements Transport {
       if (summary.phase !== 'pending') this.port(ACCOUNT_PREFIX + summary.slot);
     };
     if (message.t === 'snap') {
+      this.registered.clear();
       (message.data as AccountSummary[]).forEach(learn);
     } else {
       (message.ops as Array<KeyedOp<AccountSummary>>).forEach((op) => {
@@ -675,9 +684,19 @@ export class WebTransport implements Transport {
         else {
           this.slots.delete(op.key);
           this.signIns.delete(op.key);
+          this.registered.delete(op.key);
         }
       });
     }
+    // A login can replace the pending key with the user's key in this
+    // batch. The slot goes only when the whole batch no longer lists it.
+    const listed = new Set(this.registered.values());
+    previouslyListed.forEach((slot) => {
+      if (listed.has(slot)) return;
+      const worker = ACCOUNT_PREFIX + slot;
+      this.ports.get(worker)?.postMessage({ t: 'retire' });
+      this.lose(worker, 'the account was removed');
+    });
     if (!this.accountsKnown) {
       this.accountsKnown = true;
       this.accountsArrived();

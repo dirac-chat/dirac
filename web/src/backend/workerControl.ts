@@ -22,6 +22,8 @@ export const versionMessage = () => ({ build: BUILD });
 export type WorkerControl =
   | { t: 'fatal'; error: string; assetLoadFailed?: true }
   | { t: 'updated' }
+  // The account's slot was removed from the registry.
+  | { t: 'retired' }
   | { t: 'blocked'; call?: boolean }
   // The account's search index was made again: a new index worker opens it.
   | { t: 'index-wanted' }
@@ -31,7 +33,7 @@ export type WorkerControl =
 /** What an older worker tells newer ones while a call keeps it running. */
 export const WAITS_FOR_CALL = 'waitsForCall';
 
-const CONTROL = new Set(['fatal', 'updated', 'blocked', 'index-wanted', 'index-let-go']);
+const CONTROL = new Set(['fatal', 'updated', 'retired', 'blocked', 'index-wanted', 'index-let-go']);
 
 export const isWorkerControl = (message: unknown): message is WorkerControl =>
   typeof message === 'object' &&

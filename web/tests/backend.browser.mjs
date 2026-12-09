@@ -1220,6 +1220,13 @@ try {
   );
   await until(second, reloaded, 'one account left', (s) => s.items.length === 1);
   await storesGone(second, bobSlot);
+  await pollUntil("the removed account's worker and index locks to go", () =>
+    second.evaluate(async (slot) => {
+      const locks = await navigator.locks.query();
+      const names = [`dirac-worker:dirac-account-${slot}`, `dirac-index-${slot}`];
+      return ![...locks.held, ...locks.pending].some((lock) => names.includes(lock.name));
+    }, bobSlot)
+  );
   assert.equal(
     await second.evaluate(
       ([slot, worker]) => globalThis.diracIndexWorkers.get(slot) === worker,

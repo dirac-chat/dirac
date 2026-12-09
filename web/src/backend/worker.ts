@@ -146,8 +146,13 @@ function supersede(now = false) {
     versions?.postMessage({ [WAITS_FOR_CALL]: true });
     return;
   }
-  failure = { t: 'updated' };
-  tellTabs(failure);
+  stop({ t: 'updated' });
+}
+
+function stop(reason: WorkerControl) {
+  if (failure !== undefined) return;
+  failure = reason;
+  tellTabs(reason);
   giveUpLock.abort();
   const stopping = backend;
   backend = undefined;
@@ -159,6 +164,7 @@ function supersede(now = false) {
     .finally(() => {
       clearTimeout(stuck);
       releaseLock?.();
+      if (reason.t === 'retired') scope.close();
     });
   early.splice(0).forEach((start) => start());
 }
@@ -233,6 +239,12 @@ const attach = (port: TabPort) => {
   // eslint-disable-next-line no-param-reassign
   port.onmessage = (event) => {
     const message = event.data;
+    if (message?.t === 'retire' && scope.name.startsWith('dirac-account-')) {
+      // The registry has dropped this slot after its removal. It will
+      // never use the slot again, and the worker can give up its locks.
+      stop({ t: 'retired' });
+      return;
+    }
     if (message?.t === 'attach') {
       // The tab holds this lock for as long as it lives. Getting it means
       // the tab is gone.
