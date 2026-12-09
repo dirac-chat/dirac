@@ -528,12 +528,20 @@ const run = async (context, page) => {
     const current = page.url();
     await holdAccount({ attention: 'loggedOut', whyEnded: note });
     try {
-      await homeB.click(PATIENCE);
+      const groupB = page.locator(group(b));
+      const sessionProblem = groupB.getByRole('button', { name: 'Session ended. Log in again' });
+      await sessionProblem.waitFor(PATIENCE);
+      assert.equal(await groupB.getByTestId('account-shield').count(), 0);
+      await sessionProblem.click(PATIENCE);
       await end.getByText('Log in again', { exact: true }).waitFor({ timeout: 5000 });
       assert.match(await end.getByTestId('session-ended-reason').innerText(), /no longer accepts/);
       assert.ok((await end.innerText()).includes(b.userId));
       assert.equal(page.url(), current);
       await notesTitle.waitFor(PATIENCE);
+      await dismiss();
+
+      await homeB.click(PATIENCE);
+      await end.waitFor(PATIENCE);
       await dismiss();
 
       const outcome = await page.evaluate(

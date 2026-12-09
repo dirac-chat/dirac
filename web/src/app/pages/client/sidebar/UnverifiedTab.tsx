@@ -27,6 +27,8 @@ import {
   verificationCheckDescription,
 } from '../../../features/recovery/recoveryNeed';
 import { useMessageKeys } from '../../../features/recovery/MessageKeysProvider';
+import type { AccountSummary } from '../../../../backend/protocol.gen';
+import { accountOpening } from '../../../state/backend';
 
 // A fresh login takes a moment to give a new account its identity; the device
 // is unverified until then, and nobody should be told about that.
@@ -303,7 +305,36 @@ export function UnverifiedTab() {
  * Its other devices are counted once it is opened (that needs its device
  * list, which is not kept for an account off the screen).
  */
-export function AccountShieldMark({ account, onClick }: { account: string; onClick: () => void }) {
+export function AccountShieldMark({
+  summary,
+  onClick,
+}: {
+  summary: AccountSummary;
+  onClick: () => void;
+}) {
+  if (accountOpening(summary) === 'sessionEnded') {
+    let label = 'Session ended. Log in again';
+    if (summary.attention === 'softLogout') label = 'Session expired. Log in again';
+    else if (summary.phase === 'failed' || summary.attention === 'startFailed')
+      label = 'Could not start. Log in again';
+    return (
+      <button
+        type="button"
+        className={railCss.Shield}
+        data-damaged
+        data-testid="account-session-problem"
+        aria-label={label}
+        title={label}
+        onClick={onClick}
+      >
+        <Icon size="50" src={Icons.Warning} filled />
+      </button>
+    );
+  }
+  return <BackgroundAccountShield account={summary.account} onClick={onClick} />;
+}
+
+function BackgroundAccountShield({ account, onClick }: { account: string; onClick: () => void }) {
   const session = useSessionVerification(account);
   const current = recoveryNeed(session);
   const checking = deviceVerification(session) === undefined;

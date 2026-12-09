@@ -28,7 +28,7 @@ import {
   useStreamItems,
   useStreamValue,
 } from '../../../../backend/hooks';
-import { loggedInAccounts } from '../../../state/backend';
+import { accountOpening, loggedInAccounts } from '../../../state/backend';
 import {
   SidebarAvatar,
   SidebarItem,
@@ -235,6 +235,7 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
   const { summary, collapsed } = props;
   const selectedSpace = useSelectedSpace();
   const counts = useAccountCounts(summary.account);
+  const switchTo = useSwitchAccount();
   return (
     <AccountGroup
       {...props}
@@ -249,7 +250,14 @@ function OpenAccountGroup({ scrollRef, ...props }: OpenGroupProps) {
             unread={collapsed ? counts.all : counts.home}
             current={!!selectedSpace}
           />
-          <UnverifiedTab />
+          {accountOpening(summary) === 'sessionEnded' ? (
+            <AccountShieldMark
+              summary={summary}
+              onClick={() => switchTo(summary.account, { kind: 'home' })}
+            />
+          ) : (
+            <UnverifiedTab />
+          )}
         </>
       )}
     >
@@ -401,7 +409,7 @@ function OtherAccountGroup(props: Omit<GroupProps, 'head' | 'children' | 'active
           {/* Beside the avatar, not in it: a click in the menu must not open
               the account. */}
           {homeMenu.menu}
-          <AccountShieldMark account={account} onClick={() => open({ kind: 'home' })} />
+          <AccountShieldMark summary={summary} onClick={() => open({ kind: 'home' })} />
         </>
       )}
     >

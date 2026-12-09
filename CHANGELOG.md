@@ -25,6 +25,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - An account can open while Dirac is still checking this device's verification.
 - When a newer web build takes over, Dirac finishes saving a session renewal already in progress.
 - Dirac limits retries when the homeserver has refused to renew a session and keeps the first refusal for diagnosis.
+- An account whose session ended shows a sign-in warning on the rail.
 
 ## [v2.0.0-alpha.3] - 2026-12-08
 
