@@ -6,6 +6,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Drag account pictures to reorder accounts on this device.
 - A large verification button appears below your account picture when this device needs to be verified.
+- Device names and last activity have room to wrap on phones, with device actions on separate lines.
+
 - Opening an account that needs you to log in shows the reason and lets you continue from the account you already have open. An account that is still starting gets time to open.
 - Android Back closes account recovery while keeping the open settings editor and its unsaved changes.
 - An account can recover when its homeserver refuses one session renewal and accepts the next.

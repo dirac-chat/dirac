@@ -8,12 +8,29 @@ type SettingTileProps = {
   before?: ReactNode;
   after?: ReactNode;
   children?: ReactNode;
+  stackActions?: boolean;
 };
-export function SettingTile({ title, description, before, after, children }: SettingTileProps) {
+export function SettingTile({
+  title,
+  description,
+  before,
+  after,
+  children,
+  stackActions,
+}: SettingTileProps) {
   return (
-    <Box alignItems="Center" gap="300">
+    <Box
+      alignItems={stackActions ? 'Start' : 'Center'}
+      gap="300"
+      style={stackActions ? { flexWrap: 'wrap' } : undefined}
+    >
       {before && <Box shrink="No">{before}</Box>}
-      <Box grow="Yes" direction="Column" gap="100">
+      <Box
+        grow="Yes"
+        direction="Column"
+        gap="100"
+        style={stackActions ? { flexBasis: 0, minWidth: 0 } : undefined}
+      >
         {title && (
           <Text className={BreakWord} size="T300">
             {title}
@@ -26,7 +43,11 @@ export function SettingTile({ title, description, before, after, children }: Set
         )}
         {children}
       </Box>
-      {after && <Box shrink="No">{after}</Box>}
+      {after && (
+        <Box shrink="No" style={stackActions ? { flexBasis: '100%', minWidth: 0 } : undefined}>
+          {after}
+        </Box>
+      )}
     </Box>
   );
 }

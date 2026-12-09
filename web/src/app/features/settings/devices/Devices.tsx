@@ -42,6 +42,7 @@ import {
 } from '../../../components/drawer/focusTrap';
 import { PopOut } from '../../../components/popout';
 import { UiaStep, useUia } from '../../../components/uia';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { BreakWord } from '../../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { stopPropagation } from '../../../utils/keyboard';
@@ -228,6 +229,7 @@ function DeviceTile({
       await command('crypto.requestDeviceVerification', { deviceId: device.deviceId, canScan });
     }, [command, device.deviceId, canScan])
   );
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const asking = verifyState.status === AsyncStatus.Loading;
   const verified = deviceVerification(device);
   const unverified = verified === false && (device.current || device.hasKeys === true);
@@ -241,6 +243,7 @@ function DeviceTile({
       data-device-id={device.deviceId}
     >
       <SettingTile
+        stackActions={phone}
         before={
           <IconButton
             variant={picked ? 'Critical' : 'Secondary'}
@@ -255,7 +258,12 @@ function DeviceTile({
         }
         after={
           !edit && (
-            <Box shrink="No" alignItems="Center" gap="200">
+            <Box
+              shrink={phone ? 'Yes' : 'No'}
+              alignItems="Center"
+              gap="200"
+              style={phone ? { flexWrap: 'wrap' } : undefined}
+            >
               {verified && (
                 <Badge variant="Success" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Verified</Text>
@@ -324,7 +332,9 @@ function DeviceTile({
           )
         }
       >
-        <Text size="T300">{device.displayName ?? device.deviceId}</Text>
+        <Text className={phone ? BreakWord : undefined} size="T300" data-testid="device-name">
+          {device.displayName ?? device.deviceId}
+        </Text>
         <Box direction="Column">
           {typeof device.lastSeenTs === 'number' && <DeviceActiveTime ts={device.lastSeenTs} />}
           {device.keysChanged && !device.current && (
