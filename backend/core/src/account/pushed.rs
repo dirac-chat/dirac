@@ -3373,18 +3373,19 @@ mod tests {
 
     /// A list that cannot be read now is neither taken as empty nor written
     /// over: read once it can be, with what was told meanwhile.
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_list_of_what_was_told_that_cannot_be_read_is_kept() {
-        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
-        let name: String = posted_key(&active.pushes.slot)
+        let dir = std::env::temp_dir().join(format!("dirac-posted-{}", crate::util::random_id()));
+        let host = Arc::new(crate::host::native::DirHost::new(&dir, "test"));
+        let slot = "unread-list";
+        let name: String = posted_key(slot)
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
         let file = dir.join("values").join(format!("{name}.json"));
-        let _ = std::fs::remove_file(&file);
         // Unreadable for now: a directory where the file goes.
         std::fs::create_dir_all(&file).unwrap();
-        let pushes = Pushes::new(active.pushes.host.clone(), active.pushes.slot.clone());
+        let pushes = Pushes::new(host, slot.to_owned());
         assert!(!pushes.load_posted().await);
         let told = Posted {
             room_id: OwnedRoomId::try_from("!room:example.org").unwrap(),
@@ -3409,11 +3410,11 @@ mod tests {
         )
         .unwrap();
         assert!(pushes.load_posted().await);
-        assert_eq!(*pushes.posted.lock().unwrap(), vec![earlier, told]);
+        let expected = vec![earlier, told];
+        assert_eq!(*pushes.posted.lock().unwrap(), expected);
         assert!(pushes.save_posted().await);
-
-        account.shutdown().await;
-        drop((account, active));
+        let saved: Vec<Posted> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved, expected);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
