@@ -4,15 +4,15 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+## [v2.0.0-alpha.4] - 2026-12-08
+
 - Devices shows how many message keys could not be loaded from a completed backup restore. Done dismisses the Message Keys warning.
 - On Android, the keyboard keeps the latest message above the composer after you scroll to the bottom of an unread room.
 - Drag account pictures to reorder accounts on this device.
 - A large verification button appears below your account picture when this device needs to be verified.
 - Device verification prompts open over Settings. On Android, Back closes the prompt first.
-
 - Device names and last activity have room to wrap on phones, with device actions on separate lines.
-
-- Fixed a crash when opening Dirac on Android 10, 11, and 12.
+- Dirac no longer crashes on startup on Android 10 through 12.
 - Dirac asks you to update Android System WebView when it is too old to show the sign-in screen.
 - Tapping a message notification opens its room even when Android is restoring Dirac's task.
 - Opening an account that needs you to log in shows the reason and lets you continue from the account you already have open. An account that is still starting gets time to open.
@@ -25,10 +25,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Android asks for microphone and camera access when you start a call or open the verification scanner. Declining or dismissing the prompt ends the call attempt. If Android stops asking after repeated denials, Dirac offers to open Android's settings.
 - Android message notifications show the sender's picture, with the room's picture for group conversations and the other person's picture for direct chats.
 - When a newer web build takes over, Dirac waits for a session renewal already in progress to be saved, even when storage is slow.
-- Dirac limits retries when the homeserver has refused to renew a session and keeps the first refusal for diagnosis.
 - An account whose session ended shows a sign-in warning on the rail.
 - An account can open while Dirac is still checking this device's verification.
-- When a newer web build takes over, Dirac finishes saving a session renewal already in progress.
 - Opening a notification or message link at the end of a room keeps the newest messages in view as they arrive.
 
 ## [v2.0.0-alpha.3] - 2026-12-08
