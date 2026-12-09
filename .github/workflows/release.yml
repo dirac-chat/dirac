@@ -244,8 +244,8 @@ jobs:
         env:
           PLATFORM: ${{ matrix.name }}
         run: |
-          shopt -s globstar nullglob
           if [ "$PLATFORM" = linux ]; then
+            shopt -s globstar nullglob
             debs=(src-tauri/target/**/release/bundle/deb/*.deb)
             test "${#debs[@]}" -eq 1
             temp="$(mktemp -d)"
@@ -253,9 +253,10 @@ jobs:
             dpkg-deb -x "${debs[0]}" "$temp"
             node scripts/check-desktop-size.mjs linux "$temp/usr/bin/Dirac"
           else
-            apps=(src-tauri/target/**/release/bundle/macos/Dirac.app)
-            test "${#apps[@]}" -eq 1
-            node scripts/check-desktop-size.mjs macos "${apps[0]}/Contents/MacOS/Dirac"
+            # The runner's bash on macOS is 3.2, which has no globstar.
+            apps="$(find src-tauri/target -type d -name Dirac.app -path '*/release/bundle/macos/*' -prune)"
+            test "$(printf '%s\n' "$apps" | grep -c .)" -eq 1
+            node scripts/check-desktop-size.mjs macos "$apps/Contents/MacOS/Dirac"
           fi
       - name: Collect installers and updater payloads
         shell: bash
