@@ -83,7 +83,7 @@ try {
     'phone keyboard keeps the newest message in view after scrolling past unread',
     async () => {
       const target = keyboardRoom;
-      const phone = { width: 390, height: 844 };
+      const phone = { width: 390, height: 780 };
       const keyboard = { ...phone, height: 544 };
       const composer = page.getByTestId('room-composer');
       const editor = composer.locator('[data-editable-name="RoomInput"]');
@@ -97,7 +97,10 @@ try {
         });
         await timeline.waitFor({ state: 'detached', ...PATIENCE });
         await open(target);
-        assert.ok((await view()).divider && (await view()).fromBottom > 100);
+        const opening = await view();
+        assert.ok(opening.divider && opening.fromBottom > 100, 'the room opened at unread');
+        // The end moves when the viewport grows while the unread line is in view.
+        await page.setViewportSize({ ...phone, height: phone.height + 80 });
         await toBottom();
         await editor.click();
         // Android resizes the WebView above the keyboard.
@@ -120,20 +123,47 @@ try {
         await readUpTo(target, target.latest);
 
         await page.setViewportSize(phone);
+        await eventually(async () => (await view()).fromBottom < 2, PATIENCE);
         await timeline.hover();
         await page.mouse.wheel(0, -180);
         await jump.waitFor(PATIENCE);
+        await pause(SETTLE);
         const before = await scrollTop();
         await editor.click();
         await page.setViewportSize(keyboard);
         await pause(SETTLE);
-        assert.ok(Math.abs((await scrollTop()) - before) <= 1);
+        assert.ok(
+          Math.abs((await scrollTop()) - before) <= 1,
+          'opening the keyboard kept the scroll position'
+        );
       } finally {
         await page.setViewportSize({ width: 1280, height: 720 });
         await open(origin);
       }
     }
   );
+
+  await check('a link to the newest message keeps the timeline following', async () => {
+    const target = await room('Event link');
+    await open(origin);
+    await page.evaluate(
+      ({ roomId, eventId }) => {
+        window.location.hash = `#/home/${encodeURIComponent(roomId)}/${encodeURIComponent(
+          eventId
+        )}/`;
+      },
+      { roomId: target.roomId, eventId: target.latest }
+    );
+    const message = timeline.locator('[data-item-id]').filter({ hasText: target.last });
+    await message.waitFor(PATIENCE);
+    await page
+      .getByText('Jump to Latest', { exact: true })
+      .waitFor({ state: 'hidden', ...PATIENCE });
+    const next = await friend.send(target.roomId, 'After the latest link');
+    await timeline.getByText('After the latest link', { exact: true }).waitFor(PATIENCE);
+    await readUpTo(target, next);
+    assert.ok((await view()).fromBottom < 2);
+  });
 
   // eslint-disable-next-line no-restricted-syntax
   for (const { name, target } of cases) {

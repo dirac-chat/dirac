@@ -859,6 +859,10 @@ export type RoomTimelineHandle = {
   restoreAfterResize: () => void;
 };
 
+export type TimelineLiveHandoff = {
+  highlight?: { eventId: string; until: number };
+};
+
 type RoomTimelineProps = {
   ref?: Ref<RoomTimelineHandle>;
   room: RoomSummary;
@@ -879,7 +883,8 @@ type RoomTimelineProps = {
    * Asks for the timeline around an event that is not among the loaded
    * ones, or, without an event, for the live timeline again.
    */
-  onJump: (eventId?: string) => void;
+  onJump: (eventId?: string, follow?: TimelineLiveHandoff) => void;
+  liveHandoff?: TimelineLiveHandoff;
   /** Opens the thread that starts at an event. */
   onOpenThread: (eventId: string) => void;
   roomInputRef: RefObject<HTMLElement | null>;
@@ -904,6 +909,7 @@ export function RoomTimeline({
   visit,
   eventId,
   onJump,
+  liveHandoff,
   onOpenThread,
   roomInputRef,
   editor,
@@ -1264,13 +1270,13 @@ export function RoomTimeline({
   const eventAnchorRef = useRef<{ id: string; top: number; scrollTop: number }>(undefined);
   // The message a jump went to, highlighted for a moment. Each jump is a new
   // value, so that its highlight lasts its own full time.
-  const [highlight, setHighlight] = useState<{ id: string }>();
+  const [highlight, setHighlight] = useState<{ id: string; until: number }>();
   const highlightId = highlight?.id;
   useEffect(() => {
     if (!highlight) return undefined;
     const timer = window.setTimeout(
       () => setHighlight((shown) => (shown === highlight ? undefined : shown)),
-      JUMP_HIGHLIGHT_MS
+      Math.max(0, highlight.until - performance.now())
     );
     return () => window.clearTimeout(timer);
   }, [highlight]);
@@ -1483,16 +1489,42 @@ export function RoomTimeline({
     });
   }, []);
 
+  const atMountedEnd = useCallback(
+    (scroll: HTMLElement, slack: number) =>
+      atEnd &&
+      scroll.clientHeight > 0 &&
+      rangeRef.current.end === allRowsRef.current.length &&
+      scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < slack,
+    [atEnd]
+  );
+
+  const joinLiveAtEnd = useCallback(
+    (scroll: HTMLElement) => {
+      if (live || !atMountedEnd(scroll, 2)) return false;
+      const highlighted = itemsRef.current.find(
+        (item) => item.id === highlight?.id && item.kind === 'event'
+      );
+      onJump(undefined, {
+        highlight:
+          highlight && highlighted?.kind === 'event' && highlighted.eventId
+            ? { eventId: highlighted.eventId, until: highlight.until }
+            : undefined,
+      });
+      return true;
+    },
+    [live, atMountedEnd, onJump, highlight]
+  );
+
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
     if (!scroll || !positionedRef.current) return;
+    if (joinLiveAtEnd(scroll)) return;
     if (eventAnchorRef.current?.scrollTop === scroll.scrollTop) {
       checkLoadOlder();
       return;
     }
     eventAnchorRef.current = undefined;
     if (live) {
-      const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight;
       const pinned = pinnedRef.current;
       // Moved up from the bottom by the user, if only a little (to read a
       // line the bottom cuts off): the view stops following, and follows
@@ -1504,8 +1536,8 @@ export function RoomTimeline({
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
-        (followingRef.current ? !movedUp && distance < BOTTOM_SLACK : distance < 2) &&
-        rangeRef.current.end === allRowsRef.current.length;
+        atMountedEnd(scroll, 2) ||
+        (followingRef.current && !movedUp && atMountedEnd(scroll, BOTTOM_SLACK));
       // Off the bottom only because rows below grew (a preview, a decrypted
       // message) since the view was last at the bottom, before this scroll's
       // event came: not moved up from there, and no scrolling by the user in
@@ -1527,7 +1559,16 @@ export function RoomTimeline({
     recordAnchor();
     checkLoadOlder();
     scheduleMarkRead();
-  }, [live, recordAnchor, checkLoadOlder, setFollowingState, scheduleMarkRead, pinToBottom]);
+  }, [
+    live,
+    joinLiveAtEnd,
+    atMountedEnd,
+    recordAnchor,
+    checkLoadOlder,
+    setFollowingState,
+    scheduleMarkRead,
+    pinToBottom,
+  ]);
 
   // Keep the address pending until its row has a viewport to scroll in.
   const placeLinked = useCallback(() => {
@@ -1580,8 +1621,13 @@ export function RoomTimeline({
       scrollTop: scroll.scrollTop,
     };
     positionedRef.current = true;
-    setFollowingState(false);
-    setHighlight(exact ? { id } : undefined);
+    const atBottom = live && atMountedEnd(scroll, 2);
+    setFollowingState(atBottom);
+    if (atBottom) {
+      eventAnchorRef.current = undefined;
+      pinToBottom(scroll);
+    }
+    setHighlight(exact ? { id, until: performance.now() + JUMP_HIGHLIGHT_MS } : undefined);
     if (revealJump) setReveal(undefined);
     else placedLinkRef.current = linkedId;
     recordAnchor();
@@ -1592,6 +1638,9 @@ export function RoomTimeline({
     linkedJump,
     linkedRow,
     allRows,
+    live,
+    atMountedEnd,
+    pinToBottom,
     revealJump,
     recordAnchor,
     setFollowingState,
@@ -1702,7 +1751,14 @@ export function RoomTimeline({
       positionedRef.current = true;
       const divider = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
       pinToBottom(scroll);
-      if (divider) {
+      const carried = liveHandoff?.highlight;
+      if (carried && carried.until > performance.now()) {
+        const item = items.find(
+          (entry) => entry.kind === 'event' && entry.eventId === carried.eventId
+        );
+        if (item) setHighlight({ id: item.id, until: carried.until });
+      }
+      if (divider && !liveHandoff) {
         // Open on the first unread message when it is above the view.
         const top = divider.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
         if (top < 0) {
@@ -1713,6 +1769,7 @@ export function RoomTimeline({
       recordAnchor();
     } else {
       restorePosition();
+      if (joinLiveAtEnd(scroll)) return;
       recordAnchor();
     }
     exposePositionedTimeline();
@@ -1727,6 +1784,9 @@ export function RoomTimeline({
     setFollowingState,
     exposePositionedTimeline,
     holdOpening,
+    joinLiveAtEnd,
+    live,
+    liveHandoff,
   ]);
 
   // The handoff captures only the already positioned viewport. Keyed
@@ -1745,9 +1805,11 @@ export function RoomTimeline({
   const restoreAfterResize = useCallback(() => {
     if (placeLinked() || !positionedRef.current) return;
     restorePosition();
+    const scroll = scrollRef.current;
+    if (scroll && joinLiveAtEnd(scroll)) return;
     recordAnchor();
     scheduleMarkRead();
-  }, [placeLinked, restorePosition, recordAnchor, scheduleMarkRead]);
+  }, [placeLinked, restorePosition, joinLiveAtEnd, recordAnchor, scheduleMarkRead]);
   useImperativeHandle(ref, () => ({ restoreAfterResize }), [restoreAfterResize]);
 
   // Images, previews and the composer change heights without a render here.

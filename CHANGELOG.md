@@ -6,7 +6,6 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Devices shows how many message keys could not be loaded from a completed backup restore. Done dismisses the Message Keys warning.
 - On Android, the keyboard keeps the latest message above the composer after you scroll to the bottom of an unread room.
-
 - Drag account pictures to reorder accounts on this device.
 - A large verification button appears below your account picture when this device needs to be verified.
 - Device verification prompts open over Settings. On Android, Back closes the prompt first.
@@ -29,6 +28,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac limits retries when the homeserver has refused to renew a session and keeps the first refusal for diagnosis.
 - An account whose session ended shows a sign-in warning on the rail.
 - An account can open while Dirac is still checking this device's verification.
+- When a newer web build takes over, Dirac finishes saving a session renewal already in progress.
+- Opening a notification or message link at the end of a room keeps the newest messages in view as they arrive.
 
 ## [v2.0.0-alpha.3] - 2026-12-08
 

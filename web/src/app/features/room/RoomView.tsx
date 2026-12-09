@@ -4,7 +4,7 @@ import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import { useEditor } from '../../components/editor';
 import { RoomInputPlaceholder } from './RoomInputPlaceholder';
-import { RoomTimeline, RoomTimelineHandle } from './RoomTimeline';
+import { RoomTimeline, RoomTimelineHandle, TimelineLiveHandoff } from './RoomTimeline';
 import { MessageViewerProvider } from './message/MessageViewerRenderer';
 import { RoomTimelineHandoff, RoomTimelinePlaceholder } from './RoomTimelineHandoff';
 import { RoomViewTyping } from './RoomViewTyping';
@@ -136,6 +136,7 @@ export function RoomView({
     eventId?: string;
     threadRootId?: string;
     targetId?: string;
+    liveHandoff?: TimelineLiveHandoff;
   }>({ roomId, eventId, threadRootId });
   const sameRoute =
     jump.roomId === roomId && jump.eventId === eventId && jump.threadRootId === threadRootId;
@@ -144,6 +145,7 @@ export function RoomView({
     if (jump.roomId !== roomId) setInlineEmojiOpen(false);
   }
   const aroundEventId = sameRoute ? jump.targetId : undefined;
+  const liveHandoff = sameRoute ? jump.liveHandoff : undefined;
   const focus = useMemo<Focus>(() => {
     if (threadRootId) return { t: 'thread', rootId: threadRootId };
     return aroundEventId ? { t: 'event', eventId: aroundEventId } : LIVE;
@@ -161,7 +163,7 @@ export function RoomView({
     [editScope, showHidden]
   );
   const handleJump = useCallback(
-    (targetId?: string) => {
+    (targetId?: string, follow?: TimelineLiveHandoff) => {
       // What a thread does not hold is shown in the room.
       if (threadRootId) {
         if (targetId) navigateRoom(roomId, targetId);
@@ -171,12 +173,12 @@ export function RoomView({
         return;
       }
       setEditItem(undefined);
-      setJump({ roomId, eventId, threadRootId, targetId });
-      // Back at the newest messages, the address stops naming an event, or
-      // the timeline would go looking for it again. The router applies
-      // navigations in a transition; flushing keeps the address and the
-      // timeline's focus changing in the same render.
-      if (!targetId && eventId) navigateRoom(roomId, undefined, { replace: true, flushSync: true });
+      setJump({ roomId, eventId, threadRootId, targetId, liveHandoff: follow });
+      // An explicit Jump to Latest clears the event address. A timeline
+      // that reaches the live end by scrolling keeps the link that opened it.
+      // Flush the explicit navigation so the address and focus change together.
+      if (!targetId && eventId && !follow)
+        navigateRoom(roomId, undefined, { replace: true, flushSync: true });
     },
     [threadRootId, eventId, navigateRoom, roomId, setEditItem]
   );
@@ -317,8 +319,9 @@ export function RoomView({
                           focus={focus}
                           showHidden={showHidden}
                           visit={visit}
-                          eventId={eventId}
+                          eventId={liveHandoff ? undefined : eventId}
                           onJump={handleJump}
+                          liveHandoff={liveHandoff}
                           onOpenThread={handleOpenThread}
                           roomInputRef={roomInputRef}
                           editor={editor}
