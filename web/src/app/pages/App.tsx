@@ -42,6 +42,7 @@ function AppRouter({ clientConfig, screenSize, backend }: AppRouterProps) {
     () => createRouter(clientConfig, screenSize, backend),
     [clientConfig, screenSize, backend]
   );
+  useEffect(() => () => router.dispose(), [router]);
   useEffect(() => {
     const store = getDefaultStore();
     const accountIds = () => new Set(backend.accounts.all().map(({ account }) => account));

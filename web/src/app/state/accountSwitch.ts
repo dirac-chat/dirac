@@ -44,6 +44,7 @@ export type AccountDestination =
  * How a switch ended.
  *
  * - `opened`: the account is the open one and shows `path`.
+ * - `attention`: this sign-in's recovery dialog opened over the current view.
  * - `superseded`: a later switch, from any caller, took its place before it
  *   finished. Nothing of this one happened that the later one did not undo.
  * - `failed`: the account was not switched to: it is not on this device
@@ -53,6 +54,7 @@ export type AccountDestination =
  */
 export type SwitchOutcome =
   | { status: 'opened'; account: string; path: string }
+  | { status: 'attention' }
   | { status: 'superseded' }
   | { status: 'failed'; reason: 'unknown' | 'unavailable' | 'refused'; message: string };
 
@@ -261,6 +263,24 @@ export const samePath = (a: string, b: string): boolean => {
  * browser's state of every entry once it was shown.
  */
 export type EntryOwner = { account: string; signIn: string | undefined };
+
+/** Recovery for a particular slot and sign-in, opened from a client page. */
+export type AccountRecovery = EntryOwner & { seq: number; slot: string; fromKey: string };
+let accountRecovery: AccountRecovery | undefined;
+const recoveryListeners = new Set<() => void>();
+
+export const getAccountRecovery = (): AccountRecovery | undefined => accountRecovery;
+export const subscribeAccountRecovery = (listener: () => void): (() => void) => {
+  recoveryListeners.add(listener);
+  return () => {
+    recoveryListeners.delete(listener);
+  };
+};
+export const setAccountRecovery = (next: AccountRecovery | undefined): void => {
+  if (accountRecovery === next) return;
+  accountRecovery = next;
+  recoveryListeners.forEach((listener) => listener());
+};
 
 /** The router state of a switch's navigation: the account it opens. */
 export type SwitchState = { diracAccount: string; diracSignIn?: string };

@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Opening an account that needs you to log in shows the reason and lets you continue from the account you already have open. An account that is still starting gets time to open.
+
 ## [v2.0.0-alpha.3] - 2026-12-08
 
 ### Fixed

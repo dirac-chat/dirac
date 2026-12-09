@@ -8,6 +8,9 @@ import {
   Icons,
   Menu,
   MenuItem,
+  Overlay,
+  OverlayBackdrop,
+  OverlayCenter,
   RectCords,
   Spinner,
   Text,
@@ -24,7 +27,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useBlocker, useLocation, useNavigate } from 'react-router-dom';
 import { cancelPendingNavigation } from '../../hooks/useRoomNavigate';
 import {
   drawerAwareAllowOutsideClick,
@@ -49,12 +52,21 @@ import {
   useStreamValue,
   useReplica,
 } from '../../../backend/hooks';
-import { AppBackend, pickActiveAccount, showableAccount } from '../../state/backend';
 import {
+  AppBackend,
+  accountOpening,
+  pickActiveAccount,
+  showableAccount,
+} from '../../state/backend';
+import {
+  EntryOwner,
   endPendingSwitch,
+  getAccountRecovery,
   getPendingSwitch,
   historyOwner,
+  setAccountRecovery,
   stampHistoryOwner,
+  subscribeAccountRecovery,
   subscribePendingSwitch,
   switchedOwner,
 } from '../../state/accountSwitch';
@@ -83,6 +95,9 @@ import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
 import { AccountNotifications } from './ClientNonUIFeatures';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
+import { getAddAccountPath, getAddAccountViewPath } from '../auth/addAccountPath';
+import { setOverlayBackHandler } from './androidBack';
+import { getMxIdLocalPart } from '../../utils/matrix';
 
 function ClientRootLoading() {
   return (
@@ -219,47 +234,41 @@ function ClearUnfinished({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
   const [state, retry] = useAsyncCallback<void, Error, []>(
     useCallback(
-      () => clearCacheAndReload(backend.client, summary.account),
-      [backend, summary.account]
+      () => clearCacheAndReload(backend.client, summary.account, undefined, summary.signIn),
+      [backend, summary.account, summary.signIn]
     )
   );
 
   return (
-    <SplashScreen>
-      <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
-        <Dialog>
-          <Box
-            direction="Column"
-            gap="400"
-            style={{ padding: config.space.S400 }}
-            data-testid="clear-unfinished"
-          >
-            <Text>
-              {`Clearing the cache of ${
-                summary.userId ?? 'this account'
-              } did not finish. Its session, keys and unsent messages are kept. Try again to finish it.`}
-            </Text>
-            {state.status === AsyncStatus.Error && (
-              <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
-            )}
-            <Button
-              variant="Primary"
-              onClick={retry}
-              disabled={state.status === AsyncStatus.Loading}
-              before={
-                state.status === AsyncStatus.Loading && (
-                  <Spinner variant="Primary" fill="Solid" size="200" />
-                )
-              }
-            >
-              <Text as="span" size="B400">
-                Try Again
-              </Text>
-            </Button>
-          </Box>
-        </Dialog>
-      </Box>
-    </SplashScreen>
+    <Box
+      direction="Column"
+      gap="400"
+      style={{ padding: config.space.S400 }}
+      data-testid="clear-unfinished"
+    >
+      <Text>
+        {`Clearing the cache of ${
+          summary.userId ?? 'this account'
+        } did not finish. Its session, keys and unsent messages are kept. Try again to finish it.`}
+      </Text>
+      {state.status === AsyncStatus.Error && (
+        <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
+      )}
+      <Button
+        variant="Primary"
+        onClick={retry}
+        disabled={state.status === AsyncStatus.Loading}
+        before={
+          state.status === AsyncStatus.Loading && (
+            <Spinner variant="Primary" fill="Solid" size="200" />
+          )
+        }
+      >
+        <Text as="span" size="B400">
+          Try Again
+        </Text>
+      </Button>
+    </Box>
   );
 }
 
@@ -271,7 +280,10 @@ function ClearUnfinished({ summary }: { summary: AccountSummary }) {
 function SigningOut({ summary }: { summary: AccountSummary }) {
   const backend = useAppBackend();
   const [state, finish] = useAsyncCallback<void, Error, []>(
-    useCallback(() => removeAccount(backend, summary.account), [backend, summary.account])
+    useCallback(
+      () => removeAccount(backend, summary.account, { signIn: summary.signIn }),
+      [backend, summary.account, summary.signIn]
+    )
   );
   const who = summary.userId ?? 'this account';
   // Without the record of its cleanup (an older backend), it stopped.
@@ -279,39 +291,33 @@ function SigningOut({ summary }: { summary: AccountSummary }) {
   const busy = running || state.status === AsyncStatus.Loading;
 
   return (
-    <SplashScreen>
-      <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
-        <Dialog>
-          <Box
-            direction="Column"
-            gap="400"
-            style={{ padding: config.space.S400 }}
-            data-testid="teardown-unfinished"
-          >
-            <Text>
-              {running
-                ? `Signing out ${who}…`
-                : `Couldn't finish signing out ${who}: data is still on this device.`}
-            </Text>
-            {state.status === AsyncStatus.Error && (
-              <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
-            )}
-            <Button
-              variant="Primary"
-              onClick={() => {
-                finish().catch(() => undefined);
-              }}
-              disabled={busy}
-              before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
-            >
-              <Text as="span" size="B400">
-                Finish signing out
-              </Text>
-            </Button>
-          </Box>
-        </Dialog>
-      </Box>
-    </SplashScreen>
+    <Box
+      direction="Column"
+      gap="400"
+      style={{ padding: config.space.S400 }}
+      data-testid="teardown-unfinished"
+    >
+      <Text>
+        {running
+          ? `Signing out ${who}…`
+          : `Couldn't finish signing out ${who}: data is still on this device.`}
+      </Text>
+      {state.status === AsyncStatus.Error && (
+        <Text size="T300">{`It could not be finished: ${state.error.message}`}</Text>
+      )}
+      <Button
+        variant="Primary"
+        onClick={() => {
+          finish().catch(() => undefined);
+        }}
+        disabled={busy}
+        before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
+      >
+        <Text as="span" size="B400">
+          Finish signing out
+        </Text>
+      </Button>
+    </Box>
   );
 }
 
@@ -321,14 +327,14 @@ function SigningOut({ summary }: { summary: AccountSummary }) {
  * user: nothing of the account is signed out of this device or deleted
  * until they press the button, whatever the cause looked like.
  */
-function SessionEnded({ summary }: { summary: AccountSummary }) {
+function SessionEnded({ summary, onRemoved }: { summary: AccountSummary; onRemoved?: () => void }) {
   const backend = useAppBackend();
   const ended = summary.attention === 'loggedOut';
   const [state, remove] = useAsyncCallback<void, Error, []>(
-    useCallback(
-      () => removeAccount(backend, summary.account, { signIn: summary.signIn, ended }),
-      [backend, summary.account, summary.signIn, ended]
-    )
+    useCallback(async () => {
+      await removeAccount(backend, summary.account, { signIn: summary.signIn, ended });
+      onRemoved?.();
+    }, [backend, summary.account, summary.signIn, ended, onRemoved])
   );
   const who = summary.userId ?? 'this account';
   const busy = state.status === AsyncStatus.Loading;
@@ -336,7 +342,7 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
   let text = `The session of ${who} has ended. Log in again to continue.`;
   if (summary.attention === 'softLogout') {
     text = `The session of ${who} has expired. Log in again to continue.`;
-  } else if (summary.attention === 'startFailed') {
+  } else if (summary.attention === 'startFailed' || (!ended && summary.phase === 'failed')) {
     text = `Dirac could not start ${who} on this device. Log in again to continue.`;
   }
   // What this device noted when it showed the account so, if it did.
@@ -345,38 +351,97 @@ function SessionEnded({ summary }: { summary: AccountSummary }) {
   const reason = sessionEndedReason(summary.whyEnded, hour24Clock, dateFormatString);
 
   return (
+    <Box
+      direction="Column"
+      gap="400"
+      style={{ padding: config.space.S400 }}
+      data-testid="session-ended"
+    >
+      <Text>{text}</Text>
+      {reason && (
+        <Text size="T300" data-testid="session-ended-reason">
+          {reason}
+        </Text>
+      )}
+      {state.status === AsyncStatus.Error && (
+        <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
+      )}
+      <Button
+        variant="Primary"
+        onClick={() => {
+          remove().catch(() => undefined);
+        }}
+        disabled={busy}
+        before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
+      >
+        <Text as="span" size="B400">
+          Log in again
+        </Text>
+      </Button>
+    </Box>
+  );
+}
+
+function AccountProblem({
+  summary,
+  dismiss,
+  onRemoved,
+}: {
+  summary: AccountSummary;
+  dismiss?: () => void;
+  onRemoved?: () => void;
+}) {
+  useEffect(() => {
+    if (!dismiss) return undefined;
+    return setOverlayBackHandler(() => {
+      dismiss();
+      return true;
+    });
+  }, [dismiss]);
+  const opening = accountOpening(summary);
+  let content = <SessionEnded summary={summary} onRemoved={onRemoved} />;
+  if (opening === 'signingOut') content = <SigningOut summary={summary} />;
+  if (opening === 'clearUnfinished') content = <ClearUnfinished summary={summary} />;
+  if (dismiss) {
+    return (
+      <Overlay open backdrop={<OverlayBackdrop />}>
+        <OverlayCenter
+          onPointerDown={(event) => {
+            if (event.target === event.currentTarget) dismiss();
+          }}
+        >
+          <FocusTrap
+            focusTrapOptions={{
+              fallbackFocus: '[data-testid="account-recovery"]',
+              delayInitialFocus: false,
+              allowOutsideClick: true,
+              escapeDeactivates: (event) => {
+                if (!event.isComposing) {
+                  event.stopPropagation();
+                  dismiss();
+                }
+                return false;
+              },
+            }}
+          >
+            <Dialog
+              tabIndex={-1}
+              role="dialog"
+              aria-modal
+              aria-label={summary.userId ?? 'This account'}
+              data-testid="account-recovery"
+            >
+              {content}
+            </Dialog>
+          </FocusTrap>
+        </OverlayCenter>
+      </Overlay>
+    );
+  }
+  return (
     <SplashScreen>
       <Box direction="Column" grow="Yes" alignItems="Center" justifyContent="Center" gap="400">
-        <Dialog>
-          <Box
-            direction="Column"
-            gap="400"
-            style={{ padding: config.space.S400 }}
-            data-testid="session-ended"
-          >
-            <Text>{text}</Text>
-            {reason && (
-              <Text size="T300" data-testid="session-ended-reason">
-                {reason}
-              </Text>
-            )}
-            {state.status === AsyncStatus.Error && (
-              <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
-            )}
-            <Button
-              variant="Primary"
-              onClick={() => {
-                remove().catch(() => undefined);
-              }}
-              disabled={busy}
-              before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
-            >
-              <Text as="span" size="B400">
-                Log in again
-              </Text>
-            </Button>
-          </Box>
-        </Dialog>
+        <Dialog>{content}</Dialog>
       </Box>
     </SplashScreen>
   );
@@ -562,7 +627,10 @@ const useHoldOnForeignPop = (shown: string | undefined) => {
   useEffect(() => {
     const onPop = () => {
       const next = switchedOwner(window.history.state) ?? switchedOwner(window.history.state?.usr);
-      if (!next || next.account === shownRef.current) return;
+      if (!next || next.account === shownRef.current) {
+        releaseForeignPop();
+        return;
+      }
       const layout = document.querySelector('[data-testid="client-layout"]');
       layout?.setAttribute('inert', '');
       layout?.setAttribute(FOREIGN_POP, '');
@@ -571,6 +639,107 @@ const useHoldOnForeignPop = (shown: string | undefined) => {
     return () => window.removeEventListener('popstate', onPop, true);
   }, []);
 };
+
+/** Keeps the current route mounted while a history entry's account starts. */
+const useUnavailableAccountHistory = (backend: AppBackend, shown: string | undefined) => {
+  const switchTo = useSwitchAccount();
+  const target = useRef<(EntryOwner & { key: string }) | undefined>(undefined);
+  const blocker = useBlocker(
+    useCallback<Exclude<Parameters<typeof useBlocker>[0], boolean>>(
+      ({ nextLocation, historyAction }) => {
+        if (historyAction !== 'POP') return false;
+        const owner = switchedOwner(nextLocation.state) ?? historyOwner(nextLocation.key);
+        if (!owner || owner.account === shown) return false;
+        const summary = backend.accounts.get(owner.account);
+        if (!summary || showableAccount(summary)) return false;
+        if (
+          owner.signIn !== undefined &&
+          owner.signIn !== summary.signIn &&
+          !(summary.signIn === undefined && accountOpening(summary) === 'waiting')
+        )
+          return false;
+        target.current = { ...owner, key: nextLocation.key };
+        return true;
+      },
+      [backend, shown]
+    )
+  );
+  useEffect(() => {
+    if (blocker.state !== 'blocked' || target.current?.key !== blocker.location.key) {
+      return undefined;
+    }
+    let active = true;
+    const { account, signIn } = target.current;
+    const { pathname, search, hash } = blocker.location;
+    const proceed = () => {
+      if (active) blocker.proceed();
+    };
+    switchTo(
+      account,
+      { kind: 'path', path: pathname + search + hash },
+      { history: { signIn, proceed } }
+    ).then(
+      (outcome) => {
+        if (active && outcome.status !== 'opened') blocker.reset();
+      },
+      () => {
+        if (active) blocker.reset();
+      }
+    );
+    return () => {
+      active = false;
+    };
+  }, [blocker, switchTo]);
+};
+
+function AccountRecoveryOverlay({
+  accounts,
+  shown,
+}: {
+  accounts: readonly AccountSummary[];
+  shown: string | undefined;
+}) {
+  const recovery = useSyncExternalStore(subscribeAccountRecovery, getAccountRecovery);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const currentLocation = useRef(location);
+  currentLocation.current = location;
+  const dismiss = useCallback(() => {
+    if (getAccountRecovery() === recovery) setAccountRecovery(undefined);
+  }, [recovery]);
+  const summary =
+    recovery &&
+    accounts.find(
+      (one) =>
+        one.slot === recovery.slot &&
+        one.account === recovery.account &&
+        one.signIn === recovery.signIn
+    );
+  const opening = summary && accountOpening(summary);
+  const obsolete =
+    recovery && (recovery.fromKey !== location.key || opening === 'ready' || opening === 'waiting');
+  useEffect(() => {
+    if (obsolete) dismiss();
+  }, [obsolete, dismiss]);
+  if (!summary || obsolete || summary.account === shown) return null;
+  return (
+    <AccountProblem
+      key={recovery?.seq}
+      summary={summary}
+      dismiss={dismiss}
+      onRemoved={() => {
+        const here = currentLocation.current;
+        if (here.key !== location.key || getAccountRecovery() !== recovery) return;
+        dismiss();
+        const username = summary.userId && getMxIdLocalPart(summary.userId);
+        const path = summary.homeserver
+          ? getAddAccountViewPath(here, 'login', summary.homeserver, username ? { username } : {})
+          : getAddAccountPath(here);
+        navigate(path);
+      }}
+    />
+  );
+}
 
 type ClientRootProps = {
   children: ReactNode;
@@ -651,6 +820,7 @@ export function ClientRoot({ children }: ClientRootProps) {
   const ownerGone =
     !!owner && owner.account !== current?.account && !ownerShowable && accountsStatus === 'ready';
   const active = pickActiveAccount(accounts, preferred);
+  useUnavailableAccountHistory(backend, active?.account);
   useWarmAccounts(accounts, active?.account);
   useShellNotifications();
   // A tap on one of the Android app's notifications opens its account there.
@@ -714,6 +884,7 @@ export function ClientRoot({ children }: ClientRootProps) {
         <AccountNotifications accounts={accounts} shown={account} />
       </FeatureErrorBoundary>
       {page}
+      <AccountRecoveryOverlay accounts={accounts} shown={account} />
     </>
   );
 
@@ -736,20 +907,9 @@ export function ClientRoot({ children }: ClientRootProps) {
   }
 
   if (!active) return withNotifications(<LeaveForLogin />);
-  // A sign-out recorded (running, or stopped part way) shows in every view
-  // before anything of the account does.
-  if (active.cleaning || active.attention === 'teardownUnfinished') {
-    return withNotifications(<SigningOut summary={active} />);
-  }
-  if (active.attention === 'clearUnfinished') {
-    return withNotifications(<ClearUnfinished summary={active} />);
-  }
-  if (
-    active.phase === 'failed' ||
-    active.attention === 'loggedOut' ||
-    active.attention === 'softLogout'
-  ) {
-    return withNotifications(<SessionEnded summary={active} />);
+  const opening = accountOpening(active);
+  if (opening !== 'ready' && opening !== 'waiting') {
+    return withNotifications(<AccountProblem summary={active} />);
   }
   if (stale) return withNotifications(<Navigate replace to={getHomePath()} />);
   if (ownerGone)

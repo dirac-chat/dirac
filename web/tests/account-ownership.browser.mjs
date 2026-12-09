@@ -469,6 +469,192 @@ const run = async (context, page) => {
     assert.equal(await dialog.count(), 0, 'Back reopened Add Account');
   });
 
+  // Hold a real account at each registry state without relying on the
+  // timing of startup or signing out. Its own room and space streams run.
+  const holdAccount = (held) =>
+    page.evaluate(
+      async ({ account, patch }) => {
+        const modulePath = '/src/app/state/backend.ts';
+        const { startBackend } = await import(modulePath);
+        const { accounts } = await startBackend();
+        const control = Reflect.get(window, 'heldAccount');
+        const apply = control?.apply ?? accounts.applyOps.bind(accounts);
+        const summary = control?.summary ?? accounts.get(account);
+        if (!summary) throw new Error('test account is missing');
+        Reflect.set(window, 'heldAccount', patch ? { apply, summary } : undefined);
+        Object.defineProperty(accounts, 'applyOps', {
+          configurable: true,
+          value: patch
+            ? (ops) => apply(ops.filter((op) => (op.key ?? op.value?.account) !== account))
+            : apply,
+        });
+        accounts.enqueue(() =>
+          apply([{ op: 'upsert', value: patch ? { ...summary, ...patch } : summary }])
+        );
+        accounts.flush();
+      },
+      { account: b.userId, patch: held }
+    );
+  const homeB = page.locator(group(b)).getByTestId('account-home');
+  const recovery = page.getByTestId('account-recovery');
+  const end = recovery.getByTestId('session-ended');
+  const notesTitle = page.getByTestId('room-title').getByText('Avery Notes', { exact: true });
+  const selectNotes = () =>
+    page.evaluate(
+      ({ account, roomId }) => window.diracSwitchAccount(account, { kind: 'room', roomId }),
+      { account: a.userId, roomId: notes }
+    );
+  const dismiss = async () => {
+    await page.keyboard.press('Escape');
+    await recovery.waitFor({ state: 'detached', timeout: 5000 });
+    await notesTitle.waitFor({ timeout: 5000 });
+  };
+  const note = { at: 1_800_000_000_000, what: 'tokenRefused', refreshRefused: false };
+
+  await step('ended account from its tile, room link, notification and history', async () => {
+    await homeB.click(PATIENCE);
+    await showsAccount(page, b.userId);
+    await outsider.createRoom({ name: 'Invitation for Morgan', invite: [b.userId] });
+    await page.waitForFunction(
+      (who) =>
+        Reflect.get(window, 'madeNotifications').some(
+          (n) => n.options.tag === `dirac-invites:${who}`
+        ),
+      b.userId,
+      PATIENCE
+    );
+    await selectNotes();
+    await notesTitle.waitFor(PATIENCE);
+    const current = page.url();
+    await holdAccount({ attention: 'loggedOut', whyEnded: note });
+    try {
+      await homeB.click(PATIENCE);
+      await end.getByText('Log in again', { exact: true }).waitFor({ timeout: 5000 });
+      assert.match(await end.getByTestId('session-ended-reason').innerText(), /no longer accepts/);
+      assert.ok((await end.innerText()).includes(b.userId));
+      assert.equal(page.url(), current);
+      await notesTitle.waitFor(PATIENCE);
+      await dismiss();
+
+      const outcome = await page.evaluate(
+        ({ account, roomId }) => window.diracSwitchAccount(account, { kind: 'room', roomId }),
+        { account: b.userId, roomId: hall }
+      );
+      assert.deepEqual(outcome, { status: 'attention' });
+      await end.waitFor(PATIENCE);
+      await dismiss();
+
+      await page.evaluate((who) => {
+        const notification = Reflect.get(window, 'madeNotifications').find(
+          (n) => n.options.tag === `dirac-invites:${who}`
+        );
+        notification.onclick?.();
+      }, b.userId);
+      await end.waitFor(PATIENCE);
+      await dismiss();
+
+      await page.goBack();
+      await end.waitFor(PATIENCE);
+      assert.equal(page.url(), current);
+      await dismiss();
+    } finally {
+      await holdAccount(null);
+    }
+  });
+
+  await step('expired or failed account from its space', async () => {
+    await selectNotes();
+    const tile = page.locator(`${group(b)} button[data-id="${yard}"]`);
+    try {
+      await holdAccount({
+        attention: 'softLogout',
+        whyEnded: { ...note, softLogout: true },
+      });
+      await tile.click(PATIENCE);
+      await end.getByText(/has expired/).waitFor({ timeout: 5000 });
+      await dismiss();
+      await holdAccount({
+        attention: 'startFailed',
+        phase: 'failed',
+        whyEnded: { ...note, what: 'startFailed', error: 'internal' },
+      });
+      await tile.click(PATIENCE);
+      await end
+        .getByText(/could not start/)
+        .first()
+        .waitFor({ timeout: 5000 });
+      await dismiss();
+    } finally {
+      await holdAccount(null);
+    }
+  });
+
+  await step('account with cleanup in progress or unfinished', async () => {
+    const cleanup = recovery.getByTestId('teardown-unfinished');
+    try {
+      await holdAccount({ cleaning: { removing: true, running: true } });
+      await homeB.click(PATIENCE);
+      await cleanup.getByText(/Signing out/).waitFor({ timeout: 5000 });
+      assert.ok(await cleanup.getByRole('button').isDisabled());
+      await holdAccount({ attention: 'teardownUnfinished' });
+      await cleanup.getByText(/Couldn't finish signing out/).waitFor(PATIENCE);
+      await dismiss();
+      await holdAccount({ attention: 'clearUnfinished' });
+      await homeB.click(PATIENCE);
+      await recovery
+        .getByTestId('clear-unfinished')
+        .getByText(/did not finish/)
+        .waitFor(PATIENCE);
+      await dismiss();
+    } finally {
+      await holdAccount(null);
+    }
+  });
+
+  await step('account starts while a switch is waiting or after its timeout', async () => {
+    const failure = page.getByTestId('switch-failure');
+    try {
+      // Pending logins have no rail tile. A request aimed there waits too.
+      await holdAccount({ phase: 'pending' });
+      await page.evaluate((account) => {
+        Reflect.set(
+          window,
+          'switchWhilePending',
+          window.diracSwitchAccount(account, { kind: 'home' })
+        );
+      }, b.userId);
+      await notesTitle.waitFor(PATIENCE);
+      await holdAccount({ phase: 'restoring' });
+      await holdAccount(null);
+      assert.equal(
+        await page.evaluate(async () => (await Reflect.get(window, 'switchWhilePending')).status),
+        'opened'
+      );
+      await showsAccount(page, b.userId);
+
+      await selectNotes();
+      const current = page.url();
+      await holdAccount({ phase: 'restoring' });
+      await page.goBack();
+      await notesTitle.waitFor(PATIENCE);
+      await page.waitForURL(current, PATIENCE);
+      await holdAccount(null);
+      await showsAccount(page, b.userId);
+
+      await selectNotes();
+      await holdAccount({ phase: 'restoring' });
+      await homeB.click(PATIENCE);
+      await notesTitle.waitFor(PATIENCE);
+      await failure.getByText(/cannot be opened now/).waitFor({ timeout: 12_000 });
+      await notesTitle.waitFor(PATIENCE);
+      await holdAccount(null);
+      await homeB.click(PATIENCE);
+      await showsAccount(page, b.userId);
+    } finally {
+      await holdAccount(null);
+    }
+  });
+
   console.log(results.map((line) => `CASE ${line}`).join('\n'));
   assert.deepEqual(
     results.filter((line) => !line.endsWith(': pass')),
