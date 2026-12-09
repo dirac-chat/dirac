@@ -35,9 +35,19 @@ internal class PostGate<N>(
   private var nextVersion = firstVersion
 
   /** Posts `notification` once the gap since the last post has passed; whether Android lists it. */
-  fun post(tag: String, id: Int, notification: N): Boolean {
+  fun post(tag: String, id: Int, notification: N, previousVersion: Long? = null): Boolean {
     val wait = lastPost + gapMs - clock()
     if (wait > 0) sleep(wait)
+    if (previousVersion != null) {
+      // The shade can dismiss a notification while an artwork update waits
+      // out the gap. This update belongs only to the version it started on.
+      val standing = try {
+        listed().any { it.tag == tag && it.id == id && it.version == previousVersion }
+      } catch (error: RuntimeException) {
+        false
+      }
+      if (!standing) return false
+    }
     lastPost = clock()
     val version = nextVersion++
     try {

@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Profile chips are the same height on phones.
 - Bottom sheets have a short, centered drag handle.
 - Android asks for microphone and camera access when you start a call or open the verification scanner. Declining or dismissing the prompt ends the call attempt. If Android stops asking after repeated denials, Dirac offers to open Android's settings.
+- Android message notifications show the sender's picture, with the room's picture for group conversations and the other person's picture for direct chats.
 
 ## [v2.0.0-alpha.3] - 2026-12-08
 

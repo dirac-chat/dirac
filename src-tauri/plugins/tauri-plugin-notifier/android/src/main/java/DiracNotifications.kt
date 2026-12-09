@@ -63,6 +63,7 @@ object DiracNotifications {
   private const val EXTRA_PUBLIC_NAME = "chat.dirac.extra.PUBLIC_NAME"
   /** Which version of a notification this is (`PostGate`). */
   private const val EXTRA_VERSION = "chat.dirac.extra.VERSION"
+  private const val EXTRA_ARTWORK_TOKEN = "chat.dirac.extra.ARTWORK_TOKEN"
 
   /** What [post] answers: Android lists the notification. */
   const val POSTED = 1
@@ -317,6 +318,44 @@ object DiracNotifications {
     style.messages.addAll(hidden)
   }
 
+  /** Changes only the artwork of a message still in the shade. */
+  @JvmStatic
+  fun updateArtwork(context: Context, json: String) {
+    val request = JSONObject(json)
+    val sender = NotificationArtwork.picture(request.optString("senderIcon"))
+    val conversation = NotificationArtwork.picture(request.optString("conversationIcon"))
+    if (sender == null && conversation == null) return
+    synchronized(lock) {
+      val tag = roomTag(request.getString("account"), request.getString("roomId"))
+      val shown = standing(context)?.firstOrNull { it.tag == tag && it.id == ID_ROOM } ?: return
+      val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(shown.notification) ?: return
+      val event = request.getString("eventId")
+      val token = request.getString("artworkToken")
+      val index = style.messages.indexOfFirst {
+        it.extras.getString(EXTRA_EVENT_ID) == event && it.extras.getString(EXTRA_ARTWORK_TOKEN) == token
+      }
+      if (index < 0) return
+      val before = style.messages[index]
+      if (sender != null && before.person != null) {
+        val person = before.person!!.toBuilder().setIcon(sender).build()
+        val updated = NotificationCompat.MessagingStyle.Message(before.text, before.timestamp, person)
+        updated.extras.putAll(before.extras)
+        style.messages[index] = updated
+      }
+      // Older messages can change their own person icon. The conversation's
+      // icon belongs to the newest one.
+      val icon = if (style.isGroupConversation) conversation else sender
+      val update = NotificationCompat.Builder(context, shown.notification)
+        .setStyle(style)
+        .setOnlyAlertOnce(true)
+        .setSilent(true)
+        .setLargeIcon(shown.notification.getLargeIcon())
+      if (index == style.messages.lastIndex && icon != null) update.setLargeIcon(icon.toIcon(context))
+      else if (sender == null) return
+      gate(context).post(tag, ID_ROOM, update.build(), shown.notification.extras.getLong(EXTRA_VERSION))
+    }
+  }
+
   /** The account's notifications besides its summary. */
   private fun members(context: Context, account: String) =
     standing(context).orEmpty().filter {
@@ -509,7 +548,12 @@ object DiracNotifications {
     val title = roomName ?: senderName
 
     val me = Person.Builder().setName("You").setKey(account).build()
-    val sender = Person.Builder().setName(senderName).setKey(request.optString("sender")).build()
+    val senderIcon = NotificationArtwork.picture(request.optString("senderIcon"))
+      ?: NotificationArtwork.initial(context, account, senderName)
+    val conversationIcon = if (direct) senderIcon else
+      NotificationArtwork.picture(request.optString("conversationIcon"))
+        ?: NotificationArtwork.initial(context, account, title)
+    val sender = Person.Builder().setName(senderName).setKey(request.optString("sender")).setIcon(senderIcon).build()
     // The messages already shown for the room stay, newest last.
     // Unknown what the room's notification holds: built on nothing, it would
     // drop the messages it shows.
@@ -521,6 +565,7 @@ object DiracNotifications {
     style.isGroupConversation = !direct
     val message = NotificationCompat.MessagingStyle.Message(text, time, sender)
     message.extras.putString(EXTRA_EVENT_ID, event)
+    message.extras.putString(EXTRA_ARTWORK_TOKEN, request.optString("artworkToken"))
     // What an event says, in place of the "Encrypted message" shown for it,
     // only while that is still shown: one read or dismissed stays away.
     val replaced = if (replaces) style.messages.indexOfFirst { it.extras.getString(EXTRA_EVENT_ID) == event } else -1
@@ -530,8 +575,8 @@ object DiracNotifications {
     if (!replaces && style.messages.any { it.extras.getString(EXTRA_EVENT_ID) == event }) return true
     if (replaced >= 0) {
       val before = style.messages[replaced]
-      val again = NotificationCompat.MessagingStyle.Message(text, before.timestamp, before.person)
-      again.extras.putString(EXTRA_EVENT_ID, event)
+      val again = NotificationCompat.MessagingStyle.Message(text, before.timestamp, sender)
+      again.extras.putAll(message.extras)
       style.messages[replaced] = again
     } else {
       style.addMessage(message)
@@ -550,6 +595,10 @@ object DiracNotifications {
     val notification = NotificationCompat.Builder(context, channel)
       .setSmallIcon(R.drawable.dirac_notification)
       .setStyle(style)
+      .setLargeIcon(
+        if (replaced >= 0 && replaced != style.messages.lastIndex) previous?.notification?.getLargeIcon()
+        else conversationIcon.toIcon(context),
+      )
       .setContentTitle(title)
       .setContentText(text)
       .setNumber(unread)

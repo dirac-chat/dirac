@@ -46,6 +46,7 @@ pub fn post(shown: &Shown, settings: Settings) -> Value {
     match shown {
         Shown::Message {
             account,
+            sign_in: _,
             account_name,
             account_label,
             room_name,
@@ -150,6 +151,7 @@ mod tests {
     fn message(sound: bool, named: bool, direct: bool) -> Shown {
         Shown::Message {
             account: "@ana:example.org".into(),
+            sign_in: None,
             account_name: "Ana Lima".into(),
             account_label: None,
             room_name: Some("Weekend hike".into()),
@@ -196,6 +198,7 @@ mod tests {
         notification.highlight = true;
         let loud_room = Shown::Message {
             account: "@ana:example.org".into(),
+            sign_in: None,
             account_name: "Ana".into(),
             account_label: None,
             room_name: None,
@@ -251,6 +254,7 @@ mod tests {
         notification.content = json!({});
         let warned = Shown::Message {
             account: "@ana:example.org".into(),
+            sign_in: None,
             account_name: "Ana Lima".into(),
             account_label: None,
             room_name: None,

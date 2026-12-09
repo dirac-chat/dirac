@@ -70,6 +70,8 @@ struct Inner {
     background: AtomicBool,
     /// Taken by a change of the push token.
     push_turn: tokio::sync::Mutex<()>,
+    #[cfg(not(target_family = "wasm"))]
+    notification_media: std::sync::OnceLock<reqwest::Client>,
 }
 
 /// The registry and every account in one process.
@@ -109,6 +111,8 @@ impl Backend {
                 accounts: Mutex::new(HashMap::new()),
                 background: AtomicBool::new(background),
                 push_turn: tokio::sync::Mutex::new(()),
+                #[cfg(not(target_family = "wasm"))]
+                notification_media: std::sync::OnceLock::new(),
             }),
         };
         for slot in abandoned {
@@ -259,6 +263,27 @@ impl Backend {
     ) -> Result<Vec<u8>> {
         let account = self.inner.account(Some(account))?;
         account.media_content(request).await
+    }
+
+    /// Artwork for a native notification, bound to the sign-in which
+    /// received it. With no sender, this is the room's own artwork.
+    #[cfg(not(target_family = "wasm"))]
+    pub async fn notification_avatar(
+        &self,
+        account: &str,
+        sign_in: &str,
+        room: &str,
+        sender: Option<&str>,
+    ) -> Option<Vec<u8>> {
+        let account = self.inner.account(Some(account)).ok()?;
+        let client = &self.inner.notification_media;
+        if client.get().is_none() {
+            let _ = client
+                .set(crate::transport::notification_media_client(self.inner.host.proxy()).ok()?);
+        }
+        account
+            .notification_avatar(sign_in, room, sender, client.get()?)
+            .await
     }
 
     /// Starts a download of a whole file of an account, named by its MXID, a

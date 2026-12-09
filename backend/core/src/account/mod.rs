@@ -17,6 +17,8 @@ mod devices;
 mod download;
 mod emoji;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) mod notification_avatars;
+#[cfg(not(target_family = "wasm"))]
 pub use download::{Budget, MediaDownload, Session, Within};
 #[cfg(test)]
 mod fake;

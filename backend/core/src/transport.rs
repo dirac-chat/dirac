@@ -227,6 +227,20 @@ pub(crate) fn client_where(
     proxy: Option<String>,
     bodies: bool,
 ) -> Result<reqwest::Client> {
+    build_client(https_only, proxy, redirects(https_only, bodies))
+}
+
+/// Notification artwork is fetched only from the signed-in homeserver.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn notification_media_client(proxy: Option<String>) -> Result<reqwest::Client> {
+    build_client(HTTPS_ONLY, proxy, reqwest::redirect::Policy::none())
+}
+
+fn build_client(
+    https_only: bool,
+    proxy: Option<String>,
+    redirect: reqwest::redirect::Policy,
+) -> Result<reqwest::Client> {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     let mut client = reqwest::Client::builder()
         .user_agent("matrix-rust-sdk")
@@ -235,7 +249,7 @@ pub(crate) fn client_where(
         .http2_keep_alive_timeout(std::time::Duration::from_secs(5))
         .http2_keep_alive_while_idle(true)
         .timeout(std::time::Duration::from_secs(30))
-        .redirect(redirects(https_only, bodies))
+        .redirect(redirect)
         // A request goes again only when the SDK decides so, never by
         // reqwest's own retry of a refused HTTP/2 stream: a message in
         // plaintext must not go again once its room is known encrypted.

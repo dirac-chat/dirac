@@ -22,6 +22,8 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+#[cfg(any(target_os = "android", test))]
+mod artwork;
 pub mod ledger;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub mod text;
@@ -163,6 +165,7 @@ impl Close {
 pub enum Shown {
     Message {
         account: String,
+        sign_in: Option<String>,
         /// The account's display name or user ID.
         account_name: String,
         /// What names the account beside each of its notifications, when
@@ -687,6 +690,7 @@ fn message(
     let room = known.rooms.get(&notification.room_id);
     Shown::Message {
         account: account.to_owned(),
+        sign_in: known.sign_in.clone(),
         account_name: known.name.clone(),
         account_label: account_label(state, account),
         room_name: room

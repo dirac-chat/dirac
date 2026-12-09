@@ -25,7 +25,7 @@ use matrix_sdk::{
     ruma::{
         MxcUri,
         api::{
-            Metadata, OutgoingRequestExt,
+            Metadata, OutgoingRequestExt, SupportedVersions,
             auth_scheme::SendAccessToken,
             client::{
                 authenticated_media::{get_content, get_content_thumbnail},
@@ -511,6 +511,44 @@ async fn cached_within(
 }
 
 impl Active {
+    /// Fetches notification artwork through the authenticated media API.
+    /// The caller supplies the same homeserver transport with redirects off.
+    pub(super) async fn notification_thumbnail(
+        &self,
+        client: &reqwest::Client,
+        source: &MediaSource,
+        settings: &MediaThumbnailSettings,
+        limit: u64,
+    ) -> Result<Within> {
+        let (mxc, thumbnail, decrypt) = match source {
+            MediaSource::Plain(mxc) => (mxc.as_ref(), Some(settings), None),
+            MediaSource::Encrypted(file) => (
+                file.url.as_ref(),
+                None,
+                Some(Decrypt::new(file.as_ref().clone().into())?),
+            ),
+        };
+        let response = self.download_from(client, mxc, thumbnail, true).await?;
+        let mut download = MediaDownload {
+            length: response.content_length(),
+            body: Body::Homeserver(response),
+            declared: None,
+            received: 0,
+            idle: IDLE_WAIT,
+            decrypt,
+            bounds: None,
+        };
+        if download.total().is_some_and(|size| size > limit) {
+            return Ok(Within::TooLarge(download.total()));
+        }
+        let mut body = Vec::new();
+        if read_within(&mut download, &mut body, limit).await? {
+            Ok(Within::Body(body))
+        } else {
+            Ok(Within::TooLarge(download.total()))
+        }
+    }
+
     /// Starts downloading a file whole from the homeserver, decrypted when
     /// the source is encrypted. `declared` is the size the event gives, used
     /// only to show progress when the homeserver sends no length. Unlike [`Active::media_content`], the file comes a
@@ -634,17 +672,35 @@ impl Active {
         &self,
         mxc: &MxcUri,
         thumbnail: Option<&MediaThumbnailSettings>,
+        authenticated_only: bool,
     ) -> Result<reqwest::Request> {
-        let versions = self
-            .client
-            .supported_versions()
-            .await
-            .context("asking the homeserver what it supports")?;
+        let versions = if authenticated_only {
+            // Ask only the signed-in homeserver, including when its
+            // versions response is not in this client's cache.
+            self.client
+                .supported_versions_cached()
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| {
+                    SupportedVersions::from_parts(&["v1.11".into()], &Default::default())
+                })
+        } else {
+            self.client
+                .supported_versions()
+                .await
+                .context("asking the homeserver what it supports")?
+        };
         let homeserver = self.client.homeserver().to_string();
         let bad = |e: &dyn std::fmt::Display| {
             BackendError::bad_request(format!("not a valid mxc address {mxc}: {e}"))
         };
         let authenticated = get_content::v1::Request::PATH_BUILDER.is_supported(&versions);
+        if authenticated_only && !authenticated {
+            return Err(BackendError::not_found(
+                "authenticated media is unavailable",
+            ));
+        }
         let token = match authenticated {
             true => Some(
                 self.client
@@ -702,13 +758,26 @@ impl Active {
         mxc: &MxcUri,
         thumbnail: Option<&MediaThumbnailSettings>,
     ) -> Result<Response> {
+        self.download_from(self.client.http_client().raw(), mxc, thumbnail, false)
+            .await
+    }
+
+    async fn download_from(
+        &self,
+        client: &reqwest::Client,
+        mxc: &MxcUri,
+        thumbnail: Option<&MediaThumbnailSettings>,
+        authenticated_only: bool,
+    ) -> Result<Response> {
         let mut refreshed = false;
         loop {
-            let request = self.download_request(mxc, thumbnail).await?;
+            let request = self
+                .download_request(mxc, thumbnail, authenticated_only)
+                .await?;
             let authenticated = request
                 .headers()
                 .contains_key(reqwest::header::AUTHORIZATION);
-            let response = send(self.client.http_client().raw(), request, ANSWER_WAIT).await?;
+            let response = send(client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
                 return Ok(response);
@@ -719,7 +788,11 @@ impl Active {
                     format!("the homeserver answered {status} instead of the whole file"),
                 ));
             }
-            if status == StatusCode::UNAUTHORIZED && authenticated && !refreshed {
+            if status == StatusCode::UNAUTHORIZED
+                && authenticated
+                && !authenticated_only
+                && !refreshed
+            {
                 refreshed = true;
                 if self.client.refresh_access_token().await.is_ok() {
                     continue;

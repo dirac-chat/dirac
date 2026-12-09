@@ -7,6 +7,7 @@
 // - the device idle (Doze);
 // - after a reboot, before the app was opened again;
 // - two accounts, each told of its own direct chat;
+// - the actual sender and conversation icons, including an initial tile;
 // - a mention in a group room;
 // - an encrypted message the phone cannot read: told without its text;
 // - with ANDROID_TEST_SENDER (the built `push_test_sender` example of
@@ -34,7 +35,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { _android as android } from 'playwright-core';
-import { continueForNow, device, signInPrompt } from './support/homeserver.mjs';
+import { continueForNow, device, png, signInPrompt } from './support/homeserver.mjs';
 import { scrubber } from './support/scrub.mjs';
 
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -47,6 +48,9 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const serial = process.env.ANDROID_SERIAL;
 const GATEWAY = 'https://push.dirac.chat/_matrix/push/v1/notify';
 const senderProgram = process.env.ANDROID_TEST_SENDER;
+// Artwork uses the shell-protected receiver compiled into test APKs.
+const testArtwork = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === '1';
+const artworkOnly = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === 'only';
 // A fresh install of this APK first (uninstalled before), and this one
 // installed over it once its accounts are signed in, before the first
 // message comes with the app closed: what an earlier build kept must serve.
@@ -186,6 +190,57 @@ const shown = (what, match, timeout = DELIVERY) =>
   });
 const roomRecord = (user, room) => (record) => record.includes(`tag=room|${user}|${room}`);
 const saying = (text) => (record) => record.includes(text);
+const results = [];
+const passed = (label) => {
+  results.push(label);
+  console.log(label);
+};
+
+const artwork = (account, room) => {
+  const tag = `room|${account}|${room}`;
+  const quoted = `'${tag.replaceAll("'", "'\\''")}'`;
+  const answer = shell(
+    `am broadcast -n ${pkg}/chat.dirac.DiracDebugPushReceiver -a chat.dirac.DEBUG_NOTIFICATION_ARTWORK --es tag ${quoted}`
+  );
+  assert.doesNotMatch(answer, /Error:|SecurityException/, 'the test artwork receiver is available');
+  const data = answer.match(/data="(\{.*\})"/)?.[1];
+  return data ? JSON.parse(data) : undefined;
+};
+
+const expectArtwork = async (label, account, room, sender, conversation) => {
+  const matches = (icon, color) =>
+    icon?.type === 5 &&
+    [65536, 256, 1].every(
+      (channel, i) => Math.abs((Math.floor(icon.pixel / channel) % 256) - color[i]) <= 4
+    );
+  let observed;
+  const actual = await until(
+    label,
+    async () => {
+      observed = artwork(account, room);
+      if (matches(observed?.sender, sender) && matches(observed?.conversation, conversation)) {
+        return observed;
+      }
+      return undefined;
+    },
+    15_000
+  ).catch((error) => {
+    if (!observed) {
+      throw new Error(`${error.message}; the artwork inspector returned no notification`);
+    }
+    throw new Error(
+      `${error.message}; icon samples: ${JSON.stringify({
+        sender: observed?.sender,
+        conversation: observed?.conversation,
+      })}`
+    );
+  });
+  assert.ok(actual, 'the posted notification exposes its artwork');
+  assert.equal(actual.publicIcon, false, 'no artwork in the public version');
+  assert.equal(actual.publicMessages, false, 'no sender in the public version');
+  passed(label);
+  return actual.key;
+};
 
 /** Ends the app's process the way Android does for an app in the background. */
 const close = async () => {
@@ -329,11 +384,6 @@ const startSender = async (url, { user, password }) => {
 const [mine, second, writer] = await Promise.all(
   accounts.slice(0, 3).map((a) => device(homeserver, a))
 );
-const results = [];
-const passed = (label) => {
-  results.push(label);
-  console.log(label);
-};
 
 /**
  * Answers what a fresh install asks before the rooms show, as a person does
@@ -700,6 +750,32 @@ const cases = async (holder, sender) => {
   await mine.join(sealed);
   await listDirect(mine, sealed);
   const sealedLater = senderProgram ? await directWith(mine, true) : undefined;
+  /** @type {[number, number, number]} */
+  const firstColor = [235, 190, 18];
+  /** @type {[number, number, number]} */
+  const secondColor = [17, 195, 115];
+  /** @type {[number, number, number]} */
+  const roomColor = [191, 55, 231];
+  const withArtwork = testArtwork || artworkOnly;
+  let firstAvatar;
+  const memberAvatar = (room, avatarUrl) =>
+    writer.setState(room, 'm.room.member', writer.userId, {
+      membership: 'join',
+      displayname: 'Trail guide',
+      ...(avatarUrl ? { avatar_url: avatarUrl } : {}),
+    });
+  if (withArtwork) {
+    const [first, secondPicture, roomPicture] = await Promise.all(
+      [firstColor, secondColor, roomColor].map((color) => writer.upload(png(96, color)))
+    );
+    firstAvatar = first;
+    await Promise.all([
+      memberAvatar(direct, first),
+      memberAvatar(directOther, secondPicture),
+      memberAvatar(group),
+      writer.setState(group, 'm.room.avatar', '', { url: roomPicture }),
+    ]);
+  }
   // The app takes in the new rooms before it goes.
   await sleep(8_000);
   if (upgradeTo) {
@@ -712,39 +788,44 @@ const cases = async (holder, sender) => {
   await writer.send(direct, 'Are you coming to the trailhead?');
   await shown('a message with the app closed', saying('Are you coming to the trailhead?'));
   passed(`closed: shown (push: ${priority()} priority)`);
+  if (withArtwork) {
+    await expectArtwork('artwork: first account direct chat', me, direct, firstColor, firstColor);
+  }
 
   // Swiped away from Recents.
-  shell(`am start -n ${pkg}/.MainActivity`);
-  await until('the app to run', async () => pid());
-  await sleep(3_000);
-  const task = shell('dumpsys activity activities').match(
-    new RegExp(`Task\\{\\w+ #(\\d+)[^}]*A=\\d+:${pkg.replaceAll('.', '\\.')}`)
-  )?.[1];
-  assert.ok(task, 'the task');
-  shell(`am stack remove ${task}`);
-  // Android ends the process of a removed task on some releases and keeps
-  // it cached on others; either way the push must come.
-  const ended = await until('the process to end', async () => !pid(), 10_000).catch(() => false);
-  await until(
-    'the task to go',
-    async () => !shell('dumpsys activity activities').includes(`#${task} `),
-    10_000
-  ).catch(() => undefined);
-  await writer.send(direct, 'Bring the blue tent');
-  await shown('a message after a swipe from Recents', saying('Bring the blue tent'));
-  passed(`swiped away: shown (process ${ended ? 'ended' : 'kept by Android'})`);
+  if (!artworkOnly) {
+    shell(`am start -n ${pkg}/.MainActivity`);
+    await until('the app to run', async () => pid());
+    await sleep(3_000);
+    const task = shell('dumpsys activity activities').match(
+      new RegExp(`Task\\{\\w+ #(\\d+)[^}]*A=\\d+:${pkg.replaceAll('.', '\\.')}`)
+    )?.[1];
+    assert.ok(task, 'the task');
+    shell(`am stack remove ${task}`);
+    // Android ends the process of a removed task on some releases and keeps
+    // it cached on others; either way the push must come.
+    const ended = await until('the process to end', async () => !pid(), 10_000).catch(() => false);
+    await until(
+      'the task to go',
+      async () => !shell('dumpsys activity activities').includes(`#${task} `),
+      10_000
+    ).catch(() => undefined);
+    await writer.send(direct, 'Bring the blue tent');
+    await shown('a message after a swipe from Recents', saying('Bring the blue tent'));
+    passed(`swiped away: shown (process ${ended ? 'ended' : 'kept by Android'})`);
 
-  // The device idle.
-  await closeIfRunning();
-  try {
-    shell('dumpsys battery unplug');
-    assert.match(shell('dumpsys deviceidle force-idle'), /deep idle/i);
-    await writer.send(direct, 'Leaving at seven');
-    await shown('a message in Doze', saying('Leaving at seven'));
-    passed(`doze: shown (push: ${priority()} priority)`);
-  } finally {
-    shell('dumpsys deviceidle unforce');
-    shell('dumpsys battery reset');
+    // The device idle.
+    await closeIfRunning();
+    try {
+      shell('dumpsys battery unplug');
+      assert.match(shell('dumpsys deviceidle force-idle'), /deep idle/i);
+      await writer.send(direct, 'Leaving at seven');
+      await shown('a message in Doze', saying('Leaving at seven'));
+      passed(`doze: shown (push: ${priority()} priority)`);
+    } finally {
+      shell('dumpsys deviceidle unforce');
+      shell('dumpsys battery reset');
+    }
   }
 
   // Two accounts: the second is told of its own chat, under its own tag.
@@ -753,6 +834,15 @@ const cases = async (holder, sender) => {
   const forOther = await shown('a message for the second account', saying('Did you get the map?'));
   assert.ok(roomRecord(other, directOther)(forOther), 'told under the second account');
   passed(`two accounts: shown for each (push: ${priority()} priority)`);
+  if (withArtwork) {
+    await expectArtwork(
+      'artwork: second account direct chat',
+      other,
+      directOther,
+      secondColor,
+      secondColor
+    );
+  }
 
   // A mention in a group room.
   await closeIfRunning();
@@ -764,6 +854,57 @@ const cases = async (holder, sender) => {
   const mention = await shown('a mention', saying('can you lead the hike?'));
   assert.match(mention, /channel=messages_mentions/);
   passed(`mention: shown in Mentions and keywords (push: ${priority()} priority)`);
+  if (withArtwork) {
+    const colors = [
+      [44, 97, 150],
+      [150, 44, 150],
+      [44, 150, 124],
+      [150, 44, 70],
+      [150, 88, 44],
+      [44, 141, 150],
+      [70, 44, 150],
+      [44, 150, 70],
+    ];
+    const nightColors = [
+      [140, 178, 217],
+      [217, 140, 217],
+      [140, 217, 198],
+      [217, 140, 159],
+      [217, 172, 140],
+      [140, 210, 217],
+      [159, 140, 217],
+      [140, 217, 159],
+    ];
+    // Same signed 32-bit hash as the app and Java String.hashCode().
+    // eslint-disable-next-line no-bitwise
+    const hash = me.split('').reduce((value, char) => (31 * value + char.charCodeAt(0)) | 0, 0);
+    const night = shell('am get-config').includes('-night');
+    const fallback = (night ? nightColors : colors)[Math.abs(hash) % colors.length];
+    const key = await expectArtwork(
+      'artwork: group picture and sender initial',
+      me,
+      group,
+      fallback,
+      roomColor
+    );
+    await closeIfRunning();
+    await memberAvatar(group, firstAvatar);
+    await writer.sendEvent(group, 'm.room.message', {
+      msgtype: 'm.text',
+      body: `${mine.userId} see you there`,
+      'm.mentions': { user_ids: [mine.userId] },
+    });
+    await shown('the message after the picture changed', saying('see you there'));
+    const updated = await expectArtwork(
+      'artwork: current sender picture',
+      me,
+      group,
+      firstColor,
+      roomColor
+    );
+    assert.equal(updated, key, 'the conversation keeps its notification key');
+  }
+  if (artworkOnly) return;
 
   // An encrypted message the phone has no key for: told without its text.
   await closeIfRunning();

@@ -66,6 +66,34 @@ class PostGateTest {
   }
 
   @Test
+  fun artworkUpdatesOnlyTheSameStandingVersion() {
+    val shade = FakeShade(lag = 0)
+    val gate = shade.gate()
+    val tag = "room|a|!r"
+    assertTrue(gate.post(tag, 1, "message"))
+    assertTrue(gate.post(tag, 1, "message with artwork", previousVersion = 1))
+    assertFalse(gate.post(tag, 1, "stale artwork", previousVersion = 1))
+    assertEquals(listOf("message", "message with artwork"), shade.posts.map { it.first })
+  }
+
+  @Test
+  fun artworkDoesNotResurrectANotificationDismissedDuringThePostGap() {
+    var now = 0L
+    var standing: PostGate.Listed? = null
+    val gate = PostGate<String>(
+      notify = { tag, id, version, _ -> standing = PostGate.Listed(tag, id, version) },
+      cancel = { _, _ -> standing = null },
+      listed = { listOfNotNull(standing) },
+      clock = { now },
+      sleep = { now += it; standing = null },
+      firstVersion = 1,
+    )
+    assertTrue(gate.post("room", 1, "message"))
+    assertFalse(gate.post("room", 1, "artwork", previousVersion = 1))
+    assertEquals(null, standing)
+  }
+
+  @Test
   fun postsAreSpacedSoAndroidDoesNotShedThem() {
     val shade = FakeShade(lag = 0)
     val gate = shade.gate()
