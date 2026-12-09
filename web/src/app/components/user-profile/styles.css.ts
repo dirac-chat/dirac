@@ -1,4 +1,4 @@
-import { style } from '@vanilla-extract/css';
+import { globalStyle, style } from '@vanilla-extract/css';
 import { color, config, toRem } from 'folds';
 
 export const UserHeader = style({
@@ -12,6 +12,14 @@ export const UserHeader = style({
 
 export const UserHero = style({
   position: 'relative',
+});
+
+export const ProfileChips = style({});
+
+// Keep the desktop chip size in a drawer, where buttons with icons normally
+// get a taller minimum height.
+globalStyle(`[data-vaul-drawer] ${ProfileChips} > button:is([data-ui-before], [data-ui-after])`, {
+  minHeight: 0,
 });
 
 export const UserHeroCoverContainer = style({

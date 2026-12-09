@@ -24,6 +24,7 @@ import { AccountDataEvent, MDirectContent } from '../../../types/matrix/accountD
 import { StateEvent } from '../../../types/matrix/room';
 import { useProfileRoom } from './context';
 import { profileBadge, useUserPresence } from '../../hooks/useUserPresence';
+import { ProfileChips } from './styles.css';
 
 type MemberEvent = {
   sender?: string;
@@ -151,7 +152,7 @@ export function UserRoomProfile({ userId }: UserRoomProfileProps) {
               </Box>
             )}
           </Box>
-          <Box alignItems="Center" gap="200" wrap="Wrap">
+          <Box className={ProfileChips} alignItems="Center" gap="200" wrap="Wrap">
             {server && <ServerChip server={server} />}
             <ShareChip userId={userId} />
             {creator ? <CreatorChip /> : <PowerChip userId={userId} />}

@@ -314,7 +314,31 @@ try {
     document.documentElement.style.removeProperty('--safe-area-left');
   });
   await page.getByTestId('room-menu-members').click();
-  await eventuallyOnScreen(page.getByText(/^\d+ Members$/));
+  const memberCount = page.getByText(/^\d+ Members$/);
+  await eventuallyOnScreen(memberCount);
+  const members = page.getByTestId('members-drawer');
+  await members.locator(`[data-user-id="${friend.userId}"]`).tap();
+  const profile = page.getByTestId('user-profile');
+  await profile.getByRole('button', { name: '2 Mutual Rooms' }).waitFor(PATIENCE);
+  const chipBounds = await profile.evaluate((element) => {
+    const options = element.querySelector('button[aria-label="User options"]');
+    return Array.from(options.parentElement.querySelectorAll(':scope > button'), (button) => {
+      const { height } = button.getBoundingClientRect();
+      const label = button.querySelector('p');
+      return { height, fontSize: label && getComputedStyle(label).fontSize };
+    });
+  });
+  assert.ok(chipBounds.length >= 5);
+  assert.equal(new Set(chipBounds.map(({ height }) => height)).size, 1, 'profile chip heights');
+  assert.equal(
+    new Set(chipBounds.map(({ fontSize }) => fontSize).filter(Boolean)).size,
+    1,
+    'profile chip label sizes'
+  );
+  await checkHandle(drawers.last());
+  await page.goBack({ waitUntil: 'commit' });
+  await profile.waitFor({ state: 'detached', ...PATIENCE });
+  await eventuallyOnScreen(memberCount);
   await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
   await header.getByRole('button', { name: 'More options' }).click();

@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Android Back closes account recovery while keeping the open settings editor and its unsaved changes.
 - An account can recover when its homeserver refuses one session renewal and accepts the next.
 - Dirac keeps your last known profile picture and display name when it restarts before your homeserver can provide them.
+- Profile chips are the same height on phones.
 - Bottom sheets have a short, centered drag handle.
 
 ## [v2.0.0-alpha.3] - 2026-12-08
