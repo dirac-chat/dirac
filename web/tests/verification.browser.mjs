@@ -8,7 +8,7 @@
 // It needs what the `app` suite needs; see the README.
 
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium, firefox, webkit } from 'playwright-core';
@@ -390,6 +390,12 @@ const run = async () => {
   // A third device asks too, and is turned down: it says so, and stays
   // unverified.
   const third = await newDevice();
+  const desktopViewport = second.viewportSize();
+  await second.evaluate(() => { window.location.hash = '#/home/'; });
+  await second.waitForURL(/#\/home\/$/, PATIENCE);
+  await second.setViewportSize({ width: 320, height: 720 });
+  await second.getByTestId('account-tab').click();
+  await second.getByRole('button', { name: 'Devices', exact: true }).click();
   await ask(third, second);
   await dialogOf(second).getByRole('button', { name: 'Decline' }).click();
   await dialogOf(second).waitFor({ state: 'detached', ...PATIENCE });
@@ -402,19 +408,56 @@ const run = async () => {
   // that device alone. The third closes the dialog while it is asked: that
   // hides it, the request goes on, and "Verification in Progress" brings the
   // dialog back.
-  await second.getByTestId('account-tab').click();
-  await second.getByRole('button', { name: 'Devices', exact: true }).click();
   const verifyThird = second
     .getByTestId('other-devices')
     .locator(`[data-device-id]:not([data-device-id="${outside.deviceId}"])`)
     .getByTestId('verify-device');
   await verifyThird.waitFor(PATIENCE);
   assert.equal(await verifyThird.count(), 1);
+  const deviceId = await verifyThird.evaluate((button) => button.closest('[data-device-id]').dataset.deviceId);
+  const row = second.locator(`[data-device-id="${deviceId}"]`);
+  await row.getByRole('button', { name: 'Rename', exact: true }).click();
+  const deviceName = 'Dirac Web (Brave on Windows) · silver-heron';
+  await row.locator('input[name="nameInput"]').fill(deviceName);
+  await row.getByRole('button', { name: 'Save', exact: true }).click();
+  const name = row.getByTestId('device-name');
+  await name.filter({ hasText: deviceName }).waitFor(PATIENCE);
+  const activity = row.getByText('Last activity:', { exact: true }).locator('..');
+  const assertRowFits = async () => {
+    assert.ok((await name.boundingBox()).width > 100, 'device name has room to wrap in words');
+    if (await activity.count()) {
+      assert.ok((await activity.boundingBox()).width > 100, 'last activity has room to wrap in words');
+    }
+    const { height } = await row.boundingBox();
+    assert.ok(height < 300, `device row fits within 300 px (got ${height})`);
+    const chips = row.getByRole('button').or(row.getByText('Unverified', { exact: true }));
+    for (const chip of await chips.all()) {
+      const { x, width } = await chip.boundingBox();
+      assert.ok(x >= 0 && x + width <= 321, 'device action fits inside the viewport');
+    }
+  };
+  await assertRowFits();
+  await second.evaluate(() => { document.documentElement.style.fontSize = '130%'; });
+  await assertRowFits();
+  const captures = process.env.ROOM_TEST_SCREENSHOT;
+  if (captures) {
+    mkdirSync(captures, { recursive: true });
+    await second.emulateMedia({ colorScheme: 'dark' });
+    await row.scrollIntoViewIfNeeded();
+    await second.screenshot({ path: join(captures, 'devices-after-320-130-dark.png') });
+  }
+  await second.evaluate(() => { document.documentElement.style.fontSize = ''; });
+  if (captures) {
+    await second.setViewportSize({ width: 360, height: 720 });
+    await row.scrollIntoViewIfNeeded();
+    await second.screenshot({ path: join(captures, 'devices-after-360-dark.png') });
+  }
   await verifyThird.click();
   await inPhase(third, 'requested').getByText('asks to verify this device').waitFor(PATIENCE);
   await inPhase(second, 'requested')
     .getByText('Accept the request on your other device')
     .waitFor(PATIENCE);
+  if (captures) await second.screenshot({ path: join(captures, 'verification-over-settings.png') });
   await dialogOf(third).getByRole('button', { name: 'Close', exact: true }).click();
   await dialogOf(third).waitFor({ state: 'detached', ...PATIENCE });
   await third.getByTestId('verification-reopen').click();
@@ -433,6 +476,7 @@ const run = async () => {
   await dialogOf(third).getByRole('button', { name: 'Done' }).click();
   await third.getByTestId('recovery-tab').waitFor({ state: 'detached', ...PATIENCE });
   await second.keyboard.press('Escape');
+  await second.setViewportSize(desktopViewport);
 
   if (camera) {
     // A fourth device, with a camera, asks. The first, without one, shows a

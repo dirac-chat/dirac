@@ -383,6 +383,7 @@ export function DeviceVerification() {
           : 'Verify Device'
       }
       onClose={close}
+      aboveClient
       testId="verification-dialog"
       phase={phase}
     >

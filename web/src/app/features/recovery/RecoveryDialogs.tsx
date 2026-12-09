@@ -6,6 +6,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import * as ModalDialog from '@radix-ui/react-dialog';
 import { FocusTrap } from 'focus-trap-react';
 import {
   Box,
@@ -28,6 +29,9 @@ import { deviceVerification, verificationCheckDescription } from './recoveryNeed
 import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
+import { setOverlayBackHandler } from '../../pages/client/androidBack';
+import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
+import { HiddenTitle } from '../../components/FullScreenView.css';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { copyText } from '../../utils/dom';
 import { saveFile } from '../../utils/desktop';
@@ -71,6 +75,7 @@ type RecoveryDialogProps = {
   testId?: string;
   /** Told to the tests, for a dialog that goes through phases. */
   phase?: string;
+  aboveClient?: boolean;
 };
 export function RecoveryDialog({
   title,
@@ -78,6 +83,7 @@ export function RecoveryDialog({
   children,
   testId = 'recovery-dialog',
   phase,
+  aboveClient = false,
 }: RecoveryDialogProps) {
   // The focus trap keeps the options it was first given, while a dialog that
   // goes through phases changes whether and how it can be closed.
@@ -103,30 +109,78 @@ export function RecoveryDialog({
       return dismissed.current;
     },
   }));
+  const screenSize = useScreenSizeContext();
+  useEffect(() => {
+    if (!aboveClient) return undefined;
+    return setOverlayBackHandler(
+      () => {
+        onCloseRef.current?.();
+        return true;
+      },
+      { beforeModalHistory: true }
+    );
+  }, [aboveClient]);
+  const mobileDialog = aboveClient && screenSize === ScreenSize.Mobile;
+  const dialog = (
+    <Dialog
+      tabIndex={-1}
+      role="dialog"
+      aria-modal
+      aria-label={title}
+      variant="Surface"
+      data-testid={testId}
+      data-phase={phase}
+    >
+      {mobileDialog && <ModalDialog.Title className={HiddenTitle}>{title}</ModalDialog.Title>}
+      <Header
+        style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
+        variant="Surface"
+        size="500"
+      >
+        <Box grow="Yes">
+          <Text size="H4">{title}</Text>
+        </Box>
+        {onClose && (
+          <IconButton size="300" radii="300" onClick={onClose} aria-label="Close">
+            <Icon src={Icons.Cross} />
+          </IconButton>
+        )}
+      </Header>
+      <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column" gap="400">
+        {children}
+      </Box>
+    </Dialog>
+  );
+
   return (
-    <Overlay open backdrop={<OverlayBackdrop />}>
+    <Overlay
+      open
+      container={mobileDialog ? document.body : undefined}
+      style={
+        aboveClient ? { zIndex: 10000, ...(mobileDialog && { position: 'fixed' }) } : undefined
+      }
+      backdrop={<OverlayBackdrop />}
+    >
       <OverlayCenter>
-        <FocusTrap focusTrapOptions={focusTrapOptions}>
-          <Dialog variant="Surface" data-testid={testId} data-phase={phase}>
-            <Header
-              style={{ padding: `0 ${config.space.S200} 0 ${config.space.S400}` }}
-              variant="Surface"
-              size="500"
+        {mobileDialog ? (
+          <ModalDialog.Root
+            open
+            onOpenChange={(open) => {
+              if (!open) onClose?.();
+            }}
+          >
+            <ModalDialog.Content
+              asChild
+              aria-describedby={undefined}
+              onOpenAutoFocus={(event) => event.preventDefault()}
+              onCloseAutoFocus={(event) => event.preventDefault()}
             >
-              <Box grow="Yes">
-                <Text size="H4">{title}</Text>
-              </Box>
-              {onClose && (
-                <IconButton size="300" radii="300" onClick={onClose} aria-label="Close">
-                  <Icon src={Icons.Cross} />
-                </IconButton>
-              )}
-            </Header>
-            <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column" gap="400">
-              {children}
-            </Box>
-          </Dialog>
-        </FocusTrap>
+              {dialog}
+            </ModalDialog.Content>
+          </ModalDialog.Root>
+        ) : (
+          <FocusTrap focusTrapOptions={focusTrapOptions}>{dialog}</FocusTrap>
+        )}
       </OverlayCenter>
     </Overlay>
   );
