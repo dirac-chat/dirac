@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { FocusTrap } from 'focus-trap-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
-  PopOut,
   Menu,
   MenuItem,
   config,
@@ -46,6 +45,8 @@ import {
   hiddenUserMediaKey,
 } from '../../state/hiddenMedia';
 import { useIsMediaHidden, useSetMediaHidden } from '../../state/hooks/hiddenMedia';
+import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
+import { PopOut } from '../popout';
 
 export function ServerChip({ server }: { server: string }) {
   const myServer = getMxIdServer(useAccount());
@@ -99,8 +100,10 @@ export function ServerChip({ server }: { server: string }) {
                 size="300"
                 radii="300"
                 onClick={() => {
-                  navigate(getExploreServerPath(server));
-                  closeProfile();
+                  navigateAfterModalHistory(() => {
+                    closeProfile();
+                    navigate(getExploreServerPath(server));
+                  });
                 }}
               >
                 <Text size="B300">Explore Community</Text>
@@ -309,12 +312,14 @@ export function MutualRoomsChip({ userId }: { userId: string }) {
         radii="300"
         style={{ paddingLeft: config.space.S100 }}
         onClick={() => {
-          if (room.isSpace) {
-            navigateSpace(roomId);
-          } else {
-            navigateRoom(roomId);
-          }
-          closeUserRoomProfile();
+          navigateAfterModalHistory(() => {
+            closeUserRoomProfile();
+            if (room.isSpace) {
+              navigateSpace(roomId);
+            } else {
+              navigateRoom(roomId);
+            }
+          });
         }}
         before={
           <Avatar size="200" radii={dm ? '400' : '300'}>

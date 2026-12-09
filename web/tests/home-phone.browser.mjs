@@ -317,9 +317,34 @@ try {
   const memberCount = page.getByText(/^\d+ Members$/);
   await eventuallyOnScreen(memberCount);
   const members = page.getByTestId('members-drawer');
+  await members.getByRole('button', { name: 'Joined', exact: true }).tap();
+  await drawers.last().getByRole('button', { name: 'Invited', exact: true }).waitFor(PATIENCE);
+  assert.equal(await drawers.count(), 1);
+  await page.goBack({ waitUntil: 'commit' });
+  await eventuallyOnScreen(memberCount);
+
   await members.locator(`[data-user-id="${friend.userId}"]`).tap();
   const profile = page.getByTestId('user-profile');
   await profile.getByRole('button', { name: '2 Mutual Rooms' }).waitFor(PATIENCE);
+  const serverName = friend.server;
+  const profileMenus = [
+    ['User options', 'Block User'],
+    ['Share', 'Copy User ID'],
+    [serverName, 'Copy Server'],
+    ['2 Mutual Rooms', 'Phone Chat'],
+  ];
+  // Each menu stacks above the profile, which opened over the full-screen member list.
+  for (const [chip, action] of profileMenus) {
+    const trigger = profile.getByRole('button', { name: chip, exact: true });
+    await trigger.tap();
+    const item = drawers.last().getByText(action, { exact: true });
+    await item.waitFor(PATIENCE);
+    assert.equal(await drawers.count(), 2);
+    await page.goBack({ waitUntil: 'commit' });
+    await item.waitFor({ state: 'detached', ...PATIENCE });
+    await eventuallyOnScreen(trigger);
+    assert.equal(await trigger.getAttribute('aria-pressed'), 'false');
+  }
   const chipBounds = await profile.evaluate((element) => {
     const options = element.querySelector('button[aria-label="User options"]');
     return Array.from(options.parentElement.querySelectorAll(':scope > button'), (button) => {
@@ -341,6 +366,19 @@ try {
   await eventuallyOnScreen(memberCount);
   await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
+
+  // A room chosen from the profile's menu consumes the temporary history
+  // entries, so Back returns to the previous room.
+  await header.getByRole('button', { name: 'More options' }).tap();
+  await page.getByTestId('room-menu-members').tap();
+  await members.locator(`[data-user-id="${friend.userId}"]`).tap();
+  await profile.getByRole('button', { name: '2 Mutual Rooms' }).tap();
+  await drawers.last().getByText('Phone Chat', { exact: true }).tap();
+  await eventuallyOnScreen(timeline().getByText('Chat on the phone'));
+  await page.goBack({ waitUntil: 'commit' });
+  await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
+  assert.equal(await drawers.count(), 0);
+
   await header.getByRole('button', { name: 'More options' }).click();
   await page.getByTestId('room-menu-pinned').click();
   await eventuallyOnScreen(page.getByText('Pinned Messages', { exact: true }).last());
