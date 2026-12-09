@@ -291,7 +291,6 @@ impl Active {
             + matrix_sdk::SendOutsideWasm,
     {
         let mut changes = select_all([
-            boxed(self.device_trust_changes().await.map(|_| true)),
             boxed(self.sync.state().map(|_| false)),
             boxed(self.room_list.loading_state().map(|_| false)),
             boxed(self.client.encryption().verification_state().map(|_| false)),
@@ -307,9 +306,30 @@ impl Active {
             boxed(self.reset.subscribe().map(|_| false)),
             boxed(self.identity_replaced.subscribe().map(|_| false)),
             boxed(self.unreachable.subscribe().map(|_| false)),
-            boxed(self.served_own_keys_answers.subscribe().map(|_| false)),
+            boxed(self.served_own_keys_answers.subscribe().map(|_| true)),
         ]);
-        let mut last: Option<Session> = None;
+        // Opening the client only needs the session and room list. Neither
+        // their first snapshot nor their updates should wait for crypto.
+        let mut last = self.session(None, false);
+        emitter.snap(&last);
+        let trust_changes = self.device_trust_changes();
+        tokio::pin!(trust_changes);
+        let trust_changes = loop {
+            tokio::select! {
+                trust = &mut trust_changes => break trust,
+                change = changes.next() => {
+                    if change.is_none() {
+                        return Ok(());
+                    }
+                    let session = self.session(None, false);
+                    if last != session {
+                        emitter.snap(&session);
+                        last = session;
+                    }
+                }
+            }
+        };
+        let mut changes = select_all([boxed(changes), boxed(trust_changes.map(|_| true))]);
         loop {
             let change = tokio::select! {
                 biased;
@@ -320,9 +340,9 @@ impl Active {
                     }
                     let (verified, verification_error) = verification_read(trust);
                     let session = self.session(verified, verification_error);
-                    if last.as_ref() != Some(&session) {
+                    if last != session {
                         emitter.snap(&session);
-                        last = Some(session);
+                        last = session;
                     }
                     tokio::select! {
                         change = changes.next() => change,
@@ -330,18 +350,18 @@ impl Active {
                     }
                 }
             };
-            match change {
-                None => return Ok(()),
-                Some(true)
-                    if last
-                        .as_ref()
-                        .is_some_and(|session| session.verified.is_some()) =>
-                {
-                    let checking = self.session(None, false);
-                    emitter.snap(&checking);
-                    last = Some(checking);
-                }
-                Some(_) => {}
+            let Some(changed_trust) = change else {
+                return Ok(());
+            };
+            let (verified, error) = if changed_trust {
+                (None, false)
+            } else {
+                (last.verified, last.verification_error)
+            };
+            let session = self.session(verified, error);
+            if last != session {
+                emitter.snap(&session);
+                last = session;
             }
         }
     }
@@ -820,6 +840,49 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_session_does_not_wait_for_device_trust() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let (sender, mut snapshots) = mpsc::unbounded_channel();
+        let connection = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let stream = tokio::spawn({
+            let active = active.clone();
+            async move {
+                let emitter = Emitter::new(connection, 1);
+                active
+                    .session_stream_with(&emitter, std::future::pending)
+                    .await
+            }
+        });
+        let mut next = async |replaced| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(message) = snapshots.recv().await {
+                    if let dirac_protocol::Down::Snap { data, .. } = message {
+                        let got: Session =
+                            serde_json::from_value(data).expect("a session snapshot");
+                        if got.identity_replaced == replaced {
+                            assert!(!got.homeserver.is_empty());
+                            assert_eq!(got.verified, None);
+                            return;
+                        }
+                    }
+                }
+                panic!("the session stream ended")
+            })
+            .await
+            .expect("session details are published without waiting for trust");
+        };
+        next(false).await;
+        active.identity_replaced.set(true);
+        next(true).await;
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[cfg(not(target_family = "wasm"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
