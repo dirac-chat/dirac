@@ -9,6 +9,7 @@ import { getHomeSearchPath, getSpaceSearchPath } from '../../../pages/pathUtils'
 import type { RoomSummary } from '../../../../backend/protocol.gen';
 import * as membersCss from '../MembersDrawer.css';
 import { HeaderSearchBar } from './HeaderSearchBar';
+import { MergedSearch } from './MergedSearch';
 import {
   FILTERS_PARAM,
   SEARCH_COLUMN_MAX,
@@ -68,6 +69,39 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
     navigate(`${path}?${next.toString()}`);
   };
 
+  // A whole space: both searches as one list. One room: that room's search.
+  // Nothing sent yet: the bar above is the whole of it.
+  let body = (
+    <Box justifyContent="SpaceBetween" alignItems="Center" gap="200">
+      <Text size="T300" priority="300">
+        Results show here, beside the room.
+      </Text>
+      <IconButton
+        size="300"
+        radii="300"
+        variant="SurfaceVariant"
+        aria-label="Close the search"
+        onClick={close}
+      >
+        <Icon size="100" src={Icons.Cross} />
+      </IconButton>
+    </Box>
+  );
+  if (params.has('mode') && !params.get('rooms')) {
+    body = (
+      <MergedSearch rooms={scope} scrollRef={scrollRef} onClose={close} onFullPage={fullPage} />
+    );
+  } else if (params.has('mode')) {
+    body = (
+      <MessageSearch
+        defaultRoomsFilterName={scopeName === 'space' ? 'Space' : 'Home'}
+        rooms={scope}
+        scrollRef={scrollRef}
+        column={{ onClose: close, onFullPage: fullPage }}
+      />
+    );
+  }
+
   return (
     <Box
       direction="Column"
@@ -95,30 +129,7 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
             direction="Column"
             style={{ padding: `${config.space.S300} ${config.space.S300} ${config.space.S500}` }}
           >
-            {params.has('mode') ? (
-              <MessageSearch
-                defaultRoomsFilterName={scopeName === 'space' ? 'Space' : 'Home'}
-                rooms={scope}
-                scrollRef={scrollRef}
-                column={{ onClose: close, onFullPage: fullPage }}
-              />
-            ) : (
-              // Opened before anything was searched: the bar above is the whole of it.
-              <Box justifyContent="SpaceBetween" alignItems="Center" gap="200">
-                <Text size="T300" priority="300">
-                  Results show here, beside the room.
-                </Text>
-                <IconButton
-                  size="300"
-                  radii="300"
-                  variant="SurfaceVariant"
-                  aria-label="Close the search"
-                  onClick={close}
-                >
-                  <Icon size="100" src={Icons.Cross} />
-                </IconButton>
-              </Box>
-            )}
+            {body}
           </Box>
         </Scroll>
       </Box>

@@ -74,8 +74,12 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const everywhere = space ? space.name || 'this space' : 'Home';
   // The index searches what this device indexed; the homeserver what it can
   // read. The room's own kind decides while it is the scope.
-  const encrypted =
-    scope === 'room' ? room.encrypted : (params.get('mode') ?? 'unencrypted') === 'encrypted';
+  // In the room, its own kind picks the search and its filters. Over the
+  // whole space both searches run as one list: the filters only the index
+  // can apply search the encrypted rooms only, and are named so; ranking
+  // is left to the full page, since two searches' ranks do not compare.
+  const encrypted = scope === 'room' ? room.encrypted : true;
+  const wholeSpace = scope === 'all';
 
   const showFilters = () => {
     const rect = barRef.current?.getBoundingClientRect();
@@ -90,7 +94,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     if (scope === 'room') next.set('rooms', encodeSearchParamValueArray([room.roomId]));
     if (encrypted && has.length > 0) next.set('has', encodeSearchParamValueArray(has));
     if (encrypted && mentionsMe) next.set('mentionedUser', 'true');
-    if (rank) next.set('order', 'rank');
+    if (rank && scope === 'room') next.set('order', 'rank');
     if (withFilters) next.set(FILTERS_PARAM, '1');
     navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
     setAnchor(undefined);
@@ -161,7 +165,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     >
       <Icon size="100" src={Icons.Search} style={{ opacity: config.opacity.P400, flexShrink: 0 }} />
       {scope === 'room' && chip(roomName, () => setScope('all'))}
-      {rank && chip('by relevance', () => setRank(false))}
+      {rank && !wholeSpace && chip('by relevance', () => setRank(false))}
       {encrypted && mentionsMe && chip('mentions you', () => setMentionsMe(false))}
       {encrypted &&
         has.map((kind) => chip(`has: ${HAS_NAMES[kind] ?? kind}`, () => toggleHas(kind)))}
@@ -246,13 +250,15 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     {`All of ${everywhere}`}
                   </Text>
                 </MenuItem>
-                <Line variant="Surface" size="300" />
-                <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
-                  <Text size="L400" priority="300">
-                    Sort by
-                  </Text>
-                </Box>
-                {([false, true] as const).map((byRank) => (
+                {!wholeSpace && <Line variant="Surface" size="300" />}
+                {!wholeSpace && (
+                  <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
+                    <Text size="L400" priority="300">
+                      Sort by
+                    </Text>
+                  </Box>
+                )}
+                {(wholeSpace ? [] : ([false, true] as const)).map((byRank) => (
                   <MenuItem
                     key={byRank ? 'rank' : 'recent'}
                     size="300"
@@ -273,7 +279,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     <Line variant="Surface" size="300" />
                     <Box style={{ padding: `${config.space.S100} ${config.space.S200} 0` }}>
                       <Text size="L400" priority="300">
-                        Filters
+                        {wholeSpace ? 'Filters, encrypted rooms only' : 'Filters'}
                       </Text>
                     </Box>
                     <MenuItem
@@ -309,16 +315,18 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                     ))}
                   </>
                 )}
-                <Line variant="Surface" size="300" />
-                <MenuItem
-                  size="300"
-                  radii="300"
-                  variant="Surface"
-                  onClick={() => submit(true)}
-                  before={<Icon size="100" src={Icons.Filter} />}
-                >
-                  <Text size="T300">More filters…</Text>
-                </MenuItem>
+                {!wholeSpace && <Line variant="Surface" size="300" />}
+                {!wholeSpace && (
+                  <MenuItem
+                    size="300"
+                    radii="300"
+                    variant="Surface"
+                    onClick={() => submit(true)}
+                    before={<Icon size="100" src={Icons.Filter} />}
+                  >
+                    <Text size="T300">More filters…</Text>
+                  </MenuItem>
+                )}
               </Box>
             </Menu>
           </div>,
