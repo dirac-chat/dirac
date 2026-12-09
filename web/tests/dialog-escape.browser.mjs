@@ -381,6 +381,57 @@ try {
     assert.ok((await overlays()) > 0, `${name}: Escape closed Settings`);
     // eslint-disable-next-line no-await-in-loop
     assert.equal(await field.inputValue(), typed, `${name}: Escape threw the text away`);
+    if (name === 'room state editor') {
+      // A save the editor refuses (the text is not JSON any more) leaves the
+      // text unsaved: the focus back in it, Escape still keeps it.
+      // eslint-disable-next-line no-await-in-loop
+      await page
+        .locator('#portalContainer')
+        .getByRole('button', { name: 'Save', exact: true })
+        .click();
+      // eslint-disable-next-line no-await-in-loop
+      await pause(SETTLE);
+      // eslint-disable-next-line no-await-in-loop
+      await field.click();
+      // eslint-disable-next-line no-await-in-loop
+      await page.keyboard.press('Escape');
+      // eslint-disable-next-line no-await-in-loop
+      await pause(SETTLE);
+      // eslint-disable-next-line no-await-in-loop
+      assert.ok((await overlays()) > 0, `${name}: Escape after a refused save closed Settings`);
+      // eslint-disable-next-line no-await-in-loop
+      assert.equal(await field.inputValue(), typed, `${name}: a refused save lost the text`);
+    }
+    if (name === 'display name') {
+      // A save that is accepted: the text is saved, and Escape in the field
+      // closes Settings.
+      // eslint-disable-next-line no-await-in-loop
+      await page
+        .locator('#portalContainer')
+        .getByRole('button', { name: 'Save', exact: true })
+        .click();
+      // eslint-disable-next-line no-await-in-loop
+      await eventually(
+        async () =>
+          (await me.get(`/profile/${encodeURIComponent(me.userId)}/displayname`)).displayname ===
+          typed,
+        `${name}: the homeserver took the new name`
+      );
+      // eslint-disable-next-line no-await-in-loop
+      await pause(SETTLE);
+      // eslint-disable-next-line no-await-in-loop
+      await field.click();
+      // eslint-disable-next-line no-await-in-loop
+      await page.keyboard.press('Escape');
+      // eslint-disable-next-line no-await-in-loop
+      await eventually(
+        async () => (await overlays()) === 0,
+        `${name}: Escape after an accepted save keeps Settings open`
+      );
+      results[name] = 'kept until saved, then Escape closes';
+      // eslint-disable-next-line no-continue
+      continue;
+    }
     // eslint-disable-next-line no-await-in-loop
     await leaveField();
     // eslint-disable-next-line no-await-in-loop

@@ -44,36 +44,53 @@ const TEXT_INPUT_TYPES = new Set([
   'number',
 ]);
 
-/** Text fields the user has typed into, as long as they exist. */
-const typedInto = new WeakSet<Element>();
+type TextField = HTMLInputElement | HTMLTextAreaElement;
+const isTextField = (field: unknown): field is TextField =>
+  field instanceof HTMLTextAreaElement ||
+  (field instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(field.type));
+
+/**
+ * What each text field the user has typed into held before: its saved text.
+ * It changes only when the app says a save was accepted (`markSaved`), never
+ * when a form is merely submitted: a save that is refused (invalid JSON, a
+ * failed request) keeps the text unsaved.
+ */
+const savedText = new WeakMap<Element, string>();
 if (typeof document !== 'undefined') {
+  document.addEventListener(
+    'beforeinput',
+    (evt) => {
+      const field = evt.target;
+      if (isTextField(field) && !savedText.has(field)) savedText.set(field, field.value);
+    },
+    true
+  );
+  // An edit with no `beforeinput` before it (autofill): nothing is known to
+  // have been saved.
   document.addEventListener(
     'input',
     (evt) => {
       const field = evt.target;
-      if (
-        field instanceof HTMLTextAreaElement ||
-        (field instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(field.type))
-      )
-        typedInto.add(field);
-    },
-    true
-  );
-  // Submitted, its text is no longer unsaved.
-  document.addEventListener(
-    'submit',
-    (evt) => {
-      if (!(evt.target instanceof HTMLFormElement)) return;
-      Array.from(evt.target.elements).forEach((field) => typedInto.delete(field));
+      if (isTextField(field) && !savedText.has(field)) savedText.set(field, '');
     },
     true
   );
 }
 
-/** Whether the focus is in a text field that holds what the user typed. */
+/**
+ * Tells that `field`'s text was saved: for a form whose field stays on the
+ * screen after a save the app accepted.
+ */
+export const markSaved = (field: Element | null | undefined): void => {
+  if (isTextField(field)) savedText.set(field, field.value);
+};
+
+/** Whether the focus is in a text field that holds text the user typed and
+ * has not saved. */
 const inTypedField = (): boolean => {
   const field = document.activeElement;
-  return !!field && typedInto.has(field);
+  if (!isTextField(field) || !savedText.has(field)) return false;
+  return field.value !== '' && field.value !== savedText.get(field);
 };
 
 /**

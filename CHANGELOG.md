@@ -8,6 +8,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - An open thread removes a deleted reply even if the deletion reaches this device before the reply finishes syncing.
 - Recent Mentions updates when you remove your room nickname, even if a page of results is still loading.
+- Escape keeps unsaved settings edits when Save rejects them.
 
 ## [v2.0.0-alpha.2] - 2026-12-08
 

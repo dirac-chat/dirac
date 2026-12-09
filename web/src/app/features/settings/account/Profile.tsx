@@ -28,7 +28,7 @@ import { UserAvatar } from '../../../components/user-avatar';
 import { nameInitials } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useFilePicker } from '../../../hooks/useFilePicker';
-import { stopPropagation } from '../../../utils/keyboard';
+import { markSaved, stopPropagation } from '../../../utils/keyboard';
 import {
   AvatarUpload,
   AvatarUploadItem,
@@ -226,7 +226,10 @@ function ProfileDisplayName({ profile, userId }: ProfileProps) {
     const name = displayNameInput?.value;
     if (!name) return;
 
-    changeDisplayName(name).catch(() => undefined);
+    changeDisplayName(name)
+      // Saved: Escape in the field may close Settings again.
+      .then(() => markSaved(displayNameInput))
+      .catch(() => undefined);
   };
 
   const hasChanges = displayName !== defaultDisplayName;
