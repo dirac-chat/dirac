@@ -1,4 +1,4 @@
-import React, { FormEventHandler, useCallback, useState } from 'react';
+import React, { FormEventHandler, useCallback, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -115,9 +115,16 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
     resetError instanceof BackendError &&
     (resetError.errcode?.startsWith('M_THREEPID') || resetError.errcode === 'M_BAD_JSON');
 
+  const resetPending =
+    resetState.status === AsyncStatus.Loading ||
+    (resetState.status === AsyncStatus.Success && resetState.data);
+  // Synchronous guard for rapid double-taps or keyboard submits before
+  // `useAsyncCallback` commits `AsyncStatus.Loading`.
+  const submittingRef = useRef(false);
+
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (resetState.status === AsyncStatus.Loading) return;
+    if (submittingRef.current || resetPending) return;
     const { emailInput, passwordInput, confirmPasswordInput } = evt.target as HTMLFormElement & {
       emailInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
@@ -132,7 +139,18 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
     }
     if (password !== confirmPasswordInput.value) return;
     setEmail(address);
-    reset(address, password).catch(() => undefined);
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    submittingRef.current = true;
+    reset(address, password).then(
+      (completed) => {
+        if (!completed) submittingRef.current = false;
+      },
+      () => {
+        submittingRef.current = false;
+      }
+    );
   };
 
   return (
@@ -150,6 +168,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
           name="emailInput"
           variant="Background"
           size="500"
+          disabled={resetPending}
           required
           outlined
         />
@@ -168,6 +187,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
                 name="passwordInput"
                 variant="Background"
                 size="500"
+                disabled={resetPending}
                 outlined
                 required
               />
@@ -183,6 +203,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
                 variant="Background"
                 size="500"
                 style={{ color: match ? undefined : color.Critical.Main }}
+                disabled={resetPending}
                 outlined
                 required
               />
@@ -194,7 +215,7 @@ export function PasswordResetForm({ defaultEmail }: PasswordResetFormProps) {
         <FieldError message={failureText(resetError, 'Failed to reset password.')} />
       )}
       <span data-spacing-node />
-      <Button type="submit" variant="Primary" size="500">
+      <Button type="submit" variant="Primary" size="500" disabled={resetPending}>
         <Text as="span" size="B500">
           Reset Password
         </Text>

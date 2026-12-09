@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
 

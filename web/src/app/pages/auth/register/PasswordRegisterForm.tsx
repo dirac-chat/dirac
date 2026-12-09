@@ -1,4 +1,4 @@
-import React, { ChangeEventHandler, Fragment, useCallback, useEffect } from 'react';
+import React, { ChangeEventHandler, Fragment, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Box,
@@ -173,6 +173,15 @@ export function PasswordRegisterForm({
       : undefined
   );
   const generalFailure = (registerError && registerFailureMessage(registerError)) || switchFailure;
+  const registerPending =
+    registerState.status === AsyncStatus.Loading ||
+    (registered !== undefined && (!registered.signedIn || !switchFailure));
+  // Synchronous guard for rapid double-taps or keyboard submits before
+  // `useAsyncCallback` commits `AsyncStatus.Loading`.
+  const submittingRef = useRef(false);
+  useEffect(() => {
+    if (switchFailure) submittingRef.current = false;
+  }, [switchFailure]);
   // The homeserver made the account without logging in to it: the user logs
   // in to it next, with the username filled in.
   const navigate = useNavigate();
@@ -188,7 +197,7 @@ export function PasswordRegisterForm({
 
   const handleSubmit: ChangeEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (registerState.status === AsyncStatus.Loading) return;
+    if (submittingRef.current || registerPending) return;
     const {
       usernameInput,
       passwordInput,
@@ -204,13 +213,24 @@ export function PasswordRegisterForm({
       usernameInput.focus();
       return;
     }
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    submittingRef.current = true;
     register({
       username,
       password,
       token: tokenInput?.value.trim() || undefined,
       email: emailInput?.value.trim() || undefined,
       acceptedTerms: termsInput?.checked ? shownTerms : undefined,
-    }).catch(() => undefined);
+    }).then(
+      (result) => {
+        if (!result) submittingRef.current = false;
+      },
+      () => {
+        submittingRef.current = false;
+      }
+    );
   };
 
   return (
@@ -225,6 +245,7 @@ export function PasswordRegisterForm({
             defaultValue={defaultUsername}
             name="usernameInput"
             size="500"
+            disabled={registerPending}
             outlined
             required
           />
@@ -251,6 +272,7 @@ export function PasswordRegisterForm({
                   name="passwordInput"
                   variant="Background"
                   size="500"
+                  disabled={registerPending}
                   outlined
                   required
                 />
@@ -284,6 +306,7 @@ export function PasswordRegisterForm({
                   variant="Background"
                   size="500"
                   style={{ color: match ? undefined : color.Critical.Main }}
+                  disabled={registerPending}
                   outlined
                   required
                 />
@@ -301,6 +324,7 @@ export function PasswordRegisterForm({
               defaultValue={defaultRegisterToken}
               name="tokenInput"
               size="500"
+              disabled={registerPending}
               required={requiresStage(flows, TOKEN)}
               outlined
             />
@@ -317,6 +341,7 @@ export function PasswordRegisterForm({
               name="emailInput"
               type="email"
               size="500"
+              disabled={registerPending}
               required={requiresStage(flows, EMAIL)}
               outlined
             />
@@ -333,6 +358,7 @@ export function PasswordRegisterForm({
                     aria-label="I accept the homeserver's terms"
                     size="300"
                     variant="Primary"
+                    disabled={registerPending}
                     required
                   />
                 )}
@@ -355,7 +381,7 @@ export function PasswordRegisterForm({
         )}
         {generalFailure && <FieldError message={generalFailure} />}
         <span data-spacing-node />
-        <Button variant="Primary" size="500" type="submit">
+        <Button variant="Primary" size="500" type="submit" disabled={registerPending}>
           <Text as="span" size="B500">
             Register
           </Text>
@@ -374,7 +400,7 @@ export function PasswordRegisterForm({
           </Dialog>
         </UiaQuestionOverlay>
       )}
-      {registerState.status === AsyncStatus.Loading && !question && (
+      {registerPending && !question && (
         <Overlay open backdrop={<OverlayBackdrop />}>
           <OverlayCenter>
             <Spinner variant="Secondary" size="600" />

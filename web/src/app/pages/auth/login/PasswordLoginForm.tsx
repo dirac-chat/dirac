@@ -1,4 +1,11 @@
-import React, { FormEventHandler, MouseEventHandler, useCallback, useState } from 'react';
+import React, {
+  FormEventHandler,
+  MouseEventHandler,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import {
   Box,
   Button,
@@ -142,8 +149,22 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     loginState.status === AsyncStatus.Success ? loginState.data : undefined
   );
 
+  const loginPending =
+    loginState.status === AsyncStatus.Loading ||
+    // Until the account opens; a switch that failed gives the form
+    // back, with why.
+    (loginState.status === AsyncStatus.Success && !switchFailure);
+
+  // Synchronous guard for rapid double-taps or keyboard submits before
+  // `useAsyncCallback` commits `AsyncStatus.Loading`.
+  const submittingRef = useRef(false);
+  useEffect(() => {
+    if (switchFailure) submittingRef.current = false;
+  }, [switchFailure]);
+
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
+    if (submittingRef.current || loginPending) return;
     const { usernameInput, passwordInput } = evt.target as HTMLFormElement & {
       usernameInput: HTMLInputElement;
       passwordInput: HTMLInputElement;
@@ -167,13 +188,22 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
     const pickedServer = new URL(info.baseUrl).host;
     const otherServer =
       mxIdServer && mxIdServer !== server && mxIdServer !== pickedServer ? mxIdServer : undefined;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    submittingRef.current = true;
     startLogin({
       server: lookedUpServer,
       user: username,
       password,
       deviceName: displayName,
       otherServer,
-    }).catch(() => undefined);
+    }).then(
+      () => undefined,
+      () => {
+        submittingRef.current = false;
+      }
+    );
   };
 
   return (
@@ -188,6 +218,7 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           name="usernameInput"
           variant="Background"
           size="500"
+          disabled={loginPending}
           required
           outlined
           after={<UsernameHint server={server} />}
@@ -216,7 +247,14 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
         <Text as="label" size="L400" priority="300">
           Password
         </Text>
-        <PasswordInput name="passwordInput" variant="Background" size="500" outlined required />
+        <PasswordInput
+          name="passwordInput"
+          variant="Background"
+          size="500"
+          disabled={loginPending}
+          outlined
+          required
+        />
         <Box alignItems="Start" justifyContent="SpaceBetween" gap="200">
           {loginState.status === AsyncStatus.Error && (
             <>
@@ -251,21 +289,13 @@ export function PasswordLoginForm({ defaultUsername, defaultEmail }: PasswordLog
           </Box>
         </Box>
       </Box>
-      <Button type="submit" variant="Primary" size="500">
+      <Button type="submit" variant="Primary" size="500" disabled={loginPending}>
         <Text as="span" size="B500">
           Login
         </Text>
       </Button>
 
-      <Overlay
-        open={
-          loginState.status === AsyncStatus.Loading ||
-          // Until the account opens; a switch that failed gives the form
-          // back, with why.
-          (loginState.status === AsyncStatus.Success && !switchFailure)
-        }
-        backdrop={<OverlayBackdrop />}
-      >
+      <Overlay open={loginPending} backdrop={<OverlayBackdrop />}>
         <OverlayCenter>
           <Spinner variant="Secondary" size="600" />
         </OverlayCenter>

@@ -36,9 +36,71 @@ try {
     'auth.loginPassword',
     'accounts.setActive',
   ]);
-  // The form is given back: nothing covers it.
+  // The form is given back: nothing covers it, and retrying works.
   await page.getByRole('button', { name: 'Login' }).click({ trial: true, timeout: 5_000 });
   await page.locator('input[name="passwordInput"]').fill('another try', { timeout: 5_000 });
+  await page.getByRole('button', { name: 'Login' }).click();
+  await page.waitForFunction(() => window.loginHarness.sent.length === 4, { timeout: 10_000 });
+  assert.deepEqual(await page.evaluate(() => window.loginHarness.sent), [
+    'auth.loginPassword',
+    'accounts.setActive',
+    'auth.loginPassword',
+    'accounts.setActive',
+  ]);
+
+  const slow = await browser.newPage();
+  slow.on('pageerror', (error) => errors.push(error.message));
+  await slow.goto(`${base}/tests/login-switch.html?view=slow`);
+  await slow.waitForFunction(() => window.loginHarness !== undefined);
+  await slow.locator('input[name="usernameInput"]').fill('someone');
+  await slow.locator('input[name="passwordInput"]').fill('a password');
+  // Rapid double-submit on the same tick plus Enter while loading only sends one login.
+  await slow.evaluate(() => {
+    const form = document.querySelector('form');
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  await slow.waitForFunction(
+    () => document.querySelector('button[type="submit"]')?.hasAttribute('disabled') === true,
+    { timeout: 5_000 }
+  );
+  assert.equal(
+    await slow.evaluate(() => document.activeElement?.getAttribute('name') ?? null),
+    null,
+    'submit blurs the focused field'
+  );
+  await slow.keyboard.press('Enter');
+  await slow.evaluate(() => {
+    document
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(await slow.evaluate(() => window.loginHarness.sent), ['auth.loginPassword']);
+
+  // After a failed login the form unlocks and can submit again.
+  await slow.evaluate(() => window.loginHarness.rejectLogin());
+  await slow.getByText('Invalid Username or Password.').waitFor({ timeout: 10_000 });
+  await slow.waitForFunction(
+    () => document.querySelector('button[type="submit"]')?.hasAttribute('disabled') === false,
+    { timeout: 5_000 }
+  );
+  await slow.locator('input[name="passwordInput"]').focus();
+  await slow.keyboard.press('Enter');
+  await slow.waitForFunction(() => window.loginHarness.sent.length === 2, { timeout: 5_000 });
+
+  // While waiting for the signed-in account to become ready, extra submits are ignored.
+  await slow.evaluate(() => window.loginHarness.resolveLogin());
+  await slow.evaluate(() => {
+    document
+      .querySelector('form')
+      ?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(await slow.evaluate(() => window.loginHarness.sent), [
+    'auth.loginPassword',
+    'auth.loginPassword',
+  ]);
+  await slow.evaluate(() => window.loginHarness.markAccountReady());
+  await slow.getByText('Opened home.').waitFor({ timeout: 10_000 });
 
   const lookup = await browser.newPage();
   lookup.on('pageerror', (error) => errors.push(error.message));
@@ -60,6 +122,7 @@ try {
       browser: browserName,
       switchRefused: true,
       formUsable: true,
+      singleSubmit: true,
       limitedLookup: true,
     })
   );

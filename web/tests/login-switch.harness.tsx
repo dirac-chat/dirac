@@ -2,11 +2,12 @@
 // By default the password form: the login switches to an account this
 // device has signed in already, and switching to it fails. With
 // `?view=lookup` the lookup of the homeserver, which the homeserver limits
-// the first time.
+// the first time. With `?view=slow` a password login whose answer and
+// account activation the suite releases by hand.
 
 import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { configClass, varsClass } from 'folds';
 import 'folds/dist/style.css';
 import { PasswordLoginForm } from '../src/app/pages/auth/login/PasswordLoginForm';
@@ -16,13 +17,55 @@ import { ClientConfigProvider } from '../src/app/hooks/useClientConfig';
 import { ServerInfoProvider } from '../src/app/hooks/useServerInfo';
 import { ScreenSize, ScreenSizeProvider } from '../src/app/hooks/useScreenSize';
 import type { AppBackend } from '../src/app/state/backend';
-import type { ServerInfo } from '../src/backend/protocol.gen';
+import type { AccountSummary, ServerInfo } from '../src/backend/protocol.gen';
 import { BackendError } from '../src/backend/client';
 import { ServerInfoLoader } from '../src/app/pages/auth/ServerInfoLoader';
+
+type Deferred = {
+  resolve: (value: unknown) => void;
+  reject: (error: unknown) => void;
+};
+
+let pendingLogin: Deferred | undefined;
+const accountListeners = new Set<() => void>();
+const accounts = new Map<string, AccountSummary>();
 
 const api = {
   /** The commands the form sent, by name. */
   sent: [] as string[],
+  /** Fails the in-flight slow password login with an invalid-password error. */
+  rejectLogin: () => {
+    const current = pendingLogin;
+    pendingLogin = undefined;
+    current?.reject(
+      new BackendError({
+        code: 'matrix',
+        message: 'Invalid password',
+        matrix: { errcode: 'M_FORBIDDEN', status: 403 },
+      })
+    );
+  },
+  /** Completes the in-flight slow password login before the account becomes ready. */
+  resolveLogin: () => {
+    const current = pendingLogin;
+    pendingLogin = undefined;
+    current?.resolve({
+      account: '@someone:example.org',
+      deviceId: 'DEVICE1',
+      switched: false,
+      sessionLeft: false,
+    });
+  },
+  /** Marks the signed-in account ready in the replica so `waitForAccount` resolves. */
+  markAccountReady: () => {
+    accounts.delete('pending:slot');
+    accounts.set('@someone:example.org', {
+      account: '@someone:example.org',
+      slot: 'slot',
+      phase: 'ready',
+    } as AccountSummary);
+    accountListeners.forEach((listener) => listener());
+  },
 };
 
 const info = {
@@ -30,15 +73,36 @@ const info = {
   slidingSync: true,
 } as unknown as ServerInfo;
 
-const lookup = new URLSearchParams(window.location.search).get('view') === 'lookup';
+const view = new URLSearchParams(window.location.search).get('view');
+const lookup = view === 'lookup';
+const slow = view === 'slow';
+if (!lookup) {
+  accounts.set('pending:slot', { account: 'pending:slot', phase: 'pending' } as AccountSummary);
+}
 
 const backend = {
-  accounts: { get: () => ({ phase: 'pending' }), all: () => [] },
+  accounts: {
+    get: (account: string) => accounts.get(account),
+    all: () => Array.from(accounts.values()),
+    subscribe: (listener: () => void) => {
+      accountListeners.add(listener);
+      return () => {
+        accountListeners.delete(listener);
+      };
+    },
+  },
+  onLost: () => () => undefined,
   lastActive: undefined,
   client: {
     request: async (method: string) => {
       api.sent.push(method);
-      if (method === 'accounts.beginLogin') return { account: 'pending:slot' };
+      if (method === 'accounts.beginLogin') {
+        accounts.set('pending:slot', {
+          account: 'pending:slot',
+          phase: 'pending',
+        } as AccountSummary);
+        return { account: 'pending:slot' };
+      }
       if (method === 'auth.discover') {
         // Limited the first time, as Continuwuity limits it, with no time given.
         if (api.sent.filter((sent) => sent === 'auth.discover').length === 1) {
@@ -51,9 +115,17 @@ const backend = {
         return info;
       }
       if (method === 'auth.loginPassword') {
+        if (slow) {
+          return new Promise((resolve, reject) => {
+            pendingLogin = { resolve, reject };
+          });
+        }
         return { account: '@someone:example.org', switched: true, sessionLeft: false };
       }
-      if (method === 'accounts.setActive') throw new Error('no such account');
+      if (method === 'accounts.setActive') {
+        if (slow) return undefined;
+        throw new Error('no such account');
+      }
       throw new Error(`${method} is not played here`);
     },
   },
@@ -78,9 +150,19 @@ createRoot(document.getElementById('root') as HTMLElement).render(
                 <p>The homeserver was found.</p>
               </ServerInfoLoader>
             ) : (
-              <ServerInfoProvider value={{ server: 'example.org', info, account: 'pending:slot' }}>
-                <PasswordLoginForm />
-              </ServerInfoProvider>
+              <Routes>
+                <Route path="/home/*" element={<p>Opened home.</p>} />
+                <Route
+                  path="*"
+                  element={
+                    <ServerInfoProvider
+                      value={{ server: 'example.org', info, account: 'pending:slot' }}
+                    >
+                      <PasswordLoginForm />
+                    </ServerInfoProvider>
+                  }
+                />
+              </Routes>
             )}
           </MemoryRouter>
         </ScreenSizeProvider>
