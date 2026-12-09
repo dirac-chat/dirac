@@ -156,6 +156,37 @@ struct Registry {
     push: Option<SetPushTokenParams>,
 }
 
+/// A registry commit authorizing a replacement of one exact sign-in.
+/// The source is still staged and its cleanup is fenced until the target
+/// has taken ownership of the session.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Takeover {
+    pub slot: String,
+    pub source: String,
+    pub user_id: String,
+    pub previous_sign_in: Option<String>,
+    /// The registry can still name recent stores if startup could not read
+    /// the previous session to report it.
+    pub previous_generation: Option<String>,
+    pub sign_in: String,
+}
+
+pub(crate) async fn stored_takeover(host: &dyn Host, slot: &str) -> Result<Option<Takeover>> {
+    let registry = host
+        .load(REGISTRY_KEY)
+        .await
+        .context("reading the account registry")?
+        .map(|json| serde_json::from_str::<Registry>(&json).context("reading the account registry"))
+        .transpose()?;
+    Ok(registry.and_then(|registry| {
+        registry
+            .accounts
+            .into_iter()
+            .find(|entry| entry.slot == slot)
+            .and_then(|entry| entry.takeover)
+    }))
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Entry {
     slot: String,
@@ -183,6 +214,11 @@ struct Entry {
     /// (`accounts.beginLogin`): a removal for `abandonedLogin` must name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attempt_token: Option<String>,
+    /// The recovery target of this blank login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resume: Option<dirac_protocol::accounts::ResumeLogin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    takeover: Option<Takeover>,
 }
 
 impl Entry {
@@ -196,6 +232,8 @@ impl Entry {
             cleanup: None,
             removing: false,
             attempt_token: None,
+            resume: None,
+            takeover: None,
         }
     }
 
@@ -204,6 +242,22 @@ impl Entry {
         self.cleanup
             .as_ref()
             .is_some_and(|c| c.ends == Ends::Removed)
+    }
+
+    fn can_resume(&self, target: &dirac_protocol::accounts::ResumeLogin, seen: &Seen) -> bool {
+        self.slot == target.slot
+            && self.user_id.is_some()
+            && self.cleanup.is_none()
+            && self.stranded.is_none()
+            && self.takeover.is_none()
+            && !seen.removing.contains(&self.slot)
+            && seen.summaries.get(&self.slot).is_some_and(|summary| {
+                summary.sign_in == target.sign_in
+                    && matches!(
+                        summary.attention,
+                        Some(Attention::LoggedOut | Attention::SoftLogout | Attention::StartFailed)
+                    )
+            })
     }
 
     /// The account as the switcher shows it, from what it last reported or,
@@ -245,6 +299,7 @@ impl Entry {
                 self.stranded.as_ref().map(|_| Attention::LoggedOut)
             },
             why_ended: None,
+            replaced_sign_ins: None,
             cleaning: None,
         });
         // The sign-in a cleanup names is the one being cleaned up, whatever
@@ -405,6 +460,23 @@ impl AppBackend {
         if changed {
             app.commit(|_| Ok(())).await?;
         }
+        let committed: Vec<Takeover> = app
+            .state
+            .lock()
+            .unwrap()
+            .registry
+            .accounts
+            .iter()
+            .filter_map(|entry| entry.takeover.clone())
+            .collect();
+        for takeover in committed {
+            // The source is never treated as an abandoned login again,
+            // including when a write must be retried on the next start.
+            abandoned.retain(|slot| slot != &takeover.source);
+            if let Err(error) = app.install_takeover(&takeover.slot).await {
+                tracing::warn!(%error, "could not finish the committed recovery");
+            }
+        }
         Ok(Loaded {
             app,
             slots,
@@ -428,6 +500,14 @@ impl AppBackend {
         };
         let recorded = self
             .commit_seeing(|registry, seen| {
+                if registry.accounts.iter().any(|entry| {
+                    entry
+                        .takeover
+                        .as_ref()
+                        .is_some_and(|takeover| takeover.source == slot)
+                }) {
+                    return Ok(None);
+                }
                 let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) else {
                     return Ok(None);
                 };
@@ -608,6 +688,24 @@ impl AppBackend {
                     .enumerate()
                     .find(|(_, e)| e.slot != slot && e.user_id.as_deref() == Some(user_id))
                 {
+                    let recovery = entries
+                        .iter()
+                        .position(|entry| {
+                            entry.slot == slot
+                                && entry.user_id.is_none()
+                                && entry.cleanup.is_none()
+                                && !seen.removing.contains(&entry.slot)
+                        })
+                        .and_then(|at| {
+                            let target = entries[at].resume.as_ref()?;
+                            existing.can_resume(target, seen).then(|| (at, target.clone()))
+                        });
+                    if let Some((at, target)) = recovery {
+                        // This remains a pending entry. Record exactly
+                        // which staged session proved the target's MXID.
+                        entries[at].attempt = Some(attempt.to_owned());
+                        return Ok(Claim::RecoveryStaged(target));
+                    }
                     let listed = existing.listed(
                         order,
                         seen.summaries.get(&existing.slot),
@@ -685,6 +783,17 @@ impl AppBackend {
         }
         let recorded = self
             .commit_seeing(|registry, seen| {
+                if registry.accounts.iter().any(|entry| {
+                    entry
+                        .takeover
+                        .as_ref()
+                        .is_some_and(|takeover| entry.slot == slot || takeover.source == slot)
+                }) {
+                    return Err(BackendError::new(
+                        ErrorCode::Conflict,
+                        "the replacement session is being installed",
+                    ));
+                }
                 let Some(entry) = registry.accounts.iter_mut().find(|e| e.slot == slot) else {
                     return Err(BackendError::not_found("no such account"));
                 };
@@ -862,10 +971,30 @@ impl AppBackend {
     /// Registers a new, empty account and returns its slot, recording the
     /// token of the attempt it is for, if any.
     pub async fn begin_login(&self, attempt: Option<String>) -> Result<String> {
+        self.begin_login_for(attempt, None).await
+    }
+
+    pub async fn begin_login_for(
+        &self,
+        attempt: Option<String>,
+        resume: Option<dirac_protocol::accounts::ResumeLogin>,
+    ) -> Result<String> {
         let slot = random_id();
-        self.commit(|registry| {
+        self.commit_seeing(|registry, seen| {
+            if let Some(target) = &resume
+                && !registry
+                    .accounts
+                    .iter()
+                    .any(|entry| entry.can_resume(target, seen))
+            {
+                return Err(BackendError::new(
+                    ErrorCode::Conflict,
+                    "the account is no longer waiting for a replacement session",
+                ));
+            }
             let mut entry = Entry::new(slot.clone());
             entry.attempt_token = attempt.filter(|token| !token.is_empty());
+            entry.resume = resume;
             registry.accounts.push(entry);
             registry.known_slots.push(slot.clone());
             Ok(())
@@ -873,6 +1002,149 @@ impl AppBackend {
         .await?;
         self.notify();
         Ok(slot)
+    }
+
+    /// Commits the authorization for an already staged session to take
+    /// over its target. Removal and other confirmations use the same
+    /// registry lock. The destination keeps its entry and ordering.
+    pub async fn commit_takeover(
+        &self,
+        source: &str,
+        token: &str,
+        sign_in: &str,
+        authenticated_user: &str,
+    ) -> Result<Takeover> {
+        let takeover = self
+            .commit_seeing(|registry, seen| {
+                let conflict = || {
+                    BackendError::new(
+                        ErrorCode::Conflict,
+                        "the replacement login can no longer be confirmed",
+                    )
+                };
+                let pending = registry
+                    .accounts
+                    .iter()
+                    .find(|entry| entry.slot == source)
+                    .filter(|entry| {
+                        entry.user_id.is_none()
+                            && entry.attempt_token.as_deref() == Some(token)
+                            && entry.attempt.as_deref() == Some(sign_in)
+                            && entry.cleanup.is_none()
+                            && !seen.removing.contains(source)
+                    })
+                    .ok_or_else(conflict)?;
+                let target = pending.resume.clone().ok_or_else(conflict)?;
+                let destination = registry
+                    .accounts
+                    .iter_mut()
+                    .find(|entry| {
+                        entry.slot == target.slot
+                            && entry.user_id.as_deref() == Some(authenticated_user)
+                    })
+                    .ok_or_else(conflict)?;
+                if let Some(takeover) = &destination.takeover {
+                    return if takeover.source == source && takeover.sign_in == sign_in {
+                        Ok(takeover.clone())
+                    } else {
+                        Err(conflict())
+                    };
+                }
+                if !destination.can_resume(&target, seen) {
+                    return Err(conflict());
+                }
+                let takeover = Takeover {
+                    slot: target.slot.clone(),
+                    source: source.to_owned(),
+                    user_id: authenticated_user.to_owned(),
+                    previous_sign_in: target.sign_in.clone(),
+                    previous_generation: destination.attempt.clone(),
+                    sign_in: sign_in.to_owned(),
+                };
+                destination.takeover = Some(takeover.clone());
+                Ok(takeover)
+            })
+            .await?;
+        self.notify();
+        Ok(takeover)
+    }
+
+    pub async fn confirm_recovery(
+        &self,
+        params: dirac_protocol::accounts::ConfirmRecoveryParams,
+    ) -> Result<Takeover> {
+        let source = params
+            .pending
+            .strip_prefix("pending:")
+            .ok_or_else(|| BackendError::bad_request("expected a pending account"))?;
+        let committed = {
+            let state = self.state.lock().unwrap();
+            let from_attempt = state.registry.accounts.iter().any(|entry| {
+                entry.slot == source && entry.attempt_token.as_deref() == Some(&params.attempt)
+            });
+            state
+                .registry
+                .accounts
+                .iter()
+                .filter_map(|entry| entry.takeover.as_ref())
+                .find(|takeover| from_attempt && takeover.source == source)
+                .cloned()
+        };
+        if let Some(takeover) = committed {
+            return Ok(takeover);
+        }
+        let (sign_in, user_id) =
+            crate::account::staged_recovery_proof(self.host.as_ref(), source).await?;
+        self.commit_takeover(source, &params.attempt, &sign_in, &user_id)
+            .await
+    }
+
+    pub async fn install_takeover(&self, slot: &str) -> Result<()> {
+        let takeover = self
+            .state
+            .lock()
+            .unwrap()
+            .registry
+            .accounts
+            .iter()
+            .find(|entry| entry.slot == slot)
+            .and_then(|entry| entry.takeover.clone())
+            .ok_or_else(|| BackendError::not_found("no committed replacement for this account"))?;
+        crate::account::install_takeover(self.host.as_ref(), slot, &takeover).await?;
+        self.finish_takeover(slot, &takeover).await
+    }
+
+    /// Completes the registry change after the destination has durably
+    /// taken the source session. A cleanup of the source may then delete
+    /// its own stores, since it no longer holds the token.
+    pub async fn finish_takeover(&self, slot: &str, takeover: &Takeover) -> Result<()> {
+        self.commit(|registry| {
+            let destination = registry
+                .accounts
+                .iter_mut()
+                .find(|entry| entry.slot == slot)
+                .ok_or_else(|| BackendError::not_found("no such recovery destination"))?;
+            if destination.takeover.is_none()
+                && destination.attempt.as_deref() == Some(&takeover.sign_in)
+            {
+                return Ok(());
+            }
+            if destination.takeover.as_ref() != Some(takeover) {
+                return Err(BackendError::new(
+                    ErrorCode::Conflict,
+                    "the replacement login changed",
+                ));
+            }
+            destination.attempt = Some(takeover.sign_in.clone());
+            destination.takeover = None;
+            registry
+                .accounts
+                .retain(|entry| entry.slot != takeover.source);
+            Ok(())
+        })
+        .await?;
+        self.notify();
+        Ok(())
     }
 
     /// Slots this registry made that it no longer lists: what is still
@@ -1283,6 +1555,199 @@ mod tests {
         summary.sign_in = Some(sign_in.to_owned());
         summary.attention = attention;
         app.update_summary(summary).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn recovery_attempt_is_separate_and_requires_the_ended_sign_in() {
+        use dirac_protocol::accounts::ResumeLogin;
+
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "original").await.unwrap();
+        let target = ResumeLogin {
+            slot: slot.clone(),
+            sign_in: Some("original".to_owned()),
+        };
+
+        report(&app, &slot, "original", None).await;
+        assert!(
+            app.begin_login_for(None, Some(target.clone()))
+                .await
+                .is_err()
+        );
+        report(&app, &slot, "original", Some(Attention::LoggedOut)).await;
+        let original = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        let old_location = host.store_location(&slot, crate::host::Stores::Legacy);
+        std::fs::create_dir_all(&old_location).unwrap();
+        let old_index = std::path::Path::new(&old_location).join("search.sqlite3");
+        std::fs::write(&old_index, "index sentinel").unwrap();
+        let pending = app
+            .begin_login_for(Some("recovery".to_owned()), Some(target.clone()))
+            .await
+            .unwrap();
+        assert_ne!(pending, slot);
+        assert_eq!(
+            app.claim(&pending, user, "staged").await.unwrap(),
+            Claim::RecoveryStaged(target.clone())
+        );
+        assert_eq!(app.slot_of(user), Some(slot.clone()));
+        let mut abandoned = asking(&pending_key(&pending), RemoveReason::AbandonedLogin);
+        abandoned.attempt = Some("recovery".to_owned());
+        let cleanup = app.begin_removal(&pending, &abandoned).await.unwrap();
+        crate::account::erase(host.as_ref(), &pending, &cleanup, true)
+            .await
+            .unwrap();
+        app.finish_cleanup(&pending, &cleanup).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&old_index).unwrap(),
+            "index sentinel"
+        );
+        assert_eq!(
+            app.accounts().into_iter().find(|s| s.slot == slot),
+            Some(original)
+        );
+
+        let another = app
+            .begin_login_for(Some("different".to_owned()), Some(target.clone()))
+            .await
+            .unwrap();
+        let other_user = "@another:example.org";
+        assert_eq!(
+            app.claim(&another, other_user, "another-device")
+                .await
+                .unwrap(),
+            Claim::Made
+        );
+        assert_eq!(app.slot_of(other_user), Some(another));
+        assert_eq!(app.slot_of(user), Some(slot.clone()));
+
+        report(&app, &slot, "replacement", Some(Attention::LoggedOut)).await;
+        assert!(app.begin_login_for(None, Some(target)).await.is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_committed_recovery_keeps_the_destination_entry() {
+        use dirac_protocol::accounts::ResumeLogin;
+
+        let dir = temp_dir();
+        let host = FlakyHost::new(&dir);
+        let app = AppBackend::load(host.clone()).await.unwrap().app;
+        let user = "@me:example.org";
+        let slot = app.begin_login(None).await.unwrap();
+        app.claim(&slot, user, "original").await.unwrap();
+        app.set_label(user, Some("Work".to_owned())).await.unwrap();
+        app.set_active(user).await.unwrap();
+        report(&app, &slot, "original", Some(Attention::SoftLogout)).await;
+        let original = app.accounts().into_iter().find(|s| s.slot == slot).unwrap();
+        let target = ResumeLogin {
+            slot: slot.clone(),
+            sign_in: Some("original".to_owned()),
+        };
+        let pending = app
+            .begin_login_for(Some("confirm".to_owned()), Some(target))
+            .await
+            .unwrap();
+        app.claim(&pending, user, "replacement").await.unwrap();
+
+        for (token, proof, mxid) in [
+            ("canceled", "replacement", user),
+            ("confirm", "other-attempt", user),
+            ("confirm", "replacement", "@different:example.org"),
+        ] {
+            assert!(
+                app.commit_takeover(&pending, token, proof, mxid)
+                    .await
+                    .is_err()
+            );
+        }
+        let session = |sign_in: &str, staged: bool| {
+            serde_json::json!({
+                "homeserver": "https://example.org",
+                "auth": {
+                    "kind": "matrix",
+                    "user_id": user,
+                    "device_id": sign_in,
+                    "access_token": "fixture",
+                },
+                "sign_in": sign_in,
+                "stores": sign_in,
+                "staged": staged,
+            })
+            .to_string()
+        };
+        let target_key = format!("session/{slot}");
+        let source_key = format!("session/{pending}");
+        host.save(&target_key, &session("original", false))
+            .await
+            .unwrap();
+        host.save(&source_key, &session("replacement", true))
+            .await
+            .unwrap();
+        let old_location = host.store_location(&slot, crate::host::Stores::Login("original"));
+        std::fs::create_dir_all(&old_location).unwrap();
+        let old_crypto = std::path::Path::new(&old_location).join("crypto.sqlite3");
+        std::fs::write(&old_crypto, "old generation").unwrap();
+        app.commit_takeover(&pending, "confirm", "replacement", user)
+            .await
+            .unwrap();
+        let mut abandoned = asking(&pending_key(&pending), RemoveReason::AbandonedLogin);
+        abandoned.attempt = Some("confirm".to_owned());
+        assert!(app.begin_removal(&pending, &abandoned).await.is_err());
+        assert_eq!(
+            app.accounts().into_iter().find(|s| s.slot == slot),
+            Some(original.clone())
+        );
+        assert!(app.begin_prune(&pending).await.unwrap().is_none());
+        app.install_takeover(&slot).await.unwrap();
+        let installed: serde_json::Value =
+            serde_json::from_str(&host.load(&target_key).await.unwrap().unwrap()).unwrap();
+        assert_eq!(installed["sign_in"], "replacement");
+        assert_eq!(installed["stores"], "replacement");
+        assert_ne!(installed["staged"], true);
+        assert_eq!(host.load(&source_key).await.unwrap(), None);
+        assert!(old_crypto.exists());
+        assert_eq!(app.slot_of(user), Some(slot.clone()));
+        {
+            let registry = app.state.lock().unwrap();
+            assert_eq!(registry.registry.last_active.as_deref(), Some(user));
+            assert_eq!(
+                registry.registry.accounts[original.order as usize]
+                    .label
+                    .as_deref(),
+                Some("Work")
+            );
+            assert_eq!(
+                registry.registry.accounts[original.order as usize]
+                    .attempt
+                    .as_deref(),
+                Some("replacement")
+            );
+            assert!(
+                !registry
+                    .registry
+                    .accounts
+                    .iter()
+                    .any(|entry| entry.slot == pending)
+            );
+        }
+        report(&app, &slot, "replacement", None).await;
+        let mut requested = asking(user, RemoveReason::User);
+        requested.sign_in = Some("replacement".to_owned());
+        let cleanup = app.begin_removal(&slot, &requested).await.unwrap();
+        crate::account::erase(host.as_ref(), &slot, &cleanup, false)
+            .await
+            .unwrap();
+        app.finish_cleanup(&slot, &cleanup).await.unwrap();
+        assert!(
+            !old_crypto.exists(),
+            "full removal deletes the retained generation"
+        );
+        assert_eq!(host.load(&target_key).await.unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

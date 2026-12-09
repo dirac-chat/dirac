@@ -298,7 +298,11 @@ export const startBackend = (): Promise<AppBackend> => {
  * (the client then says why). Rejects when the account goes away after it
  * was listed, or the backend is lost: a fresh login never waits forever.
  */
-export const waitForAccount = (backend: AppBackend, account: string): Promise<void> =>
+export const waitForAccount = (
+  backend: AppBackend,
+  account: string,
+  signIn?: string
+): Promise<void> =>
   new Promise((resolve, reject) => {
     let seen = false;
     let stopLost = () => {};
@@ -317,6 +321,7 @@ export const waitForAccount = (backend: AppBackend, account: string): Promise<vo
         return true;
       }
       seen = true;
+      if (signIn !== undefined && summary.signIn !== signIn) return false;
       if (summary.phase !== 'ready' && summary.phase !== 'failed') return false;
       settle();
       return true;

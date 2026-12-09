@@ -5,6 +5,7 @@ import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { AccountSummary } from '../../../backend/protocol.gen';
+import { watchSignIns } from '../signIns';
 
 type Journal = typeof import('./journal');
 
@@ -442,5 +443,42 @@ test('a sign-in that ended takes its records along in every tab, and one that en
   const left = await until((now) => !now.has(ended));
   assert.ok(!left.has(ended), 'ended in another tab');
   assert.ok(left.has(kept));
+  stop();
+});
+
+test('a late tab takes up a recovered submission and its file under the new sign-in', async () => {
+  const account = newAccount();
+  const old = 'retired-for-recovery';
+  const signIn = 'replacement-for-recovery';
+  const deviceId = 'REPLACEMENT';
+  const previous = await openTab();
+  await writeFor(previous, account, old, 'kept');
+
+  const stop = watchSignIns(
+    () => [
+      {
+        account,
+        slot: 'kept-slot',
+        phase: 'ready',
+        deviceId,
+        signIn,
+        replacedSignIns: [old],
+      } as AccountSummary,
+    ],
+    () => () => undefined
+  );
+  const late = await openTab();
+  await late.releaseJournalRecords(account, () => false);
+  const [record] = await previous.takeJournalRecords(account, deviceId, signIn);
+  assert.equal(record?.signIn, signIn);
+  assert.equal(record?.recovered, true);
+  assert.deepEqual(record?.txnIds, ['txn-kept']);
+  assert.equal(await record?.files[0].blob?.text(), 'plaintext');
+  await previous.deleteJournalRecord(account, 'kept', old);
+  assert.equal(await filesOf(account), 1);
+  await previous.releaseJournalRecords(account, () => false);
+  assert.deepEqual(ids(await late.takeJournalRecords(account, deviceId, signIn)), ['kept']);
+  await late.purgeSignIn(account, signIn);
+  assert.equal(await filesOf(account), 0);
   stop();
 });

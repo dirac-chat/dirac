@@ -1,6 +1,7 @@
 import {
   isSignInRetired,
   onListedSignIns,
+  onSignInRecovered,
   onSignInsChanged,
   signInEndedOnDevice,
 } from '../state/signIns';
@@ -156,6 +157,20 @@ export const flushNameHues = (): void => stores.forEach((store, signIn) => write
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('pagehide', flushNameHues);
 }
+
+onSignInRecovered(({ signIn, previous }) => {
+  const replacement = storeOf(signIn);
+  const hues = new Map<string, NameHue>();
+  [...previous].reverse().forEach((old) => {
+    (stores.get(old)?.hues ?? read(old)).forEach((hue, picture) => hues.set(picture, hue));
+  });
+  replacement.hues.forEach((hue, picture) => hues.set(picture, hue));
+  while (hues.size > NAME_HUE_STORE_LIMIT) hues.delete(hues.keys().next().value as string);
+  if (!hues.size) return;
+  replacement.hues = hues;
+  replacement.dirty = true;
+  write(signIn, replacement);
+});
 
 // A sign-in that ended takes its hues with it, in every tab, whichever
 // ended it.

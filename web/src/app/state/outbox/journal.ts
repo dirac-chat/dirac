@@ -1,6 +1,6 @@
 /* eslint-disable no-console */
 import type { TUploadCaption, TUploadMetadata, IReplyDraft } from '../room/roomInputDrafts';
-import { onSignInsChanged } from '../signIns';
+import { onSignInRecovered, onSignInsChanged, type SignInRecovery } from '../signIns';
 import type { MediaOutboxEntry, OutboxText } from './outbox';
 
 /**
@@ -64,6 +64,8 @@ export type JournalRecord = {
   account: string;
   /** The session that wrote it. */
   deviceId: string;
+  /** Held after a device replacement until explicitly retried. */
+  recovered?: boolean;
   /** The sign-in it was written for (`AccountSummary.signIn`). */
   signIn?: string;
   /** The tab that works on it; another takes it up once that one is gone. */
@@ -230,14 +232,15 @@ export const journalBytes = (files: { size: number }[]): number =>
 export const markJournalIssued = async (
   account: string,
   entryId: string,
-  issued: number
+  issued: number,
+  signIn?: string
 ): Promise<void> => {
   await transact('readwrite', (records, files) => {
     const request = records.get(recordKey(account, entryId));
     request.onsuccess = () => {
       const record = request.result as StoredRecord | undefined;
-      if (!record) return;
-      records.put({ ...record, issued });
+      if (!record || (signIn !== undefined && record.signIn !== signIn)) return;
+      records.put({ ...record, issued, recovered: false });
       if (issued > 0) {
         files.delete(
           IDBKeyRange.bound(
@@ -252,11 +255,53 @@ export const markJournalIssued = async (
   });
 };
 
-export const deleteJournalRecord = (account: string, entryId: string): Promise<void> =>
+export const deleteJournalRecord = (
+  account: string,
+  entryId: string,
+  signIn?: string
+): Promise<void> =>
   transact('readwrite', (records, files) => {
-    records.delete(recordKey(account, entryId));
-    files.delete(recordFiles(account, entryId));
+    const remove = () => {
+      records.delete(recordKey(account, entryId));
+      files.delete(recordFiles(account, entryId));
+    };
+    if (signIn === undefined) {
+      remove();
+    } else {
+      const current = records.get(recordKey(account, entryId));
+      current.onsuccess = () => {
+        if ((current.result as StoredRecord | undefined)?.signIn === signIn) remove();
+      };
+    }
   });
+
+const recoveryBarriers = new Map<string, Promise<void>>();
+
+const recoverJournal = async ({ account, signIn, deviceId, previous }: SignInRecovery) => {
+  await transact('readwrite', (records, _files, retired) => {
+    previous.forEach((value) => retired.put({ at: Date.now() }, value));
+    const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const record = cursor.value as StoredRecord;
+      if (record.signIn && previous.includes(record.signIn)) {
+        cursor.update({ ...record, signIn, deviceId, tabId: '', recovered: true });
+      }
+      cursor.continue();
+    };
+  });
+};
+
+onSignInRecovered((recovery) => {
+  const previous = recoveryBarriers.get(recovery.account);
+  const barrier = (previous ?? Promise.resolve()).then(() => recoverJournal(recovery));
+  recoveryBarriers.set(recovery.account, barrier);
+  barrier.then(() => {
+    if (recoveryBarriers.get(recovery.account) === barrier)
+      recoveryBarriers.delete(recovery.account);
+  }, journalError);
+});
 
 let holdingTabLock = false;
 const holdTabLock = () => {
@@ -375,6 +420,7 @@ export const takeJournalRecords = async (
   deviceId: string,
   signIn?: string
 ): Promise<JournalRecord[]> => {
+  await recoveryBarriers.get(account);
   holdTabLock();
   const manager = locks();
   const take = async (): Promise<JournalRecord[]> => {
@@ -492,6 +538,7 @@ export const purgeSignIn = async (
   signIn: string | undefined,
   { retire = true }: { retire?: boolean } = {}
 ): Promise<void> => {
+  await recoveryBarriers.get(account);
   await transact('readwrite', (records, files, retired) => {
     if (signIn !== undefined && retire) retired.put({ at: Date.now() }, signIn);
     const request = records.index(ACCOUNT_INDEX).openCursor(IDBKeyRange.only(account));
@@ -521,6 +568,7 @@ export const purgeJournalExcept = async (
   signInOf: ReadonlyMap<string, string | undefined>,
   before: number
 ): Promise<void> => {
+  await Promise.all(recoveryBarriers.values());
   await transact('readwrite', (records, files, retired) => {
     const request = records.openCursor();
     request.onsuccess = () => {

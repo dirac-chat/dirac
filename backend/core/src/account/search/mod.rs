@@ -297,6 +297,7 @@ enum Transport {
         location: String,
         /// The account the index is for (see [`owner_of`]).
         owner: String,
+        previous: Option<String>,
         /// Whether the index is known to be this account's (`Op::Claim`);
         /// nothing else is asked of it before.
         claimed: tokio::sync::Mutex<bool>,
@@ -354,6 +355,7 @@ fn index_thread(
     owner: String,
     fresh: bool,
     failed: Arc<Mutex<Option<String>>>,
+    previous: Option<String>,
 ) -> std::io::Result<(std::sync::mpsc::SyncSender<Queued>, oneshot::Receiver<()>)> {
     #[cfg(test)]
     if FAIL_SPAWN.lock().unwrap().contains(&path) {
@@ -369,10 +371,10 @@ fn index_thread(
             } else {
                 Ok(())
             }
-            .and_then(|()| open_owned(&path, &owner));
+            .and_then(|()| open_owned_with_previous(&path, &owner, previous.as_deref()));
             if matches!(&opened, Err(error) if error.contains(dirac_index::UNREADABLE)) {
                 std::thread::sleep(UNREADABLE_RETRY);
-                opened = open_owned(&path, &owner);
+                opened = open_owned_with_previous(&path, &owner, previous.as_deref());
             }
             match opened {
                 Ok(mut index) => {
@@ -426,10 +428,19 @@ const UNREADABLE_RETRY: Duration = Duration::from_millis(250);
 
 /// Opens the index at `path` for `owner`, made private to the user. One
 /// that is not `owner`'s is deleted unread and made again.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 fn open_owned(
     path: &std::path::Path,
     owner: &str,
+) -> std::result::Result<dirac_index::Index, String> {
+    open_owned_with_previous(path, owner, None)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn open_owned_with_previous(
+    path: &std::path::Path,
+    owner: &str,
+    previous: Option<&str>,
 ) -> std::result::Result<dirac_index::Index, String> {
     let open = || -> std::result::Result<dirac_index::Index, String> {
         private_index(path).map_err(|e| e.to_string())?;
@@ -438,6 +449,16 @@ fn open_owned(
     let mut index = open()?;
     if index.claim(owner).map_err(|e| e.to_string())? {
         return Ok(index);
+    }
+    if let Some(previous) = previous {
+        return match index.handle(Op::Rebind {
+            previous: previous.to_owned(),
+            owner: owner.to_owned(),
+        }) {
+            Ok(Reply::Owned(true)) => Ok(index),
+            Ok(_) => Err("the previous search index owner did not match".to_owned()),
+            Err(error) => Err(error.to_string()),
+        };
     }
     tracing::info!("deleting a search index another account left");
     drop(index);
@@ -565,6 +586,7 @@ impl SearchIndex {
     /// Opens the index of one login, for `owner`, at `location`, the
     /// login's stores. The native index opens on its own thread; the web
     /// host checks ownership before the browser worker opens its index.
+    #[cfg(test)]
     pub(crate) fn open(
         host: &Arc<dyn Host>,
         location: &str,
@@ -572,15 +594,27 @@ impl SearchIndex {
         fresh: bool,
         store: Option<matrix_sdk::Client>,
     ) -> Arc<Self> {
+        Self::open_with_previous(host, location, owner, fresh, store, None)
+    }
+
+    pub(crate) fn open_with_previous(
+        host: &Arc<dyn Host>,
+        location: &str,
+        owner: String,
+        fresh: bool,
+        store: Option<matrix_sdk::Client>,
+        previous: Option<String>,
+    ) -> Arc<Self> {
         let transport = if host.keeps_search_index() {
             Transport::Host {
                 host: host.clone(),
                 location: location.to_owned(),
                 owner,
+                previous,
                 claimed: tokio::sync::Mutex::new(false),
             }
         } else {
-            Self::own_transport(location, owner, fresh)
+            Self::own_transport(location, owner, fresh, previous)
         };
         Self::with_transport(transport, store)
     }
@@ -659,10 +693,15 @@ impl SearchIndex {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    fn own_transport(location: &str, owner: String, fresh: bool) -> Transport {
+    fn own_transport(
+        location: &str,
+        owner: String,
+        fresh: bool,
+        previous: Option<String>,
+    ) -> Transport {
         let path = std::path::PathBuf::from(location).join(FILE);
         let failed = Arc::new(Mutex::new(None));
-        match index_thread(path.clone(), owner.clone(), fresh, failed.clone()) {
+        match index_thread(path.clone(), owner.clone(), fresh, failed.clone(), previous) {
             Ok((requests, closed)) => Transport::Thread {
                 requests: Mutex::new(Some(requests)),
                 closed: Mutex::new(Some(closed)),
@@ -711,7 +750,7 @@ impl SearchIndex {
                 }
                 *failed.lock().unwrap() = None;
                 let (new_requests, new_closed) =
-                    index_thread(path.clone(), owner.clone(), true, failed.clone())
+                    index_thread(path.clone(), owner.clone(), true, failed.clone(), None)
                         .map_err(|e| IndexError::Failed(e.to_string()))?;
                 *requests.lock().unwrap() = Some(new_requests);
                 *closed.lock().unwrap() = Some(new_closed);
@@ -761,7 +800,7 @@ impl SearchIndex {
             let _ = ended.await;
         }
         *failed.lock().unwrap() = None;
-        match index_thread(path.clone(), owner.clone(), false, failed.clone()) {
+        match index_thread(path.clone(), owner.clone(), false, failed.clone(), None) {
             Ok((new_requests, new_closed)) => {
                 *requests.lock().unwrap() = Some(new_requests);
                 *closed.lock().unwrap() = Some(new_closed);
@@ -771,7 +810,12 @@ impl SearchIndex {
     }
 
     #[cfg(target_family = "wasm")]
-    fn own_transport(_location: &str, _owner: String, _fresh: bool) -> Transport {
+    fn own_transport(
+        _location: &str,
+        _owner: String,
+        _fresh: bool,
+        _previous: Option<String>,
+    ) -> Transport {
         Transport::None
     }
 
@@ -822,6 +866,7 @@ impl SearchIndex {
                 host,
                 location,
                 owner,
+                previous,
                 claimed,
             } => {
                 let failure = |e| match e {
@@ -851,7 +896,26 @@ impl SearchIndex {
                                 .is_some(),
                             None => false,
                         };
-                        if legacy_fresh || !claim().await? {
+                        if let Some(previous) = previous {
+                            if !claim().await?
+                                && !matches!(
+                                    host.search_index(
+                                        location,
+                                        Op::Rebind {
+                                            previous: previous.clone(),
+                                            owner: owner.clone(),
+                                        }
+                                    )
+                                    .await
+                                    .map_err(failure)?,
+                                    Reply::Owned(true)
+                                )
+                            {
+                                return Err(IndexError::Failed(
+                                    "the previous search index owner did not match".to_owned(),
+                                ));
+                            }
+                        } else if legacy_fresh || !claim().await? {
                             tracing::info!("deleting what the slot's search index held");
                             host.clear_search_index(location).await.map_err(failure)?;
                             if !claim().await? {
@@ -8641,6 +8705,7 @@ mod tests {
             "@me:example.org DEVICE".to_owned(),
             false,
             failed,
+            None,
         )
         .unwrap();
         let state = || async {

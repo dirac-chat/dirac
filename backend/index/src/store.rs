@@ -398,6 +398,7 @@ impl Index {
         }
         Ok(match op {
             Op::Claim { owner } => Reply::Owned(self.claim(&owner)?),
+            Op::Rebind { previous, owner } => Reply::Owned(self.rebind(&previous, &owner)?),
             Op::State => Reply::State(self.state()?),
             Op::SetEnabled(enabled) => {
                 let changes = !self.settled()? || self.enabled()? != enabled;
@@ -608,6 +609,25 @@ impl Index {
         }
         self.set_meta("owner", owner)?;
         Ok(true)
+    }
+
+    /// See [`Op::Rebind`]. A retry after writing the new owner succeeds.
+    fn rebind(&mut self, previous: &str, owner: &str) -> Result<bool> {
+        let Some((previous_user, previous_device)) = previous.split_once(' ') else {
+            return Ok(false);
+        };
+        let Some((user, _)) = owner.split_once(' ') else {
+            return Ok(false);
+        };
+        if !user.starts_with('@') || previous_user != user {
+            return Ok(false);
+        }
+        let changed = self.conn.execute(
+            "UPDATE meta SET value = ?1 WHERE key = 'owner'
+             AND (value = ?2 OR (?3 AND substr(value, 1, length(?2)) = ?2))",
+            rusqlite::params![owner, previous, previous_device.is_empty()],
+        )?;
+        Ok(changed != 0 || self.meta("owner")?.as_deref() == Some(owner))
     }
 
     /// Whether indexing is on: it is until turned off.

@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device, eventually, png } from './support/homeserver.mjs';
+import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
 import { tokenGate } from './support/tokenGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -340,6 +340,129 @@ const cases = {
     await page.getByTestId('timeline').getByText(message, { exact: true }).waitFor(PATIENCE);
   },
 
+  /** A replacement login retains the original slot, drafts and index. */
+  reloginKeepsAccount: async ({ page, account, who, room }) => {
+    await keepLinkPreviewsOff(page);
+    const second = accounts[1];
+    await who.setState(room, 'm.room.encryption', '', { algorithm: 'm.megolm.v1.aes-sha2' });
+    await who.put(`/pushrules/global/override/${encodeURIComponent(room)}`, {
+      conditions: [{ kind: 'event_match', key: 'room_id', pattern: room }],
+      actions: [],
+    });
+    await signIn(page, account);
+    const roomRow = page.locator(`[data-room-id="${room}"]:not([data-testid])`);
+    await roomRow.waitFor(PATIENCE);
+    const before = await kept(page, who.userId);
+    const token = JSON.parse(before.session).auth.access_token;
+    const known = await who.send(room, 'lighthouse');
+    const readSearch = () =>
+      page.evaluate(
+        async ({ account, roomId }) => {
+          const modulePath = '/src/app/state/backend.ts';
+          const { startBackend } = await import(modulePath);
+          const { client } = await startBackend();
+          const filter = { rooms: [roomId], terms: 'lighthouse' };
+          const count = await client.request('search.count', filter, account);
+          const { results } = await client.request(
+            'search.messages',
+            { ...filter, limit: 10 },
+            account
+          );
+          return { count: count.count, events: results.map(({ event }) => event.event_id) };
+        },
+        { account: who.userId, roomId: room }
+      );
+    await eventually(async () => (await readSearch()).count === 1, PATIENCE);
+    const indexed = await readSearch();
+    assert.deepEqual(indexed, { count: 1, events: [known] });
+    await roomRow.click(PATIENCE);
+    const composer = page.locator('[data-editable-name="RoomInput"]');
+    await composer.click(PATIENCE);
+    await page.keyboard.insertText('Draft before replacing this device');
+    const keys = [`hiddenMedia${who.userId}`, `roomNotificationOverrides${who.userId}`];
+    await page.evaluate(
+      ([hide, mxid]) => {
+        localStorage.setItem(hide, JSON.stringify([`user:${mxid}`]));
+      },
+      [keys[0], who.userId]
+    );
+    await page.waitForFunction(
+      ([key, roomId]) => JSON.parse(localStorage.getItem(key) ?? '{}')[roomId]?.muted === true,
+      [keys[1], room],
+      PATIENCE
+    );
+    const readSettings = () =>
+      page.evaluate((names) => names.map((key) => localStorage.getItem(key)), keys);
+    const settings = await readSettings();
+
+    await page.getByTestId('add-account-tab').click(PATIENCE);
+    const dialog = page.getByTestId('add-account');
+    const login = async ({ user, password }) => {
+      await dialog.locator('input[name="usernameInput"]').fill(user, PATIENCE);
+      await dialog.locator('input[name="passwordInput"]').fill(password);
+      await dialog.getByRole('button', { name: 'Login', exact: true }).click();
+      await dialog.waitFor({ state: 'detached', ...PATIENCE });
+    };
+    await login(second);
+    const groups = page.getByTestId('account-group');
+    await groups.nth(1).waitFor(PATIENCE);
+    const order = await groups.evaluateAll((elements) =>
+      elements.map((el) => el.getAttribute('data-account'))
+    );
+    const other = order.find((mxid) => mxid !== who.userId);
+    assert.ok(other, 'the second account is on the rail');
+    const otherSession = await kept(page, other);
+    const revoked = await fetch(`${homeserver}/_matrix/client/v3/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.ok(revoked.ok, `the fixture could not end the app device: ${revoked.status}`);
+
+    await page
+      .locator(`[data-testid="account-group"][data-account="${who.userId}"]`)
+      .getByTestId('account-home')
+      .click(PATIENCE);
+    await page
+      .getByTestId('session-ended')
+      .getByRole('button', { name: 'Log in again', exact: true })
+      .click(PATIENCE);
+    await dialog.waitFor(PATIENCE);
+    assert.equal(
+      (await kept(page, who.userId)).slot,
+      before.slot,
+      'opening login removed the slot'
+    );
+    await login(account);
+    await groups.nth(1).waitFor(PATIENCE);
+    assert.equal((await kept(page, who.userId)).slot, before.slot);
+    assert.deepEqual(
+      await groups.evaluateAll((elements) => elements.map((el) => el.getAttribute('data-account'))),
+      order
+    );
+    assert.deepEqual(await readSettings(), settings, 'the account kept both preferences');
+    assert.ok(
+      (await kept(page, other, otherSession.slot)).session === otherSession.session,
+      'the other account kept its session'
+    );
+    await roomRow.click(PATIENCE);
+    assert.equal(await composer.innerText(), 'Draft before replacing this device');
+    let after;
+    await eventually(
+      async () => {
+        try {
+          after = await readSearch();
+          return true;
+        } catch (error) {
+          if (!/search index is (busy|opening)/i.test(String(error))) throw error;
+          return false;
+        }
+      },
+      { timeout: 15_000 }
+    );
+    assert.deepEqual(after, indexed, 'the first readable index still has the original match');
+  },
+
   /** The stored session cannot be read when the app starts. */
   restoreFails: async ({ context, page, gate, account, who, room }) => {
     await signIn(page, account);
@@ -463,6 +586,10 @@ const failures = [];
 try {
   for (const [name, runCase] of Object.entries(cases)) {
     if (only && !only.includes(name)) continue;
+    if (name === 'reloginKeepsAccount' && accounts.length < 2) {
+      console.log('skipped: reloginKeepsAccount requires two disposable accounts');
+      continue;
+    }
     const lines = [];
     // eslint-disable-next-line no-await-in-loop
     const gate = await tokenGate(homeserver, {

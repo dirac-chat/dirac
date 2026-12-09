@@ -1,3 +1,4 @@
+import type { ResumeLogin } from '../../../backend/protocol.gen';
 import type { Location } from 'react-router-dom';
 
 /**
@@ -10,6 +11,8 @@ import type { Location } from 'react-router-dom';
  */
 export const ADD_ACCOUNT_PARAM = 'addAccount';
 export const ADD_ACCOUNT_SERVER_PARAM = 'addAccountServer';
+const RECOVERY_SLOT = 'recoverySlot';
+const RECOVERY_SIGN_IN = 'recoverySignIn';
 
 export type AddAccountView = 'login' | 'register' | 'reset';
 
@@ -37,6 +40,21 @@ export const addAccountView = (search: string | URLSearchParams): AddAccountView
 export const addAccountServer = (search: string | URLSearchParams): string | undefined => {
   const params = typeof search === 'string' ? new URLSearchParams(search) : search;
   return params.get(ADD_ACCOUNT_SERVER_PARAM) ?? undefined;
+};
+
+export const addAccountRecovery = (search: string): ResumeLogin | undefined => {
+  const params = new URLSearchParams(search);
+  const slot = params.get(RECOVERY_SLOT);
+  if (!slot) return undefined;
+  return { slot, signIn: params.get(RECOVERY_SIGN_IN) ?? undefined };
+};
+
+export const getRecoveryLoginPath = (location: PathParts, recovery: ResumeLogin): string => {
+  const params = new URLSearchParams(location.search);
+  params.set(RECOVERY_SLOT, recovery.slot);
+  if (recovery.signIn !== undefined) params.set(RECOVERY_SIGN_IN, recovery.signIn);
+  else params.delete(RECOVERY_SIGN_IN);
+  return join(location, params);
 };
 
 /** Opens Add Account over the current client page. */
@@ -74,9 +92,13 @@ export const withAddAccountServer = (location: PathParts, server: string): strin
 /** The client page under the dialog, without anything of the dialog. */
 export const withoutAddAccount = (location: PathParts): string => {
   const params = new URLSearchParams(location.search);
-  [ADD_ACCOUNT_PARAM, ADD_ACCOUNT_SERVER_PARAM, ...SIGN_IN_PARAMS].forEach((name) =>
-    params.delete(name)
-  );
+  [
+    ADD_ACCOUNT_PARAM,
+    ADD_ACCOUNT_SERVER_PARAM,
+    RECOVERY_SLOT,
+    RECOVERY_SIGN_IN,
+    ...SIGN_IN_PARAMS,
+  ].forEach((name) => params.delete(name));
   return join(location, params);
 };
 
@@ -84,9 +106,13 @@ export const withoutAddAccount = (location: PathParts): string => {
 export const searchWithoutAddAccount = (search: string): string => {
   if (addAccountView(search) === undefined) return search;
   const params = new URLSearchParams(search);
-  [ADD_ACCOUNT_PARAM, ADD_ACCOUNT_SERVER_PARAM, ...SIGN_IN_PARAMS].forEach((name) =>
-    params.delete(name)
-  );
+  [
+    ADD_ACCOUNT_PARAM,
+    ADD_ACCOUNT_SERVER_PARAM,
+    RECOVERY_SLOT,
+    RECOVERY_SIGN_IN,
+    ...SIGN_IN_PARAMS,
+  ].forEach((name) => params.delete(name));
   const rest = params.toString();
   return rest ? `?${rest}` : '';
 };

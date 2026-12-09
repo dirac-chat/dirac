@@ -1,4 +1,5 @@
-import { atom, createStore } from 'jotai';
+import { atom, createStore, getDefaultStore } from 'jotai';
+import { atomWithStorage, createJSONStorage } from 'jotai/utils';
 import { atomFamily } from 'jotai-family';
 import { Descendant } from 'slate';
 import { EncryptedAttachmentInfo } from 'browser-encrypt-attachment';
@@ -6,7 +7,7 @@ import type { EventRelation, Mentions } from '../../../types/matrix/events';
 import { createUploadAtomFamily, UploadStatus } from '../upload';
 import { TUploadContent } from '../../utils/matrix';
 import { createListAtom } from '../list';
-import { onSignInsChanged } from '../signIns';
+import { onSignInRecovered, onSignInsChanged, signInEndedOnDevice } from '../signIns';
 import {
   AnimatedImageInspection,
   AnimatedThumbnailPrepResult,
@@ -122,11 +123,35 @@ export type RoomIdToMsgAction =
       roomId: string;
     };
 
-const createMsgDraftAtom = () => atom<Descendant[]>([]);
+const textDraftPrefix = 'dirac.draft.text:';
+const replyDraftPrefix = 'dirac.draft.reply:';
+
+const draftStorage = <T>(key: string) =>
+  createJSONStorage<T>(() => {
+    try {
+      const storage = window.localStorage;
+      return {
+        getItem: (name) => storage.getItem(name),
+        setItem: (name, value) => {
+          if (!signInEndedOnDevice(signInOfDraft(key))) storage.setItem(name, value);
+        },
+        removeItem: (name) => storage.removeItem(name),
+      };
+    } catch {
+      return {
+        getItem: () => null,
+        setItem: () => undefined,
+        removeItem: () => undefined,
+      };
+    }
+  });
+
+const createMsgDraftAtom = (key: string) =>
+  atomWithStorage<Descendant[]>(`${textDraftPrefix}${key}`, [], draftStorage<Descendant[]>(key), {
+    getOnInit: true,
+  });
 export type TMsgDraftAtom = ReturnType<typeof createMsgDraftAtom>;
-export const roomIdToMsgDraftAtomFamily = atomFamily<string, TMsgDraftAtom>(() =>
-  createMsgDraftAtom()
-);
+export const roomIdToMsgDraftAtomFamily = atomFamily<string, TMsgDraftAtom>(createMsgDraftAtom);
 
 export type IReplyDraft = {
   /** Older outbox records can supply the target before its sender is loaded. */
@@ -141,10 +166,18 @@ export type IReplyDraft = {
    */
   threadRoot?: string | undefined;
 };
-const createReplyDraftAtom = () => atom<IReplyDraft | undefined>(undefined);
+const createReplyDraftAtom = (key: string) =>
+  atomWithStorage<IReplyDraft | undefined>(
+    `${replyDraftPrefix}${key}`,
+    undefined,
+    draftStorage<IReplyDraft | undefined>(key),
+    {
+      getOnInit: true,
+    }
+  );
 export type TReplyDraftAtom = ReturnType<typeof createReplyDraftAtom>;
-export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(() =>
-  createReplyDraftAtom()
+export const roomIdToReplyDraftAtomFamily = atomFamily<string, TReplyDraftAtom>(
+  createReplyDraftAtom
 );
 
 /** Restore a canceled submission only to a completely empty parked draft. */
@@ -209,5 +242,61 @@ export const forgetDrafts = (signIn: string | undefined): void => {
   });
 };
 
+const storedDrafts = (): string[] => {
+  try {
+    return Object.keys(window.localStorage).filter(
+      (key) => key.startsWith(textDraftPrefix) || key.startsWith(replyDraftPrefix)
+    );
+  } catch {
+    return [];
+  }
+};
+
+onSignInRecovered(({ account, signIn, previous }) => {
+  const accountPrefix = accountDraftPrefix(account);
+  const targetKey = (old: string): string | undefined => {
+    if (!old.startsWith(accountPrefix)) return undefined;
+    const owner = signInOfDraft(old);
+    if (!owner || !previous.includes(owner)) return undefined;
+    const [room, thread] = JSON.parse(old.slice(accountPrefix.length)) as [string, string | null];
+    return draftKey(account, room, thread ?? undefined, signIn);
+  };
+  storedDrafts().forEach((storageKey) => {
+    const prefix = storageKey.startsWith(textDraftPrefix) ? textDraftPrefix : replyDraftPrefix;
+    const next = targetKey(storageKey.slice(prefix.length));
+    if (!next) return;
+    try {
+      const value = window.localStorage.getItem(storageKey);
+      if (value !== null && window.localStorage.getItem(prefix + next) === null) {
+        window.localStorage.setItem(prefix + next, value);
+      }
+      if (value !== null) window.localStorage.removeItem(storageKey);
+    } catch {
+      // The in-memory upload draft can still be transferred.
+    }
+  });
+  const store = getDefaultStore();
+  Array.from(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
+    const next = targetKey(key);
+    if (!next) return;
+    const items = store.get(roomIdToUploadItemsAtomFamily(key));
+    const target = roomIdToUploadItemsAtomFamily(next);
+    if (items.length && !store.get(target).length) store.set(target, { type: 'PUT', item: items });
+  });
+});
+
 // In every view: a sign-in that ended takes what it was writing along.
-onSignInsChanged(({ ended }) => ended.forEach(({ signIn }) => forgetDrafts(signIn)));
+onSignInsChanged(({ ended }) =>
+  ended.forEach(({ signIn }) => {
+    forgetDrafts(signIn);
+    storedDrafts().forEach((key) => {
+      const prefix = key.startsWith(textDraftPrefix) ? textDraftPrefix : replyDraftPrefix;
+      if (signInOfDraft(key.slice(prefix.length)) !== signIn) return;
+      try {
+        window.localStorage.removeItem(key);
+      } catch {
+        // An unavailable storage area cannot be cleared here.
+      }
+    });
+  })
+);

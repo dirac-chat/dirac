@@ -213,6 +213,15 @@ pub enum Op {
     Claim {
         owner: String,
     },
+    /// Rebinds an existing index after the account registry authorizes a
+    /// replacement device. Only the exact previous owner can transfer it
+    /// and the Matrix user ID must match. When startup could not read the
+    /// retired device, the registry-proven index may use the previous
+    /// user's ID followed by a space. Answers `Reply::Owned`.
+    Rebind {
+        previous: String,
+        owner: String,
+    },
     /// Whether indexing is on, and the state of the rooms.
     State,
     SetEnabled(bool),

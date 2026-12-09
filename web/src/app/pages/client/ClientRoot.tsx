@@ -95,7 +95,11 @@ import { MessageKeysProvider } from '../../features/recovery/MessageKeysProvider
 import { useAndroidNotificationTaps } from '../../hooks/useAndroidNotificationTaps';
 import { AccountNotifications } from './ClientNonUIFeatures';
 import { FeatureErrorBoundary } from '../../components/error-boundary';
-import { getAddAccountPath, getAddAccountViewPath } from '../auth/addAccountPath';
+import {
+  getAddAccountPath,
+  getAddAccountViewPath,
+  getRecoveryLoginPath,
+} from '../auth/addAccountPath';
 import { setOverlayBackHandler } from './androidBack';
 import { getMxIdLocalPart } from '../../utils/matrix';
 
@@ -327,14 +331,31 @@ function SigningOut({ summary }: { summary: AccountSummary }) {
  * user: nothing of the account is signed out of this device or deleted
  * until they press the button, whatever the cause looked like.
  */
-function SessionEnded({ summary, onRemoved }: { summary: AccountSummary; onRemoved?: () => void }) {
+function SessionEnded({ summary, dismiss }: { summary: AccountSummary; dismiss?: () => void }) {
   const backend = useAppBackend();
+  const location = useLocation();
+  const navigate = useNavigate();
+  const resume = () => {
+    const username = summary.userId && getMxIdLocalPart(summary.userId);
+    const path = summary.homeserver
+      ? getAddAccountViewPath(location, 'login', summary.homeserver, username ? { username } : {})
+      : getAddAccountPath(location);
+    navigate(
+      getRecoveryLoginPath(new URL(path, window.location.origin), {
+        slot: summary.slot,
+        signIn: summary.signIn,
+      })
+    );
+  };
   const ended = summary.attention === 'loggedOut';
-  const [state, remove] = useAsyncCallback<void, Error, []>(
-    useCallback(async () => {
-      await removeAccount(backend, summary.account, { signIn: summary.signIn, ended });
-      onRemoved?.();
-    }, [backend, summary.account, summary.signIn, ended, onRemoved])
+  const [state, remove] = useAsyncCallback<void, Error, [(() => void) | undefined]>(
+    useCallback(
+      async (onDone) => {
+        await removeAccount(backend, summary.account, { signIn: summary.signIn, ended });
+        onDone?.();
+      },
+      [backend, summary.account, summary.signIn, ended]
+    )
   );
   const who = summary.userId ?? 'this account';
   const busy = state.status === AsyncStatus.Loading;
@@ -366,31 +387,26 @@ function SessionEnded({ summary, onRemoved }: { summary: AccountSummary; onRemov
       {state.status === AsyncStatus.Error && (
         <Text size="T300">{`Couldn't sign it out of this device: ${state.error.message}`}</Text>
       )}
-      <Button
-        variant="Primary"
-        onClick={() => {
-          remove().catch(() => undefined);
-        }}
-        disabled={busy}
-        before={busy && <Spinner variant="Primary" fill="Solid" size="200" />}
-      >
+      <Button variant="Primary" onClick={resume} disabled={busy}>
         <Text as="span" size="B400">
           Log in again
+        </Text>
+      </Button>
+      <Button
+        variant="Secondary"
+        fill="Soft"
+        onClick={() => remove(dismiss).catch(() => undefined)}
+        disabled={busy}
+      >
+        <Text as="span" size="B400">
+          Remove from This Device
         </Text>
       </Button>
     </Box>
   );
 }
 
-function AccountProblem({
-  summary,
-  dismiss,
-  onRemoved,
-}: {
-  summary: AccountSummary;
-  dismiss?: () => void;
-  onRemoved?: () => void;
-}) {
+function AccountProblem({ summary, dismiss }: { summary: AccountSummary; dismiss?: () => void }) {
   useEffect(() => {
     if (!dismiss) return undefined;
     return setOverlayBackHandler(
@@ -402,7 +418,7 @@ function AccountProblem({
     );
   }, [dismiss]);
   const opening = accountOpening(summary);
-  let content = <SessionEnded summary={summary} onRemoved={onRemoved} />;
+  let content = <SessionEnded summary={summary} dismiss={dismiss} />;
   if (opening === 'signingOut') content = <SigningOut summary={summary} />;
   if (opening === 'clearUnfinished') content = <ClearUnfinished summary={summary} />;
   if (dismiss) {
@@ -704,9 +720,6 @@ function AccountRecoveryOverlay({
 }) {
   const recovery = useSyncExternalStore(subscribeAccountRecovery, getAccountRecovery);
   const location = useLocation();
-  const navigate = useNavigate();
-  const currentLocation = useRef(location);
-  currentLocation.current = location;
   const dismiss = useCallback(() => {
     if (getAccountRecovery() === recovery) setAccountRecovery(undefined);
   }, [recovery]);
@@ -725,23 +738,7 @@ function AccountRecoveryOverlay({
     if (obsolete) dismiss();
   }, [obsolete, dismiss]);
   if (!summary || obsolete || summary.account === shown) return null;
-  return (
-    <AccountProblem
-      key={recovery?.seq}
-      summary={summary}
-      dismiss={dismiss}
-      onRemoved={() => {
-        const here = currentLocation.current;
-        if (here.key !== location.key || getAccountRecovery() !== recovery) return;
-        dismiss();
-        const username = summary.userId && getMxIdLocalPart(summary.userId);
-        const path = summary.homeserver
-          ? getAddAccountViewPath(here, 'login', summary.homeserver, username ? { username } : {})
-          : getAddAccountPath(here);
-        navigate(path);
-      }}
-    />
-  );
+  return <AccountProblem key={recovery?.seq} summary={summary} dismiss={dismiss} />;
 }
 
 type ClientRootProps = {

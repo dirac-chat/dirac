@@ -57,7 +57,13 @@ export const takeAccountStorage = (
   if (!storage) return () => undefined;
   const taken = new Map<string, string>();
   try {
-    accountStorageKeys(account).forEach((key) => {
+    const draftOwner = `${JSON.stringify(account)} `;
+    const drafts = Object.keys(storage).filter(
+      (key) =>
+        key.startsWith(`dirac.draft.text:${draftOwner}`) ||
+        key.startsWith(`dirac.draft.reply:${draftOwner}`)
+    );
+    [...accountStorageKeys(account), ...drafts].forEach((key) => {
       const value = storage.getItem(key);
       if (value === null) return;
       taken.set(key, value);

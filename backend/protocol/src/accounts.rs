@@ -58,6 +58,10 @@ pub struct AccountSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub why_ended: Option<WhyEnded>,
+    /// Prior generations whose local work belongs to this replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub replaced_sign_ins: Option<Vec<String>>,
     /// Set from the moment the deletion of what this device stored for the
     /// account's sign-in (a sign-out, a removal, a sign-in that failed) is
     /// recorded until all of it is gone. Nothing signs in on the slot, nor
@@ -184,6 +188,28 @@ pub struct BeginLoginParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub attempt: Option<String>,
+    /// The ended sign-in this attempt can replace after authenticating the
+    /// same user. The blank attempt owns its own slot until then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub resume: Option<ResumeLogin>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeLogin {
+    pub slot: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sign_in: Option<String>,
+}
+
+/// Confirms a matching session returned by the authentication command.
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmRecoveryParams {
+    pub pending: String,
+    pub attempt: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

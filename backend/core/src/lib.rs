@@ -653,11 +653,19 @@ impl Inner {
                 self.app.dismiss_sessions_left(&dismiss.told).await?,
             ),
             Request::AccountsBeginLogin(p) => {
-                let slot = self.app.begin_login(p.attempt).await?;
+                let slot = self.app.begin_login_for(p.attempt, p.resume).await?;
                 self.start_account(&slot, false);
                 reply::<AccountsBeginLogin>(BeginLogin {
                     account: pending_key(&slot),
                 })
+            }
+            Request::AccountsConfirmRecovery(p) => {
+                let takeover = self.app.confirm_recovery(p).await?;
+                let account = self.start_account(&takeover.slot, false);
+                account.apply_takeover(&takeover).await?;
+                self.app.finish_takeover(&takeover.slot, &takeover).await?;
+                self.accounts.lock().unwrap().remove(&takeover.source);
+                reply::<dirac_protocol::AccountsConfirmRecovery>(takeover.sign_in)
             }
             Request::AccountsRemove(p) => {
                 let slot = slot

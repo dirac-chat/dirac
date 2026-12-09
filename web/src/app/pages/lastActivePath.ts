@@ -1,3 +1,4 @@
+import { onSignInRecovered } from '../state/signIns';
 import { toCurrentAppPath } from './pathCompat';
 
 const lastActivePathKey = (account: string): string => `last_active_path:${account}`;
@@ -63,3 +64,10 @@ export const adoptLegacyLastActivePath = (account: string): void => {
   }
   localStorage.removeItem(LEGACY_LAST_ACTIVE_PATH_KEY);
 };
+
+onSignInRecovered(({ account, previous, signIn }) => {
+  const saved = readStored(account);
+  if (saved?.signIn && previous.includes(saved.signIn)) {
+    setLastActivePath(account, saved.path, signIn);
+  }
+});

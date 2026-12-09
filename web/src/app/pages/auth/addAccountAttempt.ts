@@ -1,4 +1,4 @@
-import type { AccountSummary } from '../../../backend/protocol.gen';
+import type { AccountSummary, ResumeLogin } from '../../../backend/protocol.gen';
 import type { AppBackend } from '../../state/backend';
 import { isLoggedIn } from '../../state/backend';
 import { CanceledSignIn } from './canceledSignIn';
@@ -265,7 +265,7 @@ export class AddAccountAttempt {
 
   private readonly backend: AppBackend;
 
-  constructor(backend: AppBackend) {
+  constructor(backend: AppBackend, private readonly recovery?: ResumeLogin) {
     this.backend = backend;
   }
 
@@ -274,7 +274,10 @@ export class AddAccountAttempt {
     if (!this.key) {
       const token = crypto.getRandomValues(new Uint32Array(4)).join('-');
       this.key = this.backend.client
-        .request('accounts.beginLogin', { attempt: token })
+        .request('accounts.beginLogin', {
+          attempt: token,
+          ...(this.recovery && { resume: this.recovery }),
+        })
         .then(({ account }) => {
           tokensHere.set(account, token);
           writeClaim(account, { state: 'open', at: Date.now(), token });
@@ -287,6 +290,13 @@ export class AddAccountAttempt {
       });
     }
     return this.key;
+  }
+
+  async confirmRecovery(): Promise<string> {
+    const pending = this.taken;
+    const token = pending && tokensHere.get(pending);
+    if (!pending || !token || this.canceled || isCanceled(pending)) throw new CanceledSignIn();
+    return this.backend.client.request('accounts.confirmRecovery', { pending, attempt: token });
   }
 
   /** Whether a request of this attempt is on its way, or a sign-on is awaited. */

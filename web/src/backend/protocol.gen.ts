@@ -2,7 +2,7 @@
 // Do not edit: change the Rust definitions and generate again.
 /* eslint-disable */
 
-export const PROTOCOL_VERSION = 45;
+export const PROTOCOL_VERSION = 46;
 
 export type Up =
   | { t: 'req'; id: number; account?: string; signIn?: string; method: string; params: unknown }
@@ -128,6 +128,10 @@ order: number, sync: SyncState, unread: UnreadTotals, attention?: Attention,
  */
 whyEnded?: WhyEnded,
 /**
+ * Prior generations whose local work belongs to this replacement.
+ */
+replacedSignIns?: Array<string>,
+/**
  * Set from the moment the deletion of what this device stored for the
  * account's sign-in (a sign-out, a removal, a sign-in that failed) is
  * recorded until all of it is gone. Nothing signs in on the slot, nor
@@ -234,7 +238,12 @@ export type BeginLoginParams = {
  * recorded with it: an `accounts.remove` with `abandonedLogin` and the
  * same token may end what the attempt left there, and nothing else.
  */
-attempt?: string, };
+attempt?: string,
+/**
+ * The ended sign-in this attempt can replace after authenticating the
+ * same user. The blank attempt owns its own slot until then.
+ */
+resume?: ResumeLogin, };
 
 export type CallIntent = "audio" | "video";
 
@@ -348,6 +357,11 @@ removing: boolean,
  * finishes it.
  */
 running: boolean, };
+
+/**
+ * Confirms a matching session returned by the authentication command.
+ */
+export type ConfirmRecoveryParams = { pending: string, attempt: string, };
 
 export type CreateRoomParams = {
 /**
@@ -1106,7 +1120,12 @@ switched: boolean,
  * session the login made. The backend tries again each time it
  * starts; until then the account lists a device nobody uses.
  */
-sessionLeft: boolean, };
+sessionLeft: boolean,
+/**
+ * The homeserver authenticated the ended account's user. The new
+ * session is still staged on the pending account.
+ */
+recovery?: ResumeLogin, };
 
 /**
  * `Debug` leaves the secrets out; see `redact`.
@@ -1999,6 +2018,8 @@ skipped: number,
  * Those that could not be read.
  */
 failed: number, };
+
+export type ResumeLogin = { slot: string, signIn?: string, };
 
 /**
  * A ring, as answering or declining it names it: what `incomingCalls`
@@ -3210,6 +3231,7 @@ export interface Commands {
   'app.state': { params: Empty; result: AppState };
   'app.dismissSessionsLeft': { params: DismissSessionsLeft; result: null };
   'accounts.beginLogin': { params: BeginLoginParams; result: BeginLogin };
+  'accounts.confirmRecovery': { params: ConfirmRecoveryParams; result: string };
   'accounts.remove': { params: RemoveParams; result: Removed };
   'accounts.reorder': { params: ReorderParams; result: null };
   'accounts.setLabel': { params: SetLabelParams; result: null };
@@ -3372,6 +3394,7 @@ export const COMMANDS = {
   'app.state': { scope: 'app' },
   'app.dismissSessionsLeft': { scope: 'app' },
   'accounts.beginLogin': { scope: 'app' },
+  'accounts.confirmRecovery': { scope: 'app' },
   'accounts.remove': { scope: 'app' },
   'accounts.reorder': { scope: 'app' },
   'accounts.setLabel': { scope: 'app' },

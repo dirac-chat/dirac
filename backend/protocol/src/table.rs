@@ -215,6 +215,7 @@ commands! {
 
     /// Creates a pending account for the `auth.*` commands to log in.
     "accounts.beginLogin" => AccountsBeginLogin(BeginLoginParams) -> BeginLogin, App;
+    "accounts.confirmRecovery" => AccountsConfirmRecovery(ConfirmRecoveryParams) -> String, App;
     /// Logs the account out if it can, and deletes its stores. Fails, with
     /// the account kept and marked `teardownUnfinished`, when something
     /// stored could not be deleted; removing it again finishes the job.

@@ -60,7 +60,8 @@ const hex = (text) =>
 function sessionDirectory(slot, session) {
   if (typeof session !== 'string') return undefined;
   try {
-    const { stores } = JSON.parse(session);
+    const { stores: sdkStores, recovered_search: recovered } = JSON.parse(session);
+    const stores = recovered ? recovered.stores : sdkStores;
     return typeof stores === 'string'
       ? `${ROOT}/~${hex(slot)}.${hex(stores)}`
       : `${ROOT}/${slot}`;
@@ -88,7 +89,8 @@ export async function kvSet(key, value) {
       }
       // A new sign-in has a random named store location. A restored session
       // without a key must first purge its old plaintext index in the worker.
-      if (dir !== previous && dir !== `${ROOT}/${slot}`) {
+      const recovered = dir && JSON.parse(value).recovered_search;
+      if (dir && !recovered && dir !== previous && dir !== `${ROOT}/${slot}`) {
         store.put(crypto.getRandomValues(new Uint8Array(32)), KEY + dir);
       }
     };
@@ -802,8 +804,9 @@ async function unownedIndex(dir, slot, mark) {
     const session = store.get(SESSION + slot);
     session.onsuccess = () => {
       const { accounts } = JSON.parse(registry.result ?? '{"accounts":[]}');
-      unowned = !accounts.some((account) => account.slot === slot) ||
-        sessionDirectory(slot, session.result) !== dir;
+      const account = accounts.find((entry) => entry.slot === slot);
+      const current = sessionDirectory(slot, session.result);
+      unowned = !account || (current ? current !== dir : !account.user_id || !!account.cleanup);
       if (unowned && mark) {
         store.put('1', DELETING + dir);
         store.delete(KEY + dir);

@@ -25,6 +25,19 @@ export type SignInsChange = {
   learned: boolean;
 };
 
+export type SignInRecovery = {
+  account: string;
+  signIn: string;
+  deviceId: string;
+  previous: readonly string[];
+};
+
+const recoveryListeners = new Set<(recovery: SignInRecovery) => void>();
+
+export const onSignInRecovered = (listener: (recovery: SignInRecovery) => void): void => {
+  recoveryListeners.add(listener);
+};
+
 const listeners = new Set<(change: SignInsChange) => void>();
 let last: SignInsChange | undefined;
 /** Sign-ins this view saw end: what it keeps of them is never written again. */
@@ -141,9 +154,7 @@ export const onSignInsChanged = (listener: (change: SignInsChange) => void): (()
  * ends or becomes known): what the page stored for any other sign-in is
  * left over, as from one that ended while no page was open to see it.
  */
-export const onListedSignIns = (
-  listener: (signIns: ReadonlySet<string>) => void
-): (() => void) =>
+export const onListedSignIns = (listener: (signIns: ReadonlySet<string>) => void): (() => void) =>
   onSignInsChanged(({ signInOf }) => {
     const signIns = [...signInOf.values()];
     if (signIns.some((signIn) => signIn === undefined)) return;
@@ -160,9 +171,16 @@ export const watchSignIns = (
 ): (() => void) => {
   // The sign-in on each slot.
   let known: Map<string, EndedSignIn> | undefined;
+  const recovered = new Set<string>();
   const check = () => {
     const now = new Map<string, EndedSignIn>();
     accounts().forEach((summary) => {
+      const { account, deviceId, replacedSignIns, signIn } = summary;
+      if (signIn && deviceId && replacedSignIns?.length && !recovered.has(signIn)) {
+        const recovery = { account, signIn, deviceId, previous: replacedSignIns };
+        recoveryListeners.forEach((listener) => listener(recovery));
+        recovered.add(signIn);
+      }
       if (summary.phase !== 'pending') {
         const entry: EndedSignIn = { account: summary.account, slot: summary.slot };
         if (summary.signIn) entry.signIn = summary.signIn;

@@ -146,6 +146,11 @@ pub struct LoggedIn {
     /// starts; until then the account lists a device nobody uses.
     #[serde(default)]
     pub session_left: bool,
+    /// The homeserver authenticated the ended account's user. The new
+    /// session is still staged on the pending account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub recovery: Option<crate::accounts::ResumeLogin>,
 }
 
 /// The result of a registration.

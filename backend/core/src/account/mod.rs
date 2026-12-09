@@ -117,6 +117,7 @@ pub use auth::{
     end_unended, erase, has_unended, located, purge_unsafe_notes, stored_never_reached,
     stranded_key,
 };
+pub(crate) use auth::{install_takeover, staged_recovery_proof};
 
 /// What an account needs from the registry that lists it: the registry
 /// decides which slot an MXID names, and names one slot at most.
@@ -148,6 +149,9 @@ pub trait Claims: matrix_sdk::SendOutsideWasm + matrix_sdk::SyncOutsideWasm + 's
 pub enum Claim {
     /// The slot is the user's.
     Made,
+    /// The same user authenticated on a recovery attempt. Its session
+    /// stays staged until the sign-in flow confirms the handoff.
+    RecoveryStaged(dirac_protocol::accounts::ResumeLogin),
     /// Another account on this device is the user, signed in: the login
     /// switches to it, and its own session is not used.
     Existing { device_id: Option<String> },
@@ -889,6 +893,7 @@ impl AccountBackend {
             unread: UnreadTotals::default(),
             attention: None,
             why_ended: None,
+            replaced_sign_ins: None,
             cleaning: None,
         };
         let lifecycle = Arc::new(tokio::sync::Mutex::new(()));
@@ -1330,6 +1335,11 @@ impl AccountBackend {
         let inner = self.inner.clone();
         let bound = inner.bind(sign_in);
         async move { inner.bound(&bound).await?.local_media(&media_id).await }
+    }
+
+    pub async fn apply_takeover(&self, takeover: &crate::app::Takeover) -> Result<()> {
+        self.begin();
+        self.inner.apply_takeover(takeover).await
     }
 
     /// Stops syncing. The stores stay. A restore or a login under way ends

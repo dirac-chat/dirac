@@ -138,7 +138,7 @@ const entryOf = (record: JournalRecord): MediaOutboxEntry => ({
   draftThreadId: record.draftThreadId,
   createdAt: record.createdAt,
   restored: true,
-  status: 'preparing',
+  status: record.recovered ? 'failed' : 'preparing',
   issued: record.issued,
   txnIds: record.txnIds,
   journal: 'written',
@@ -272,7 +272,7 @@ export function OutboxManager() {
     const leave = (entryId: string) => {
       release(entryId);
       finished.add(entryId);
-      chain(entryId, () => deleteJournalRecord(account, entryId)).then(() =>
+      chain(entryId, () => deleteJournalRecord(account, entryId, signIn)).then(() =>
         announceSubmissions(account)
       );
       const progress = directs.get(entryId);
@@ -484,7 +484,7 @@ export function OutboxManager() {
           patchEntry(entry.id, { issued: index + 1 });
           const issued = index + 1;
           chain(entry.id, async () => {
-            if (!finished.has(entry.id)) await markJournalIssued(account, entry.id, issued);
+            if (!finished.has(entry.id)) await markJournalIssued(account, entry.id, issued, signIn);
           });
         }
         if (!disposed) {
@@ -621,7 +621,7 @@ export function OutboxManager() {
           if (disposed) return;
           const done = records.filter((record) => record.issued >= record.txnIds.length);
           done.forEach((record) => {
-            deleteJournalRecord(account, record.entryId).catch(journalError);
+            deleteJournalRecord(account, record.entryId, signIn).catch(journalError);
           });
           // Never this run's own entries, under way or just done.
           const left = records.filter(

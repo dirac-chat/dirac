@@ -86,6 +86,9 @@ struct StoredSession {
     /// one a login left part way: it is ended, never used.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     staged: bool,
+    /// Search storage stays in the generation where the account built it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovered_search: Option<RecoveredSearch>,
 }
 
 impl StoredSession {
@@ -871,6 +874,150 @@ async fn delete_own_stores(
     .await
 }
 
+pub(crate) async fn staged_recovery_proof(host: &dyn Host, slot: &str) -> Result<(String, String)> {
+    let stored = host
+        .load(&format!("session/{slot}"))
+        .await
+        .context("reading the staged replacement")?
+        .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+        .filter(|stored| stored.staged)
+        .ok_or_else(|| BackendError::not_found("no staged replacement session"))?;
+    let StoredAuth::Matrix(session) = stored.auth;
+    let sign_in = stored
+        .sign_in
+        .ok_or_else(|| BackendError::not_found("the staged sign-in is missing"))?;
+    Ok((sign_in, session.meta.user_id.to_string()))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveredSearch {
+    stores: Option<String>,
+    previous_owner: String,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct RecoveryLineage {
+    sign_in: String,
+    replaced: Vec<String>,
+}
+
+fn recovery_lineage_key(slot: &str) -> String {
+    format!("recovery-lineage/{slot}")
+}
+
+async fn recovery_lineage(host: &dyn Host, slot: &str) -> Result<RecoveryLineage> {
+    Ok(host
+        .load(&recovery_lineage_key(slot))
+        .await
+        .context("reading the replacement sign-in lineage")?
+        .map(|json| serde_json::from_str(&json).context("reading the replacement sign-in lineage"))
+        .transpose()?
+        .unwrap_or_default())
+}
+
+fn retained_stores_key(slot: &str) -> String {
+    format!("retained-stores/{slot}")
+}
+
+/// Installs only a session whose generation was committed by the
+/// registry. Its staged token is copied into a fresh SDK store generation.
+/// A retry can see the destination already installed, even if the source
+/// was cleared before the registry could finish.
+pub(crate) async fn install_takeover(
+    host: &dyn Host,
+    slot: &str,
+    takeover: &crate::app::Takeover,
+) -> Result<()> {
+    let source_key = format!("session/{}", takeover.source);
+    let target_key = format!("session/{slot}");
+    let _source_writer = session_writer(host, &takeover.source).lock_owned().await;
+    let _target_writer = session_writer(host, slot).lock_owned().await;
+    let current = host
+        .load(&target_key)
+        .await
+        .context("reading the previous session")?
+        .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+    if !current.as_ref().is_some_and(|session| {
+        !session.staged && session.sign_in.as_deref() == Some(&takeover.sign_in)
+    }) {
+        let conflict = || BackendError::new(ErrorCode::Conflict, "the recovery session changed");
+        if current
+            .as_ref()
+            .and_then(|session| session.sign_in.as_ref())
+            != takeover.previous_sign_in.as_ref()
+        {
+            return Err(conflict());
+        }
+        let mut replacement = host
+            .load(&source_key)
+            .await
+            .context("reading the staged replacement")?
+            .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+            .filter(|session| {
+                session.staged && session.sign_in.as_deref() == Some(&takeover.sign_in)
+            })
+            .ok_or_else(conflict)?;
+        let StoredAuth::Matrix(session) = &replacement.auth;
+        if session.meta.user_id.as_str() != takeover.user_id {
+            return Err(conflict());
+        }
+        if let Some(current) = &current {
+            let StoredAuth::Matrix(previous) = &current.auth;
+            let stores = current
+                .recovered_search
+                .as_ref()
+                .map_or_else(|| current.stores.clone(), |binding| binding.stores.clone());
+            replacement.recovered_search = Some(RecoveredSearch {
+                stores,
+                previous_owner: format!("{} {}", previous.meta.user_id, previous.meta.device_id),
+            });
+        }
+        if replacement.recovered_search.is_none()
+            && let Some(previous) = &takeover.previous_generation
+        {
+            replacement.recovered_search = Some(RecoveredSearch {
+                stores: Some(Stores::name_for(previous)),
+                previous_owner: format!("{} ", takeover.user_id),
+            });
+        }
+        let mut lineage = recovery_lineage(host, slot).await?;
+        if lineage.sign_in != takeover.sign_in {
+            lineage.sign_in.clone_from(&takeover.sign_in);
+            if let Some(previous) = takeover
+                .previous_sign_in
+                .as_ref()
+                .or(takeover.previous_generation.as_ref())
+            {
+                lineage.replaced.insert(0, previous.clone());
+            }
+            let json = serde_json::to_string(&lineage).context("recording the sign-in handoff")?;
+            host.save(&recovery_lineage_key(slot), &json)
+                .await
+                .context("recording the sign-in handoff")?;
+        }
+        replacement.staged = false;
+        host.save(&retained_stores_key(slot), "1")
+            .await
+            .context("protecting the previous stores")?;
+        host.set_media_session(slot, takeover.previous_sign_in.as_deref(), None)
+            .await
+            .context("withdrawing the previous media session")?;
+        host.remove(&super::pushers::record_key(slot))
+            .await
+            .context("forgetting the previous push registration")?;
+        let json =
+            serde_json::to_string(&replacement).context("storing the replacement session")?;
+        host.save(&target_key, &json)
+            .await
+            .context("storing the replacement session")?;
+    }
+    host.remove(&source_key)
+        .await
+        .context("clearing the staged replacement")?;
+    Ok(())
+}
+
 /// Whether `stored`, the session stored for a slot, is one `cleanup` may
 /// end and delete: that of its sign-in, or any for a cleanup of the whole
 /// slot. A session of another sign-in is left alone.
@@ -1065,6 +1212,12 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
             .context("deleting the account's stores")?;
     }
     if cleanup.ends == Ends::Removed {
+        host.remove(&retained_stores_key(slot))
+            .await
+            .context("forgetting retained stores")?;
+        host.remove(&recovery_lineage_key(slot))
+            .await
+            .context("forgetting the sign-in handoff")?;
         host.remove(&stranded_key(slot))
             .await
             .context("removing the account")?;
@@ -1573,6 +1726,7 @@ impl Inner {
                 sign_in
             }
         };
+        let lineage = recovery_lineage(self.host.as_ref(), &self.slot).await?;
         // Shown while the stores open, which can take a moment.
         let StoredAuth::Matrix(session) = &stored.auth;
         self.update_summary(|s| {
@@ -1581,6 +1735,9 @@ impl Inner {
             s.device_id = Some(session.meta.device_id.to_string());
             s.homeserver = Some(stored.homeserver.clone());
             s.sign_in = Some(sign_in.clone());
+            if lineage.sign_in == sign_in {
+                s.replaced_sign_ins = Some(lineage.replaced.clone());
+            }
         });
         if self.clear_unfinished().await {
             // A clear of the cache stopped past its point of no return: it is
@@ -1603,6 +1760,59 @@ impl Inner {
         Ok(())
     }
 
+    pub(super) async fn apply_takeover(
+        self: &Arc<Self>,
+        takeover: &crate::app::Takeover,
+    ) -> Result<()> {
+        let _turn = self.lifecycle.lock().await;
+        if let Some(error) = self.closing.borrow().error() {
+            return Err(error);
+        }
+        let authorized = crate::app::stored_takeover(self.host.as_ref(), &self.slot).await?;
+        if authorized.as_ref() != Some(takeover) {
+            return Err(BackendError::new(
+                ErrorCode::Conflict,
+                "the replacement session is no longer authorized",
+            ));
+        }
+        let phase = self.phase.borrow().clone();
+        if let Phase::Active(active) = &phase {
+            if active.sign_in == takeover.sign_in {
+                return Ok(());
+            }
+            if !super::stop_sync(&active.sync).await {
+                return Err(BackendError::new(
+                    ErrorCode::Timeout,
+                    "the previous session did not stop",
+                ));
+            }
+            active.client.send_queue().set_enabled(false).await;
+        }
+        self.phase.send_replace(Phase::Starting);
+        self.update_summary(|summary| summary.phase = AccountPhase::Restoring);
+        if let Phase::Active(active) = phase {
+            self.finish_commands(super::cache::COMMANDS_PATIENCE).await;
+            active.stop_tasks_and_writes().await;
+            active.search.close().await;
+        }
+        let result = async {
+            install_takeover(self.host.as_ref(), &self.slot, takeover).await?;
+            let json = self
+                .host
+                .load(&self.session_key())
+                .await
+                .context("reading the replacement session")?
+                .ok_or_else(|| BackendError::not_found("the replacement session is missing"))?;
+            let stored = serde_json::from_str(&json).context("reading the replacement session")?;
+            self.restore_stored(stored).await
+        }
+        .await;
+        if let Err(error) = &result {
+            self.start_failed(error, false);
+        }
+        result
+    }
+
     /// Deletes the stores of the slot that `stored`, its stored session,
     /// does not name: all of them for a slot without one. They are what
     /// earlier logins left: a login that failed, or a logout whose
@@ -1612,7 +1822,14 @@ impl Inner {
     /// find there the stores of a login that another backend is making and
     /// has not stored the session of yet. What it leaves is never opened.
     async fn clear_leftovers(&self, stored: Option<&StoredSession>) -> Result<()> {
-        if !self.host.runs_slots_alone() {
+        if !self.host.runs_slots_alone()
+            || self
+                .host
+                .load(&retained_stores_key(&self.slot))
+                .await
+                .context("checking for retained account stores")?
+                .is_some()
+        {
             return Ok(());
         }
         within_limit(
@@ -2142,6 +2359,7 @@ impl Inner {
             device_id: session.meta.device_id.to_string(),
             switched: false,
             session_left: false,
+            recovery: None,
         };
         // The sign-in: its ID names the claim, the stores and the session
         // record, so that nothing done for it below can touch what another
@@ -2157,6 +2375,7 @@ impl Inner {
             stores: Some(stores.clone()),
             sign_in: Some(sign_in.clone()),
             staged: true,
+            recovered_search: None,
         };
         let saved = match serde_json::to_string(&staged) {
             Ok(json) => self
@@ -2177,6 +2396,15 @@ impl Inner {
             .await
         {
             Ok(Claim::Made) => {}
+            Ok(Claim::RecoveryStaged(recovery)) => {
+                return Ok((
+                    LoggedIn {
+                        recovery: Some(recovery),
+                        ..logged_in
+                    },
+                    None,
+                ));
+            }
             Ok(Claim::Existing { device_id }) => {
                 // The device has the account: this slot stays a blank
                 // login, and the session made for it is not kept.
@@ -2324,6 +2552,7 @@ impl Inner {
             stores: None,
             sign_in: None,
             staged: false,
+            recovered_search: None,
         };
         let recorded = keep_unended(self.host.as_ref(), &self.slot, stored.clone())
             .await
@@ -2425,6 +2654,7 @@ impl Inner {
                 stores,
                 sign_in: Some(sign_in.clone()),
                 staged: false,
+                recovered_search: current.and_then(|stored| stored.recovered_search),
             };
             let json = serde_json::to_string(&stored).context("storing the session")?;
             host.save(&key, &json)
@@ -2524,6 +2754,17 @@ impl Inner {
         let verifications = verification::Verifications::new(devices_changed.clone());
         verifications.listen(&client);
 
+        let recovery = self
+            .host
+            .load(&self.session_key())
+            .await
+            .context("reading the search index binding")?
+            .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok())
+            .filter(|stored| stored.sign_in.as_deref() == Some(&sign_in))
+            .and_then(|stored| stored.recovered_search);
+        let search_stores = recovery
+            .as_ref()
+            .map_or(stores.as_deref(), |binding| binding.stores.as_deref());
         let active = Arc::new(Active {
             client: client.clone(),
             sync: Arc::new(sync),
@@ -2576,14 +2817,15 @@ impl Inner {
                 ),
             )),
             rings: Default::default(),
-            search: super::search::SearchIndex::open(
+            search: super::search::SearchIndex::open_with_previous(
                 &self.host,
                 &self
                     .host
-                    .store_location(&self.slot, Stores::named(stores.as_deref())),
+                    .store_location(&self.slot, Stores::named(search_stores)),
                 super::search::owner_of(&client),
-                fresh,
+                fresh && recovery.is_none(),
                 Some(client.clone()),
+                recovery.map(|binding| binding.previous_owner),
             ),
             emoji: Default::default(),
             own_typing: Default::default(),
@@ -2953,6 +3195,7 @@ impl Inner {
                 unread: Default::default(),
                 attention: None,
                 why_ended: None,
+                replaced_sign_ins: None,
                 cleaning: None,
             };
         });
@@ -3042,6 +3285,7 @@ impl Inner {
                 stores: None,
                 sign_in: Some(active.sign_in.clone()),
                 staged: false,
+                recovered_search: None,
             });
         let recorded = match &stored {
             Some(stored) => keep_unended(self.host.as_ref(), &self.slot, stored.clone())
@@ -3275,6 +3519,7 @@ impl Inner {
                 stores: stored.stores.clone(),
                 sign_in: Some(sign_in.clone()),
                 staged: false,
+                recovered_search: stored.recovered_search.clone(),
             };
             let Ok(json) = serde_json::to_string(&kept) else {
                 break Err((client, "could not store the session: nothing was cleared"));
@@ -5070,6 +5315,7 @@ pub(super) mod tests {
             stores: None,
             sign_in: None,
             staged: false,
+            recovered_search: None,
         }
     }
 
@@ -5596,6 +5842,7 @@ pub(super) mod tests {
             stores: Some(Stores::name_for(sign_in)),
             sign_in: Some(sign_in.to_owned()),
             staged,
+            recovered_search: None,
             ..stored_session(homeserver, &sign_in.to_ascii_uppercase())
         }
     }

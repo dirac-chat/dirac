@@ -27,6 +27,7 @@ import { AuthServerProvider } from '../../hooks/useAuthServer';
 import { navigateAfterModalHistory } from '../../hooks/useModalHistoryClose';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
 import { SwitchOutcome, useSwitchAccount } from '../../hooks/useSwitchAccount';
+import { getLastActivePath } from '../lastActivePath';
 import { AppBackend, isLoggedIn, pickActiveAccount, waitForAccount } from '../../state/backend';
 import { tellAlreadySignedIn } from '../../utils/alreadySignedIn';
 import { stopPropagation } from '../../utils/keyboard';
@@ -34,6 +35,7 @@ import { mobileOrTablet } from '../../utils/user-agent';
 import {
   AddAccountView,
   addAccountServer,
+  addAccountRecovery,
   addAccountView,
   getAddAccountPath,
   getAddAccountViewPath,
@@ -184,7 +186,8 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   }, [stale, navigate]);
 
   const attempt = useRef<AddAccountAttempt | undefined>(undefined);
-  if (!attempt.current) attempt.current = new AddAccountAttempt(backend);
+  if (!attempt.current)
+    attempt.current = new AddAccountAttempt(backend, addAccountRecovery(location.search));
   // Bumped for each new attempt: the pages start again on its slot.
   const [generation, setGeneration] = useState(0);
   // Single sign-on in its own window comes back with a token for one
@@ -198,7 +201,10 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   }, []);
   const renew = useCallback(() => {
     giveUp();
-    attempt.current = new AddAccountAttempt(backend);
+    attempt.current = new AddAccountAttempt(
+      backend,
+      addAccountRecovery(latestLocation.current.search)
+    );
     setGeneration((n) => n + 1);
     setSsoToken(undefined);
   }, [backend, giveUp]);
@@ -331,13 +337,19 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
   latest.current = { switchTo, navigate };
   const openingFor = useRef<string | undefined>(undefined);
   const openAccount = useCallback(
-    ({ account, switched, sessionLeft }: SignedIn) => {
+    ({ account, switched, sessionLeft, recovery }: SignedIn) => {
       const mine = attempt.current;
       if (!mine || mine.canceled || openingFor.current === account) return;
       openingFor.current = account;
       setFailure(undefined);
       const run = async () => {
-        if (!switched) {
+        let restored: string | undefined;
+        if (recovery) {
+          opening.current = true;
+          const signIn = await mine.confirmRecovery();
+          await waitForAccount(backend, account, signIn);
+          restored = getLastActivePath(account, signIn);
+        } else if (!switched) {
           // The account list names the account by its user a moment after
           // the sign-in answered (the account's worker answers, the list
           // comes from another): waited for, never taken for a sign-in of
@@ -365,7 +377,9 @@ function AddAccountDialog({ view, backend, shown: stillShown }: DialogProps) {
         // dialog's own pages were.
         const where = await backOverDialog();
         const outcome = await latest.current
-          .switchTo(account, { kind: 'home' }, { replace: where === 'first' })
+          .switchTo(account, restored ? { kind: 'path', path: restored } : { kind: 'home' }, {
+            replace: where === 'first',
+          })
           .catch(
             (error: unknown): SwitchOutcome => ({
               status: 'failed',

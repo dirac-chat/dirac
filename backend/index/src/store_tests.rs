@@ -2090,6 +2090,54 @@ fn an_index_is_its_owners_alone() {
 }
 
 #[test]
+fn replacing_a_device_preserves_indexed_messages() {
+    let dir = std::env::temp_dir().join(format!("dirac-index-rebind-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("search.sqlite3");
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    let previous = "@owner:test FIRST";
+    let next = "@owner:test SECOND";
+    assert!(index.claim(previous).unwrap());
+    apply(
+        &mut index,
+        vec![
+            Change::Message(message("$known", ROOM, ALICE, 1, "lighthouse")),
+            Change::Message(message("$other", ROOM, ALICE, 2, "harbor")),
+        ],
+    );
+    let all = filter("");
+    let known = filter("lighthouse");
+    let before = index.count(&all).unwrap();
+    assert_eq!(before, 2);
+    assert!(!index.rebind(previous, "@other:test THIRD").unwrap());
+    assert!(!index.rebind("@owner:test THIRD", next).unwrap());
+    for _ in 0..2 {
+        assert_eq!(
+            index
+                .handle(Op::Rebind {
+                    previous: previous.to_owned(),
+                    owner: next.to_owned(),
+                })
+                .unwrap(),
+            Reply::Owned(true)
+        );
+    }
+    drop(index);
+
+    let mut index = Index::open(&path, Journal::Wal).unwrap();
+    assert!(index.claim(next).unwrap());
+    assert!(!index.claim(previous).unwrap());
+    assert_eq!(index.count(&all).unwrap(), before);
+    assert_eq!(find(&index, known.clone()), ids(&["$known"]));
+    assert!(!index.rebind("@other:test ", "@owner:test THIRD").unwrap());
+    assert!(index.rebind("@owner:test ", "@owner:test THIRD").unwrap());
+    assert_eq!(index.count(&all).unwrap(), before);
+    assert_eq!(find(&index, known), ids(&["$known"]));
+    drop(index);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn what_was_read_before_a_room_was_cut_stays_out() {
     let mut index = Index::in_memory().unwrap();
     let cuts = |index: &mut Index| match index.handle(Op::Cuts).unwrap() {

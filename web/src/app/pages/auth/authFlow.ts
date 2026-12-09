@@ -1,3 +1,4 @@
+import type { ResumeLogin } from '../../../backend/protocol.gen';
 import { createContext, useContext } from 'react';
 import type { HashRouterConfig } from '../../hooks/useClientConfig';
 import {
@@ -12,6 +13,7 @@ import { rememberSsoAttempt } from './login/ssoAttempt';
 
 /** An account a login or registration signed in, or switched to. */
 export type SignedIn = {
+  recovery?: ResumeLogin;
   account: string;
   /** The account was signed in on this device already. */
   switched: boolean;

@@ -4,6 +4,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
+
 ## [v2.0.0-alpha.4] - 2026-12-08
 
 - Devices shows how many message keys could not be loaded from a completed backup restore. Done dismisses the Message Keys warning.

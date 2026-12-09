@@ -181,7 +181,7 @@ export const usablePendingAccount = async (
  * login for the next.
  */
 const loggedIn = (result: LoggedIn): LoggedIn => {
-  if (!result.switched) {
+  if (!result.switched && !result.recovery) {
     pendingAccountUsed();
     // A new session: the texts of an account removed before are kept again.
     accountSignedIn(result.account);
@@ -381,13 +381,14 @@ export const loginWithSsoInApp = async (
  * say. In Add Account the dialog opens the account itself (`AuthFlow`).
  */
 export const useLoginComplete = (
-  done?: Pick<LoggedIn, 'account' | 'switched'> & { sessionLeft?: boolean },
+  done?: Pick<LoggedIn, 'account' | 'switched' | 'recovery'> & { sessionLeft?: boolean },
   ssoAttempt?: string
 ): string | undefined => {
   const navigate = useNavigate();
   const backend = useAppBackend();
   const account = done?.account;
   const switched = done?.switched ?? false;
+  const recovery = done?.recovery;
   const sessionLeft = done?.sessionLeft ?? false;
   const [switchFailure, setSwitchFailure] = useState<string>();
   const { openAccount } = useAuthFlow();
@@ -396,7 +397,7 @@ export const useLoginComplete = (
     setSwitchFailure(undefined);
     if (!account) return undefined;
     if (openAccount) {
-      openAccount({ account, switched, sessionLeft, ssoAttempt });
+      openAccount({ account, switched, sessionLeft, ssoAttempt, recovery });
       return undefined;
     }
     let alive = true;
@@ -443,6 +444,6 @@ export const useLoginComplete = (
     return () => {
       alive = false;
     };
-  }, [account, switched, sessionLeft, backend, navigate, ssoAttempt, openAccount]);
+  }, [account, switched, sessionLeft, backend, navigate, ssoAttempt, openAccount, recovery]);
   return switchFailure;
 };

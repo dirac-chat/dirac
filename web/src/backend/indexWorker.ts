@@ -207,7 +207,11 @@ async function access<T>(
           if (abandoned.result !== undefined || typeof session.result !== 'string') {
             throw new Refused('the account has no session');
           }
-          const { stores } = JSON.parse(session.result) as { stores?: unknown };
+          const { stores: sdkStores, recovered_search: recovered } = JSON.parse(session.result) as {
+            stores?: unknown;
+            recovered_search?: { stores?: unknown };
+          };
+          const stores = recovered ? recovered.stores : sdkStores;
           const own = typeof stores === 'string' ? `dirac-${slot}:${stores}` : `dirac-${slot}`;
           if (own !== location || indexDirectory(location) !== dir) {
             throw new Refused('another login runs');

@@ -27,7 +27,7 @@ use dirac_index::model::{Op, Reply};
 use dirac_protocol::{
     AccountsBeginLogin, AccountsRemove, AccountsReorder, AccountsSetActive, AccountsSetLabel,
     AppDismissSessionsLeft, AppGetState, AppHello, BackendError, Capability, Command, Down,
-    HostKind, Request, Scope, Subscribe, Up,
+    ErrorCode, HostKind, Request, Scope, Subscribe, Up,
     accounts::{AccountSummary, BeginLogin, RemoveParams, Removed},
     search::IndexUnavailable,
 };
@@ -460,11 +460,17 @@ enum Bus {
     /// The hub started: accounts announce themselves again.
     Hello,
     /// An account's current summary.
-    Summary { summary: AccountSummary },
+    Summary {
+        summary: AccountSummary,
+    },
     /// The hub removes an account; its worker wipes itself.
-    Wipe { slot: String },
+    Wipe {
+        slot: String,
+    },
     /// The account's worker took the `Wipe` up.
-    Wiping { slot: String },
+    Wiping {
+        slot: String,
+    },
     /// How the wipe went: the account is kept if it failed.
     Wiped {
         slot: String,
@@ -472,6 +478,14 @@ enum Bus {
         error: Option<BackendError>,
         #[serde(default)]
         session_ended: bool,
+    },
+    InstallTakeover {
+        takeover: dirac_core::app::Takeover,
+    },
+    TakeoverInstalled {
+        slot: String,
+        sign_in: String,
+        error: Option<BackendError>,
     },
     /// An account asks the hub to record which user it is signed in as,
     /// for one login.
@@ -523,6 +537,8 @@ enum Bus {
         error: Option<BackendError>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         existing: Option<Existing>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recovery: Option<dirac_protocol::accounts::ResumeLogin>,
     },
 }
 
@@ -537,16 +553,18 @@ struct Existing {
 impl Bus {
     /// The hub's answer to a claim or a release.
     fn claimed(slot: String, nonce: u32, answer: Result<Claim, BackendError>) -> Self {
-        let (error, existing) = match answer {
-            Ok(Claim::Made) => (None, None),
-            Ok(Claim::Existing { device_id }) => (None, Some(Existing { device_id })),
-            Err(error) => (Some(error), None),
+        let (error, existing, recovery) = match answer {
+            Ok(Claim::Made) => (None, None, None),
+            Ok(Claim::RecoveryStaged(recovery)) => (None, None, Some(recovery)),
+            Ok(Claim::Existing { device_id }) => (None, Some(Existing { device_id }), None),
+            Err(error) => (Some(error), None, None),
         };
         Bus::Claimed {
             slot,
             nonce,
             error,
             existing,
+            recovery,
         }
     }
 }
@@ -684,6 +702,7 @@ impl Channel {
 }
 
 struct Hub {
+    takeovers: RefCell<HashMap<String, oneshot::Sender<Result<(), BackendError>>>>,
     host: Arc<dyn Host>,
     app: Arc<AppBackend>,
     channel: RefCell<Option<Channel>>,
@@ -1077,20 +1096,37 @@ fn start_account(host: Arc<dyn Host>, slot: &str, build: &str) -> Role {
                     }
                 });
             }
+            Bus::InstallTakeover { takeover } if takeover.slot == account.slot() => {
+                let (account, channel) = (account.clone(), channel.clone());
+                spawn(async move {
+                    let error = account.apply_takeover(&takeover).await.err();
+                    if let Some(channel) = channel.upgrade() {
+                        channel.post(&Bus::TakeoverInstalled {
+                            slot: takeover.slot,
+                            sign_in: takeover.sign_in,
+                            error,
+                        });
+                    }
+                });
+            }
             Bus::Claimed {
                 slot,
                 nonce,
                 error,
                 existing,
+                recovery,
             } if slot == account.slot() => {
                 claims.answered(
                     nonce,
-                    match (error, existing) {
-                        (Some(error), _) => Err(error),
-                        (None, Some(Existing { device_id })) => {
+                    match (error, existing, recovery) {
+                        (Some(error), _, _) => Err(error),
+                        (None, _, Some(recovery)) => {
+                            Ok(Answer::Claim(Claim::RecoveryStaged(recovery)))
+                        }
+                        (None, Some(Existing { device_id }), None) => {
                             Ok(Answer::Claim(Claim::Existing { device_id }))
                         }
-                        (None, None) => Ok(Answer::Claim(Claim::Made)),
+                        (None, None, None) => Ok(Answer::Claim(Claim::Made)),
                     },
                 );
             }
@@ -1224,6 +1260,7 @@ impl Hub {
             spawn(async move { sweep(host.as_ref(), &app).await });
         }
         let hub = Rc::new(Hub {
+            takeovers: RefCell::new(HashMap::new()),
             host,
             app,
             channel: RefCell::new(None),
@@ -1333,6 +1370,16 @@ impl Hub {
                         });
                     });
                 }
+                Bus::TakeoverInstalled {
+                    slot: _,
+                    sign_in,
+                    error,
+                } => {
+                    if let Some(waiter) = hub.takeovers.borrow_mut().remove(&sign_in) {
+                        let _ = waiter.send(error.map_or(Ok(()), Err));
+                    }
+                }
+                Bus::InstallTakeover { .. } => {}
                 Bus::Hello | Bus::Wipe { .. } | Bus::Claimed { .. } | Bus::Cleaning { .. } => {}
             }
         });
@@ -1529,10 +1576,41 @@ impl Hub {
             ),
             Request::AccountsBeginLogin(p) => {
                 // The tab starts the account's worker by talking to it.
-                let slot = self.app.begin_login(p.attempt).await?;
+                let slot = self.app.begin_login_for(p.attempt, p.resume).await?;
                 reply::<AccountsBeginLogin>(BeginLogin {
                     account: pending_key(&slot),
                 })
+            }
+            Request::AccountsConfirmRecovery(p) => {
+                let takeover = self.app.confirm_recovery(p).await?;
+                let (done, installed) = oneshot::channel();
+                {
+                    let mut waiting = self.takeovers.borrow_mut();
+                    if waiting.contains_key(&takeover.sign_in) {
+                        return Err(BackendError::new(
+                            ErrorCode::Conflict,
+                            "the replacement login is already starting",
+                        ));
+                    }
+                    waiting.insert(takeover.sign_in.clone(), done);
+                }
+                self.post(&Bus::InstallTakeover {
+                    takeover: takeover.clone(),
+                });
+                let result = matrix_sdk::timeout::timeout(installed, Duration::from_secs(30)).await;
+                self.takeovers.borrow_mut().remove(&takeover.sign_in);
+                result
+                    .map_err(|_| {
+                        BackendError::new(
+                            ErrorCode::Timeout,
+                            "the account did not install its replacement session",
+                        )
+                    })?
+                    .map_err(|_| {
+                        BackendError::internal("installing the replacement session stopped")
+                    })??;
+                self.app.finish_takeover(&takeover.slot, &takeover).await?;
+                reply::<dirac_protocol::AccountsConfirmRecovery>(takeover.sign_in)
             }
             Request::AccountsRemove(p) => {
                 let slot = slot
