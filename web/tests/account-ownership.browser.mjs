@@ -655,6 +655,37 @@ const run = async (context, page) => {
     }
   });
 
+  await step('Android Back dismisses recovery before an open settings editor', async () => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    try {
+      await selectNotes();
+      await notesTitle.waitFor(PATIENCE);
+      await page.getByRole('button', { name: 'More options', exact: true }).click(PATIENCE);
+      await page.getByRole('button', { name: 'Room Settings', exact: true }).click();
+      await page.getByRole('button', { name: 'General', exact: true }).click(PATIENCE);
+      await page.getByRole('button', { name: 'Edit', exact: true }).click(PATIENCE);
+      const name = page.locator('input[name="nameInput"]');
+      await name.fill('An unsaved room name');
+      await page.waitForFunction(
+        () => window.history.state?.__diracModalHistoryToken?.includes('room-settings-page'),
+        null,
+        { timeout: 5000 }
+      );
+      await holdAccount({ attention: 'loggedOut', whyEnded: note });
+      await page.evaluate(
+        (account) => window.diracSwitchAccount(account, { kind: 'notifications' }),
+        b.userId
+      );
+      await end.waitFor(PATIENCE);
+      assert.equal(await page.evaluate(() => Reflect.get(window, '__diracHandleBack')()), true);
+      await recovery.waitFor({ state: 'detached', timeout: 5000 });
+      assert.equal(await name.inputValue(), 'An unsaved room name');
+    } finally {
+      await holdAccount(null);
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
+  });
+
   console.log(results.map((line) => `CASE ${line}`).join('\n'));
   assert.deepEqual(
     results.filter((line) => !line.endsWith(': pass')),

@@ -9,26 +9,33 @@ export const setClientBackHandler = (back: () => boolean): (() => void) => {
   };
 };
 
-let overlayBack: (() => boolean) | undefined;
+const overlayBack: Array<{ back: () => boolean; beforeModalHistory: boolean }> = [];
 
 /**
- * A surface over the whole client whose history entries are addresses of
- * its own, as Add Account is: Back goes to it before the client's layout.
+ * A surface over the whole client, such as Add Account. An overlay drawn
+ * above existing dialogs handles Back before those dialogs' history.
  */
-export const setOverlayBackHandler = (back: () => boolean): (() => void) => {
-  overlayBack = back;
+export const setOverlayBackHandler = (
+  back: () => boolean,
+  { beforeModalHistory = false }: { beforeModalHistory?: boolean } = {}
+): (() => void) => {
+  const entry = { back, beforeModalHistory };
+  overlayBack.push(entry);
   return () => {
-    if (overlayBack === back) overlayBack = undefined;
+    const index = overlayBack.indexOf(entry);
+    if (index >= 0) overlayBack.splice(index, 1);
   };
 };
 
 /** Handles a committed system Back against the surface visible now. */
 export const handleAndroidBack = (): boolean => {
+  const overlay = overlayBack[overlayBack.length - 1];
+  if (overlay?.beforeModalHistory) return overlay.back();
   if (hasOpenModalHistory()) {
     window.history.back();
     return true;
   }
-  if (overlayBack) return overlayBack();
+  if (overlay) return overlay.back();
   if (clientBack) return clientBack();
   if (!hasEarlierRoute(window.history.state)) return false;
   window.history.back();

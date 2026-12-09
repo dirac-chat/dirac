@@ -393,10 +393,13 @@ function AccountProblem({
 }) {
   useEffect(() => {
     if (!dismiss) return undefined;
-    return setOverlayBackHandler(() => {
-      dismiss();
-      return true;
-    });
+    return setOverlayBackHandler(
+      () => {
+        dismiss();
+        return true;
+      },
+      { beforeModalHistory: true }
+    );
   }, [dismiss]);
   const opening = accountOpening(summary);
   let content = <SessionEnded summary={summary} onRemoved={onRemoved} />;
