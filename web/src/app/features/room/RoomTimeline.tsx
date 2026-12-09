@@ -1504,8 +1504,7 @@ export function RoomTimeline({
       // The bottom of the mounted rows is the newest message only when the
       // window reaches the newest loaded row.
       const atBottom =
-        !movedUp &&
-        (followingRef.current ? distance < BOTTOM_SLACK : distance < 2) &&
+        (followingRef.current ? !movedUp && distance < BOTTOM_SLACK : distance < 2) &&
         rangeRef.current.end === allRowsRef.current.length;
       // Off the bottom only because rows below grew (a preview, a decrypted
       // message) since the view was last at the bottom, before this scroll's

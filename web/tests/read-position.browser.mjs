@@ -29,6 +29,7 @@ const pendingRead = await friend.send(pendingRoom, 'Pending read');
 await markers(pendingRoom, pendingRead, pendingRead);
 const pending = { roomId: pendingRoom, name: 'Pending', latest: pendingRead };
 // Open at their "New Messages" line, with more unread than a screen holds.
+const keyboardRoom = await room('Keyboard');
 const holding = await room('Holding');
 const escaping = await room('Escaping');
 // Unread, but shown to the page as not counted yet (a provisional nothing).
@@ -77,6 +78,62 @@ try {
       [counting.roomId, uncounted.roomId, reconnecting.roomId]
     );
   await signIn(origin);
+
+  await check(
+    'phone keyboard keeps the newest message in view after scrolling past unread',
+    async () => {
+      const target = keyboardRoom;
+      const phone = { width: 390, height: 844 };
+      const keyboard = { ...phone, height: 544 };
+      const composer = page.getByTestId('room-composer');
+      const editor = composer.locator('[data-editable-name="RoomInput"]');
+      const jump = page.getByText('Jump to Latest', { exact: true });
+      const newest = timeline.locator('[data-item-id]').last();
+      const scrollTop = () => timeline.evaluate((scroll) => scroll.scrollTop);
+      try {
+        await page.setViewportSize(phone);
+        await page.evaluate(() => {
+          window.location.hash = '#/home/';
+        });
+        await timeline.waitFor({ state: 'detached', ...PATIENCE });
+        await open(target);
+        assert.ok((await view()).divider && (await view()).fromBottom > 100);
+        await toBottom();
+        await editor.click();
+        // Android resizes the WebView above the keyboard.
+        await page.setViewportSize(keyboard);
+        await eventually(async () => {
+          const [message, input, viewBox] = await Promise.all([
+            newest.boundingBox(),
+            composer.boundingBox(),
+            timeline.boundingBox(),
+          ]);
+          return (
+            !!message &&
+            !!input &&
+            !!viewBox &&
+            message.y >= viewBox.y &&
+            message.y + message.height <= Math.min(input.y, viewBox.y + viewBox.height)
+          );
+        }, PATIENCE);
+        await jump.waitFor({ state: 'hidden', ...PATIENCE });
+        await readUpTo(target, target.latest);
+
+        await page.setViewportSize(phone);
+        await timeline.hover();
+        await page.mouse.wheel(0, -180);
+        await jump.waitFor(PATIENCE);
+        const before = await scrollTop();
+        await editor.click();
+        await page.setViewportSize(keyboard);
+        await pause(SETTLE);
+        assert.ok(Math.abs((await scrollTop()) - before) <= 1);
+      } finally {
+        await page.setViewportSize({ width: 1280, height: 720 });
+        await open(origin);
+      }
+    }
+  );
 
   // eslint-disable-next-line no-restricted-syntax
   for (const { name, target } of cases) {
