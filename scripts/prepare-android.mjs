@@ -271,10 +271,13 @@ function prepareMainActivity(genDir, devUrl) {
 
 /** MainActivity.kt after its package line. */
 const mainActivity = `import android.Manifest
+import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
 import android.webkit.ConsoleMessage
@@ -285,6 +288,7 @@ import android.webkit.PermissionRequest
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebView
+import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -296,6 +300,7 @@ import chat.dirac.appearance.Appearance
 import chat.dirac.capture.CaptureGate
 import chat.dirac.capture.CapturePermissions
 import chat.dirac.capture.CaptureQueue
+import chat.dirac.notifications.DiracNotifications
 
 class MainActivity : TauriActivity() {
   private val capturePermissions = CapturePermissions(this)
@@ -304,7 +309,6 @@ class MainActivity : TauriActivity() {
   private var insetsJs: String? = null
   private val insetOrigins = setOf("http://tauri.localhost", "https://tauri.localhost", DIRAC_DEV_ORIGIN)
   private val insetTypes = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-  private var tauriBackDropped = false
 
   // The page checks the visible surface at dispatch time. At its root,
   // keep the task alive in the background, including for intent launches.
@@ -341,8 +345,13 @@ class MainActivity : TauriActivity() {
 
   override fun onWebViewHistoryChanged(webView: WebView) {
     super.onWebViewHistoryChanged(webView)
-    dropTauriBack()
     insetsJs?.let { webView.evaluateJavascript(it, null) }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    // Android can deliver the tap to a restored task before Tauri loads its plugins.
+    DiracNotifications.offerTap(intent)
+    super.onNewIntent(intent)
   }
 
   override fun onPostResume() {
@@ -353,28 +362,6 @@ class MainActivity : TauriActivity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (hasFocus) capturePermissions.resumeRequests()
-  }
-
-  // Tauri's app plugin adds a Back handler that goes back in the WebView's
-  // history whenever there is any. It has no switch, so it is found among
-  // the dispatcher's callbacks and removed. Should that fail, it stays and
-  // hands Back on to our callback when there is none.
-  private fun dropTauriBack() {
-    if (tauriBackDropped) return
-    try {
-      val dispatcher = onBackPressedDispatcher
-      for (field in dispatcher.javaClass.declaredFields) {
-        field.isAccessible = true
-        val callbacks = (field.get(dispatcher) as? Iterable<*>)?.filterIsInstance<OnBackPressedCallback>() ?: continue
-        val tauri = callbacks.filter { it.javaClass.name.startsWith("app.tauri.") }
-        if (tauri.isEmpty()) continue
-        tauri.forEach { it.remove() }
-        tauriBackDropped = true
-        return
-      }
-    } catch (error: Exception) {
-      android.util.Log.w("Dirac", "Tauri's Back handler stays", error)
-    }
   }
 
   // The WebView's env(safe-area-inset-*) follows the display cutout alone,
@@ -416,14 +403,41 @@ class MainActivity : TauriActivity() {
     return Insets.NONE
   }
 
+  private fun showWebViewUpdate(webView: WebView): Boolean {
+    val major = WebView.getCurrentWebViewPackage()?.versionName?.substringBefore('.')?.toIntOrNull()
+    // Vite's production bundle targets Chromium 111 or later.
+    if (major == null || major >= 111) return false
+    webView.settings.javaScriptEnabled = false
+    // Wry sets its content view after onWebViewCreate returns.
+    webView.post {
+      webView.stopLoading()
+      val background = Appearance.background()
+      val message = TextView(this).apply {
+        text = "Update Android System WebView, then reopen Dirac."
+        textSize = 18f
+        gravity = Gravity.CENTER
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        setPadding(padding, padding, padding, padding)
+        setBackgroundColor(background)
+        setTextColor(if (Color.luminance(background) < 0.5f) Color.WHITE else Color.BLACK)
+      }
+      setContentView(message)
+    }
+    return true
+  }
+
   // The app decides a capture request before Android's own prompt, whose
   // answer may come after the call or the scanner it was for has ended. The
   // webview's client is set right after this; it is wrapped once it is.
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    // Tauri installs its app plugin's callback before creating the WebView.
+    // The dispatcher asks the most recently registered callback first.
+    back.remove()
+    onBackPressedDispatcher.addCallback(this, back)
+    if (showWebViewUpdate(webView)) return
     this.webView = webView
     Appearance.attach(this, webView, insetOrigins)
-    dropTauriBack()
     insetsJs = null
     showInsets(initialInsets())
     if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {

@@ -48,6 +48,7 @@ const pkg = process.env.ANDROID_TEST_PACKAGE ?? 'chat.dirac.dev';
 const serial = process.env.ANDROID_SERIAL;
 const GATEWAY = 'https://push.dirac.chat/_matrix/push/v1/notify';
 const senderProgram = process.env.ANDROID_TEST_SENDER;
+const compatibility = process.env.ANDROID_TEST_COMPAT === '1';
 // Artwork uses the shell-protected receiver compiled into test APKs.
 const testArtwork = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === '1';
 const artworkOnly = process.env.ANDROID_TEST_NOTIFICATION_ARTWORK === 'only';
@@ -653,6 +654,97 @@ const elsewhere = async (page, room, how, tapped) => {
   console.log(`${how}: the app opened at ${where}`);
 };
 
+const pusherOf = (who) => async () => {
+  const { pushers } = await who.get('/pushers');
+  return pushers.find(
+    (pusher) => pusher.app_id === pkg && pusher.data?.url === GATEWAY && pusher.data?.tag
+  );
+};
+
+const checkCompatibility = async () => {
+  const room = await writer.createRoom({
+    name: 'Trail crew',
+    preset: 'private_chat',
+    invite: [mine.userId],
+  });
+  await mine.join(room);
+  await writer.send(room, 'Meet at the trailhead');
+  const notificationRoom = await writer.createRoom({
+    name: 'Maps',
+    preset: 'private_chat',
+    invite: [mine.userId],
+  });
+  await mine.join(notificationRoom);
+
+  shell(`pm clear ${pkg}`);
+  if (Number(shell('getprop ro.build.version.sdk')) >= 33) {
+    shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  }
+  shell(`am start -n ${pkg}/.MainActivity`);
+  const page = await attach();
+  const username = page.locator('input[name="usernameInput"]');
+  await username.waitFor({ timeout: PATIENCE });
+  passed('launch: sign-in screen');
+  await page.evaluate((server) => {
+    window.location.hash = `#/login/${encodeURIComponent(server)}/`;
+  }, homeserver);
+  await page.waitForFunction(
+    (server) =>
+      Array.from(document.querySelectorAll('input')).some((input) => input.value === server) &&
+      !document.body.innerText.includes('Looking for homeserver'),
+    homeserver,
+    { timeout: PATIENCE }
+  );
+  await username.fill(accounts[0].user);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await clearPrompts(page);
+  await page.locator(`[data-room-id="${room}"]`).waitFor({ timeout: PATIENCE });
+  await page.locator(`[data-room-id="${notificationRoom}"]`).waitFor({ timeout: PATIENCE });
+  passed('sign-in: room list loaded');
+
+  await openRoom(page, room);
+  await page
+    .getByTestId('timeline')
+    .getByText('Meet at the trailhead')
+    .waitFor({ timeout: PATIENCE });
+  shell('input keyevent KEYCODE_BACK');
+  await page.getByTestId('timeline').waitFor({ state: 'detached', timeout: PATIENCE });
+  await page.locator(`[data-room-id="${room}"]`).waitFor({ timeout: PATIENCE });
+  passed('room: message history loaded and Android Back returned to the room list');
+  await openRoom(page, room);
+  const text = 'On my way';
+  await page.locator('[data-editable-name="RoomInput"]').click({ timeout: PATIENCE });
+  await page.keyboard.type(text);
+  await page.getByRole('button', { name: 'Send', exact: true }).click({ timeout: PATIENCE });
+  await until('the sent message on the homeserver', async () =>
+    (
+      await writer.latest(room)
+    ).some((event) => event.sender === mine.userId && event.content?.body === text)
+  );
+  passed('send: another client received the message');
+
+  await until('a pusher from a Firebase token', pusherOf(mine), 180_000);
+  await closeIfRunning();
+  const incoming = 'Bring a map';
+  await writer.sendEvent(notificationRoom, 'm.room.message', {
+    msgtype: 'm.text',
+    body: incoming,
+    'm.mentions': { user_ids: [mine.userId] },
+  });
+  await shown('a message with the app closed', saying(incoming));
+  passed(`closed: notification shown (push: ${priority()} priority)`);
+  await tapInShade(incoming);
+  const opened = await attach();
+  await opened.waitForFunction(
+    (target) => decodeURIComponent(window.location.hash).includes(target),
+    notificationRoom,
+    { timeout: PATIENCE }
+  );
+  await opened.getByTestId('timeline').getByText(incoming).waitFor({ timeout: PATIENCE });
+  passed('tap: opened the room at the message');
+};
+
 const staysUnread = async (page, account, room, event, how) => {
   // Long enough for a read to have been sent.
   await sleep(10_000);
@@ -690,12 +782,6 @@ const cases = async (holder, sender) => {
 
   // Firebase gave the app a token, and each account's homeserver keeps a
   // pusher with it for Dirac's gateway.
-  const pusherOf = (who) => async () => {
-    const { pushers } = await who.get('/pushers');
-    return pushers.find(
-      (pusher) => pusher.app_id === pkg && pusher.data?.url === GATEWAY && pusher.data?.tag
-    );
-  };
   const ours = await until('a pusher from a Firebase token', pusherOf(mine), 180_000);
   await until("the second account's pusher", pusherOf(second), 60_000);
   assert.equal(ours.data.format, 'event_id_only');
@@ -1087,8 +1173,9 @@ const run = async () => {
 };
 
 try {
-  await run();
-  console.log(`android push: ok (${results.length} cases)`);
+  if (compatibility) await checkCompatibility();
+  else await run();
+  console.log(`android ${compatibility ? 'compatibility' : 'push'}: ok (${results.length} cases)`);
 } finally {
   await Promise.all(
     [mine, second].map(async (who) => {

@@ -117,6 +117,19 @@ export function prepareAndroidToolchain(genDir) {
     }
     text = text.replace(/^[ \t]*ndkVersion[ \t]*=[^\r\n]*\r?\n/gm, '');
     text = replaceRequired(text, /android\s*\{(\r?\n)/, (_, eol) => `android {${eol}    ndkVersion = "${versions.ndk}"${eol}`, 'app Android block');
+    // APK assembly only runs fatal lint checks. Include local plugin modules
+    // so their Kotlin is checked alongside the generated activity and services.
+    if (!text.includes('// Dirac Android API checks')) {
+      text += `
+// Dirac Android API checks
+android {
+    lint {
+        checkDependencies = true
+        fatal += "NewApi"
+    }
+}
+`;
+    }
     return text;
   });
   edit('settings.gradle', (text) => {

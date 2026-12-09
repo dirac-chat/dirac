@@ -40,17 +40,11 @@ class NotifierPlugin(private val activity: Activity) : Plugin(activity) {
     super.load(webView)
     DiracNotifications.ensureChannels(activity.applicationContext)
     DiracNotifications.onTap { trigger("tap", JSObject()) }
-    // A tap that launched the activity. An activity created later in the
-    // same process hands over its own intent (N1's activity bookkeeping
-    // calls `DiracNotifications.offerTap`).
+    // A tap that launched the activity. MainActivity keeps taps delivered
+    // to its task through onNewIntent, including before this plugin loads.
     if (DiracNotifications.offerTap(activity.intent, launch = true)) {
       activity.intent = Intent(Intent.ACTION_MAIN)
     }
-  }
-
-  override fun onNewIntent(intent: Intent) {
-    super.onNewIntent(intent)
-    DiracNotifications.offerTap(intent)
   }
 
   // The nudge can be lost on its way to a page that was frozen in the

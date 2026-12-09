@@ -403,8 +403,42 @@ test('MainActivity: resolves Back when pressed, ahead of the system default', (t
   const added = activity.indexOf('addCallback(this, back)');
   const created = activity.indexOf('super.onCreate(');
   assert.ok(added >= 0 && created >= 0 && added < created);
-  assert.match(activity, /startsWith\("app\.tauri\."\)/);
+  assert.match(
+    activity,
+    /override fun onWebViewCreate\(webView: WebView\) \{[^}]*back\.remove\(\)\s+onBackPressedDispatcher\.addCallback\(this, back\)/
+  );
+  assert.doesNotMatch(activity, /declaredFields|getDeclaredField/);
   assert.ok(!activity.includes('back.isEnabled'));
+});
+
+test('release lint checks platform APIs used by the app and its plugins', (t) => {
+  const f = fixture(t);
+  prepareAndroidToolchain(f.root);
+  const gradle = readFileSync(join(f.root, 'app/build.gradle.kts'), 'utf8');
+  assert.match(gradle, /lint \{\s+checkDependencies = true\s+fatal \+= "NewApi"\s+\}/);
+  const settings = readFileSync(new URL('./android-gradle-settings.gradle', import.meta.url), 'utf8');
+  assert.match(settings, /def apiLint = .*fatal \+= "NewApi"/);
+  assert.match(settings, /startsWith\(localPlugins\) && !script\.contains\(apiLint\)/);
+});
+
+test('MainActivity: WebViews below the bundle target get a native update message', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity');
+  const activity = readFileSync(f.activity, 'utf8');
+  assert.match(activity, /WebView\.getCurrentWebViewPackage\(\)\?\.versionName/);
+  assert.match(activity, /major >= 111\) return false/);
+  assert.match(activity, /text = "Update Android System WebView, then reopen Dirac\."/);
+  assert.match(activity, /if \(showWebViewUpdate\(webView\)\) return\s+this\.webView = webView/);
+});
+
+test('MainActivity: retains notification taps delivered before the plugins load', (t) => {
+  const f = fixture(t);
+  prepareAndroid(f.root, 'activity');
+  const activity = readFileSync(f.activity, 'utf8');
+  assert.match(
+    activity,
+    /override fun onNewIntent\(intent: Intent\) \{[^}]*DiracNotifications\.offerTap\(intent\)\s+super\.onNewIntent\(intent\)/
+  );
 });
 
 test('MainActivity: the page gets the system bars and the cutout', (t) => {

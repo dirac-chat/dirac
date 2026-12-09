@@ -10,6 +10,9 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 - Device names and last activity have room to wrap on phones, with device actions on separate lines.
 
+- Fixed a crash when opening Dirac on Android 10, 11, and 12.
+- Dirac asks you to update Android System WebView when it is too old to show the sign-in screen.
+- Tapping a message notification opens its room even when Android is restoring Dirac's task.
 - Opening an account that needs you to log in shows the reason and lets you continue from the account you already have open. An account that is still starting gets time to open.
 - Android Back closes account recovery while keeping the open settings editor and its unsaved changes.
 - An account can recover when its homeserver refuses one session renewal and accepts the next.

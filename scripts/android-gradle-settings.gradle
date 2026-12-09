@@ -20,6 +20,8 @@ if (!dependencyScript.exists() || dependencyScript.getText('UTF-8') != tauriDepe
     dependencyScript.setText(tauriDependencies, 'UTF-8')
 }
 def generatedRoot = new File(settingsDir, 'dirac-plugins').canonicalFile
+def localPlugins = new File(settingsDir, '../../plugins').canonicalFile.toPath()
+def apiLint = '\nandroid { lint { fatal += "NewApi" } }\n'
 rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     def source = descriptor.projectDir.canonicalFile
     def destination = new File(generatedRoot, descriptor.name).canonicalFile
@@ -49,6 +51,10 @@ rootProject.children.findAll { it.name != 'app' }.each { descriptor ->
     // build needs installed.
     script = script.replaceAll(/compileSdk\s*=\s*(\d+)/) { match, sdk ->
         "compileSdk = ${Math.max(37, sdk.toInteger())}"
+    }
+    // Release lint analyzes each module with its own severity settings.
+    if (source.toPath().startsWith(localPlugins) && !script.contains(apiLint)) {
+        script += apiLint
     }
     if (script.contains('kotlinOptions')) {
         throw new GradleException("Unrecognized Kotlin configuration in ${descriptor.name}")

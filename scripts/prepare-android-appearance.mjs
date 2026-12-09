@@ -156,7 +156,7 @@ object Appearance {
     }
   }
 
-  private fun background(): Int = if (dark) DARK_BACKGROUND else LIGHT_BACKGROUND
+  fun background(): Int = if (dark) DARK_BACKGROUND else LIGHT_BACKGROUND
 
   private fun apply(activity: ComponentActivity, webView: WebView?) {
     val isDark: (Resources) -> Boolean = { dark }
