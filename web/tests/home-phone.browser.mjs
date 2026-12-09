@@ -272,12 +272,47 @@ try {
     'the room name fits'
   );
   const header = page.locator('header').filter({ has: title });
+  const drawers = page.locator('[data-vaul-drawer][data-state="open"]');
+  const checkHandle = async (drawer) => {
+    const handle = drawer.locator('[data-vaul-handle]');
+    await handle.waitFor(PATIENCE);
+    const geometry = await handle.evaluate((element) => {
+      const bar = element.getBoundingClientRect();
+      const sheet = element.closest('[data-vaul-drawer]').getBoundingClientRect();
+      return {
+        width: bar.width,
+        centerOffset: Math.abs(bar.left + bar.width / 2 - (sheet.left + sheet.width / 2)),
+      };
+    });
+    assert.ok(geometry.width > 0 && geometry.width <= 40, 'the drawer handle is short');
+    assert.ok(geometry.centerOffset <= 1, 'the handle is centered in its sheet');
+  };
   assert.equal(await header.getByRole('button', { name: 'Search in this room' }).count(), 1);
   assert.equal(await header.getByRole('button', { name: 'Members' }).count(), 0);
   assert.equal(await header.getByRole('button', { name: 'Pinned messages' }).count(), 0);
   await header.getByRole('button', { name: 'More options' }).click();
   await page.getByTestId('room-menu-pinned').waitFor(PATIENCE);
   await page.getByTestId('room-menu-mentions').waitFor(PATIENCE);
+  await checkHandle(drawers.last());
+  // Tauri's style policy blocks Vaul's runtime stylesheet in the Android app.
+  // The handle must stay centered across the sheet even with uneven insets.
+  await page.evaluate(() => {
+    const vaulStyles = [...document.head.querySelectorAll('style')].find((style) =>
+      style.textContent.includes('[data-vaul-handle]')
+    );
+    if (vaulStyles?.sheet) vaulStyles.sheet.disabled = true;
+    document.documentElement.style.setProperty('--safe-area-left', '42px');
+  });
+  await page.setViewportSize({ width: 700, height: 390 });
+  await checkHandle(drawers.last());
+  await page.setViewportSize({ width, height: 844 });
+  await page.evaluate(() => {
+    const vaulStyles = [...document.head.querySelectorAll('style')].find((style) =>
+      style.textContent.includes('[data-vaul-handle]')
+    );
+    if (vaulStyles?.sheet) vaulStyles.sheet.disabled = false;
+    document.documentElement.style.removeProperty('--safe-area-left');
+  });
   await page.getByTestId('room-menu-members').click();
   await eventuallyOnScreen(page.getByText(/^\d+ Members$/));
   await page.goBack({ waitUntil: 'commit' });
@@ -296,6 +331,17 @@ try {
   await page.getByText('Mark as Read', { exact: true }).waitFor({ state: 'detached', ...PATIENCE });
   await page.goBack({ waitUntil: 'commit' });
   await openTimeline.waitFor({ state: 'detached', ...PATIENCE });
+  await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
+
+  // The message actions and the emoji board keep the same handle.
+  await timeline().getByText('Lounge on the phone').click({ button: 'right' });
+  const addReaction = drawers.last().getByRole('button', { name: 'Add Reaction', exact: true });
+  await addReaction.waitFor(PATIENCE);
+  await checkHandle(drawers.last());
+  await addReaction.tap();
+  await drawers.last().getByRole('button', { name: /emoji$/ }).first().waitFor(PATIENCE);
+  await checkHandle(drawers.last());
+  await page.goBack({ waitUntil: 'commit' });
   await eventuallyOnScreen(timeline().getByText('Lounge on the phone'));
   moves.push(
     await panelMoves(

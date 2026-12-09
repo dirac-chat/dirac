@@ -41,22 +41,17 @@ export const DrawerContent = style({
   maxHeight: `calc(100dvh - ${config.space.S700} - var(--safe-area-top))`,
 });
 
-// vaul injects its own geometry for [data-vaul-handle] (32x5px bar, centered,
-// with a larger hit area). We only retheme the color and add top/bottom
-// spacing so it reads as part of the surface rather than vaul's default light
-// gray.
+// Tauri's style policy blocks Vaul's runtime stylesheet in the native app.
 export const DrawerHandle = style({
+  alignSelf: 'center',
   flexShrink: 0,
   marginTop: config.space.S300,
   marginBottom: config.space.S200,
+  width: 32,
+  height: 5,
+  borderRadius: config.radii.Pill,
   backgroundColor: `${color.Surface.ContainerLine} !important`,
   opacity: '0.9 !important',
-  // vaul defaults the grab bar to 32px; that's too small a target on mobile.
-  // Widen to ~half the viewport (its hit area scales with it). !important to
-  // beat vaul's injected [data-vaul-handle] width rule.
-  width: '50vw !important',
-  maxWidth: `${toRem(420)} !important`,
-  height: `${toRem(6)} !important`,
 });
 
 export const DrawerBody = style({
