@@ -979,6 +979,14 @@ restore?: RestoreProgress,
  */
 restoreFailed: boolean,
 /**
+ * Counts from a completed restore with unreadable entries.
+ */
+restorePartial?: PartialBackupRestore,
+/**
+ * Why the last restore or its preflight check failed.
+ */
+restoreError?: string,
+/**
  * Whether the homeserver currently has a backup, once checked.
  */
 backupAvailable?: boolean,
@@ -1461,6 +1469,19 @@ export type Paginated = {
  * No more events exist in that direction.
  */
 reachedEnd: boolean, };
+
+/**
+ * Entries a complete restore could not import.
+ */
+export type PartialBackupRestore = {
+/**
+ * Number of entries in the backup.
+ */
+total: number,
+/**
+ * Number of entries that could not be read.
+ */
+failed: number, };
 
 export type PickRoomParams = { roomId: string,
 /**

@@ -5382,7 +5382,9 @@ async fn a_new_device_is_verified_by_another() {
     let first_dir = data_dir("verify-first");
     let first_backend = start(&first_dir).await;
     let mut first = Ui::connect(&first_backend);
-    let ivan = login(&mut first, &homeserver, account).await;
+    let gate = UploadGate::start(&homeserver).await;
+    let ivan = login(&mut first, &gate.url, account).await;
+    delete_every_backup(&mut first, &ivan).await;
     let session = first
         .subscribe::<p::SessionStream>(Some(&ivan), Empty {})
         .await;
@@ -5398,6 +5400,20 @@ async fn a_new_device_is_verified_by_another() {
         .wait(session, "recovery to be on", |r| ready(r, "enabled", true))
         .await;
     let room_id = diary(&mut first, &ivan).await;
+
+    every_key_backed_up(&mut first, &ivan).await;
+    let restored = first
+        .request::<p::CryptoRestoreBackup>(Some(&ivan), Empty {})
+        .await;
+    assert_eq!(restored.failed, 0, "{restored:?}");
+    let version_path = "/_matrix/client/v3/room_keys/version".to_owned();
+    let before = raw_get(&mut first, &ivan, version_path.clone()).await;
+    assert!(before["auth_data"]["public_key"].is_string());
+    let recovery_before = backup_and_recovery(&mut first, &ivan).await.1;
+    let downloads = gate.whole_backup_asked().len();
+    let backup = first
+        .subscribe::<p::KeyBackupStream>(Some(&ivan), Empty {})
+        .await;
 
     let second_dir = data_dir("verify-second");
     let second_backend = start(&second_dir).await;
@@ -5439,13 +5455,19 @@ async fn a_new_device_is_verified_by_another() {
         })
         .await;
 
-    // The new device asks, and the first is told. Neither can scan a QR
-    // code, so they compare emoji.
-    second
-        .request::<p::VerificationRequest>(Some(&ivan), RequestVerificationParams::default())
+    let second_id = device_id_of(&mut second, &ivan).await;
+    first
+        .request::<p::CryptoRequestDeviceVerification>(
+            Some(&ivan),
+            RequestDeviceVerificationParams {
+                device_id: second_id,
+                can_scan: false,
+                replaces: None,
+            },
+        )
         .await;
-    let flow_id = first
-        .wait(first_flow, "the request to arrive", |r| {
+    let flow_id = second
+        .wait(second_flow, "the request to arrive", |r| {
             (r.value["phase"] == "requested" && r.value["incoming"] == true)
                 .then(|| r.value["flowId"].as_str().map(str::to_owned))
                 .flatten()
@@ -5455,13 +5477,6 @@ async fn a_new_device_is_verified_by_another() {
         flow_id: flow_id.clone(),
     };
     second
-        .wait(second_flow, "the request to be out", |r| {
-            (r.value["flowId"] == flow_id.as_str() && r.value["incoming"] == false).then_some(())
-        })
-        .await;
-
-    // The first accepts, and both show the same seven emoji.
-    first
         .request::<p::VerificationAccept>(
             Some(&ivan),
             AcceptVerificationParams {
@@ -5472,13 +5487,12 @@ async fn a_new_device_is_verified_by_another() {
         .await;
     let emojis =
         |r: &support::Replica| (r.value["phase"] == "compare").then(|| r.value["emojis"].clone());
-    let on_first = first.wait(first_flow, "emoji on the first", emojis).await;
     let on_second = second
         .wait(second_flow, "emoji on the second", emojis)
         .await;
+    let on_first = first.wait(first_flow, "emoji on the first", emojis).await;
     assert_eq!(on_first.as_array().map(Vec::len), Some(7), "{on_first}");
     assert_eq!(on_first, on_second);
-    assert!(second.replica(second_flow).value["otherDeviceId"].is_string());
 
     // One says that they match and waits for the other.
     second
@@ -5506,6 +5520,83 @@ async fn a_new_device_is_verified_by_another() {
         })
         .await;
     read_diary(&mut second, &ivan, &room_id).await;
+
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(65);
+    while first
+        .pump(deadline.saturating_duration_since(tokio::time::Instant::now()))
+        .await
+    {
+        assert_eq!(first.replica(backup).value["restoreFailed"], false);
+        assert!(first.replica(backup).value["restore"].is_null());
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+    }
+    read_diary(&mut first, &ivan, &room_id).await;
+    let after = raw_get(&mut first, &ivan, version_path).await;
+    assert_eq!(after["version"], before["version"]);
+    assert_eq!(
+        after["auth_data"]["public_key"],
+        before["auth_data"]["public_key"]
+    );
+    assert_eq!(
+        backup_and_recovery(&mut first, &ivan).await.1,
+        recovery_before
+    );
+    eprintln!(
+        "Second device verified: backup count {} to {}, etag changed: {}",
+        before["count"],
+        after["count"],
+        before["etag"] != after["etag"]
+    );
+    assert_eq!(gate.whole_backup_asked().len(), downloads);
+    assert_eq!(first.replica(backup).value["restoreFailed"], false);
+
+    // A bad backup entry cannot remove the key this device already has.
+    // A requested restore can load an intact answer from the server.
+    let mut keys = first
+        .request::<p::RawRequest>(
+            Some(&ivan),
+            RawRequestParams {
+                method: "GET".into(),
+                path: "/_matrix/client/v3/room_keys/keys".into(),
+                query: Some(vec![(
+                    "version".into(),
+                    before["version"].as_str().unwrap().into(),
+                )]),
+                body: None,
+            },
+        )
+        .await;
+    let rooms = keys["rooms"].as_object_mut().expect("backup rooms");
+    let sessions = rooms.get_mut(&room_id).unwrap()["sessions"]
+        .as_object_mut()
+        .unwrap();
+    sessions.insert("malformed".into(), json!({}));
+    gate.answer_whole_backup(Some(keys));
+    let partial = first
+        .request::<p::CryptoRestoreBackup>(Some(&ivan), Empty {})
+        .await;
+    assert_eq!(partial.failed, 1, "{partial:?}");
+    first
+        .wait(
+            backup,
+            "the unreadable entry to be reported without a failure",
+            |r| {
+                (r.value["restorePartial"]["failed"] == 1
+                    && r.value["restorePartial"]["total"] == partial.total
+                    && r.value["restoreFailed"] == false)
+                    .then_some(())
+            },
+        )
+        .await;
+    gate.answer_whole_backup(None);
+    let restored = first
+        .request::<p::CryptoRestoreBackup>(Some(&ivan), Empty {})
+        .await;
+    assert_eq!(restored.failed, 0, "{restored:?}");
+    assert_eq!(restored.skipped, restored.total, "{restored:?}");
+    read_diary(&mut first, &ivan, &room_id).await;
 
     // The two verified devices verify each other again by QR code: the new
     // one asks, and scans the code of the first.
@@ -21870,6 +21961,7 @@ struct UploadGate {
     /// Whether requests for every room key of a backup wait before they are
     /// passed.
     whole_backup_held: tokio::sync::watch::Sender<bool>,
+    whole_backup_answer: Arc<std::sync::Mutex<Option<String>>>,
     /// The backup versions every room key was asked for of, in order.
     whole_backup_asked: tokio::sync::watch::Sender<Vec<String>>,
     /// What the gate answers for the homeserver's account management
@@ -21907,6 +21999,7 @@ impl UploadGate {
             kept: Default::default(),
             single_keys_refused: Default::default(),
             whole_backup_held: tokio::sync::watch::channel(false).0,
+            whole_backup_answer: Default::default(),
             whole_backup_asked: tokio::sync::watch::channel(Vec::new()).0,
             auth_metadata: Default::default(),
         };
@@ -22045,6 +22138,10 @@ impl UploadGate {
         self.whole_backup_held.send_replace(held);
     }
 
+    fn answer_whole_backup(&self, body: Option<Value>) {
+        *self.whole_backup_answer.lock().unwrap() = body.map(|body| body.to_string());
+    }
+
     fn hold_backup_secret(&self, held: bool) {
         self.backup_secret_held.send_replace(held);
     }
@@ -22177,6 +22274,10 @@ impl UploadGate {
                 let mut held = self.whole_backup_held.subscribe();
                 if held.wait_for(|held| !*held).await.is_err() {
                     return Ok(());
+                }
+                let body = self.whole_backup_answer.lock().unwrap().clone();
+                if let Some(body) = body {
+                    return answer(&mut client, "200 OK", &body).await;
                 }
             }
         }

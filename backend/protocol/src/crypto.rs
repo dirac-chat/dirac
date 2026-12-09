@@ -179,6 +179,14 @@ pub struct KeyBackup {
     /// The last restore or check for a restorable backup failed.
     #[serde(default)]
     pub restore_failed: bool,
+    /// Counts from a completed restore with unreadable entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restore_partial: Option<PartialBackupRestore>,
+    /// Why the last restore or its preflight check failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub restore_error: Option<String>,
     /// Whether the homeserver currently has a backup, once checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -187,6 +195,16 @@ pub struct KeyBackup {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub recovery_error: Option<String>,
+}
+
+/// Entries a complete restore could not import.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct PartialBackupRestore {
+    /// Number of entries in the backup.
+    pub total: u64,
+    /// Number of entries that could not be read.
+    pub failed: u64,
 }
 
 /// Where this device stands with the key backup.

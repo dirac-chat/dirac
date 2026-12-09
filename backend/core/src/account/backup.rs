@@ -6,8 +6,8 @@ use dirac_protocol::{
     BackendError, ErrorCode,
     crypto::{
         BackupDeletion, BackupDeletionPlan, BackupInfo, BackupToDelete, EnableRecoveryParams,
-        KeyBackup, KeyBackupState, KeyChangeParams, RecoverParams, RecoveryKey, RestoreProgress,
-        RestoredBackup,
+        KeyBackup, KeyBackupState, KeyChangeParams, PartialBackupRestore, RecoverParams,
+        RecoveryKey, RestoreProgress, RestoredBackup,
     },
 };
 use std::{sync::Arc, time::Duration};
@@ -201,12 +201,13 @@ impl BackupAvailability {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 enum RestoreStatus {
     #[default]
     Idle,
     Loading(RestoreProgress),
-    Failed,
+    Partial(PartialBackupRestore),
+    Failed(String),
 }
 
 impl Default for Restoring {
@@ -250,8 +251,8 @@ impl Restoring {
         });
     }
 
-    fn failed(&self) {
-        self.status.set_if_not_eq(RestoreStatus::Failed);
+    fn failed(&self, message: String) {
+        self.status.set_if_not_eq(RestoreStatus::Failed(message));
     }
 
     /// Whose turn a restore asked for is: the outcome of one that ran while
@@ -288,9 +289,9 @@ impl Restoring {
         }
     }
 
-    pub(super) fn check_failed(&self) {
+    fn check_failed(&self, message: String) {
         if let Ok(_lock) = self.lock.try_lock() {
-            self.failed();
+            self.failed(message);
         }
     }
 }
@@ -511,7 +512,15 @@ impl Active {
                     RestoreStatus::Loading(progress) => Some(progress),
                     _ => None,
                 },
-                restore_failed: restore == RestoreStatus::Failed,
+                restore_failed: matches!(&restore, RestoreStatus::Failed(_)),
+                restore_error: match &restore {
+                    RestoreStatus::Failed(message) => Some(message.clone()),
+                    _ => None,
+                },
+                restore_partial: match restore {
+                    RestoreStatus::Partial(partial) => Some(partial),
+                    _ => None,
+                },
                 backup_available: availability.available(),
                 recovery_error,
             };
@@ -724,7 +733,8 @@ impl Active {
             Ok(None) => return AutoRestore::Idle,
             Err(error) => {
                 tracing::warn!(%error, "could not read the key backup to restore it");
-                self.restoring.check_failed();
+                self.restoring
+                    .check_failed(error.into_backend_error().message);
                 return AutoRestore::Failed;
             }
         };
@@ -740,7 +750,7 @@ impl Active {
             Ok(_) => {}
             Err(error) => {
                 tracing::warn!(error = %error.message, "could not read which key backup was restored");
-                self.restoring.failed();
+                self.restoring.failed(error.message);
                 return AutoRestore::Failed;
             }
         }
@@ -1035,7 +1045,14 @@ fn restore_status(
 ) -> RestoreStatus {
     match (restore, recorded) {
         (Ok(restore), Ok(())) if restore.failed == 0 => RestoreStatus::Idle,
-        _ => RestoreStatus::Failed,
+        // The entire response was processed. Fetching it again cannot repair
+        // entries whose data could not be decrypted or imported.
+        (Ok(restore), Ok(())) => RestoreStatus::Partial(PartialBackupRestore {
+            total: restore.total as u64,
+            failed: restore.failed as u64,
+        }),
+        (Err(error), _) => RestoreStatus::Failed(error.to_string()),
+        (_, Err(error)) => RestoreStatus::Failed(error.message.clone()),
     }
 }
 
@@ -1067,25 +1084,28 @@ fn a_recovery_error_is_cleared_when_its_backup_is_gone_or_replaced() {
 
 #[cfg(test)]
 #[test]
-fn incomplete_restores_keep_the_failure_visible() {
+fn unreadable_entries_are_reported_without_failing_the_restore() {
     let restored = BackupRestore::default();
     assert_eq!(restore_status(&Ok(restored), &Ok(())), RestoreStatus::Idle);
     let partial = BackupRestore {
         failed: 1,
         ..BackupRestore::default()
     };
-    assert_eq!(restore_status(&Ok(partial), &Ok(())), RestoreStatus::Failed);
-    assert_eq!(
+    assert!(matches!(
+        restore_status(&Ok(partial), &Ok(())),
+        RestoreStatus::Partial(details) if details.failed == 1
+    ));
+    assert!(matches!(
         restore_status(&Err(RestoreError::NoKey), &Ok(())),
-        RestoreStatus::Failed
-    );
-    assert_eq!(
+        RestoreStatus::Failed(_)
+    ));
+    assert!(matches!(
         restore_status(
             &Ok(BackupRestore::default()),
             &Err(BackendError::internal("store failed"))
         ),
-        RestoreStatus::Failed,
-    );
+        RestoreStatus::Failed(_)
+    ));
 }
 
 #[cfg(test)]
