@@ -9,6 +9,7 @@ import {
   dividerKey,
   groupImages,
   openingDivider,
+  owedDivider,
   sameDivider,
   reachedStart,
   readMarkerIndex,
@@ -267,6 +268,29 @@ test('a line is the same line when it stands above the same event', () => {
   assert.equal(sameDivider(null, { beforeId: '$later' }), false);
   assert.equal(sameDivider({ untilId: '$last' }, { untilId: '$last' }), false);
   assert.equal(sameDivider(null, null), true);
+});
+
+test('a visit opened on a provisional count gets the line it owed, no lower', () => {
+  const read = event('@a:test', NOON);
+  const first = event('@a:test', NOON + 1);
+  const opened = event('@a:test', NOON + 2);
+  const later = event('@b:test', NOON + 3);
+  const readId = (read.kind === 'event' && read.eventId) || '';
+  const items = [read, first, opened, later];
+  assert.deepEqual(owedDivider(items, true, readId, dividerKey(opened)), {
+    beforeId: dividerKey(first),
+    untilId: dividerKey(opened),
+  });
+  // Read through what the room held at its opening: a later message gets none.
+  const readOpened = (opened.kind === 'event' && opened.eventId) || '';
+  assert.equal(owedDivider(items, true, readOpened, dividerKey(opened)), null);
+  // The count says read: no line.
+  assert.equal(owedDivider(items, false, readId, dividerKey(opened)), null);
+  // The read marker not loaded yet: the line waits for it.
+  assert.deepEqual(owedDivider([first, opened], true, readId, dividerKey(opened)), {
+    untilId: dividerKey(opened),
+    readId,
+  });
 });
 
 test('a line waiting for a marker further back goes no lower than where it was taken', () => {

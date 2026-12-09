@@ -36,6 +36,8 @@ const counting = await room('Counting');
 // Offline, one room on a provisional count and one on a settled count.
 const uncounted = await room('Uncounted');
 const counted = await room('Counted');
+// Opened offline on a provisional nothing, while it has unread messages.
+const reconnecting = await room('Reconnecting');
 await markers(origin.roomId, origin.latest, origin.latest);
 const cases = [
   { name: 'plain', target: await room('Plain') },
@@ -72,7 +74,7 @@ try {
     .context()
     .addInitScript(
       (ids) => ids.forEach((id) => Reflect.get(window, 'readControls').unsettleUnread(id)),
-      [counting.roomId, uncounted.roomId]
+      [counting.roomId, uncounted.roomId, reconnecting.roomId]
     );
   await signIn(origin);
 
@@ -261,7 +263,7 @@ try {
         );
         return (
           (below?.innerText ?? '').match(
-            /(?:Typing|Holding|Escaping|Pending|Counting) (?:live|away|unread|newest)(?: \d+)?/
+            /(?:Typing|Holding|Escaping|Pending|Counting|Reconnecting) (?:live|away|unread|newest)(?: \d+)?/
           )?.[0] ?? ''
         );
       });
@@ -280,7 +282,7 @@ try {
           );
           return (
             (below?.innerText ?? '').match(
-              /(?:Typing|Holding|Escaping|Pending|Counting) (?:live|away|unread|newest)(?: \d+)?/
+              /(?:Typing|Holding|Escaping|Pending|Counting|Reconnecting) (?:live|away|unread|newest)(?: \d+)?/
             )?.[0] ?? ''
           );
         });
@@ -544,6 +546,39 @@ try {
       median(times.uncounted) <= median(times.counted) + 150,
       `a room on a provisional count waited offline: ${JSON.stringify(times)}`
     );
+  });
+
+  // Opened offline on a count still provisional (it says nothing), the room
+  // has no line; once back online and counted, it gets the line it owed,
+  // above the first unread message it had, and none for a message that
+  // came while the user looked.
+  await check('a room opened offline gets its line once counted', async () => {
+    await page.context().setOffline(true);
+    try {
+      await pause(1500);
+      await page.evaluate((id) => {
+        window.location.hash = `#/home/${id}`;
+      }, reconnecting.roomId);
+      await page
+        .getByTestId('room-title')
+        .getByText('Reconnecting', { exact: true })
+        .waitFor(PATIENCE);
+      await showsLine('Reconnecting unread');
+      await pause(SETTLE);
+      assert.deepEqual(await lines(), [], 'a line on a provisional nothing');
+    } finally {
+      await page.context().setOffline(false);
+    }
+    await page.evaluate(
+      (id) => Reflect.get(window, 'readControls').settleUnread(id),
+      reconnecting.roomId
+    );
+    reconnecting.latest = await friend.send(reconnecting.roomId, 'Reconnecting newest');
+    await showsLine('Reconnecting newest');
+    await eventually(
+      async () => JSON.stringify(await lines()) === JSON.stringify(['Reconnecting unread 1']),
+      PATIENCE
+    ).catch(async () => assert.fail(`the line: ${JSON.stringify(await lines())}`));
   });
 } finally {
   await finish('read position');

@@ -73,6 +73,12 @@ export type RoomVisit = {
   /** The room was read, up to its newest message, since the line was taken. */
   readSinceDivider?: boolean;
   /**
+   * The line was taken on a count still provisional (offline, say): what
+   * the room held then (its newest item, by `dividerKey`, and the read
+   * marker's event), for the line it owes once the count is made.
+   */
+  provisionalOpening?: { untilId?: string; readId?: string };
+  /**
    * Takes the line away: the user marked the room as read. Only the line
    * there was when they did (`acted.line`, taken then): a line placed since,
    * for a message that came while the read was on its way, stays.
@@ -344,6 +350,32 @@ export const openingDivider = (
   const atMarker = dividerAtMarker(items);
   if (atMarker) return atMarker;
   return readMarkerIndex(items) >= 0 ? { untilId } : null;
+};
+
+/**
+ * The line a visit that opened without one, on a count still provisional,
+ * owes once the count is made and says unread: after the read marker, above
+ * nothing newer than what the room held when it opened (messages that came
+ * since, while the user looked, get none). `null` when it owes none.
+ */
+export const owedDivider = (
+  items: ReadonlyArray<TimelineItem>,
+  opensUnread: boolean,
+  readId: string | undefined,
+  openedUntil: string | undefined
+): DividerBoundary | null => {
+  if (!opensUnread || !openedUntil) return null;
+  const index = (key: string) => items.findIndex((entry) => isKeyOf(entry, key));
+  const until = index(openedUntil);
+  if (until < 0) return null;
+  let at: { beforeId: string } | null | undefined;
+  if (readId) {
+    at = dividerAfter(items, readId);
+    // Not loaded: the line goes after it once it is.
+    if (at === undefined) return { untilId: openedUntil, readId };
+  } else at = dividerAtMarker(items);
+  if (!at || index(at.beforeId) > until) return null;
+  return { beforeId: at.beforeId, untilId: openedUntil };
 };
 
 /**

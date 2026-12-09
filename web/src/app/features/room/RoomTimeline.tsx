@@ -116,6 +116,7 @@ import {
   dividerAtMarker,
   dividerKey,
   openingDivider,
+  owedDivider,
   isKeyOf,
   sameDivider,
   groupImages,
@@ -1026,8 +1027,33 @@ export function RoomTimeline({
     if (visitDivider !== undefined || opening === undefined) return;
     // eslint-disable-next-line no-param-reassign
     visit.divider = opening;
+    if (!countSettled) {
+      const events = items.filter((entry) => entry.kind === 'event');
+      const newest = events[events.length - 1];
+      // eslint-disable-next-line no-param-reassign
+      visit.provisionalOpening = {
+        untilId: newest && dividerKey(newest),
+        readId: openingReadId,
+      };
+    }
     setVisitDivider(opening);
-  }, [visit, visitDivider, opening]);
+  }, [visit, visitDivider, opening, countSettled, items, openingReadId]);
+  // Opened without a line on a count still provisional (offline, say): once
+  // the count is made, after a reconnect too, and says the room had unread
+  // messages, the line goes above the first of them, without moving what is
+  // on screen. Not above messages that came while the user looked.
+  useLayoutEffect(() => {
+    const owed = visit.provisionalOpening;
+    if (!mainTimeline || !owed || !countSettled || visitDivider === undefined) return;
+    // eslint-disable-next-line no-param-reassign
+    visit.provisionalOpening = undefined;
+    if (visitDivider !== null) return;
+    const line = owedDivider(items, opensUnread, owed.readId ?? openingReadId, owed.untilId);
+    if (!line) return;
+    // eslint-disable-next-line no-param-reassign
+    visit.divider = line;
+    setVisitDivider(line);
+  }, [visit, mainTimeline, countSettled, visitDivider, items, opensUnread, openingReadId]);
   // The read marker further back comes with older messages: the line stays
   // where it showed then.
   useLayoutEffect(() => {
