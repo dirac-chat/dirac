@@ -8,6 +8,8 @@ export class Worker {
 
   shutdown(): Promise<void>;
 
+  renewingSession(): boolean;
+
   connect(id: number, send: (down: unknown) => void): void;
 
   disconnect(id: number): void;
