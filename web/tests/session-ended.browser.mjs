@@ -17,7 +17,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
-import { device } from './support/homeserver.mjs';
+import { device, eventually, png } from './support/homeserver.mjs';
 import { tokenGate } from './support/tokenGate.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
@@ -254,6 +254,54 @@ const waitsForTheUser = async (page, userId, before, what, reason, since) => {
 };
 
 const cases = {
+  /** Reopening the app can look up what's on disk even without the profile endpoint. */
+  profileUnavailable: async ({ page, gate, account, who, room }) => {
+    await who.setAvatar(await who.upload(png(96, [60, 130, 190])));
+    await signIn(page, account);
+    await row(page, room).waitFor(PATIENCE);
+    const picture = page.getByTestId('account-group').locator('img').first();
+    const loaded = () =>
+      picture
+        .evaluate((img) => img instanceof HTMLImageElement && img.naturalWidth > 0, null, {
+          timeout: 1000,
+        })
+        .catch(() => false);
+    await eventually(loaded, PATIENCE);
+    await page.goto(`${base}/config.json`);
+    await sleep(3000);
+    gate.mode = 'profileUnavailable';
+    await page.goto(`${base}/#/home/`);
+    await row(page, room).waitFor(PATIENCE);
+    await eventually(loaded, { timeout: 10_000 });
+  },
+
+  /** One refused refresh must leave a session that the server takes on retry usable. */
+  refreshRefusedOnce: async ({ page, gate, account, who, room }) => {
+    await signIn(page, account);
+    await row(page, room).waitFor(PATIENCE);
+    const seenBefore = gate.seen.length;
+    gate.mode = 'refuseRefreshOnce';
+    const refreshCalls = () =>
+      gate.seen.slice(seenBefore).filter((call) => /POST .*\/refresh$/.test(call));
+    await eventually(() => refreshCalls().length >= 2 && gate.mode === 'pass', PATIENCE);
+    await page.waitForFunction(
+      async (id) => {
+        const path = '/src/app/state/backend.ts';
+        const { startBackend } = await import(path);
+        const backend = await startBackend();
+        const summary = backend.accounts.get(id);
+        return summary?.phase === 'ready' && !summary.attention && summary.sync === 'running';
+      },
+      who.userId,
+      PATIENCE
+    );
+    await page.getByTestId('session-ended').waitFor({ state: 'detached', ...PATIENCE });
+    const message = 'A message sent after the session renewed';
+    await who.send(room, message);
+    await row(page, room).click(PATIENCE);
+    await page.getByTestId('timeline').getByText(message, { exact: true }).waitFor(PATIENCE);
+  },
+
   /** The stored session cannot be read when the app starts. */
   restoreFails: async ({ context, page, gate, account, who, room }) => {
     await signIn(page, account);
@@ -368,6 +416,7 @@ try {
     const gate = await tokenGate(homeserver, {
       refreshTokens: name === 'refreshRefused',
       noRefreshTokens: name === 'tokenExpired',
+      renewable: name === 'refreshRefusedOnce',
     });
     // eslint-disable-next-line no-await-in-loop
     const { context, page } = await newContext(gate.url, lines);

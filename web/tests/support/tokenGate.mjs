@@ -4,7 +4,9 @@
 // request with an access token is answered as for a device signed out
 // elsewhere), 'refuseRefresh' (the access token has run out, and the
 // refresh token is refused, as delegated authentication refuses one), or
-// 'expireToken' (the access token has run out: a soft logout).
+// 'expireToken' (the access token has run out: a soft logout),
+// 'profileUnavailable' (the profile endpoint fails while everything else works),
+// or 'refuseRefreshOnce' (a valid refresh token is refused once).
 // With `refreshTokens`, a login's answer carries a refresh token also where
 // the homeserver hands out none (Synapse does, when asked); with
 // `noRefreshTokens` it carries none, whatever the homeserver hands out.
@@ -28,13 +30,17 @@ const unknownToken = (softLogout) => ({
 
 /**
  * @param {string} upstream
- * @param {{ refreshTokens?: boolean, noRefreshTokens?: boolean }} [options]
+ * @param {{ refreshTokens?: boolean, noRefreshTokens?: boolean, renewable?: boolean }} [options]
  */
 export const tokenGate = async (
   upstream,
-  { refreshTokens = false, noRefreshTokens = false } = {}
+  { refreshTokens = false, noRefreshTokens = false, renewable = false } = {}
 ) => {
   const gate = { mode: 'pass', seen: /** @type {string[]} */ ([]), url: '', close: () => {} };
+  // The fixture can renew the login even where the upstream does not issue
+  // refresh tokens. The access token stays valid upstream throughout.
+  let retainedAccess;
+  let refreshRefused = false;
   const server = http.createServer(async (incoming, outgoing) => {
     const target = new URL(incoming.url, upstream);
     gate.seen.push(`${incoming.method} ${target.pathname}`);
@@ -45,6 +51,30 @@ export const tokenGate = async (
       }
       const authorized = !!incoming.headers.authorization;
       const refresh = /\/_matrix\/client\/[^/]+\/refresh$/.test(target.pathname);
+      if (
+        incoming.method !== 'OPTIONS' &&
+        gate.mode === 'profileUnavailable' &&
+        target.pathname.includes('/profile/')
+      ) {
+        json(outgoing, 503, { errcode: 'M_UNAVAILABLE', error: 'Profile unavailable' });
+        return;
+      }
+      if (incoming.method !== 'OPTIONS' && gate.mode === 'refuseRefreshOnce') {
+        if (refresh) {
+          if (!refreshRefused) {
+            refreshRefused = true;
+            json(outgoing, 401, unknownToken(false));
+          } else {
+            gate.mode = 'pass';
+            json(outgoing, 200, { access_token: retainedAccess });
+          }
+          return;
+        }
+        if (authorized) {
+          json(outgoing, 401, unknownToken(true));
+          return;
+        }
+      }
       if (incoming.method !== 'OPTIONS' && gate.mode === 'refuseToken' && (authorized || refresh)) {
         json(outgoing, 401, unknownToken(false));
         return;
@@ -87,6 +117,11 @@ export const tokenGate = async (
         const answer = await response.json();
         // The app stays on the gate, whatever the homeserver calls itself.
         delete answer.well_known;
+        if (response.ok && renewable && !refresh) {
+          retainedAccess = answer.access_token;
+          answer.refresh_token = 'test-renewable-session';
+          answer.expires_in_ms = 60 * 60_000;
+        }
         if (response.ok && noRefreshTokens && !refresh) {
           // The access token stays good for as long as the homeserver said.
           delete answer.refresh_token;

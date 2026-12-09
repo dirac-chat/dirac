@@ -26,6 +26,7 @@ use matrix_sdk_ui::{
     room_list_service::{RoomListLoadingState, State as RoomListState},
     sync_service::State,
 };
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use super::{
@@ -398,6 +399,9 @@ pub(crate) struct ProfileAsks {
     /// How many times the profile shown changed other than by a fetch: the
     /// user changed it here, or a sync said it changed.
     revision: std::sync::atomic::AtomicU64,
+    /// What is stored follows the newest profile, also when a settings
+    /// command and the background fetch both write it.
+    storing: tokio::sync::Mutex<()>,
 }
 
 impl Default for ProfileAsks {
@@ -406,6 +410,7 @@ impl Default for ProfileAsks {
             asked: watch::channel(0).0,
             answered: watch::channel((0, false)).0,
             revision: Default::default(),
+            storing: Default::default(),
         }
     }
 }
@@ -423,7 +428,36 @@ impl ProfileAsks {
     }
 }
 
+// The state store is already scoped to this sign-in and cleared with it.
+const PROFILE_KEY: &[u8] = b"dirac.ownProfile.v1";
+
+#[derive(Deserialize, Serialize)]
+struct StoredProfile {
+    display_name: Option<String>,
+    avatar_url: Option<String>,
+}
+
 impl Active {
+    pub(super) async fn keep_profile(&self, inner: &Inner) {
+        let _turn = self.profile_asks.storing.lock().await;
+        let summary = inner.summary.get();
+        let stored = StoredProfile {
+            display_name: summary.display_name,
+            avatar_url: summary.avatar_url,
+        };
+        let Ok(bytes) = serde_json::to_vec(&stored) else {
+            return;
+        };
+        if let Err(error) = self
+            .client
+            .state_store()
+            .set_custom_value(PROFILE_KEY, bytes)
+            .await
+        {
+            tracing::debug!(%error, "could not keep the account's profile");
+        }
+    }
+
     /// `profile.refresh`: asks the homeserver for the account's name and
     /// picture, which the account's summary then shows, and answers once a
     /// fetch that started after the ask is through.
@@ -535,14 +569,32 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                 std::future::ready(())
             });
         let _guard = profile_client.event_handler_drop_guard(handle);
-        if let Ok(Some(url)) = profile_client.account().get_cached_avatar_url().await {
+        let revision = asks.revision();
+        let saved = profile_client
+            .state_store()
+            .get_custom_value(PROFILE_KEY)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<StoredProfile>(&bytes).ok());
+        if let Some(saved) = saved {
+            if asks.revision() == revision {
+                profile_inner.update_summary(|s| {
+                    s.display_name = saved.display_name;
+                    s.avatar_url = saved.avatar_url;
+                });
+            }
+        } else if let Ok(Some(url)) = profile_client.account().get_cached_avatar_url().await
+            && asks.revision() == revision
+        {
             profile_inner.update_summary(|s| s.avatar_url = Some(url.to_string()));
         }
-        let show = |display_name: Option<String>, avatar_url: Option<OwnedMxcUri>| {
+        let show = async |display_name: Option<String>, avatar_url: Option<OwnedMxcUri>| {
             profile_inner.update_summary(|s| {
                 s.display_name = display_name;
                 s.avatar_url = avatar_url.map(|u| u.to_string());
             });
+            profile_active.keep_profile(&profile_inner).await;
         };
         // Every change the syncs bring. The first value of the profile stream
         // is the stored one, which the first fetch replaces.
@@ -572,7 +624,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                             show(
                                 profile.get_static::<DisplayName>().ok().flatten(),
                                 profile.get_static::<AvatarUrl>().ok().flatten(),
-                            );
+                            ).await;
                         }
                     }
                 };
@@ -582,7 +634,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                             show(
                                 profile.get_static::<DisplayName>().ok().flatten(),
                                 profile.get_static::<AvatarUrl>().ok().flatten(),
-                            );
+                            ).await;
                         } else {
                             tracing::debug!("the profile changed while it was fetched");
                         }
@@ -607,7 +659,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     show(
                         profile.get_static::<DisplayName>().ok().flatten(),
                         profile.get_static::<AvatarUrl>().ok().flatten(),
-                    );
+                    ).await;
                 }
                 Some(first) = member_changes.recv() => {
                     // One change comes as a burst, one event per room: one

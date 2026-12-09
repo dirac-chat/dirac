@@ -2648,6 +2648,7 @@ impl Inner {
         let sync = active.sync.clone();
         let ended = active.ended.clone();
         let search = active.search.clone();
+        let background = self.background.subscribe();
         active.keep(spawn(async move {
             // The media route gets the token the client holds, which was
             // stored before the client took it up (`prepare_client`). The
@@ -2670,7 +2671,23 @@ impl Inner {
             };
             loop {
                 match changes.recv().await {
-                    Ok(SessionChange::TokensRefreshed) => store().await,
+                    Ok(SessionChange::TokensRefreshed) => {
+                        store().await;
+                        let recovered = matches!(
+                            this.summary.get().attention,
+                            Some(Attention::SoftLogout | Attention::LoggedOut)
+                        );
+                        if recovered {
+                            ended.set(false);
+                            this.update_summary(|summary| {
+                                summary.attention = None;
+                                summary.why_ended = None;
+                            });
+                            if !*background.borrow() {
+                                sync.start().await;
+                            }
+                        }
+                    }
                     Ok(SessionChange::UnknownToken(data)) => {
                         let attention = if data.soft_logout {
                             Attention::SoftLogout
@@ -2709,6 +2726,20 @@ impl Inner {
                             // Nothing read before is shown on: the search
                             // index's stamp moves on with it.
                             search.narrowed();
+                        }
+                        // A gateway or a homeserver restart can refuse one
+                        // refresh and accept the very same session afterward.
+                        // Try once after the first rejection, even if sync
+                        // has stopped. A success must have stored its tokens
+                        // before the SDK reports TokensRefreshed above.
+                        if refresh.is_some() {
+                            let pause = std::time::Duration::from_secs(2);
+                            matrix_sdk::sleep::sleep(pause).await;
+                            let _ = matrix_sdk::timeout::timeout(
+                                session_client.refresh_access_token(),
+                                REFRESH_STORE_PATIENCE,
+                            )
+                            .await;
                         }
                     }
                     // The channel holds a single change, and several requests

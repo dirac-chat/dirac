@@ -523,7 +523,7 @@ async fn follow_background_state<Stop: Future<Output = ()>, Start: Future<Output
     while background.changed().await.is_ok() {
         let away = *background.borrow_and_update();
         if ended() {
-            return;
+            continue;
         }
         if away {
             tracing::info!("the app is in the background; stopping the sync");
@@ -2020,13 +2020,17 @@ impl Inner {
                 op!(Err(BackendError::internal("an upload went astray")))
             }
             Request::ProfileSetDisplayName(p) => op!({
-                let name = self.bound(bound).await?.set_display_name(p).await?;
+                let active = self.bound(bound).await?;
+                let name = active.set_display_name(p).await?;
                 self.update_summary(|s| s.display_name = name);
+                active.keep_profile(self).await;
                 reply::<ProfileSetDisplayName>(())
             }),
             Request::ProfileSetAvatar(p) => op!({
-                let url = self.bound(bound).await?.set_avatar(p).await?;
+                let active = self.bound(bound).await?;
+                let url = active.set_avatar(p).await?;
                 self.update_summary(|s| s.avatar_url = url);
+                active.keep_profile(self).await;
                 reply::<ProfileSetAvatar>(())
             }),
             Request::UserRoomsOf(p) => op!(reply::<UserRoomsOf>(
