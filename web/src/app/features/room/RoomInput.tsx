@@ -467,6 +467,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const handlePaste = useFilePasteHandler(handleFiles);
     const dropZoneVisible = useFileDropZone(fileDropContainerRef, handleFiles);
 
+    const composerRef = useRef<HTMLDivElement>(null);
+    // A narrow composer (a phone, or a timeline narrowed by a column beside
+    // it) keeps its text room: stickers stay in the emoji board's tab and
+    // polls in the add menu.
     const [hideStickerBtn, setHideStickerBtn] = useState(document.body.clientWidth < 500);
 
     const isComposing = useComposingCheck();
@@ -695,8 +699,8 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     useElementSizeObserver(
-      useCallback(() => document.body, []),
-      useCallback((width) => setHideStickerBtn(width < 500), [])
+      useCallback(() => composerRef.current ?? document.body, []),
+      useCallback((width) => setHideStickerBtn(width < 480), [])
     );
 
     // A phone edit temporarily replaces the editor contents. The underlying
@@ -1197,7 +1201,6 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     const { keyboardHeight, lastKeyboardHeight, viewportHeight } = useKeyboardHeight();
     // The composer box (not including the panel below it), measured so the
     // search-mode panel can be sized to the space above the keyboard.
-    const composerRef = useRef<HTMLDivElement>(null);
     const [searchPanelHeight, setSearchPanelHeight] = useState(0);
     // While closing, keep the panel mounted until the keyboard has come up, so
     // the composer hands its space straight to the keyboard instead of dropping
@@ -1639,7 +1642,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
           }
           after={
             <>
-              {!mobileScreen && canPoll && (
+              {!mobileScreen && !hideStickerBtn && canPoll && (
                 <IconButton
                   variant="SurfaceVariant"
                   size="300"

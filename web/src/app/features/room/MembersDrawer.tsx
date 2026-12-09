@@ -341,78 +341,11 @@ function MemberList({
       >
         <Box className={css.MemberDrawerContent} direction="Column" gap="200">
           <Box ref={scrollTopAnchorRef} className={css.DrawerGroup} direction="Column" gap="200">
-            <Box alignItems="Center" justifyContent="SpaceBetween" gap="200">
-              <UseStateProvider initial={undefined}>
-                {(anchor: RectCords | undefined, setAnchor) => (
-                  <PopOut
-                    anchor={anchor}
-                    position="Bottom"
-                    align="Start"
-                    offset={4}
-                    content={
-                      <MembershipFilterMenu
-                        names={FILTER_NAMES}
-                        selected={filterIndex}
-                        onSelect={setFilterIndex}
-                        requestClose={() => setAnchor(undefined)}
-                      />
-                    }
-                  >
-                    <Chip
-                      onClick={
-                        ((evt) =>
-                          setAnchor(
-                            evt.currentTarget.getBoundingClientRect()
-                          )) as MouseEventHandler<HTMLButtonElement>
-                      }
-                      variant="Background"
-                      size="400"
-                      radii="300"
-                      before={<Icon src={Icons.Filter} size="50" />}
-                    >
-                      <Text size="T200">{filter.name}</Text>
-                    </Chip>
-                  </PopOut>
-                )}
-              </UseStateProvider>
-              <UseStateProvider initial={undefined}>
-                {(anchor: RectCords | undefined, setAnchor) => (
-                  <PopOut
-                    anchor={anchor}
-                    position="Bottom"
-                    align="End"
-                    offset={4}
-                    content={
-                      <MemberSortMenu
-                        names={ORDER_NAMES}
-                        selected={orderIndex}
-                        onSelect={setOrderIndex}
-                        requestClose={() => setAnchor(undefined)}
-                      />
-                    }
-                  >
-                    <Chip
-                      onClick={
-                        ((evt) =>
-                          setAnchor(
-                            evt.currentTarget.getBoundingClientRect()
-                          )) as MouseEventHandler<HTMLButtonElement>
-                      }
-                      variant="Background"
-                      size="400"
-                      radii="300"
-                      after={<Icon src={Icons.Sort} size="50" />}
-                    >
-                      <Text size="T200">{order.name}</Text>
-                    </Chip>
-                  </PopOut>
-                )}
-              </UseStateProvider>
-            </Box>
             {countLabel !== undefined && !findingMember ? (
+              // The column's heading: the controls below it are smaller.
               <Box alignItems="Center" gap="200" style={{ minHeight: toRem(36) }}>
                 <Box grow="Yes">
-                  <Text size="L400" priority="300" truncate>
+                  <Text size="H6" truncate>
                     {countLabel}
                   </Text>
                 </Box>
@@ -481,6 +414,81 @@ function MemberList({
                 />
               </Box>
             )}
+            <Box
+              alignItems="Center"
+              justifyContent="SpaceBetween"
+              gap="200"
+              // Under the member count when it heads the column; above the
+              // name field otherwise, as before.
+              style={{ order: countLabel === undefined ? -1 : 0 }}
+            >
+              <UseStateProvider initial={undefined}>
+                {(anchor: RectCords | undefined, setAnchor) => (
+                  <PopOut
+                    anchor={anchor}
+                    position="Bottom"
+                    align="Start"
+                    offset={4}
+                    content={
+                      <MembershipFilterMenu
+                        names={FILTER_NAMES}
+                        selected={filterIndex}
+                        onSelect={setFilterIndex}
+                        requestClose={() => setAnchor(undefined)}
+                      />
+                    }
+                  >
+                    <Chip
+                      onClick={
+                        ((evt) =>
+                          setAnchor(
+                            evt.currentTarget.getBoundingClientRect()
+                          )) as MouseEventHandler<HTMLButtonElement>
+                      }
+                      variant="Background"
+                      size="400"
+                      radii="300"
+                      before={<Icon src={Icons.Filter} size="50" />}
+                    >
+                      <Text size="T200">{filter.name}</Text>
+                    </Chip>
+                  </PopOut>
+                )}
+              </UseStateProvider>
+              <UseStateProvider initial={undefined}>
+                {(anchor: RectCords | undefined, setAnchor) => (
+                  <PopOut
+                    anchor={anchor}
+                    position="Bottom"
+                    align="End"
+                    offset={4}
+                    content={
+                      <MemberSortMenu
+                        names={ORDER_NAMES}
+                        selected={orderIndex}
+                        onSelect={setOrderIndex}
+                        requestClose={() => setAnchor(undefined)}
+                      />
+                    }
+                  >
+                    <Chip
+                      onClick={
+                        ((evt) =>
+                          setAnchor(
+                            evt.currentTarget.getBoundingClientRect()
+                          )) as MouseEventHandler<HTMLButtonElement>
+                      }
+                      variant="Background"
+                      size="400"
+                      radii="300"
+                      after={<Icon src={Icons.Sort} size="50" />}
+                    >
+                      <Text size="T200">{order.name}</Text>
+                    </Chip>
+                  </PopOut>
+                )}
+              </UseStateProvider>
+            </Box>
           </Box>
 
           <ScrollTopContainer scrollRef={scrollRef} anchorRef={scrollTopAnchorRef}>
