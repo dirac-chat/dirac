@@ -1,10 +1,12 @@
 import React, { FormEventHandler, RefObject } from 'react';
 import { Box, Text, Input, Icon, Icons, Spinner, Chip, config } from 'folds';
+import { mobileOrTablet } from '../../utils/user-agent';
 
 type SearchProps = {
   active?: boolean;
   loading?: boolean;
   value?: string;
+  autoFocus?: boolean;
   searchInputRef: RefObject<HTMLInputElement | null>;
   onSearch: (term: string) => void;
   onReset: () => void;
@@ -13,6 +15,7 @@ export function SearchInput({
   active,
   loading,
   value,
+  autoFocus = true,
   searchInputRef,
   onSearch,
   onReset,
@@ -25,6 +28,8 @@ export function SearchInput({
 
     const searchTerm = searchInput.value.trim() || undefined;
     if (searchTerm) {
+      // Dismiss the soft keyboard on phones and tablets so results are visible.
+      if (mobileOrTablet()) searchInput.blur();
       onSearch(searchTerm);
     }
   };
@@ -38,7 +43,7 @@ export function SearchInput({
         defaultValue={value}
         style={{ paddingRight: config.space.S300 }}
         name="searchInput"
-        autoFocus
+        autoFocus={autoFocus}
         size="500"
         variant="Background"
         placeholder="Search for keyword"

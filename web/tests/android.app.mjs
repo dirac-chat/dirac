@@ -1219,6 +1219,11 @@ const run = async () => {
     Math.abs(rowAfter - rowBefore) < 4,
     `the opened result came back at ${rowAfter} px, left at ${rowBefore} (list at ${placeAfter}, was ${placeBefore})`
   );
+  const searchFocused = await page.evaluate(
+    () => document.activeElement === document.querySelector('input[name="searchInput"]')
+  );
+  assert.ok(!searchFocused, 'Back from a search result focused the search box');
+  assert.ok(!(await keyboardShown()), 'Back from a search result opened the keyboard');
   console.log(`search: Back from a result returned to the same place (${placeAfter} px)`);
   await showRoomList();
 

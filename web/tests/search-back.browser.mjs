@@ -306,6 +306,9 @@ const run = async () => {
       }
       await p.waitForTimeout(2_000);
       const frames = await framesSeen(p);
+      const inputFocused = await p.evaluate(
+        () => document.activeElement === document.querySelector('input[name="searchInput"]')
+      );
       const after = {
         ...(await shown(p)),
         scroll: await scrollerState(p),
@@ -319,12 +322,14 @@ const run = async () => {
         before: { url: before.url, rows: before.rows, top: before.scroll.top, count: before.count },
         after: { url: after.url, rows: after.rows, top: after.scroll.top, count: after.count },
         openedInView: after.inView.includes(eventId),
+        inputFocused,
         row: { before: before.row, after: after.row },
         framesWithoutRows: flash,
         frames: frames.length,
       };
       results[`${form} ${what}`] = seen;
       check(sameSearch(after.url) === sameSearch(before.url), `${form} ${what}: same search`, seen);
+      check(!inputFocused, `${form} ${what}: search box stays unfocused on Back`, seen);
       check(after.inView.includes(eventId), `${form} ${what}: opened result on screen`, seen);
       if (!reload) {
         check(flash === 0, `${form} ${what}: no frame without results`, seen);

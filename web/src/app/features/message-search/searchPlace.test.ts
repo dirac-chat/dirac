@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dropPlaces, keepPlace, placeKey, placeOf, withCursor } from './searchPlace';
+import {
+  dropPlaces,
+  keepPlace,
+  placeKey,
+  placeOf,
+  shouldAutoFocusSearch,
+  withCursor,
+} from './searchPlace';
 
 test('a search is named by its address without the cursor', () => {
   const a = placeKey('@a:x', 's1', '/home/search/', new URLSearchParams('term=anchor&at=$1'));
@@ -57,4 +64,15 @@ test('the cursor goes into the address, in the hash or the search', () => {
     withCursor('https://app.test/home/search/?term=anchor', '$e2'),
     'https://app.test/home/search/?term=anchor&at=%24e2'
   );
+});
+
+test('the search box takes focus only on a fresh search without results or a saved place', () => {
+  assert.equal(shouldAutoFocusSearch({ hasFilters: false, restored: false }), true);
+  assert.equal(
+    shouldAutoFocusSearch({ term: 'anchor', hasFilters: false, restored: false }),
+    false
+  );
+  assert.equal(shouldAutoFocusSearch({ hasFilters: true, restored: false }), false);
+  assert.equal(shouldAutoFocusSearch({ hasFilters: false, restored: true }), false);
+  assert.equal(shouldAutoFocusSearch({ hasFilters: false, restored: false, cursor: '$e1' }), false);
 });

@@ -84,6 +84,7 @@ import {
   PlaceAnchor,
   placeKey,
   placeOf,
+  shouldAutoFocusSearch,
   writeCursor,
 } from './searchPlace';
 
@@ -1254,6 +1255,13 @@ export function MessageSearch({
     if (syncing && !before) retryWhenSynced();
   }, [syncing, retryWhenSynced]);
 
+  const autoFocusSearchInput = shouldAutoFocusSearch({
+    term: searchPathSearchParams.term,
+    hasFilters: (routeSearchMode ?? searchMode) === 'encrypted' && hasEncryptedFilters,
+    restored: !!restored,
+    cursor,
+  });
+
   return (
     <Box direction="Column" gap="700">
       {settingsOpen && (
@@ -1288,6 +1296,7 @@ export function MessageSearch({
               active={!!msgSearchParams.term}
               loading={status === 'pending'}
               value={msgSearchParams.term}
+              autoFocus={autoFocusSearchInput}
               searchInputRef={searchInputRef}
               onSearch={handleSearch}
               onReset={handleSearchClear}

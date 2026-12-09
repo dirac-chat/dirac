@@ -117,3 +117,20 @@ export const writeCursor = (eventId: string | undefined): void => {
   const next = withCursor(window.location.href, eventId);
   if (next !== window.location.href) window.history.replaceState(window.history.state, '', next);
 };
+
+/**
+ * Whether the message search box should take focus as the search mounts: only
+ * on a fresh search with no query, active filters, or saved place yet, so
+ * returning to results does not bring the soft keyboard up over them.
+ */
+export const shouldAutoFocusSearch = ({
+  term,
+  hasFilters,
+  restored,
+  cursor,
+}: {
+  term?: string;
+  hasFilters: boolean;
+  restored: boolean;
+  cursor?: string;
+}): boolean => !term && !hasFilters && !restored && !cursor;
