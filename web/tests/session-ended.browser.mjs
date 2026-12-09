@@ -140,6 +140,27 @@ const notedWhy = (page, slot) =>
     return notes.filter((note) => note.slot === wanted).pop();
   }, slot);
 
+const firstRefusal = (page, slot) =>
+  page.evaluate(async (wanted) => {
+    const db = await new Promise((resolve, reject) => {
+      const open = indexedDB.open('dirac-app');
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const get = db
+          .transaction('values')
+          .objectStore('values')
+          .get(`diagnostics/first-token-refusal/${wanted}`);
+        get.onsuccess = () => resolve(get.result && JSON.parse(get.result));
+        get.onerror = () => reject(get.error);
+      });
+    } finally {
+      db.close();
+    }
+  }, slot);
+
 /** `at` as the page writes it with the settings a new profile has. */
 const recordedAt = (page, at) =>
   page.evaluate((ms) => {
@@ -212,11 +233,25 @@ const writeSession = async (context, slot, value) => {
   await page.close();
 };
 
+/** Leaves all of this context's app views, so the account worker restarts. */
+const restartAccountWorker = async (page, slot) => {
+  await page.goto(`${base}/config.json`);
+  await eventually(
+    () =>
+      page.evaluate(async (wanted) => {
+        const locks = await navigator.locks.query();
+        return !locks.held.some(({ name }) => name === `dirac-worker:dirac-account-${wanted}`);
+      }, slot),
+    PATIENCE
+  );
+  await page.goto(`${base}/#/home/`);
+};
+
 /**
  * That the page shows the session as ended and waits, and that, left alone
  * for `LEFT_ALONE_MS` and after a reload, nothing of the account went.
  */
-const waitsForTheUser = async (page, userId, before, what, reason, since) => {
+const waitsForTheUser = async (page, userId, before, what, reason, since, onReload) => {
   const ended = page.getByTestId('session-ended');
   await ended.waitFor(PATIENCE);
   await ended
@@ -243,14 +278,17 @@ const waitsForTheUser = async (page, userId, before, what, reason, since) => {
     assert.ok(String(now.registry).includes(before.slot), `${what} ${when}: not listed`);
   };
   await check('left alone');
+  await onReload?.('before');
   const reloaded = Date.now();
-  await page.reload();
+  if (onReload) await restartAccountWorker(page, before.slot);
+  else await page.reload();
   await ended.waitFor(PATIENCE);
   // Noted anew by the start after the reload, and told as that.
   await tellsWhy(page, before.slot, reason, reloaded - 1000, `${what} after a reload`);
   await sleep(5000);
   assert.equal(await page.getByTestId('teardown-unfinished').count(), 0, `${what}: signing out`);
   await check('after a reload');
+  await onReload?.('after');
 };
 
 const cases = {
@@ -356,7 +394,7 @@ const cases = {
     );
     assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
     gate.mode = 'pass';
-    await page.reload();
+    await restartAccountWorker(page, before.slot);
     await row(page, room).waitFor(PATIENCE);
   },
 
@@ -367,6 +405,9 @@ const cases = {
     const before = await kept(page, who.userId);
     assert.ok(String(before.session).includes('"refresh_token":"'), 'no refresh token');
     const since = Date.now() - 1000;
+    const callCount = () => gate.seen.filter((s) => /^POST .*\/refresh$/.test(s)).length;
+    const earlier = callCount();
+    let first;
     gate.mode = 'refuseRefresh';
     await waitsForTheUser(
       page,
@@ -374,15 +415,26 @@ const cases = {
       before,
       'refresh refused',
       REASONS.renewalRefused,
-      since
-    );
-    assert.ok(
-      gate.seen.some((s) => /^POST .*\/refresh$/.test(s)),
-      'no refresh was tried'
+      since,
+      async (when) => {
+        const noted = await firstRefusal(page, before.slot);
+        assert.equal(noted?.errcode, 'M_UNKNOWN_TOKEN');
+        assert.equal(noted.refreshReplyStatus, 401);
+        assert.equal(noted.refreshReplyErrcode, 'M_UNKNOWN_TOKEN');
+        assert.equal(noted.softLogout, false);
+        assert.ok(noted.at >= since);
+        if (when === 'before') {
+          assert.equal(callCount() - earlier, 2, 'one renewal and a recheck');
+          first = noted;
+        } else {
+          assert.equal(callCount() - earlier, 3, 'one further renewal after restart');
+          assert.deepEqual(noted, first, 'the first refusal was overwritten');
+        }
+      }
     );
     assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
     gate.mode = 'pass';
-    await page.reload();
+    await restartAccountWorker(page, before.slot);
     await row(page, room).waitFor(PATIENCE);
   },
 
@@ -401,7 +453,7 @@ const cases = {
       .waitFor(PATIENCE);
     assert.equal(gate.seen.filter((s) => /\/logout(\/all)?$/.test(s)).length, 0, 'logged out');
     gate.mode = 'pass';
-    await page.reload();
+    await restartAccountWorker(page, before.slot);
     await row(page, room).waitFor(PATIENCE);
   },
 };

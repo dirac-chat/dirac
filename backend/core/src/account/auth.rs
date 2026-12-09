@@ -480,6 +480,68 @@ async fn note_why(host: &dyn Host, slot: &str, why: Why) {
     }
 }
 
+/// Where a slot's first observed refusal stays even as newer notes roll off.
+fn first_refusal_key(slot: &str) -> String {
+    format!("diagnostics/first-token-refusal/{slot}")
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstRefusal {
+    #[serde(flatten)]
+    why: Why,
+    errcode: &'static str,
+    refresh_reply_status: Option<u16>,
+    refresh_reply_errcode: Option<&'static str>,
+    renewal_in_flight: bool,
+    worker_handoff: bool,
+}
+
+async fn note_first_refusal(host: &dyn Host, slot: &str, first: FirstRefusal) {
+    let Ok(serialized) = serde_json::to_string(&first) else {
+        return;
+    };
+    if let Err(error) = host
+        .update(
+            &first_refusal_key(slot),
+            Box::new(move |stored| match stored {
+                Some(_) => crate::host::Update::Keep,
+                None => crate::host::Update::Set(serialized),
+            }),
+        )
+        .await
+    {
+        tracing::warn!(%error, "could not record the first session refusal");
+    }
+}
+
+/// A definitive rejection of the slot's currently stored token pair.
+/// The value names only the sign-in, and storing a new pair takes it back.
+fn refused_refresh_key(slot: &str) -> String {
+    format!("auth-refused/{slot}")
+}
+
+async fn remember_refused_refresh(
+    host: &dyn Host,
+    slot: &str,
+    sign_in: &str,
+    tokens: SessionTokens,
+) {
+    let _writer = session_writer(host, slot).lock_owned().await;
+    let current = host
+        .load(&format!("session/{slot}"))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str::<StoredSession>(&json).ok());
+    if current
+        .is_some_and(|one| one.sign_in.as_deref() == Some(sign_in) && stored_tokens(&one) == tokens)
+        && let Err(error) = host.save(&refused_refresh_key(slot), sign_in).await
+    {
+        tracing::warn!(%error, "could not record a definitive renewal refusal");
+    }
+}
+
 /// Drops from the notes whatever is not of their safe shape, as an earlier
 /// build wrote it (with the homeserver's words or an error's text), and
 /// what a write of them cut short left beside them, which nothing takes in.
@@ -559,7 +621,11 @@ async fn store_refreshed(
             let json = serde_json::to_string(&stored).context("storing the refreshed session")?;
             host.save(&key, &json)
                 .await
-                .context("storing the refreshed session")
+                .context("storing the refreshed session")?;
+            if let Err(error) = host.remove(&refused_refresh_key(&slot)).await {
+                tracing::warn!(%error, "could not clear the renewal refusal");
+            }
+            Ok(())
         };
         let _ = done.send(write.await);
     });
@@ -2652,6 +2718,16 @@ impl Inner {
         let search = active.search.clone();
         let background = self.background.subscribe();
         active.keep(spawn(async move {
+            // Restoring a pair that the homeserver already refused lets it
+            // ask the server once. A newly refused pair gets one recheck.
+            let mut may_recheck = this
+                .host
+                .load(&refused_refresh_key(&this.slot))
+                .await
+                .ok()
+                .flatten()
+                .as_deref()
+                != Some(sign_in.as_str());
             // The media route gets the token the client holds, which was
             // stored before the client took it up (`prepare_client`). The
             // session is not written here: a write that went by a snapshot
@@ -2674,6 +2750,7 @@ impl Inner {
             loop {
                 match changes.recv().await {
                     Ok(SessionChange::TokensRefreshed) => {
+                        may_recheck = true;
                         store().await;
                         let recovered = matches!(
                             this.summary.get().attention,
@@ -2709,10 +2786,37 @@ impl Inner {
                             s.attention = Some(attention);
                             s.why_ended = Some(why.told());
                         });
+                        let definitive = refresh.is_some_and(|one| one.unknown_token);
+                        let answer = refresh.and_then(|one| one.answer);
+                        let first = FirstRefusal {
+                            why,
+                            errcode: "M_UNKNOWN_TOKEN",
+                            refresh_reply_status: answer.and_then(|one| one.status),
+                            refresh_reply_errcode: answer.and_then(|one| one.errcode).map(|code| {
+                                match code {
+                                    matrix_sdk::RefreshErrcode::UnknownToken => "M_UNKNOWN_TOKEN",
+                                    matrix_sdk::RefreshErrcode::Forbidden => "M_FORBIDDEN",
+                                }
+                            }),
+                            renewal_in_flight: this.refresh_gate.in_flight(),
+                            worker_handoff: this.host.kind() == dirac_protocol::HostKind::Web
+                                && *this.closing.borrow() == Closing::ShutDown,
+                        };
                         // Off the way of stopping the session: storage may
                         // be slow.
-                        let (host, slot) = (this.host.clone(), this.slot.clone());
-                        spawn(async move { note_why(host.as_ref(), &slot, why).await });
+                        let (host, slot, sign_in) =
+                            (this.host.clone(), this.slot.clone(), sign_in.clone());
+                        let tokens = definitive
+                            .then(|| session_client.session_tokens())
+                            .flatten();
+                        spawn(async move {
+                            note_first_refusal(host.as_ref(), &slot, first).await;
+                            if let Some(tokens) = tokens {
+                                remember_refused_refresh(host.as_ref(), &slot, &sign_in, tokens)
+                                    .await;
+                            }
+                            note_why(host.as_ref(), &slot, why).await;
+                        });
                         if !data.soft_logout {
                             // Nothing the server says will bring this session
                             // back, and a sync left running asks again and
@@ -2734,11 +2838,12 @@ impl Inner {
                         // Try once after the first rejection, even if sync
                         // has stopped. A success must have stored its tokens
                         // before the SDK reports TokensRefreshed above.
-                        if refresh.is_some() {
+                        if definitive && may_recheck {
+                            may_recheck = false;
                             let pause = std::time::Duration::from_secs(2);
                             matrix_sdk::sleep::sleep(pause).await;
                             let _ = matrix_sdk::timeout::timeout(
-                                session_client.refresh_access_token(),
+                                session_client.matrix_auth().retry_rejected_refresh(),
                                 REFRESH_STORE_PATIENCE,
                             )
                             .await;
