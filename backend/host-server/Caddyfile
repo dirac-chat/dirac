@@ -1,0 +1,13 @@
+# Caddy in front of the Dirac server (see compose.yaml): HTTPS with a
+# certificate from Caddy's own authority, for the name or address in
+# DIRAC_HOST. Browsers trust it once Caddy's root certificate is installed
+# (in Caddy's data, `caddy/pki/authorities/local/root.crt`).
+{
+	# Browsers send no server name for an address.
+	default_sni {$DIRAC_HOST}
+}
+
+https://{$DIRAC_HOST}:8443 {
+	tls internal
+	reverse_proxy dirac:8787
+}

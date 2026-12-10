@@ -1,0 +1,16 @@
+.git
+**/.git
+**/target
+**/node_modules
+web/dist
+web/backend-pkg
+src-tauri/gen
+.local
+AGENTS.local.md
+CLAUDE.local.md
+tmp
+**/tmp
+.claude
+.codex
+.agents
+.android-tools

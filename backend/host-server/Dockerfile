@@ -1,0 +1,62 @@
+# The Dirac server: the backend and the web client in one image.
+#
+#   docker build -f backend/host-server/Dockerfile -t dirac-server \
+#     --build-arg GITHUB_SHA="$(git rev-parse HEAD)" .
+#
+# from the root of the repository, with the SDK submodule checked out
+# (the commit only shows on the About screen).
+# Everything is built here, the web client's WebAssembly backend included
+# (the page a server serves does not run it, but the web client does not
+# build without it).
+
+FROM rust:1.100-trixie AS build
+ARG NODE_VERSION=26.13.1
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends clang lld xz-utils \
+ && rm -rf /var/lib/apt/lists/* \
+ && arch="$(dpkg --print-architecture | sed 's/amd64/x64/')" \
+ && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${arch}.tar.xz" \
+  | tar -xJ -C /usr/local --strip-components=1
+ARG GITHUB_SHA=""
+# How many compilers cargo runs at once (empty: one per core).
+ARG CARGO_BUILD_JOBS=""
+WORKDIR /src
+COPY . .
+# The toolchain backend/rust-toolchain.toml names, with its targets.
+RUN cd backend && (rustup show active-toolchain || rustup toolchain install)
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    [ -n "$CARGO_BUILD_JOBS" ] || unset CARGO_BUILD_JOBS; \
+    version="$(node scripts/build-backend-web.mjs --wasm-bindgen-version)" \
+ && cargo install wasm-bindgen-cli --version "$version" --locked
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --ignore-scripts && npm ci --prefix web
+# The release profile keeps line tables for the apps' crash reports; the
+# server's binary goes without them, which are most of its size.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/src/backend/target \
+    [ -n "$CARGO_BUILD_JOBS" ] || unset CARGO_BUILD_JOBS; \
+    node scripts/build-backend-web.mjs \
+ && npm run build --prefix web \
+ && cd backend \
+ && cargo build --release -p dirac-host-server \
+ && cp target/release/dirac-server /usr/local/bin/dirac-server \
+ && strip --strip-debug /usr/local/bin/dirac-server
+
+FROM debian:trixie-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && useradd --system --uid 10001 --user-group --home-dir /data --shell /usr/sbin/nologin dirac \
+ && mkdir -p /data /srv/dirac-web \
+ && chown dirac:dirac /data \
+ && chmod 700 /data
+COPY --from=build /usr/local/bin/dirac-server /usr/local/bin/dirac-server
+COPY --from=build /src/web/dist /srv/dirac-web
+ENV DIRAC_SERVER_LISTEN=0.0.0.0:8787 \
+    DIRAC_SERVER_DATA=/data \
+    DIRAC_SERVER_WEB=/srv/dirac-web
+USER dirac
+VOLUME /data
+EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["dirac-server", "health"]
+ENTRYPOINT ["dirac-server"]

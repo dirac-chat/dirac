@@ -1,0 +1,41 @@
+# The Dirac server behind Caddy, which gives it HTTPS. Only Caddy is
+# published; the server is reachable from Caddy alone.
+#
+# Build the image first, from the repository root:
+#
+#   docker build -f backend/host-server/Dockerfile -t dirac-server .
+#
+# Then, here, with the machine's address or name browsers will use:
+#
+#   DIRAC_HOST=192.0.2.10 docker compose up -d
+#
+# and open https://192.0.2.10:8443. The sign-in secret is made at first start:
+# `docker compose exec dirac cat /data/sign-in-secret`.
+
+services:
+  dirac:
+    image: dirac-server
+    restart: unless-stopped
+    environment:
+      # Caddy, on this network, says how browsers reached it.
+      DIRAC_SERVER_TRUSTED_PROXIES: private
+    volumes:
+      - dirac-data:/data
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [dirac]
+    environment:
+      DIRAC_HOST: ${DIRAC_HOST:?the address or name browsers use}
+    ports:
+      # Put the address before the port ("192.0.2.10:8443:8443") to publish
+      # it on that network alone.
+      - "8443:8443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+
+volumes:
+  dirac-data:
+  caddy-data:
