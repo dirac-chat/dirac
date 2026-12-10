@@ -901,7 +901,8 @@ const run = async () => {
   await waiting.getByText(/ has ended\. Log in again to continue\.$/).waitFor(PATIENCE);
   await page.waitForTimeout(2000);
   assert.ok((await keptTexts()).includes('meet at the north gate'), 'deleted without a press');
-  await waiting.getByRole('button', { name: 'Log in again' }).click();
+  // "Log in again" keeps the account's data; removing it deletes the text.
+  await waiting.getByRole('button', { name: 'Remove from This Device' }).click();
   const ended = page.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended

@@ -471,12 +471,13 @@ const run = async () => {
   }
   await others.waitFor({ state: 'detached', ...PATIENCE });
 
-  // The device that was signed out says the session ended and waits; the
-  // user's press deletes what it stored for the account, it says why, and
-  // it is back at the login form.
+  // The device that was signed out says the session ended and waits. "Log
+  // in again" would keep what it stored; "Remove from This Device" deletes
+  // it, says why, and is back at the login form.
   const waiting = first.getByTestId('session-ended');
   await waiting.getByText(/ has ended\. Log in again to continue\.$/).waitFor(PATIENCE);
-  await waiting.getByRole('button', { name: 'Log in again' }).click();
+  await waiting.getByRole('button', { name: 'Log in again' }).waitFor(PATIENCE);
+  await waiting.getByRole('button', { name: 'Remove from This Device' }).click();
   const ended = first.getByTestId('session-left-notice');
   await ended.getByText('Signed Out', { exact: true }).waitFor(PATIENCE);
   await ended
