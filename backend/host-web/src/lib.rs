@@ -948,6 +948,28 @@ impl Worker {
         }
     }
 
+    /// Calls `tell` with whether a renewal of the account's session is under
+    /// way, now and at every change: a tab that is the worker's last asks
+    /// the user to stay meanwhile, since closing it ends the worker, and an
+    /// answer the homeserver gave would be lost with the refresh token it
+    /// spent.
+    #[wasm_bindgen(js_name = watchRenewals)]
+    pub fn watch_renewals(&self, tell: js_sys::Function) {
+        let Role::Account { account, .. } = &self.role else {
+            return;
+        };
+        let mut renewals = account.renewals();
+        spawn(async move {
+            loop {
+                let on = *renewals.borrow_and_update();
+                let _ = tell.call1(&JsValue::NULL, &JsValue::from_bool(on));
+                if renewals.changed().await.is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
     /// Stops the backend, for a newer version of the app to take over: an
     /// account stops syncing and lets go of its stores, the hub stops
     /// answering. Every tab's streams end. Once this returns, which the

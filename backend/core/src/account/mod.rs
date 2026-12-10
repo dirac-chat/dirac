@@ -1385,6 +1385,12 @@ impl AccountBackend {
         self.inner.refresh_gate.in_flight()
     }
 
+    /// Whether a renewal of the session is under way, as it changes: from
+    /// its request until its answer is stored.
+    pub fn renewals(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.inner.refresh_gate.renewals()
+    }
+
     /// Waits for a renewal of the session under way to be stored, and lets
     /// none start after it: the process is about to be ended without a
     /// shutdown. A renewal the homeserver carried out whose answer was never

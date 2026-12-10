@@ -117,6 +117,63 @@ test('a tab that lets go settles what waited for the accounts to be known', () =
   );
 });
 
+/** The window's `beforeunload` listeners, as the transport sets them. */
+const unloadListeners = new Set<(event: unknown) => void>();
+Object.assign(globalThis, {
+  addEventListener: (type: string, listener: (event: unknown) => void) => {
+    if (type === 'beforeunload') unloadListeners.add(listener);
+  },
+  removeEventListener: (type: string, listener: (event: unknown) => void) => {
+    if (type === 'beforeunload') unloadListeners.delete(listener);
+  },
+});
+
+/** Whether closing the tab now asks the user to stay. */
+const asksToStay = () => {
+  let asked = false;
+  const event = {
+    preventDefault: () => {
+      asked = true;
+    },
+    returnValue: undefined as unknown,
+  };
+  unloadListeners.forEach((listener) => listener(event));
+  return asked;
+};
+
+const accountSays = (message: unknown) => {
+  const account = FakeSharedWorker.made.get('dirac-account-one');
+  assert.ok(account?.port.onmessage, 'the transport talks to the account');
+  account.port.onmessage({ data: message });
+};
+
+test('the last tab of a worker renewing its session asks the user to stay until it is stored', () => {
+  FakeSharedWorker.made.clear();
+  unloadListeners.clear();
+  const transport = new WebTransport();
+  hubSays({ t: 'snap', sub: 0, data: [retained] } as Down);
+  transport.send(logout);
+  assert.equal(asksToStay(), false);
+
+  // Another tab keeps the worker alive: closing this one ends nothing.
+  accountSays({ t: 'renewing', on: true, tabs: 2 });
+  assert.equal(asksToStay(), false);
+  // That tab closed: this one is the last.
+  accountSays({ t: 'renewing', on: true, tabs: 1 });
+  assert.equal(asksToStay(), true);
+  // Stored.
+  accountSays({ t: 'renewing', on: false, tabs: 1 });
+  assert.equal(asksToStay(), false);
+  assert.equal(unloadListeners.size, 0);
+
+  // A tab that lets go of the workers stops asking.
+  accountSays({ t: 'renewing', on: true, tabs: 1 });
+  assert.equal(asksToStay(), true);
+  transport.close();
+  assert.equal(asksToStay(), false);
+  assert.equal(unloadListeners.size, 0);
+});
+
 /** Stands in for an index worker, keeping what it is sent. */
 class FakeIndexWorker {
   static made = [] as FakeIndexWorker[];

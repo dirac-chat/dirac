@@ -150,6 +150,19 @@ export class WebTransport implements Transport {
 
   private closed = false;
 
+  /**
+   * Account workers renewing their session that this tab alone keeps
+   * alive: closing it would end the renewal, and with it the session.
+   */
+  private readonly keepsRenewing = new Set<string>();
+
+  private readonly askToStay = (event: BeforeUnloadEvent) => {
+    event.preventDefault();
+    // Older browsers ask only when this is set.
+    // eslint-disable-next-line no-param-reassign
+    event.returnValue = '';
+  };
+
   /** Whether this tab is in a call: see `hold`. */
   private holding = false;
 
@@ -541,6 +554,11 @@ export class WebTransport implements Transport {
     this.waiting.splice(0).forEach((up) => this.fail(up, 'the backend stopped', 'internal'));
     this.closed = true;
     this.closers.splice(0).forEach((closePort) => closePort());
+    // Nothing more is heard, so nothing would ever stop the asking.
+    if (this.keepsRenewing.size > 0) {
+      this.keepsRenewing.clear();
+      globalThis.removeEventListener?.('beforeunload', this.askToStay);
+    }
   }
 
   private receive(worker: string, message: Down | WorkerControl) {
@@ -610,6 +628,17 @@ export class WebTransport implements Transport {
           this.stopIndex(worker.slice(ACCOUNT_PREFIX.length));
         }
         break;
+      case 'renewing': {
+        // Also from a worker this tab has let go of: it lives on until the
+        // renewal is stored, as long as a tab does.
+        const asked = this.keepsRenewing.size > 0;
+        if (control.on && control.tabs <= 1) this.keepsRenewing.add(worker);
+        else this.keepsRenewing.delete(worker);
+        const ask = this.keepsRenewing.size > 0;
+        if (ask && !asked) globalThis.addEventListener?.('beforeunload', this.askToStay);
+        if (!ask && asked) globalThis.removeEventListener?.('beforeunload', this.askToStay);
+        break;
+      }
       default:
     }
   }

@@ -10,6 +10,8 @@ export class Worker {
 
   renewingSession(): boolean;
 
+  watchRenewals(tell: (on: boolean) => void): void;
+
   connect(id: number, send: (down: unknown) => void): void;
 
   disconnect(id: number): void;

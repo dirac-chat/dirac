@@ -28,12 +28,23 @@ export type WorkerControl =
   // The account's search index was made again: a new index worker opens it.
   | { t: 'index-wanted' }
   // An index worker did not answer its account's end: the tab ends it.
-  | { t: 'index-let-go' };
+  | { t: 'index-let-go' }
+  // Whether a renewal of the account's session is under way, and how many
+  // tabs keep the worker alive meanwhile.
+  | { t: 'renewing'; on: boolean; tabs: number };
 
 /** What an older worker tells newer ones while a call keeps it running. */
 export const WAITS_FOR_CALL = 'waitsForCall';
 
-const CONTROL = new Set(['fatal', 'updated', 'retired', 'blocked', 'index-wanted', 'index-let-go']);
+const CONTROL = new Set([
+  'fatal',
+  'updated',
+  'retired',
+  'blocked',
+  'index-wanted',
+  'index-let-go',
+  'renewing',
+]);
 
 export const isWorkerControl = (message: unknown): message is WorkerControl =>
   typeof message === 'object' &&

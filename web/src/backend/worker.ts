@@ -51,6 +51,15 @@ let indexTab: TabPort | undefined;
 const tellTabs = (control: WorkerControl) => ports.forEach((port) => port.postMessage(control));
 
 /**
+ * A renewal of the account's session under way. The homeserver may have
+ * spent the refresh token it carries, so the worker must not end before
+ * its answer is stored; closing the last tab ends it. That tab asks the
+ * user to stay meanwhile.
+ */
+let renewing = false;
+const tellRenewing = () => tellTabs({ t: 'renewing', on: renewing, tabs: ports.size });
+
+/**
  * Faults the browser suites put in the way of a room key export, to see it
  * given up (`crypto.browser.mjs`, `backend.browser.mjs`): its key
  * derivation never ends, or its answer never reaches the tab. Each happens
@@ -189,6 +198,7 @@ const attach = (port: TabPort) => {
   const id = nextId;
   nextId += 1;
   ports.add(port);
+  if (renewing) tellRenewing();
   // A tab that comes while this worker waits hears why.
   if (toldBlocked) port.postMessage({ t: 'blocked', call: olderInCall });
   let connected = false;
@@ -257,6 +267,7 @@ const attach = (port: TabPort) => {
       // the tab is gone.
       scope.navigator.locks?.request(message.lock, () => {
         ports.delete(port);
+        if (renewing) tellRenewing();
         backend?.disconnect(id);
         release(port);
         if (indexTab === port) {
@@ -380,6 +391,11 @@ const run = async (alone: boolean) => {
     return;
   }
   backend = ready;
+  ready.watchRenewals((on: boolean) => {
+    if (on === renewing) return;
+    renewing = on;
+    tellRenewing();
+  });
 };
 
 const started = () => early.splice(0).forEach((start) => start());
