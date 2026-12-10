@@ -59,9 +59,12 @@ import {
 } from '../../message-search/filterValues';
 import { SearchOrderBy, SearchOrderOldest } from '../../message-search/useMessageSearch';
 import { CURSOR_PARAM } from '../../message-search/searchPlace';
+import { takeEscape } from '../../../utils/escapeTaken';
 import {
   FILTERS_PARAM,
   SIDE_PARAM,
+  chipsFitting,
+  focusComposer,
   fullPageSearch,
   sideSearchFits,
   useGlobalRooms,
@@ -73,8 +76,6 @@ import {
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
 const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
 
-/** The chips the bar shows before the rest are counted in one. */
-const CHIPS_SHOWN = 2;
 
 const draftOf = (params: URLSearchParams): URLSearchParams => {
   const draft = new URLSearchParams();
@@ -148,6 +149,15 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
 
   const [anchor, setAnchor] = useState<RectCords>();
   const barRef = useRef<HTMLDivElement>(null);
+  // The bar's width, for the chips it has room for.
+  const [barWidth, setBarWidth] = useState(0);
+  useEffect(() => {
+    const bar = barRef.current;
+    if (!bar) return undefined;
+    const observer = new ResizeObserver(([entry]) => setBarWidth(entry.contentRect.width));
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, []);
   const popRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -212,19 +222,85 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     change(scoped);
   };
 
+  // The menu's choices, in order, for the arrow keys.
+  const menuButtons = (): HTMLElement[] =>
+    Array.from(popRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? []);
+  const focusChoice = (index: number) => {
+    const choices = menuButtons();
+    if (choices.length === 0) return;
+    const choice = choices[(index + choices.length) % choices.length];
+    choice.focus();
+    choice.scrollIntoView({ block: 'nearest' });
+  };
+  // The focus back in the field without the menu opening again for it.
+  const quietFocus = useRef(false);
+  const backToField = () => {
+    quietFocus.current = true;
+    inputRef.current?.focus();
+    quietFocus.current = false;
+  };
+  // Escape closes the menu first; then the column, if one is open; the
+  // focus goes back to the composer.
+  const escape = () => {
+    if (anchor) {
+      setAnchor(undefined);
+      backToField();
+      return;
+    }
+    inputRef.current?.blur();
+    onDone?.();
+    if (open) {
+      navigate(
+        { pathname: location.pathname, search: `?${withoutSideSearch(params).toString()}` },
+        { replace: true }
+      );
+    }
+    focusComposer();
+  };
+  const showFilters = () => {
+    if (quietFocus.current) return;
+    const rect = barRef.current?.getBoundingClientRect();
+    if (rect) setAnchor(rect);
+  };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault();
       submit();
     } else if (event.key === 'Escape') {
-      setAnchor(undefined);
-      inputRef.current?.blur();
-      onDone?.();
+      event.preventDefault();
+      takeEscape(event.nativeEvent);
+      escape();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const first = event.key === 'ArrowDown' ? 0 : -1;
+      if (anchor) focusChoice(first);
+      else {
+        showFilters();
+        requestAnimationFrame(() => focusChoice(first));
+      }
     }
   };
-  const showFilters = () => {
-    const rect = barRef.current?.getBoundingClientRect();
-    if (rect) setAnchor(rect);
+  // In the menu: the arrows move between its choices, Enter or Space picks
+  // one (they are buttons), Escape goes back to the field. A picker a choice
+  // opened has keys of its own.
+  const onMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const target = event.target as HTMLElement;
+    if (!popRef.current?.contains(target) || target.tagName === 'INPUT') return;
+    const choices = menuButtons();
+    const at = choices.indexOf(target);
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      focusChoice(at + (event.key === 'ArrowDown' ? 1 : -1));
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      focusChoice(event.key === 'Home' ? 0 : -1);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      takeEscape(event.nativeEvent);
+      setAnchor(undefined);
+      backToField();
+    }
   };
   // The filters stay open while the focus is in the bar, in them, or in a
   // picker one of them opened (React carries its events up to the bar).
@@ -326,7 +402,8 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       onClick={remove}
       after={<Icon size="50" src={Icons.Cross} />}
       aria-label={`Remove ${label}`}
-      style={{ flexShrink: 0 }}
+      // Chips narrow before the typed text does.
+      style={{ flexShrink: 1, minWidth: toRem(72), maxWidth: 'fit-content' }}
     >
       <Text size="B300" truncate style={{ maxWidth: toRem(96) }}>
         {label}
@@ -391,6 +468,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     );
   };
   const popTop = anchor ? anchor.y + anchor.height + 6 : 0;
+  const chipsShown = chipsFitting(barWidth);
 
   return (
     <Box
@@ -411,14 +489,23 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       onClick={() => inputRef.current?.focus()}
     >
       <Icon size="100" src={Icons.Search} style={{ opacity: config.opacity.P400, flexShrink: 0 }} />
-      {chips.slice(0, CHIPS_SHOWN).map(({ label, remove }) => chip(label, remove))}
-      {chips.length > CHIPS_SHOWN && (
+      {chipsShown > 0 && chips.length > 0 && (
+        <Box
+          alignItems="Center"
+          gap="100"
+          shrink="Yes"
+          style={{ minWidth: 0, overflow: 'hidden' }}
+        >
+          {chips.slice(0, chipsShown).map(({ label, remove }) => chip(label, remove))}
+        </Box>
+      )}
+      {chips.length > chipsShown && (
         <Chip
           size="400"
           radii="Pill"
           variant="Secondary"
           fill="Soft"
-          aria-label={`${chips.length - CHIPS_SHOWN} more filters`}
+          aria-label={`${chips.length - chipsShown} more filters`}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => {
             inputRef.current?.focus();
@@ -426,7 +513,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           }}
           style={{ flexShrink: 0 }}
         >
-          <Text size="B300">{`+${chips.length - CHIPS_SHOWN}`}</Text>
+          <Text size="B300">{`+${chips.length - chipsShown}`}</Text>
         </Chip>
       )}
       <input
@@ -440,8 +527,10 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           scope === 'room' ? 'Search' : `Search ${scope === 'global' ? 'every room' : everywhere}`
         }
         style={{
-          flexGrow: 1,
-          minWidth: toRem(48),
+          // What is typed keeps room to be read beside the chips.
+          flex: `1 0 ${toRem(96)}`,
+          minWidth: toRem(96),
+          width: 0,
           border: 'none',
           outline: 'none',
           background: 'transparent',
@@ -456,6 +545,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           radii="300"
           variant="SurfaceVariant"
           aria-label="Clear"
+          style={{ flexShrink: 0 }}
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => setText('')}
         >
@@ -478,6 +568,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
                 ref={popRef}
                 variant="Surface"
                 data-testid="header-search-filters"
+                onKeyDown={onMenuKeyDown}
                 style={{
                   width: toRem(296),
                   maxHeight: `calc(100vh - ${popTop + 12}px)`,

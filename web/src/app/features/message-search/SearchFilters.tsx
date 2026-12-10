@@ -123,7 +123,7 @@ export function OrderButton({
   const [menuAnchor, setMenuAnchor] = useState<RectCords>();
   const rankOrder = order === SearchOrderBy.Rank;
   const oldestOrder = order === SearchOrderOldest;
-  let orderLabel = 'Recent';
+  let orderLabel = 'Newest';
   if (rankOrder) {
     orderLabel = 'Relevance';
   } else if (oldestOrder) {
@@ -166,7 +166,7 @@ export function OrderButton({
                 radii="300"
                 aria-pressed={!rankOrder && !oldestOrder}
               >
-                <Text size="T300">Recent</Text>
+                <Text size="T300">Newest</Text>
               </MenuItem>
               {allowOldest && (
                 <MenuItem

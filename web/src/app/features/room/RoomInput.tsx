@@ -1438,7 +1438,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
     );
 
     return (
-      <div ref={ref}>
+      <div ref={ref} data-room-composer>
         {canSend && (
           <RoomOutboxTray
             roomId={roomId}

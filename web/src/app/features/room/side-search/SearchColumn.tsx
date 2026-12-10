@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
 import { Box, Header, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMembers } from '../../../hooks/useMembers';
@@ -10,10 +10,13 @@ import type { RoomSummary } from '../../../../backend/protocol.gen';
 import * as membersCss from '../MembersDrawer.css';
 import { HeaderSearchBar } from './HeaderSearchBar';
 import { MergedSearch } from './MergedSearch';
+import { overlayOpen } from '../../../utils/dom';
+import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
 import {
   SEARCH_COLUMN_MAX,
   SEARCH_COLUMN_MIN,
   TIMELINE_MIN,
+  focusComposer,
   fullPageSearch,
   useGlobalRooms,
   useSideSearchRooms,
@@ -68,6 +71,21 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
       { pathname: location.pathname, search: `?${withoutSideSearch(params).toString()}` },
       { replace: true }
     );
+  // Escape with the focus in the results closes them, unless something
+  // open over them (a menu, the filters, a picker) takes it; the bar above
+  // handles its own.
+  const columnRef = useRef<HTMLDivElement>(null);
+  const overOpen = useRef(false);
+  const noteOverlay = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') overOpen.current = overlayOpen();
+  };
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || overOpen.current || escapeTaken(event.nativeEvent)) return;
+    if (!columnRef.current?.contains(event.target as Node)) return;
+    takeEscape(event.nativeEvent);
+    close();
+    focusComposer();
+  };
   const fullPage = () => {
     const path = spaceId
       ? getSpaceSearchPath(aliasOrRoomId(roomStore, spaceId))
@@ -112,6 +130,9 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
       direction="Column"
       shrink="No"
       data-testid="search-column"
+      ref={columnRef}
+      onKeyDownCapture={noteOverlay}
+      onKeyDown={onKeyDown}
       style={{ width: SEARCH_COLUMN_WIDTH, height: '100%' }}
     >
       <Header

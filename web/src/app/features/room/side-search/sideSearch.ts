@@ -31,6 +31,25 @@ export const sideSearchFits = (roomWidth: number): boolean =>
 export const RoomWidthContext = createContext(0);
 export const useRoomWidth = () => useContext(RoomWidthContext);
 
+/** The chips the search bar shows at most before the rest are counted in one. */
+const CHIPS_SHOWN = 2;
+/** What a chip needs to be read, and what the rest of the bar keeps (icon, typed text, "+N", Clear). */
+const CHIP_ROOM = 80;
+const BAR_KEEPS = 200;
+/** The chips a search bar this wide shows (0: not measured yet): fewer as it narrows, the rest in "+N". */
+export const chipsFitting = (barWidth: number): number =>
+  barWidth === 0
+    ? CHIPS_SHOWN
+    : Math.max(0, Math.min(CHIPS_SHOWN, Math.floor((barWidth - BAR_KEEPS) / CHIP_ROOM)));
+
+/** Gives the focus back to the room's composer, as a search closed leaves it. */
+export const focusComposer = () => {
+  const composer = document.querySelector<HTMLElement>(
+    '[data-room-composer] [contenteditable="true"]'
+  );
+  composer?.focus();
+};
+
 /** Set while the search column is open beside the room. */
 export const SIDE_PARAM = 'search';
 /** Set to open the column with its full filters showing. */

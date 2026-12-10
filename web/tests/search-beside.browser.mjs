@@ -596,7 +596,7 @@ const run = async () => {
     // eslint-disable-next-line no-await-in-loop
     await controls.getByRole('button', { name: /Filters/ }).waitFor(PATIENCE);
     // eslint-disable-next-line no-await-in-loop
-    await controls.getByText('Recent', { exact: true }).waitFor(PATIENCE);
+    await controls.getByText('Newest', { exact: true }).waitFor(PATIENCE);
     // eslint-disable-next-line no-await-in-loop
     const label = await controls.getByRole('button', { name: /Filters/ }).innerText();
     assert.match(label, /\d/, `${scopeName}: the count of filters on the button`);
@@ -664,6 +664,35 @@ const run = async () => {
   );
   step('menu: every filter, a chip in the bar');
 
+  // Many filters as chips and long words typed: the bar stays inside its
+  // header, and what is typed keeps room to be read beside the chips.
+  await searchFor({
+    senders: friend.userId,
+    mentionedUser: 'true',
+    has: 'image,url',
+    domains: 'example.org',
+  });
+  await column.waitFor(PATIENCE);
+  await p.getByTestId('header-search-bar').getByText(/^\+\d+$/).waitFor(PATIENCE);
+  await bar().click();
+  await bar().fill('beacon lantern harbor signal');
+  const fit = await bar().evaluate((field) => {
+    const barBox = field.closest('[data-testid="header-search-bar"]').getBoundingClientRect();
+    const fieldBox = field.getBoundingClientRect();
+    const clear = field.parentElement.querySelector('button[aria-label="Clear"]').getBoundingClientRect();
+    return {
+      field: Math.round(fieldBox.width),
+      barInWindow: barBox.right <= window.innerWidth + 0.5,
+      fieldInBar: fieldBox.right <= barBox.right + 0.5,
+      clearInBar: clear.right <= barBox.right + 0.5,
+      overflowX: document.documentElement.scrollWidth > window.innerWidth,
+    };
+  });
+  assert.ok(fit.field >= 96, `typed text has ${fit.field}px`);
+  assert.ok(fit.barInWindow && fit.fieldInBar && fit.clearInBar && !fit.overflowX, JSON.stringify(fit));
+  await bar().press('Escape');
+  step('many chips: the typed text and Clear stay in sight', fit);
+
   // Closed: the member column is back.
   await column.getByRole('button', { name: 'Close the search' }).first().click();
   await column.waitFor({ state: 'detached', ...PATIENCE });
@@ -681,6 +710,57 @@ const run = async () => {
   await column.waitFor({ state: 'detached', ...PATIENCE });
   await drawer.waitFor(PATIENCE);
   step('members button: the list instead of the results');
+
+  // The keyboard: the arrows move in the bar's menu, Enter picks, Escape
+  // closes the menu first and the column second, and the focus goes back
+  // to the composer.
+  await bar().click();
+  await bar().fill('lantern');
+  await bar().press('Enter');
+  await column.waitFor(PATIENCE);
+  await bar().click();
+  const keyMenu = p.getByTestId('header-search-filters');
+  await keyMenu.waitFor(PATIENCE);
+  const focusedText = () => p.evaluate(() => document.activeElement?.textContent?.trim() ?? '');
+  await p.keyboard.press('ArrowDown');
+  await eventually(async () => (await focusedText()).startsWith('This room'), { timeout: 5_000 });
+  await p.keyboard.press('ArrowDown');
+  await eventually(async () => (await focusedText()).startsWith('All of Harbor'), { timeout: 5_000 });
+  await p.keyboard.press('ArrowUp');
+  await p.keyboard.press('ArrowUp');
+  await eventually(async () => (await focusedText()) === 'All filters…', { timeout: 5_000 });
+  // Down to "Mentions you" and Enter: picked, a chip in the bar.
+  await p.keyboard.press('Home');
+  for (let i = 0; i < 5; i += 1) await p.keyboard.press('ArrowDown');
+  assert.equal(await focusedText(), 'Mentions you');
+  await p.keyboard.press('Enter');
+  await eventually(async () => new URLSearchParams(p.url().split('?')[1] ?? '').get('mentionedUser') === 'true', {
+    timeout: 10_000,
+  });
+  await p.getByTestId('header-search-bar').getByText('mentions you', { exact: false }).first().waitFor(PATIENCE);
+  // Escape: the menu closes, the focus is back in the field, the column stays.
+  await p.keyboard.press('Escape');
+  await keyMenu.waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await p.evaluate(() => document.activeElement?.getAttribute('aria-label')), 'Search messages');
+  assert.equal(await column.isVisible(), true);
+  // Escape again: the column closes and the composer has the focus.
+  await p.keyboard.press('Escape');
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  await eventually(
+    async () => p.evaluate(() => !!document.activeElement?.closest('[data-room-composer]')),
+    { timeout: 5_000 }
+  );
+  // Escape with the focus in the results closes them too.
+  await bar().click();
+  await bar().fill('lantern');
+  await bar().press('Enter');
+  await column.waitFor(PATIENCE);
+  await column.getByTestId('search-result').first().waitFor(PATIENCE);
+  await column.getByTestId('search-result').first().locator('button').first().focus();
+  await p.keyboard.press('Escape');
+  await column.waitFor({ state: 'detached', ...PATIENCE });
+  await drawer.waitFor(PATIENCE);
+  step('keyboard: arrows, Enter, Escape twice, focus back in the composer');
 
   // A window too narrow for the column beside the timeline: an open column
   // steps aside and comes back as the window widens; the header's button
