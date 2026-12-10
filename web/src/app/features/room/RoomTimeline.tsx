@@ -214,6 +214,50 @@ type ThreadSummaryChipProps = {
   nameOf: (userId: string) => string;
   onOpen: (eventId: string) => void;
 };
+type TimelineGapProps = {
+  eventId: string;
+  failed: boolean;
+  loading: boolean;
+  space: MessageSpacing;
+  observer: React.RefObject<IntersectionObserver | undefined>;
+  onLoad: (eventId: string) => void;
+};
+/**
+ * Messages missing between two rows: the room was away for longer than a
+ * sync reaches while it was open, and kept the rows it showed. The gap loads
+ * as it nears the view (`observer`); a load that failed waits for a click.
+ * It keeps one height in every state, so that nothing around it moves.
+ */
+function TimelineGap({ eventId, failed, loading, space, observer, onLoad }: TimelineGapProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const element = ref.current;
+    const watcher = observer.current;
+    if (!element || !watcher) return undefined;
+    watcher.observe(element);
+    return () => watcher.unobserve(element);
+  }, [observer, eventId]);
+  return (
+    <div ref={ref} data-timeline-gap={eventId}>
+      <MessageBase space={space}>
+        <TimelineDivider variant="Surface">
+          <Chip
+            variant="SurfaceVariant"
+            radii="Pill"
+            outlined
+            disabled={!failed || loading}
+            onClick={() => onLoad(eventId)}
+          >
+            <Text size="L400">
+              {failed && !loading ? 'Load the missing messages' : 'Loading missing messages…'}
+            </Text>
+          </Chip>
+        </TimelineDivider>
+      </MessageBase>
+    </div>
+  );
+}
+
 /** Below a message that started a thread: how much was said, and the latest. */
 function ThreadSummaryChip({ eventId, summary, nameOf, onOpen }: ThreadSummaryChipProps) {
   const latest = summary.latest.t === 'ready' ? summary.latest.event : undefined;
@@ -1452,6 +1496,73 @@ export function RoomTimeline({
     },
     [command, params]
   );
+
+  // Messages missing between two rows (`gapBefore`), after a sync that left
+  // a gap the open room kept its rows around. A gap loads as it nears the
+  // view, as older messages do at the top, so no click is needed: what comes
+  // in joins between the rows around it, above the row after the gap, and the
+  // view keeps its place by the anchor row (`restorePosition`). While some are
+  // still missing the gap moves up to the first of them, and loads again if
+  // it is still near. A failed load waits for a click on the gap.
+  const gapLoadingRef = useRef(new Set<string>());
+  const gapFailedRef = useRef(new Set<string>());
+  const [gapLoading, setGapLoading] = useState<ReadonlySet<string>>(() => new Set());
+  const [gapFailed, setGapFailed] = useState<ReadonlySet<string>>(() => new Set());
+  const gapObserverRef = useRef<IntersectionObserver>(undefined);
+  const fillGap = useCallback(
+    (gapId: string, retry?: boolean) => {
+      if (gapLoadingRef.current.has(gapId)) return;
+      if (!retry && gapFailedRef.current.has(gapId)) return;
+      gapLoadingRef.current.add(gapId);
+      setGapLoading(new Set(gapLoadingRef.current));
+      if (gapFailedRef.current.delete(gapId)) setGapFailed(new Set(gapFailedRef.current));
+      command('timeline.fillGap', { ...params, eventId: gapId, count: PAGE_ROWS })
+        .catch((error) => {
+          console.error('[RoomTimeline] Failed to load missing messages:', error);
+          gapFailedRef.current.add(gapId);
+          setGapFailed(new Set(gapFailedRef.current));
+        })
+        .finally(() => {
+          gapLoadingRef.current.delete(gapId);
+          setGapLoading(new Set(gapLoadingRef.current));
+          // Still before the same row (the homeserver sent nothing new):
+          // asked again while it is near the view.
+          const watcher = gapObserverRef.current;
+          const element = contentRef.current?.querySelector<HTMLElement>(
+            `[data-timeline-gap="${CSS.escape(gapId)}"]`
+          );
+          if (watcher && element && !gapFailedRef.current.has(gapId)) {
+            watcher.unobserve(element);
+            watcher.observe(element);
+          }
+        });
+    },
+    [command, params]
+  );
+  const fillGapRef = useRef(fillGap);
+  fillGapRef.current = fillGap;
+  useEffect(() => {
+    const root = scrollRef.current;
+    if (!root) return undefined;
+    const watcher = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const gapId = (entry.target as HTMLElement).dataset.timelineGap;
+          if (entry.isIntersecting && gapId) fillGapRef.current(gapId);
+        });
+      },
+      { root, rootMargin: `${LOAD_MORE_DISTANCE}px 0px` }
+    );
+    gapObserverRef.current = watcher;
+    root
+      .querySelectorAll<HTMLElement>('[data-timeline-gap]')
+      .forEach((element) => watcher.observe(element));
+    return () => {
+      watcher.disconnect();
+      gapObserverRef.current = undefined;
+    };
+  }, []);
+  const retryGap = useCallback((gapId: string) => fillGap(gapId, true), [fillGap]);
 
   // Newer events, which only a timeline around an event lacks.
   const [endReachedFor, setEndReachedFor] = useState<typeof params>();
@@ -2851,6 +2962,16 @@ export function RoomTimeline({
 
     return (
       <React.Fragment key={`${showHidden}:${item.id}`}>
+        {row.gapBefore && item.eventId && (
+          <TimelineGap
+            eventId={item.eventId}
+            failed={gapFailed.has(item.eventId)}
+            loading={gapLoading.has(item.eventId)}
+            space={messageSpacing}
+            observer={gapObserverRef}
+            onLoad={retryGap}
+          />
+        )}
         {newDividerJSX}
         {dayDividerJSX}
         <TimelineEventErrorBoundary eventType={type} inset={eventErrorInset}>

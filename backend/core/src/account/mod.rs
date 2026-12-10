@@ -86,10 +86,11 @@ use dirac_protocol::{
     RoomStopMentions, RoomUnban, RoomVia, RoomWarm, RoomsMarkRead, SearchCount, SearchEmoji,
     SearchForgetRoom, SearchMessage, SearchMessages, SearchPickRoom, SearchReset,
     SearchSetIndexing, SearchSuggest, Subscribe, TimelineCancel, TimelineCancelEdit, TimelineEdit,
-    TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact, TimelineRetry, TimelineSend,
-    TimelineSendAttachment, TimelineSendConfirmed, UserIgnore, UserRoomsOf, UserUnignore,
-    UserVerificationOf, VerificationAccept, VerificationCancel, VerificationConfirm,
-    VerificationRequest, VerificationRequestUser, VerificationScan, VerificationStartSas,
+    TimelineFillGap, TimelineMarkRead, TimelinePaginate, TimelineReact, TimelineRedact,
+    TimelineRetry, TimelineSend, TimelineSendAttachment, TimelineSendConfirmed, UserIgnore,
+    UserRoomsOf, UserUnignore, UserVerificationOf, VerificationAccept, VerificationCancel,
+    VerificationConfirm, VerificationRequest, VerificationRequestUser, VerificationScan,
+    VerificationStartSas,
     accounts::{AccountPhase, AccountSummary, UnreadTotals},
     envelope::Down,
     media::UploadProgress,
@@ -1842,6 +1843,9 @@ impl Inner {
 
             Request::TimelinePaginate(p) => op!(reply::<TimelinePaginate>(
                 self.bound(bound).await?.paginate(p).await?
+            )),
+            Request::TimelineFillGap(p) => op!(reply::<TimelineFillGap>(
+                self.bound(bound).await?.fill_gap(p).await?
             )),
             Request::TimelineSend(p) => {
                 op!(reply::<TimelineSend>(

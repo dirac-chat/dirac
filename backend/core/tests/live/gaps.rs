@@ -1,0 +1,478 @@
+//! An open room keeps the rows it shows over a sync with a gap, and loads
+//! what is missing in place.
+
+use std::collections::HashSet;
+
+use dirac_protocol::timeline::FillGapParams;
+
+use super::{
+    Focus, OtherClient, PaginateParams, Ui, Value, data_dir, json, json_of, live, live_timeline,
+    login, messages, p, start, tokio,
+};
+use dirac_protocol::{
+    rooms::{JoinParams, UsersParams},
+    timeline::Direction,
+};
+
+/// What the timeline shows: (item ID, message text), oldest first.
+fn shown(list: &[Value]) -> Vec<(String, String)> {
+    messages(list)
+        .into_iter()
+        .map(|(item, body)| (item["id"].as_str().unwrap().to_owned(), body.to_owned()))
+        .collect()
+}
+
+/// Sends a message as `writer`, past any backend.
+async fn send(writer: &OtherClient, room_id: &str, text: String, txn: String) {
+    json_of(
+        writer
+            .http
+            .put(format!(
+                "{}/_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn}",
+                writer.homeserver
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(json!({ "msgtype": "m.text", "body": text }).to_string())
+            .send()
+            .await
+            .expect("the writer can send"),
+    )
+    .await;
+}
+
+/// Makes a room as `writer` with `reader` (`invite`d along with `others`),
+/// writes `texts` into it (each by the client given), joins it as `reader`
+/// and opens it, scrolled back to its first message. Returns the room, the
+/// timeline stream and its rows.
+async fn open_room(
+    ui: &mut Ui,
+    reader: &str,
+    writer: &OtherClient,
+    others: &[&OtherClient],
+    texts: &[(&OtherClient, String)],
+) -> (String, u32, Vec<(String, String)>) {
+    let mut invite = vec![reader.to_owned()];
+    invite.extend(others.iter().map(|other| other.user_id.clone()));
+    let created = json_of(
+        writer
+            .http
+            .post(format!(
+                "{}/_matrix/client/v3/createRoom",
+                writer.homeserver
+            ))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(json!({ "name": "Gap", "preset": "private_chat", "invite": invite }).to_string())
+            .send()
+            .await
+            .expect("the writer can create a room"),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().expect("a room ID").to_owned();
+    for other in others {
+        json_of(
+            other
+                .http
+                .post(format!(
+                    "{}/_matrix/client/v3/join/{room_id}",
+                    other.homeserver
+                ))
+                .bearer_auth(&other.token)
+                .header("Content-Type", "application/json")
+                .body("{}")
+                .send()
+                .await
+                .expect("the other can join"),
+        )
+        .await;
+    }
+    let run = std::process::id();
+    for (index, (sender, text)) in texts.iter().enumerate() {
+        send(
+            sender,
+            &room_id,
+            text.clone(),
+            format!("gap-open-{run}-{index}"),
+        )
+        .await;
+    }
+
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(reader), super::Empty {})
+        .await;
+    ui.wait(rooms, "the invite", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(reader),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(reader), live_timeline(&room_id))
+        .await;
+    for _ in 0..10 {
+        if shown(&ui.replica(timeline).list).len() >= texts.len() {
+            break;
+        }
+        ui.request::<p::TimelinePaginate>(
+            Some(reader),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 50,
+            },
+        )
+        .await;
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
+    let rows = ui
+        .wait(timeline, "every message written before", |r| {
+            let rows = shown(&r.list);
+            (rows.len() == texts.len()).then_some(rows)
+        })
+        .await;
+    (room_id, timeline, rows)
+}
+
+/// The open room's rows stay over a sync with a gap: none goes, none comes
+/// again with another ID, and the gap is marked before the first message
+/// after it. Filling the gap brings every missing message in between, once,
+/// in order, and the rows around it stay.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_room_keeps_its_rows_over_a_gap_and_fills_it_in_place() {
+    // Written before the room is opened, and read back to the first.
+    const BEFORE: usize = 30;
+    // Written while the device does not sync: more than a sync brings back.
+    const AWAY: usize = 120;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 30, "this test needs its own two accounts");
+    let writer = OtherClient::login(&homeserver, &accounts[29]).await;
+    let dir = data_dir("gap-kept");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &homeserver, &accounts[28]).await;
+
+    let created = json_of(
+        writer
+            .http
+            .post(format!("{homeserver}/_matrix/client/v3/createRoom"))
+            .bearer_auth(&writer.token)
+            .header("Content-Type", "application/json")
+            .body(
+                json!({ "name": "Gap", "preset": "private_chat", "invite": [reader] }).to_string(),
+            )
+            .send()
+            .await
+            .expect("the writer can create a room"),
+    )
+    .await;
+    let room_id = created["room_id"].as_str().expect("a room ID").to_owned();
+    let run = std::process::id();
+    for index in 0..BEFORE {
+        send(
+            &writer,
+            &room_id,
+            format!("before {index}"),
+            format!("gap-before-{run}-{index}"),
+        )
+        .await;
+    }
+
+    let rooms = ui
+        .subscribe::<p::Rooms>(Some(&reader), super::Empty {})
+        .await;
+    ui.wait(rooms, "the invite", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    ui.request::<p::RoomJoin>(
+        Some(&reader),
+        JoinParams {
+            id_or_alias: room_id.clone(),
+            via: vec![],
+        },
+    )
+    .await;
+
+    // The room is open, scrolled back to its first message.
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&reader), live_timeline(&room_id))
+        .await;
+    for _ in 0..10 {
+        if shown(&ui.replica(timeline).list).len() >= BEFORE {
+            break;
+        }
+        ui.request::<p::TimelinePaginate>(
+            Some(&reader),
+            PaginateParams {
+                room_id: room_id.clone(),
+                focus: Focus::Live,
+                show_hidden: false,
+                dir: Direction::Back,
+                count: 50,
+            },
+        )
+        .await;
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
+    let before = ui
+        .wait(timeline, "every message written before", |r| {
+            let rows = shown(&r.list);
+            (rows.len() == BEFORE).then_some(rows)
+        })
+        .await;
+    let cleared = ui.replica(timeline).cleared;
+
+    // Away for longer than a sync reaches.
+    backend.set_background(true);
+    ui.pump(std::time::Duration::from_secs(2)).await;
+    for index in 0..AWAY {
+        send(
+            &writer,
+            &room_id,
+            format!("away {index}"),
+            format!("gap-away-{run}-{index}"),
+        )
+        .await;
+    }
+    backend.set_background(false);
+    let last = format!("away {}", AWAY - 1);
+    ui.wait(timeline, "the newest message", |r| {
+        shown(&r.list)
+            .iter()
+            .any(|(_, body)| *body == last)
+            .then_some(())
+    })
+    .await;
+
+    // Nothing shown went, nor came again: the rows before are all there, with
+    // their IDs, and the timeline was never cleared.
+    let replica = ui.replica(timeline);
+    assert_eq!(replica.cleared, cleared, "the timeline was cleared");
+    let now = shown(&replica.list);
+    assert_eq!(&now[..BEFORE], &before[..], "the rows shown before stay");
+    let missing = BEFORE + AWAY - now.len();
+    assert!(missing > 0, "the sync had no gap: {} rows", now.len());
+    let marked: Vec<&Value> = replica
+        .list
+        .iter()
+        .filter(|item| item["gapBefore"] == true)
+        .collect();
+    assert_eq!(marked.len(), 1, "one gap is marked");
+    assert_eq!(
+        marked[0]["id"], now[BEFORE].0,
+        "the gap is marked on the first message after it"
+    );
+
+    // Filling the gap brings the rest in between.
+    for _ in 0..20 {
+        let Some(event_id) = ui
+            .replica(timeline)
+            .list
+            .iter()
+            .find(|item| item["gapBefore"] == true)
+            .and_then(|item| item["eventId"].as_str())
+            .map(str::to_owned)
+        else {
+            break;
+        };
+        let filled = ui
+            .request::<p::TimelineFillGap>(
+                Some(&reader),
+                FillGapParams {
+                    room_id: room_id.clone(),
+                    focus: Focus::Live,
+                    show_hidden: false,
+                    event_id,
+                    count: 50,
+                },
+            )
+            .await;
+        if filled.closed {
+            break;
+        }
+        ui.pump(std::time::Duration::from_millis(200)).await;
+    }
+    let all = ui
+        .wait(timeline, "every message, the gap filled", |r| {
+            let rows = shown(&r.list);
+            (rows.len() == BEFORE + AWAY && r.list.iter().all(|item| item["gapBefore"] != true))
+                .then_some(rows)
+        })
+        .await;
+    let expected: Vec<String> = (0..BEFORE)
+        .map(|index| format!("before {index}"))
+        .chain((0..AWAY).map(|index| format!("away {index}")))
+        .collect();
+    assert_eq!(
+        all.iter().map(|(_, body)| body.clone()).collect::<Vec<_>>(),
+        expected
+    );
+    let ids: HashSet<&String> = all.iter().map(|(id, _)| id).collect();
+    assert_eq!(ids.len(), all.len(), "each message has one row");
+    assert_eq!(&all[..BEFORE], &before[..], "the rows shown before stay");
+    let kept: Vec<&(String, String)> = now[BEFORE..].iter().collect();
+    assert!(
+        kept.iter().all(|row| all.contains(row)),
+        "the rows after the gap stay"
+    );
+    assert_eq!(
+        ui.replica(timeline).cleared,
+        cleared,
+        "the timeline was cleared"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A sync started again (the app back in front) answers with the newest
+/// messages, which the open room has already: no gap comes of it, nothing is
+/// cleared, and the rows stay with their IDs.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_room_keeps_its_rows_over_a_sync_started_again() {
+    const BEFORE: usize = 30;
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(accounts.len() >= 30, "this test needs its own two accounts");
+    let writer = OtherClient::login(&homeserver, &accounts[29]).await;
+    let dir = data_dir("gap-restart");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &homeserver, &accounts[17]).await;
+    let texts: Vec<_> = (0..BEFORE)
+        .map(|index| (&writer, format!("before {index}")))
+        .collect();
+    let (room_id, timeline, before) = open_room(&mut ui, &reader, &writer, &[], &texts).await;
+    let cleared = ui.replica(timeline).cleared;
+    let run = std::process::id();
+
+    // Started again with nothing new, then with two new messages.
+    for round in 0..2 {
+        backend.set_background(true);
+        ui.pump(std::time::Duration::from_secs(2)).await;
+        if round == 1 {
+            for index in 0..2 {
+                send(
+                    &writer,
+                    &room_id,
+                    format!("after {index}"),
+                    format!("gap-restart-{run}-{index}"),
+                )
+                .await;
+            }
+        }
+        backend.set_background(false);
+        ui.pump(std::time::Duration::from_secs(5)).await;
+    }
+    let now = ui
+        .wait(timeline, "the new messages", |r| {
+            let rows = shown(&r.list);
+            (rows.len() == BEFORE + 2).then_some(rows)
+        })
+        .await;
+    ui.pump(std::time::Duration::from_secs(2)).await;
+    let replica = ui.replica(timeline);
+    assert_eq!(replica.cleared, cleared, "the timeline was cleared");
+    assert_eq!(&now[..BEFORE], &before[..], "the rows shown before stay");
+    assert!(
+        replica.list.iter().all(|item| item["gapBefore"] != true),
+        "a sync started again made a gap"
+    );
+    assert_eq!(shown(&replica.list), now);
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Ignoring someone takes their rows out of the open room, in place: the
+/// other rows stay with their IDs and the timeline is not cleared.
+#[tokio::test(flavor = "multi_thread")]
+async fn ignoring_someone_takes_their_rows_out_of_an_open_room_in_place() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    assert!(
+        accounts.len() >= 31,
+        "this test needs its own three accounts"
+    );
+    let writer = OtherClient::login(&homeserver, &accounts[27]).await;
+    let ignored = OtherClient::login(&homeserver, &accounts[30]).await;
+    let dir = data_dir("gap-ignore");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let reader = login(&mut ui, &homeserver, &accounts[26]).await;
+    let texts: Vec<_> = (0..20)
+        .map(|index| {
+            if index % 3 == 1 {
+                (&ignored, format!("ignored {index}"))
+            } else {
+                (&writer, format!("kept {index}"))
+            }
+        })
+        .collect();
+    let (_room_id, timeline, before) =
+        open_room(&mut ui, &reader, &writer, &[&ignored], &texts).await;
+    let cleared = ui.replica(timeline).cleared;
+
+    ui.request::<p::UserIgnore>(
+        Some(&reader),
+        UsersParams {
+            user_ids: vec![ignored.user_id.clone()],
+        },
+    )
+    .await;
+    let kept: Vec<(String, String)> = before
+        .iter()
+        .filter(|(_, body)| body.starts_with("kept"))
+        .cloned()
+        .collect();
+    let now = ui
+        .wait(timeline, "the ignored rows gone", |r| {
+            let rows = shown(&r.list);
+            rows.iter()
+                .all(|(_, body)| !body.starts_with("ignored"))
+                .then_some(rows)
+        })
+        .await;
+    ui.pump(std::time::Duration::from_secs(2)).await;
+    assert_eq!(now, kept, "the other rows stay, with their IDs");
+    assert_eq!(shown(&ui.replica(timeline).list), kept);
+    assert_eq!(
+        ui.replica(timeline).cleared,
+        cleared,
+        "the timeline was cleared"
+    );
+
+    // No longer ignored: the open room keeps what it shows.
+    ui.request::<p::UserUnignore>(
+        Some(&reader),
+        UsersParams {
+            user_ids: vec![ignored.user_id.clone()],
+        },
+    )
+    .await;
+    ui.pump(std::time::Duration::from_secs(5)).await;
+    assert_eq!(shown(&ui.replica(timeline).list), kept);
+    assert_eq!(
+        ui.replica(timeline).cleared,
+        cleared,
+        "the timeline was cleared"
+    );
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}

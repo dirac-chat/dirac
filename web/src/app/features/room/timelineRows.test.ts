@@ -798,3 +798,39 @@ test('an ignored user ends a group, and their pictures form none', () => {
   });
   assert.deepEqual(groupsOf(rows), ids);
 });
+
+test('a gap goes above the next row shown, which neither continues nor groups across it', () => {
+  const joined: EventBody = { t: 'membership', userId: '@a:test', change: 'joined', content: {} };
+  const items = [
+    event('@a:test', NOON, picture()),
+    event('@a:test', NOON + 1, picture()),
+    event('@a:test', NOON + 2, joined),
+    event('@a:test', NOON + 3, picture()),
+    event('@a:test', NOON + 4),
+    event('@a:test', NOON + 5),
+  ];
+  // Missing messages before the membership change, which these settings
+  // leave out, and before the last message.
+  (items[2] as EventItem).gapBefore = true;
+  (items[5] as EventItem).gapBefore = true;
+  const hidden = { ...SHOW_ALL, hideMembershipEvents: true };
+  const built = buildRows(items, hidden);
+  assert.deepEqual(
+    built.map((row) => [row.item.id, !!row.gapBefore, row.collapse]),
+    [
+      [items[0].id, false, false],
+      [items[1].id, false, true],
+      [items[3].id, true, false],
+      [items[4].id, false, true],
+      [items[5].id, true, false],
+    ]
+  );
+  const { rows } = groupImages(built, { inThread: false, previousRoles: NO_ROLES });
+  assert.deepEqual(groupsOf(rows), [
+    [items[0].id, items[1].id],
+    items[3].id,
+    items[4].id,
+    items[5].id,
+  ]);
+  assert.equal(rows[1].gapBefore, true);
+});

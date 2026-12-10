@@ -298,6 +298,7 @@ pub(crate) fn room_of(request: &dirac_protocol::Request) -> Option<OwnedRoomId> 
     use dirac_protocol::Request as R;
     let room_id = match request {
         R::TimelinePaginate(p) => &p.room_id,
+        R::TimelineFillGap(p) => &p.room_id,
         R::TimelineSend(p) => &p.room_id,
         R::TimelineSendAttachment(p) => &p.room_id,
         R::TimelineEdit(p) => &p.room_id,

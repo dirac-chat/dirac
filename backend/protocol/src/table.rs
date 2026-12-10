@@ -268,6 +268,10 @@ commands! {
     "auth.logout" => AuthLogout(Empty) -> Removed, Account;
 
     "timeline.paginate" => TimelinePaginate(PaginateParams) -> Paginated, Account;
+    /// Loads part of the messages missing before an item marked `gapBefore`,
+    /// in place: they join the timeline between the rows around the gap,
+    /// and the mark moves to the first of them while some are still missing.
+    "timeline.fillGap" => TimelineFillGap(FillGapParams) -> GapFilled, Account;
     "timeline.send" => TimelineSend(SendParams) -> Sent, Account;
     /// Queues a raw event and waits for the send queue's outcome for it.
     "timeline.sendConfirmed" => TimelineSendConfirmed(SendConfirmedParams) -> EventIdResult, Account;

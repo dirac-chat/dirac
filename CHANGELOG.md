@@ -5,6 +5,8 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - In the web client, what a tab was loading or saving when a new version opened in another tab is now finished on the new version instead of failing. Only an action that must not happen twice, such as creating a room, says that it may or may not have been done.
+- A room you have open keeps the messages you were reading when Dirac catches up after time away or a dropped connection: the view no longer jumps to the newest messages and pictures no longer load again. Messages that arrived while you were away and were not caught up load in place as you scroll to them.
+- Ignoring someone takes their messages out of the rooms you have open where they are, instead of reloading those rooms.
 
 ## [v2.0.0-alpha.5] - 2026-12-10
 

@@ -19,11 +19,11 @@ use dirac_protocol::{
     rooms::{EventIdResult, MarkRoomReadParams},
     timeline::{
         Cancelled, Change, Direction, EditParams, Edited, Embedded, EncryptionHold, EventBody,
-        EventItem, EventParams, EventSummary, Focus, InReplyTo, ItemParams, MarkReadParams,
-        PaginateParams, Paginated, PollAnswer, PollState, PollVotes, Progress, ReactParams,
-        ReactionGroup, ReactionSender, Receipt, RedactParams, SendAttachmentParams,
-        SendConfirmedParams, SendParams, SendState, Sent, Shield, ThreadSummary, TimelineItem,
-        TimelineParams, VirtualItem,
+        EventItem, EventParams, EventSummary, FillGapParams, Focus, GapFilled, InReplyTo,
+        ItemParams, MarkReadParams, PaginateParams, Paginated, PollAnswer, PollState, PollVotes,
+        Progress, ReactParams, ReactionGroup, ReactionSender, Receipt, RedactParams,
+        SendAttachmentParams, SendConfirmedParams, SendParams, SendState, Sent, Shield,
+        ThreadSummary, TimelineItem, TimelineParams, VirtualItem,
     },
 };
 use eyeball::SharedObservable;
@@ -32,7 +32,7 @@ use futures_util::StreamExt;
 use matrix_sdk::{
     TransmissionProgress,
     deserialized_responses::TimelineEvent,
-    event_cache::RoomEventCacheUpdate,
+    event_cache::{GapFill, InnerGap, RoomEventCacheUpdate},
     room::Receipts,
     ruma::{
         EventId, OwnedEventId, OwnedRoomId, OwnedTransactionId, OwnedUserId, RoomId, UserId,
@@ -123,6 +123,48 @@ pub(crate) struct Timelines {
     pub(super) replies: super::replies::Replies,
     /// Reads of each room, one at a time: see [`Active::read_turn`].
     reads: Mutex<HashMap<OwnedRoomId, Arc<tokio::sync::Mutex<Option<OwnedEventId>>>>>,
+    /// The rooms whose gaps `fill_gap` changed, for their streams to mark them
+    /// again.
+    gaps_changed: GapsChanged,
+}
+
+/// See [`Timelines::gaps_changed`].
+struct GapsChanged(tokio::sync::broadcast::Sender<OwnedRoomId>);
+
+impl Default for GapsChanged {
+    fn default() -> Self {
+        Self(tokio::sync::broadcast::channel(16).0)
+    }
+}
+
+impl std::ops::Deref for GapsChanged {
+    type Target = tokio::sync::broadcast::Sender<OwnedRoomId>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// The items marked `gapBefore`, by item ID.
+type Gaps = HashSet<String>;
+
+/// The items to mark `gapBefore`: for each gap between the room's loaded
+/// events, the first item after it, as the timeline shows them in the order
+/// of the loaded events.
+fn marked_gaps(items: &eyeball_im::Vector<Arc<SdkItem>>, inner: &[InnerGap]) -> Gaps {
+    inner
+        .iter()
+        .filter_map(|gap| {
+            let after: HashSet<&matrix_sdk::ruma::EventId> =
+                gap.events_after.iter().map(|id| &**id).collect();
+            items.iter().find(|item| {
+                item.as_event()
+                    .and_then(|event| event.event_id())
+                    .is_some_and(|id| after.contains(id))
+            })
+        })
+        .map(|item| item.unique_id().0.clone())
+        .collect()
 }
 
 /// A room's turn to write its read marker, holding the marker this run
@@ -1248,6 +1290,8 @@ impl Active {
                     ),
                 }),
             shield: shield(item),
+            // Set by the stream, which knows the gaps: see `flag_gaps`.
+            gap_before: false,
         }
     }
 
@@ -1262,11 +1306,13 @@ impl Active {
         marks.matched(event, &content)
     }
 
-    fn item(&self, item: &SdkItem, marks: &Marks, earlier: &Earlier) -> TimelineItem {
+    fn item(&self, item: &SdkItem, marks: &Marks, earlier: &Earlier, gaps: &Gaps) -> TimelineItem {
         let id = item.unique_id().0.clone();
         match item.kind() {
             TimelineItemKind::Event(event) => {
-                TimelineItem::Event(Box::new(self.event_item(&id, event, marks, earlier)))
+                let mut shown = self.event_item(&id, event, marks, earlier);
+                shown.gap_before = gaps.contains(&id);
+                TimelineItem::Event(Box::new(shown))
             }
             TimelineItemKind::Virtual(v) => TimelineItem::Virtual {
                 id,
@@ -1286,30 +1332,31 @@ impl Active {
         diff: VectorDiff<Arc<SdkItem>>,
         marks: &Marks,
         earlier: &Earlier,
+        gaps: &Gaps,
     ) -> ListOp<TimelineItem> {
         match diff {
             VectorDiff::Append { values } => ListOp::Append {
                 values: values
                     .iter()
-                    .map(|i| self.item(i, marks, earlier))
+                    .map(|i| self.item(i, marks, earlier, gaps))
                     .collect(),
             },
             VectorDiff::Clear => ListOp::Clear,
             VectorDiff::PushFront { value } => ListOp::PushFront {
-                value: self.item(&value, marks, earlier),
+                value: self.item(&value, marks, earlier, gaps),
             },
             VectorDiff::PushBack { value } => ListOp::PushBack {
-                value: self.item(&value, marks, earlier),
+                value: self.item(&value, marks, earlier, gaps),
             },
             VectorDiff::PopFront => ListOp::PopFront,
             VectorDiff::PopBack => ListOp::PopBack,
             VectorDiff::Insert { index, value } => ListOp::Insert {
                 index: clamp_u32(index),
-                value: self.item(&value, marks, earlier),
+                value: self.item(&value, marks, earlier, gaps),
             },
             VectorDiff::Set { index, value } => ListOp::Set {
                 index: clamp_u32(index),
-                value: self.item(&value, marks, earlier),
+                value: self.item(&value, marks, earlier, gaps),
             },
             VectorDiff::Remove { index } => ListOp::Remove {
                 index: clamp_u32(index),
@@ -1320,7 +1367,7 @@ impl Active {
             VectorDiff::Reset { values } => ListOp::Reset {
                 values: values
                     .iter()
-                    .map(|i| self.item(i, marks, earlier))
+                    .map(|i| self.item(i, marks, earlier, gaps))
                     .collect(),
             },
         }
@@ -1486,7 +1533,37 @@ impl Active {
             },
             None => (Vec::new(), None),
         };
+        // The room's loaded events stay while the live timeline is shown: a
+        // sync with a gap keeps them and the gap between them and the new
+        // events (`gapBefore`), instead of the SDK's unloading all but the
+        // newest (a clear the UI would show as the history going and every row
+        // coming again).
+        let held = matches!(params.focus, Focus::Live);
+        let _hold = match &cache {
+            Some((cache, _)) if held => cache.hold().await.ok(),
+            _ => None,
+        };
+        // A thread shown keeps its loaded replies the same way; its
+        // back-pagination loads what a gap left out, newest gap first.
+        let _thread_hold = match (&params.focus, self.client.event_cache()) {
+            (Focus::Thread { root_id }, Some(event_cache)) => match EventId::parse(root_id) {
+                Ok(root) => match event_cache.thread(room.room_id(), &root).await {
+                    Ok((thread, _)) => thread.hold().await.ok(),
+                    Err(_) => None,
+                },
+                Err(_) => None,
+            },
+            _ => None,
+        };
+        let mut gaps_changed = self.timelines.gaps_changed.subscribe();
         let (mut items, mut diffs) = timeline.subscribe().await;
+        let inner_gaps = || async {
+            match &cache {
+                Some((cache, _)) if held => cache.inner_gaps().await.unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        };
+        let mut gaps = marked_gaps(&items, &inner_gaps().await);
         // A poll's votes and ends that the timeline has not loaded are read
         // from the homeserver, as v1.9.3 read a poll's responses: see
         // `references_to_load`.
@@ -1538,11 +1615,11 @@ impl Active {
         emitter.snap(
             &items
                 .iter()
-                .map(|item| self.item(item, &marks, &earlier))
+                .map(|item| self.item(item, &marks, &earlier, &gaps))
                 .collect::<Vec<_>>(),
         );
         let looked_up = look_up_earlier(&room, &items, &mut earlier, &HashSet::new()).await;
-        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
         // A version the cache knew deleted as the stream started listening is
         // read again, whatever the lookup found.
         let deleted: HashSet<String> = cached
@@ -1558,7 +1635,7 @@ impl Active {
         };
         if !recheck.is_empty() {
             let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
-            self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+            self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
         }
         #[cfg(feature = "test-hooks")]
         crate::test_hooks::versions_read(room.room_id()).await;
@@ -1595,7 +1672,7 @@ impl Active {
                     };
                     if !recheck.is_empty() {
                         let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
-                        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+                        self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
                     }
                     false
                 }
@@ -1641,14 +1718,43 @@ impl Active {
                             .replies
                             .keep_only(&mut interest, room.room_id(), &shown);
                     }
-                    emitter.diff(
-                        &batch
-                            .into_iter()
-                            .map(|diff| self.list_op(diff, &marks, &earlier))
-                            .collect::<Vec<_>>(),
-                    );
+                    // The gaps as the cache has them now, for the items as
+                    // the batch leaves them; the items it does not carry whose
+                    // mark changed are sent again.
+                    let now = marked_gaps(&items, &inner_gaps().await);
+                    let sent: HashSet<String> = batch
+                        .iter()
+                        .flat_map(diff_values)
+                        .map(|item| item.unique_id().0.clone())
+                        .collect();
+                    let mut ops = batch
+                        .into_iter()
+                        .map(|diff| self.list_op(diff, &marks, &earlier, &now))
+                        .collect::<Vec<_>>();
+                    ops.extend(self.gap_marks(&items, &gaps, &now, &sent, &marks, &earlier));
+                    gaps = now;
+                    emitter.diff(&ops);
                     let looked_up = look_up_earlier(&room, &items, &mut earlier, &recheck).await;
-                    self.send_earlier(emitter, &items, &looked_up, &marks, &earlier);
+                    self.send_earlier(emitter, &items, &looked_up, &marks, &earlier, &gaps);
+                    false
+                }
+                changed = gaps_changed.recv() => {
+                    // A gap was filled without a row coming in: its mark moves
+                    // or goes.
+                    let ours = match changed {
+                        Ok(room_id) => room_id == room.room_id(),
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => false,
+                    };
+                    if ours {
+                        let now = marked_gaps(&items, &inner_gaps().await);
+                        let ops =
+                            self.gap_marks(&items, &gaps, &now, &HashSet::new(), &marks, &earlier);
+                        gaps = now;
+                        if !ops.is_empty() {
+                            emitter.diff(&ops);
+                        }
+                    }
                     false
                 }
                 Some(received) = keys.next() => {
@@ -1694,7 +1800,7 @@ impl Active {
                         })
                         .map(|(index, item)| ListOp::Set {
                             index: index as u32,
-                            value: self.item(item, &marks, &earlier),
+                            value: self.item(item, &marks, &earlier, &gaps),
                         })
                         .collect();
                     if !changed.is_empty() {
@@ -1715,7 +1821,7 @@ impl Active {
                         })
                         .map(|(index, item)| ListOp::Set {
                             index: index as u32,
-                            value: self.item(item, &marks, &earlier),
+                            value: self.item(item, &marks, &earlier, &gaps),
                         })
                         .collect();
                     if !changed.is_empty() {
@@ -1743,7 +1849,7 @@ impl Active {
                     })
                     .map(|(index, item)| ListOp::Set {
                         index: index as u32,
-                        value: self.item(item, &now, &earlier),
+                        value: self.item(item, &now, &earlier, &gaps),
                     })
                     .collect();
                 marks = now;
@@ -1754,6 +1860,57 @@ impl Active {
         }
     }
 
+    /// The items whose gap mark differs between `was` and `now`, as `Set`s,
+    /// but for those in `sent`, which carry theirs.
+    fn gap_marks(
+        &self,
+        items: &eyeball_im::Vector<Arc<SdkItem>>,
+        was: &Gaps,
+        now: &Gaps,
+        sent: &HashSet<String>,
+        marks: &Marks,
+        earlier: &Earlier,
+    ) -> Vec<ListOp<TimelineItem>> {
+        if was == now {
+            return Vec::new();
+        }
+        items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| {
+                let id = &item.unique_id().0;
+                was.contains(id) != now.contains(id) && !sent.contains(id)
+            })
+            .map(|(index, item)| ListOp::Set {
+                index: index as u32,
+                value: self.item(item, marks, earlier, now),
+            })
+            .collect()
+    }
+
+    /// Loads part of the messages missing before an item marked `gapBefore`:
+    /// see `timeline.fillGap`.
+    pub(super) async fn fill_gap(&self, params: FillGapParams) -> Result<GapFilled> {
+        let room = self.room(&params.room_id)?;
+        // Only the live timeline is held and marks gaps.
+        if !matches!(params.focus, Focus::Live) {
+            return Ok(GapFilled { closed: true });
+        }
+        let target = event_id(&params.event_id)?;
+        let Some((cache, _)) = crate::util::room_event_cache(&room).await else {
+            return Err(BackendError::not_found("the room has no event cache"));
+        };
+        let filled = cache
+            .pagination()
+            .fill_gap_before(&target, params.count)
+            .await
+            .context("loading the missing messages")?;
+        let _ = self.timelines.gaps_changed.send(room.room_id().to_owned());
+        Ok(GapFilled {
+            closed: filled != GapFill::Narrowed,
+        })
+    }
+
     /// Sends again the items whose earlier versions were just looked up.
     fn send_earlier(
         &self,
@@ -1762,6 +1919,7 @@ impl Active {
         looked_up: &HashSet<OwnedEventId>,
         marks: &Marks,
         earlier: &Earlier,
+        gaps: &Gaps,
     ) {
         if looked_up.is_empty() {
             return;
@@ -1776,7 +1934,7 @@ impl Active {
             })
             .map(|(index, item)| ListOp::Set {
                 index: index as u32,
-                value: self.item(item, marks, earlier),
+                value: self.item(item, marks, earlier, gaps),
             })
             .collect();
         if !ops.is_empty() {
@@ -3284,6 +3442,7 @@ impl Active {
                 latest: Embedded::Unavailable,
             }),
             shield: None,
+            gap_before: false,
         })
     }
 

@@ -652,7 +652,13 @@ sendState?: SendState, body: EventBody,
 /**
  * In the order the first reaction of each key arrived.
  */
-reactions: Array<ReactionGroup>, receipts: Array<Receipt>, inReplyTo?: InReplyTo, threadRoot?: string, threadSummary?: ThreadSummary, shield?: Shield, };
+reactions: Array<ReactionGroup>, receipts: Array<Receipt>, inReplyTo?: InReplyTo, threadRoot?: string, threadSummary?: ThreadSummary, shield?: Shield,
+/**
+ * Messages are missing just before this one: the room was away for
+ * longer than a sync reaches while it was shown, and kept what it showed.
+ * `timeline.fillGap` with this event loads them.
+ */
+gapBefore?: boolean, };
 
 export type EventParams = { roomId: string, eventId: string,
 /**
@@ -707,6 +713,16 @@ export type FileRef = {
  */
 id: string, };
 
+export type FillGapParams = { roomId: string, focus: Focus,
+/**
+ * The Show Hidden Events variant of the timeline.
+ */
+showHidden: boolean,
+/**
+ * The event of the item marked `gapBefore`.
+ */
+eventId: string, count: number, };
+
 /**
  * Which timeline of a room. Every timeline command names the timeline it
  * acts on the same way the stream was opened.
@@ -732,6 +748,12 @@ callId: string,
  * The widget's message, JSON as the widget posted it.
  */
 message: string, };
+
+export type GapFilled = {
+/**
+ * The gap is gone: nothing is missing there any more.
+ */
+closed: boolean, };
 
 export type GetStateParams = { roomId: string, type: string,
 /**
@@ -3339,6 +3361,7 @@ export interface Commands {
   'auth.resetPassword': { params: ResetPasswordParams; result: null };
   'auth.logout': { params: Empty; result: Removed };
   'timeline.paginate': { params: PaginateParams; result: Paginated };
+  'timeline.fillGap': { params: FillGapParams; result: GapFilled };
   'timeline.send': { params: SendParams; result: Sent };
   'timeline.sendConfirmed': { params: SendConfirmedParams; result: EventIdResult };
   'timeline.sendAttachment': { params: SendAttachmentParams; result: Sent };
@@ -3507,6 +3530,7 @@ export const COMMANDS = {
   'auth.resetPassword': { scope: 'account' },
   'auth.logout': { scope: 'account' },
   'timeline.paginate': { scope: 'account' },
+  'timeline.fillGap': { scope: 'account' },
   'timeline.send': { scope: 'account' },
   'timeline.sendConfirmed': { scope: 'account' },
   'timeline.sendAttachment': { scope: 'account' },

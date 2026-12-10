@@ -284,6 +284,9 @@ pub struct Replica {
     pub partials: u32,
     /// Whether a complete snapshot came.
     pub complete: bool,
+    /// How many times a list stream was cleared or reset after its snapshot:
+    /// what is shown went and came again.
+    pub cleared: u32,
     pub ended: Option<BackendError>,
     next_seq: u32,
 }
@@ -407,9 +410,13 @@ impl Ui {
                 for op in ops {
                     match shape {
                         Shape::Value => panic!("a value stream sent a diff"),
-                        Shape::List => serde_json::from_value::<ListOp<Value>>(op)
-                            .unwrap()
-                            .apply(&mut replica.list),
+                        Shape::List => {
+                            let op = serde_json::from_value::<ListOp<Value>>(op).unwrap();
+                            if matches!(op, ListOp::Clear | ListOp::Reset { .. }) {
+                                replica.cleared += 1;
+                            }
+                            op.apply(&mut replica.list)
+                        }
                         Shape::Keyed { key } => match serde_json::from_value::<KeyedOp<Value>>(op)
                             .unwrap()
                         {

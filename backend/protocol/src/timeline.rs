@@ -114,6 +114,12 @@ pub struct EventItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub shield: Option<Shield>,
+    /// Messages are missing just before this one: the room was away for
+    /// longer than a sync reaches while it was shown, and kept what it showed.
+    /// `timeline.fillGap` with this event loads them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(optional, as = "Option<bool>")]
+    pub gap_before: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -513,6 +519,26 @@ pub struct PaginateParams {
 pub struct Paginated {
     /// No more events exist in that direction.
     pub reached_end: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct FillGapParams {
+    pub room_id: String,
+    #[serde(default)]
+    pub focus: Focus,
+    /// The Show Hidden Events variant of the timeline.
+    pub show_hidden: bool,
+    /// The event of the item marked `gapBefore`.
+    pub event_id: String,
+    pub count: u16,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct GapFilled {
+    /// The gap is gone: nothing is missing there any more.
+    pub closed: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]

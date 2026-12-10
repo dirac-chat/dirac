@@ -22,6 +22,12 @@ export type TimelineRow = {
    * the one above: no group of pictures spans it.
    */
   afterRemoved?: true;
+  /**
+   * Messages are missing between this row and the one above (`gapBefore`
+   * of this event, or of one the timeline leaves out just above it): a gap
+   * row goes above it, and nothing continues or groups across it.
+   */
+  gapBefore?: true;
 };
 
 /**
@@ -194,6 +200,7 @@ export const buildRows = (
   // Past the newest item the line may go above.
   let dividerClosed = false;
   let removedPassed = false;
+  let gapPassed = false;
   const { divider } = options;
 
   // The end of a poll shows the poll's final results, once: only the end
@@ -227,6 +234,7 @@ export const buildRows = (
   };
 
   const addRow = (item: EventItem) => {
+    if (item.gapBefore) gapPassed = true;
     if (item.body.t === 'poll' && item.eventId) polls.set(item.eventId, item);
     if (!isShown(item, options)) {
       if (item.body.t === 'redacted') removedPassed = true;
@@ -251,6 +259,7 @@ export const buildRows = (
 
     const collapse =
       previous !== undefined &&
+      !gapPassed &&
       !dayDivider &&
       !newDivider &&
       isMessageRow(item) &&
@@ -264,6 +273,8 @@ export const buildRows = (
       : { item, collapse, dayDivider, newDivider };
     if (removedPassed) row.afterRemoved = true;
     removedPassed = false;
+    if (gapPassed) row.gapBefore = true;
+    gapPassed = false;
     rows.push(row);
     previous = item;
   };
@@ -486,7 +497,7 @@ export const groupImages = (
 
   rows.forEach((row) => {
     const { item } = row;
-    if (row.afterRemoved) flush();
+    if (row.afterRemoved || row.gapBefore) flush();
     const kind = options.ignoredUsers?.has(item.sender) ? 'no' : groupable(item, options);
     if (kind !== 'yes') {
       flush();
