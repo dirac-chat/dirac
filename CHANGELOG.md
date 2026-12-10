@@ -23,6 +23,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Message Keys warning no longer appears when your homeserver briefly fails to answer a check of your key backup, and no longer stays until you restart Dirac.
 - After you log in again, this device keeps only the message keys of the device that was replaced, deletes them after 30 days, and keeps them for at most three replaced devices. Signing out or removing the account deletes them.
 - The Message Keys warning no longer shows your homeserver's error messages, and no longer appears when your homeserver fails to send your key backup for a moment: Dirac tries again.
+- The Message Keys warning no longer flickers when your homeserver sends updated device keys.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 

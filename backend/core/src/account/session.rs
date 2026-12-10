@@ -353,8 +353,11 @@ impl Active {
             let Some(changed_trust) = change else {
                 return Ok(());
             };
+            // A change that may move the proof has it read again before the
+            // session is published: published unknown in between, it turned
+            // what depends on this device being verified off and on again.
             let (verified, error) = if changed_trust {
-                (None, false)
+                verification_read(read_trust().await)
             } else {
                 (last.verified, last.verification_error)
             };
@@ -931,6 +934,65 @@ mod tests {
         // A refresh unrelated to the identity flags must read the proof again.
         active.reset_unfinished.set_if_not_eq(true);
         wait_for(None).await;
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new answer about the account's keys, or any other change that may
+    /// move this device's verification, is published with the proof read
+    /// again, never as a session whose verification is unknown in between:
+    /// that turned the Message Keys warning off and on again.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_change_of_trust_never_publishes_the_session_without_its_proof() {
+        use dirac_protocol::Down;
+
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let (sender, mut snapshots) = mpsc::unbounded_channel();
+        let connection = crate::conn::Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let stream = tokio::spawn({
+            let active = active.clone();
+            async move {
+                let emitter = Emitter::new(connection, 1);
+                active
+                    .session_stream_with(&emitter, || std::future::ready(Ok(Some(true))))
+                    .await
+            }
+        });
+        let mut verified = async || {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(message) = snapshots.recv().await {
+                    if let Down::Snap { data, .. } = message {
+                        let got: Session =
+                            serde_json::from_value(data).expect("a session snapshot");
+                        if got.verified == Some(true) {
+                            return;
+                        }
+                    }
+                }
+                panic!("the session stream ended")
+            })
+            .await
+            .expect("the session stream published the proof");
+        };
+        verified().await;
+        for answer in 1..=3 {
+            active.served_own_keys_answers.set(answer);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        while let Ok(message) = snapshots.try_recv() {
+            if let Down::Snap { data, .. } = message {
+                let got: Session = serde_json::from_value(data).expect("a session snapshot");
+                assert_eq!(
+                    got.verified,
+                    Some(true),
+                    "a session published without its proof after a change of trust"
+                );
+            }
+        }
         stream.abort();
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
