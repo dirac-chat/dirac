@@ -13,7 +13,7 @@ export type Up =
 export type Down =
   | { t: 'res'; id: number; ok: true; result: unknown }
   | { t: 'res'; id: number; ok: false; error: BackendError }
-  | { t: 'snap'; sub: number; seq: number; data: unknown }
+  | { t: 'snap'; sub: number; seq: number; data: unknown; partial?: boolean }
   | { t: 'diff'; sub: number; seq: number; ops: unknown[] }
   | { t: 'end'; sub: number; error: BackendError }
   | { t: 'ask'; id: number; req: number; kind: AskKind; data: unknown }

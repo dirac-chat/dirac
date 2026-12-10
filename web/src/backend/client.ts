@@ -73,8 +73,11 @@ export type CommandName = keyof Commands;
 
 /** Receives what one open stream carries. */
 export type StreamSink<S extends StreamName> = {
-  /** The full state. Replaces whatever came before. */
-  snapshot(data: Streams[S]['snapshot']): void;
+  /**
+   * The state. A complete snapshot replaces whatever came before; a
+   * `partial` one only adds and updates (see `Down`'s `snap`).
+   */
+  snapshot(data: Streams[S]['snapshot'], partial: boolean): void;
   /** Changes since the previous message. */
   diff(ops: Array<Streams[S]['op']>): void;
   /** The next subscription will begin with a replacement snapshot. */
@@ -379,7 +382,7 @@ export class BackendClient {
           break;
         }
         open.nextSeq += 1;
-        if (down.t === 'snap') open.sink.snapshot(down.data);
+        if (down.t === 'snap') open.sink.snapshot(down.data, down.partial === true);
         else open.sink.diff(down.ops);
         break;
       }

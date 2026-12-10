@@ -41,6 +41,15 @@ export const stableKey = (value: unknown): string => {
 
 const EMPTY: readonly never[] = Object.freeze([]);
 
+/**
+ * A snapshot as the replica applies it. Only a complete one may take away
+ * what a store holds: a partial one adds and updates. A stream that opens
+ * again (a reconnect, a lost message, a retry, a new worker) starts with a
+ * snapshot, and what the store held stays on screen until that snapshot is
+ * applied, in one step with nothing in between.
+ */
+export type Snapshot = { data: unknown; partial: boolean };
+
 /** Delays between attempts to reopen a stream the backend ended. */
 const RETRY_DELAYS = [500, 1000, 2000, 5000, 10000, 30000];
 
@@ -178,13 +187,16 @@ export abstract class StreamStore {
   /** Called after a batch of changes, before listeners run. */
   protected abstract changed(): void;
 
-  abstract applySnapshot(data: unknown): void;
+  abstract applySnapshot(snapshot: Snapshot): void;
 
   abstract applyOps(ops: unknown[]): void;
 }
 
 export class ValueStore<T> extends StreamStore {
   private value: T | undefined;
+
+  /** Whether a snapshot was applied: `value` may itself be undefined. */
+  private held = false;
 
   get = (): T | undefined => this.value;
 
@@ -193,8 +205,14 @@ export class ValueStore<T> extends StreamStore {
     // A value has nothing derived from it to refresh.
   }
 
-  applySnapshot(data: unknown) {
+  /**
+   * A value is replaced as a whole, so a partial one has nothing to add to
+   * what is held: it is taken only while nothing is.
+   */
+  applySnapshot({ data, partial }: Snapshot) {
+    if (partial && this.held) return;
     this.value = data as T;
+    this.held = true;
   }
 
   // eslint-disable-next-line class-methods-use-this
@@ -271,7 +289,19 @@ export class KeyedStore<T> extends StreamStore {
     this.everything = false;
   }
 
-  applySnapshot(data: unknown) {
+  /**
+   * A complete snapshot is what the store holds from then on; a partial one
+   * is applied as upserts, and nothing it leaves out is removed.
+   */
+  applySnapshot({ data, partial }: Snapshot) {
+    if (partial) {
+      (data as T[]).forEach((item) => {
+        const key = this.keyOf(item);
+        this.items.set(key, item);
+        this.touched.add(key);
+      });
+      return;
+    }
     this.items.clear();
     (data as T[]).forEach((item) => this.items.set(this.keyOf(item), item));
     this.everything = true;
@@ -343,7 +373,11 @@ export class ListStore<T> extends StreamStore {
     this.snapshot = this.working.slice();
   }
 
-  applySnapshot(data: unknown) {
+  /**
+   * A list's diffs name positions in the backend's own list, so every list
+   * snapshot is complete: no list stream sends a partial one.
+   */
+  applySnapshot({ data }: Snapshot) {
     this.working = (data as T[]).slice();
   }
 
@@ -504,9 +538,11 @@ export class Replica {
       store.params as never,
       store.account,
       {
-        snapshot: (data) =>
+        // Applied with the store's other changes of the frame, so what it
+        // held is replaced in one step, never emptied first.
+        snapshot: (data, partial) =>
           this.queue(store, () => {
-            store.applySnapshot(data);
+            store.applySnapshot({ data, partial });
             store.markReady();
           }),
         diff: (ops) => this.queue(store, () => store.applyOps(ops)),

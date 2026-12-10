@@ -61,8 +61,20 @@ pub enum Down {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<BackendError>,
     },
-    /// The full state of a stream.
-    Snap { sub: u32, seq: u32, data: Value },
+    /// The state of a stream. A complete snapshot replaces what the UI
+    /// holds of the stream. A `partial` one holds what the backend knows
+    /// now but not yet everything (a list the homeserver has still to
+    /// answer): the UI adds and updates what it carries and removes
+    /// nothing, and a complete snapshot follows once the backend knows the
+    /// rest. A backend that never sends `partial` has every snapshot taken
+    /// as complete, and a UI that does not read it takes each as complete.
+    Snap {
+        sub: u32,
+        seq: u32,
+        data: Value,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+    },
     /// Changes to a stream since the previous message on it.
     Diff { sub: u32, seq: u32, ops: Vec<Value> },
     /// A stream ended because of an error. The UI may subscribe again.
@@ -130,7 +142,7 @@ pub(crate) const ENVELOPE_TS: &str = r#"export type Up =
 export type Down =
   | { t: 'res'; id: number; ok: true; result: unknown }
   | { t: 'res'; id: number; ok: false; error: BackendError }
-  | { t: 'snap'; sub: number; seq: number; data: unknown }
+  | { t: 'snap'; sub: number; seq: number; data: unknown; partial?: boolean }
   | { t: 'diff'; sub: number; seq: number; ops: unknown[] }
   | { t: 'end'; sub: number; error: BackendError }
   | { t: 'ask'; id: number; req: number; kind: AskKind; data: unknown }

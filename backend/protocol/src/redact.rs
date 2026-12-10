@@ -392,6 +392,7 @@ mod tests {
                 Down::Snap {
                     sub: 4,
                     seq: 0,
+                    partial: false,
                     data: json!({ "t": "toWidget", "message":
                         format!(r#"{{"response":{{"access_token":"{secret}"}}}}"#) }),
                 }

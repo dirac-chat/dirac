@@ -1,9 +1,9 @@
 // Drives the web client as a Dirac server (backend/host-server) serves it:
 // the server's own sign-in page, two tabs on the one backend, every tab
-// closed while messages arrive and a tab opened again, and a tab that rides
-// out a restart of the server. The suite starts the server itself, so it
-// needs the server's binary and a production build of the web client; see
-// the README.
+// closed while messages arrive and a tab opened again, and tabs that ride
+// out a restart of the server and a dropped socket. The suite starts the
+// server itself, so it needs the server's binary and a production build of
+// the web client; see the README.
 
 import assert from 'node:assert/strict';
 import { createCipheriv, createHash, randomBytes } from 'node:crypto';
@@ -269,6 +269,63 @@ const run = async () => {
 
   // The restart kept the sign-in: no tab was sent to sign in again.
   assert.equal(new URL(again.url()).pathname, '/');
+
+  // The socket of a tab drops while the server stays up: the tab opens
+  // every stream again, and what it shows stays on screen in every frame,
+  // never blank between the old stream and the new one's snapshot.
+  {
+    const sockets = [];
+    const dropped = await tab(context, 'dropped');
+    await dropped.routeWebSocket(/\/_dirac\/ws/, (ws) => {
+      sockets.push({ page: ws, server: ws.connectToServer() });
+    });
+    await openRoom(dropped, roomId, name);
+    await dropped.getByText('sent after the restart').waitFor(PATIENCE);
+    const before = await dropped.evaluate(() => {
+      const shown = () => ({
+        rooms: [...document.querySelectorAll('[data-room-id]')].map((e) =>
+          e.getAttribute('data-room-id')
+        ),
+        messages: [...document.querySelectorAll('[data-message-id]')].map((e) =>
+          e.getAttribute('data-message-id')
+        ),
+      });
+      /** @type {{ shownFrames: unknown[], stopSampling?: boolean }} */
+      const kept = /** @type {any} */ (window);
+      kept.shownFrames = [];
+      const sample = () => {
+        kept.shownFrames.push(shown());
+        if (!kept.stopSampling) requestAnimationFrame(sample);
+      };
+      requestAnimationFrame(sample);
+      return shown();
+    });
+    assert.ok(before.rooms.includes(roomId), 'the room is not listed');
+    assert.ok(before.messages.length > 0, 'no message is shown');
+    const opened = sockets.length;
+    const { page: socket, server: upstream } = sockets[opened - 1];
+    await socket.close();
+    await upstream.close();
+    await eventually(async () => sockets.length > opened, PATIENCE);
+    // The new streams' snapshots arrive and are applied meanwhile.
+    await dropped.waitForTimeout(3000);
+    const frames = await dropped.evaluate(() => {
+      /** @type {{ shownFrames: { rooms: string[], messages: string[] }[], stopSampling?: boolean }} */
+      const kept = /** @type {any} */ (window);
+      kept.stopSampling = true;
+      return kept.shownFrames;
+    });
+    assert.ok(frames.length > 10, `only ${frames.length} frames were sampled`);
+    frames.forEach((frame, index) => {
+      const lost = [
+        ...before.rooms.filter((id) => !frame.rooms.includes(id)),
+        ...before.messages.filter((id) => !frame.messages.includes(id)),
+      ];
+      assert.deepEqual(lost, [], `frame ${index} of ${frames.length} lost what was shown`);
+    });
+    console.log(`dropped socket: ${frames.length} frames kept every row`);
+    await dropped.close();
+  }
 
   // Sign Out in the General settings ends the session of every tab of this
   // browser.

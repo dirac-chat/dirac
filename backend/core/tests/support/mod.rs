@@ -280,6 +280,10 @@ pub struct Replica {
     /// about the steps on the way and not only where they ended.
     pub upserts: Vec<Value>,
     pub snapshots: u32,
+    /// How many of the snapshots were partial.
+    pub partials: u32,
+    /// Whether a complete snapshot came.
+    pub complete: bool,
     pub ended: Option<BackendError>,
     next_seq: u32,
 }
@@ -337,25 +341,47 @@ impl Ui {
                 };
                 self.results.insert(id, result);
             }
-            Down::Snap { sub, seq, data } => {
+            Down::Snap {
+                sub,
+                seq,
+                data,
+                partial,
+            } => {
                 let Some((shape, replica)) = self.subs.get_mut(&sub) else {
                     return;
                 };
                 assert_eq!(seq, replica.next_seq, "stream {sub} skipped a message");
                 replica.next_seq += 1;
+                // As the web client's replica: a partial snapshot adds and
+                // updates, and never takes away what is held.
+                let held = replica.snapshots > 0;
                 replica.snapshots += 1;
+                if partial {
+                    replica.partials += 1;
+                } else {
+                    replica.complete = true;
+                }
                 match shape {
                     Shape::Value => {
                         replica.values.push(data.clone());
-                        replica.value = data;
+                        if !(partial && held) {
+                            replica.value = data;
+                        }
                     }
-                    Shape::List => replica.list = serde_json::from_value(data).unwrap(),
+                    Shape::List => {
+                        assert!(!partial, "a list stream sent a partial snapshot");
+                        replica.list = serde_json::from_value(data).unwrap();
+                    }
                     Shape::Keyed { key } => {
                         let items: Vec<Value> = serde_json::from_value(data).unwrap();
-                        replica.keyed = items
+                        let items = items
                             .into_iter()
-                            .map(|item| (item[*key].as_str().expect("a key").to_owned(), item))
-                            .collect();
+                            .map(|item| (item[*key].as_str().expect("a key").to_owned(), item));
+                        if partial {
+                            replica.keyed.extend(items);
+                        } else {
+                            replica.keyed = items.collect();
+                        }
                     }
                 }
             }

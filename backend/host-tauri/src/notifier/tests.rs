@@ -587,7 +587,12 @@ fn try_sub_of(notifier: &Notifier, stream: &str, account: &str) -> Option<u32> {
 }
 
 fn snap(sub: u32, data: Value) -> Down {
-    Down::Snap { sub, seq: 0, data }
+    Down::Snap {
+        sub,
+        seq: 0,
+        data,
+        partial: false,
+    }
 }
 
 fn diff(sub: u32, ops: Vec<Value>) -> Down {

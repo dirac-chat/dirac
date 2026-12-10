@@ -10,6 +10,8 @@ class FakeTransport implements Transport {
 
   onMessage: (down: Down) => void;
 
+  onReattached?: () => void;
+
   constructor() {
     this.onMessage = () => undefined;
   }
@@ -360,4 +362,123 @@ test('parameter keys ignore property order and undefined values', () => {
   );
   assert.equal(stableKey({ a: 1, b: undefined }), stableKey({ a: 1 }));
   assert.notEqual(stableKey({ a: 1 }), stableKey({ a: '1' }));
+});
+
+test('a partial snapshot adds and updates, and only a complete one removes', () => {
+  const { transport, replica } = setup();
+  const store = replica.store('threads', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  const { id } = transport.last('sub');
+  const thread = (rootId: string, ts: number) =>
+    ({ rootId, ts } as unknown as { rootId: string; ts: number });
+  transport.onMessage({ t: 'snap', sub: id, seq: 0, data: [thread('$1', 1), thread('$2', 2)] });
+  replica.flush();
+  let secondChanges = 0;
+  store.subscribeKey('$2', () => {
+    secondChanges += 1;
+  });
+
+  // The backend knows only part of the list again (a resubscribe, before
+  // the homeserver answered): nothing that was shown goes.
+  transport.onMessage({
+    t: 'snap',
+    sub: id,
+    seq: 1,
+    partial: true,
+    data: [thread('$1', 10), thread('$3', 3)],
+  });
+  replica.flush();
+  assert.deepEqual(
+    store
+      .all()
+      .map((t) => [t.rootId, t.ts])
+      .sort(),
+    [
+      ['$1', 10],
+      ['$2', 2],
+      ['$3', 3],
+    ]
+  );
+  assert.equal(secondChanges, 0, 'a row the partial snapshot left out is not even touched');
+
+  // The complete one is what the store holds from then on.
+  transport.onMessage({ t: 'snap', sub: id, seq: 2, data: [thread('$1', 10), thread('$3', 3)] });
+  replica.flush();
+  assert.deepEqual(store.all().map((t) => t.rootId).sort(), ['$1', '$3']);
+  assert.equal(secondChanges, 1);
+});
+
+test('a partial value snapshot is taken only while nothing is held', () => {
+  const { transport, replica } = setup();
+  const store = replica.store('typing', { roomId: '!r:b' }, '@a:b', undefined);
+  replica.retain(store);
+  const { id } = transport.last('sub');
+  transport.onMessage({ t: 'snap', sub: id, seq: 0, partial: true, data: [] });
+  replica.flush();
+  assert.deepEqual(store.get(), []);
+  assert.equal(store.status, 'ready');
+  transport.onMessage({ t: 'snap', sub: id, seq: 1, data: ['@c:b'] });
+  replica.flush();
+  transport.onMessage({ t: 'snap', sub: id, seq: 2, partial: true, data: [] });
+  replica.flush();
+  assert.deepEqual(store.get(), ['@c:b']);
+  transport.onMessage({ t: 'snap', sub: id, seq: 3, data: [] });
+  replica.flush();
+  assert.deepEqual(store.get(), []);
+});
+
+test('a stream opened again on a new connection shows what it held until its snapshot', () => {
+  const { transport, replica } = setup();
+  const store = replica.store('rooms', {}, '@a:b', undefined);
+  replica.retain(store);
+  const first = transport.last('sub').id;
+  transport.onMessage({
+    t: 'snap',
+    sub: first,
+    seq: 0,
+    data: [room('!1:b', 'One'), room('!2:b', 'Two')],
+  });
+  replica.flush();
+  const seen: string[][] = [];
+  store.subscribe(() => seen.push(store.all().map((r) => r.name)));
+
+  // The server's socket came back: every stream is opened anew.
+  transport.onReattached?.();
+  assert.ok(transport.onReattached, 'the client listens for a new connection');
+  const second = transport.last('sub').id;
+  assert.notEqual(second, first);
+  replica.flush();
+  assert.equal(store.status, 'ready');
+  assert.equal(store.size, 2, 'nothing is dropped while the new snapshot is on its way');
+
+  // A message of the old subscription that arrives late changes nothing.
+  transport.onMessage({ t: 'snap', sub: first, seq: 1, data: [] });
+  replica.flush();
+  assert.equal(store.size, 2);
+
+  transport.onMessage({
+    t: 'snap',
+    sub: second,
+    seq: 0,
+    data: [room('!1:b', 'One'), room('!2:b', 'Two, renamed')],
+  });
+  replica.flush();
+  assert.deepEqual(seen, [['One', 'Two, renamed']], 'one step, never an empty frame');
+
+  // The same after a lost message.
+  transport.onMessage({ t: 'diff', sub: second, seq: 5, ops: [] });
+  const third = transport.last('sub').id;
+  assert.notEqual(third, second);
+  replica.flush();
+  assert.equal(store.size, 2);
+
+  // And after the backend ended the stream and it is retried.
+  transport.onMessage({
+    t: 'end',
+    sub: third,
+    error: { code: 'internal', message: 'the worker stopped' },
+  });
+  replica.flush();
+  assert.equal(store.status, 'ended');
+  assert.equal(store.size, 2, 'an ended stream keeps what it showed');
 });

@@ -225,6 +225,7 @@ impl Emitter {
                 sub: self.sub,
                 seq: self.next_seq(),
                 data,
+                partial: false,
             }),
             Err(error) => self.end(error),
         }
