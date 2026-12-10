@@ -519,6 +519,13 @@ function ClientSession({ children }: { children: ReactNode }) {
   // Once shown, the client stays mounted while the account starts again.
   const [ran, setRan] = useState(false);
   if (!ran && phase === 'ready' && !loading && mediaClient) setRan(true);
+  // After that, only the account starting again (a cache clear, a takeover:
+  // the user's own acts) covers the client, until its rooms are back. A rooms
+  // stream that ends with an error and opens again on its own covers nothing:
+  // what is on screen stays.
+  const [restarting, setRestarting] = useState(false);
+  if (ran && phase !== 'ready' && !restarting) setRestarting(true);
+  if (restarting && phase === 'ready' && !loading) setRestarting(false);
 
   // A switch to this account is over once its client is on the screen.
   useLayoutEffect(() => {
@@ -556,7 +563,7 @@ function ClientSession({ children }: { children: ReactNode }) {
     <MediaClientProvider value={mediaClient}>
       <SyncStatus />
       <ReadFailureToasts key={signIn ?? account}>{children}</ReadFailureToasts>
-      {(loading || phase !== 'ready') && (
+      {(restarting || phase !== 'ready') && (
         <Box
           style={{ position: 'fixed', inset: 0, zIndex: 1000 }}
           direction="Column"
