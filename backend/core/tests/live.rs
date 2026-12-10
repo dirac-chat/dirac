@@ -24759,6 +24759,127 @@ async fn a_homeserver_refusing_sync_for_a_moment_is_not_a_lost_connection() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A homeserver whose front turns every sync away for minutes (overloaded,
+/// or down behind a proxy that answers for it): the sync goes on asking,
+/// and the session shows it offline once the refusals have lasted about ten
+/// seconds, without a break while they last (also when a round of the sync
+/// ends and the next one starts), until a sync is answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_homeserver_refusing_sync_for_long_shows_the_connection_lost_until_it_answers() {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    };
+    use std::time::Duration;
+    use tokio::time::Instant;
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let refusing = Arc::new(AtomicBool::new(false));
+    let first_refused: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+    let proxy = Proxy::start(&homeserver, {
+        let (refusing, first_refused) = (refusing.clone(), first_refused.clone());
+        move |request| {
+            if refusing.load(SeqCst) && request.method == "POST" && request.path.ends_with("/sync")
+            {
+                first_refused
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(Instant::now);
+                return Verdict::Answer(
+                    429,
+                    json!({ "errcode": "M_UNKNOWN", "error": "Server is unavailable" }),
+                );
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("refused-sync-long");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    ui.wait(session, "the sync to run", |r| {
+        (r.value["sync"] == "running").then_some(())
+    })
+    .await;
+
+    refusing.store(true, SeqCst);
+    let lost =
+        |value: &serde_json::Value| matches!(value["sync"].as_str(), Some("offline" | "error"));
+    // The sync request under way when the refusals start is answered; the
+    // refusals count from the first one.
+    let t0 = tokio::time::timeout(PATIENCE, async {
+        loop {
+            if let Some(at) = *first_refused.lock().unwrap() {
+                return at;
+            }
+            ui.pump(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the homeserver to refuse a sync");
+    let from = ui.replica(session).values.len();
+    // Shown at about ten seconds, not before: at the first refusal ten
+    // seconds after the first one, the sync asking again every few seconds.
+    let shown_at = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if lost(&ui.replica(session).value) {
+                return Instant::now();
+            }
+            ui.pump(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the connection to be shown lost within twenty seconds of the refusals");
+    let after = shown_at - t0;
+    assert!(
+        after >= Duration::from_secs(10) && after <= Duration::from_secs(16),
+        "the connection was shown lost {after:?} after the refusals began"
+    );
+    assert!(
+        ui.replica(session).values[from..]
+            .iter()
+            .take_while(|value| !lost(value))
+            .all(|value| value["sync"] == "running"),
+        "the sync showed itself running until then"
+    );
+    assert_eq!(ui.replica(session).value["refused"], true);
+    // And for as long as the refusals last, past the end of a round of
+    // the sync (thirty seconds of patience) and the start of the next.
+    let shown_from = ui.replica(session).values.len() - 1;
+    let until = t0 + Duration::from_secs(50);
+    while Instant::now() < until {
+        ui.pump(Duration::from_millis(100)).await;
+    }
+    refusing.store(false, SeqCst);
+    let during: Vec<_> = ui.replica(session).values[shown_from..]
+        .iter()
+        .map(|value| value["sync"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert!(
+        during
+            .iter()
+            .all(|sync| sync == "offline" || sync == "error"),
+        "the connection was shown lost throughout the refusals: {during:?}"
+    );
+
+    // Once the homeserver takes the sync again, it runs.
+    ui.wait(session, "the sync to run again", |r| {
+        (r.value["sync"] == "running" && r.value["refused"] == false).then_some(())
+    })
+    .await;
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_search_index_keeps_what_the_rooms_say() {
     let Some((homeserver, accounts)) = live() else {

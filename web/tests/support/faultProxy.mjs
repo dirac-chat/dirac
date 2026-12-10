@@ -15,6 +15,10 @@
 //                          unavailable", as an overloaded proxy in front of a
 //                          homeserver answers
 //   badGatewayShare        the share answered 502
+//   unavailableShare       the share answered 503, as a proxy whose
+//                          homeserver is down answers, with the CORS header
+//                          a browser needs to read it (without it, a
+//                          browser sees a failed connection)
 //   resetShare             the share whose connection is cut
 //   unknownTokenShare      the share of requests with a token answered 401
 //   paths                  a RegExp the request path must match (all)
@@ -153,6 +157,16 @@ export const faultProxy = async (
     if (roll(f.overloadShare)) {
       json(outgoing, 429, { errcode: 'M_UNKNOWN', error: 'Server is unavailable' });
       return done(429, 'overload');
+    }
+    if (roll(f.unavailableShare)) {
+      if (!outgoing.headersSent) {
+        outgoing.writeHead(503, {
+          'content-type': 'text/plain',
+          'access-control-allow-origin': '*',
+        });
+        outgoing.end('no available server');
+      }
+      return done(503, 'unavailable');
     }
     if (roll(f.badGatewayShare)) {
       if (!outgoing.headersSent) {

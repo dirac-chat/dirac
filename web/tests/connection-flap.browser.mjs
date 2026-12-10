@@ -5,18 +5,23 @@
 // (`support/faultProxy.mjs`):
 //
 // - one sync request answered 429, 502, cut off, or held 15 seconds, or
-//   every request answered 429 "Server is unavailable" for two seconds: no
-//   "Connection Lost" banner at all, and a friend's message still arrives;
+//   every request answered 429 "Server is unavailable" for two or seven
+//   seconds: no "Connection Lost" banner at all, and a friend's message
+//   still arrives;
 // - the access token stops working at once ("Token is not active") while the
 //   renewal is held 8 seconds, and a room with an image nobody has loaded yet
 //   is opened right then: the image shows once the session is renewed,
 //   without a press of Retry, and no banner shows;
 // - the homeserver cannot be reached for 40 seconds, its connections cut, a
 //   while after a single refused request: the banner shows, stays shown without a gap until the homeserver is back, and
-//   is gone within 10 seconds of that.
+//   is gone within 10 seconds of that;
+// - every request answered 429 "Server is unavailable", or 503 as by a proxy
+//   whose homeserver is down, for 50 seconds: the banner shows 10 to 15
+//   seconds after the first refusal, stays shown without a gap, and is gone
+//   within 10 seconds of the homeserver answering again.
 //
 // It needs what the `app` suite needs, and two accounts. `CONNECTION_FLAP_ONLY`
-// names the steps to run (refused, renewal, outage).
+// names the steps to run (refused, renewal, outage, refusing).
 
 import assert from 'node:assert/strict';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -139,6 +144,7 @@ const run = async (page) => {
       { name: 'cut', faults: { resetShare: 1, paths: SYNC }, fault: 'reset' },
       { name: 'slow', faults: { delayMs: [15_000, 15_000], paths: SYNC }, fault: undefined },
       { name: 'burst', faults: { overloadShare: 1 }, fault: 'overload', forMs: 2_000 },
+      { name: 'longer burst', faults: { overloadShare: 1 }, fault: 'overload', forMs: 7_000 },
     ];
     for (const kind of kinds) {
       if (kind.forMs) {
@@ -239,6 +245,56 @@ const run = async (page) => {
     await friend.send(room, 'after the outage');
     await page.getByText('after the outage').waitFor(PATIENCE);
     console.log(`outage: banner after ${shownAfter} ms, gone ${goneAfter} ms after the return`);
+  }
+
+  if (runs('refusing')) {
+    const kinds = [
+      { name: '429', faults: { overloadShare: 1 }, fault: 'overload' },
+      { name: '503', faults: { unavailableShare: 1 }, fault: 'unavailable' },
+    ];
+    for (const kind of kinds) {
+      await page.getByText('Breakwater', { exact: true }).first().click(PATIENCE);
+      await page.getByText('before the weather').waitFor(PATIENCE);
+      await sleep(3_000);
+      await banners(page);
+      const from = proxy.log.length;
+      proxy.faults = kind.faults;
+      // The sync request under way is answered: the refusals count from the
+      // first sync request refused.
+      const sync = new RegExp(SYNC);
+      await eventually(
+        () =>
+          proxy.log
+            .slice(from)
+            .some((entry) => entry.fault === kind.fault && sync.test(entry.path)),
+        PATIENCE
+      );
+      const first = Date.now();
+      await page.getByText(/^Connection Lost!/).waitFor({ timeout: 30_000 });
+      const shownAfter = Date.now() - first;
+      await sleep(Math.max(0, 50_000 - (Date.now() - first)));
+      const during = await banners(page);
+      proxy.faults = {};
+      const back = Date.now();
+      await page.getByText(/^Connection Lost!/).waitFor({ state: 'detached', timeout: 60_000 });
+      const goneAfter = Date.now() - back;
+      assert.ok(
+        shownAfter >= 9_000 && shownAfter <= 18_000,
+        `the banner for ${kind.name} refusals showed ${shownAfter} ms after the first one`
+      );
+      assert.deepEqual(
+        during.filter((banner) => !banner.open).map((banner) => banner.ms),
+        [],
+        `the banner went away while every request was refused (${kind.name})`
+      );
+      assert.ok(goneAfter < 10_000, `the banner stayed ${goneAfter} ms after the refusals ended`);
+      const text = `after the ${kind.name} refusals`;
+      await friend.send(room, text);
+      await page.getByText(text).waitFor(PATIENCE);
+      console.log(
+        `refusing ${kind.name}: banner after ${shownAfter} ms, gone ${goneAfter} ms after the return`
+      );
+    }
   }
 };
 

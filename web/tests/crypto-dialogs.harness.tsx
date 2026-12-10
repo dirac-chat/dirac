@@ -55,6 +55,7 @@ const baseSession: Session = {
   deviceId: 'MOCKDEVICE',
   homeserver: 'https://matrix.example.org',
   sync: 'running',
+  refused: false,
   roomListLoaded: true,
   recovery: 'enabled',
   verified: true,

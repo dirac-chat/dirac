@@ -3253,6 +3253,7 @@ impl Inner {
             membership_writes: Default::default(),
             ended: eyeball::SharedObservable::new(false),
             unreachable: eyeball::SharedObservable::new(None),
+            refused: eyeball::SharedObservable::new(false),
             queue_gate: Default::default(),
             encryption_writes: Default::default(),
             restoring: Default::default(),

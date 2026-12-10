@@ -313,6 +313,11 @@ pub(crate) struct Active {
     /// offline or failing (`summary_task`), when it is a reason the user can
     /// act on.
     pub unreachable: SharedObservable<Option<dirac_protocol::BackendError>>,
+    /// True while the homeserver has refused the sync for
+    /// [`session::REFUSED_FOR`] or longer and answered none since
+    /// (`summary_task`): the sync goes on asking, and the session shows it
+    /// offline meanwhile.
+    pub refused: SharedObservable<bool>,
     /// What may start the send queue, and what may add to it.
     pub queue_gate: Arc<send_queue::Gate>,
     /// Wakes `send_queue::finish_encryption_writes` when a write of a room's

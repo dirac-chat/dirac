@@ -26,15 +26,21 @@ const isDown = (session: Session | undefined): boolean =>
 
 /**
  * Whether the banner shows: once the sync has been down for
- * `SHOW_AFTER_MS`, until it has run again for `HIDE_AFTER_MS`.
+ * `SHOW_AFTER_MS`, or at once when the backend has waited already
+ * (`waited`: the homeserver refused the sync for a while), until it has
+ * run again for `HIDE_AFTER_MS`.
  */
-export function useDownForAWhile(down: boolean): boolean {
+export function useDownForAWhile(down: boolean, waited = false): boolean {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     if (down === shown) return undefined;
+    if (down && waited) {
+      setShown(true);
+      return undefined;
+    }
     const timer = window.setTimeout(() => setShown(down), down ? SHOW_AFTER_MS : HIDE_AFTER_MS);
     return () => window.clearTimeout(timer);
-  }, [down, shown]);
+  }, [down, shown, waited]);
   return shown;
 }
 
@@ -43,7 +49,7 @@ export function SyncStatus() {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
   const down = isDown(session);
-  const shown = useDownForAWhile(down);
+  const shown = useDownForAWhile(down, down && session?.refused === true);
   // While it goes, the banner keeps saying what it said.
   const last = useRef(session);
   if (down) last.current = session;

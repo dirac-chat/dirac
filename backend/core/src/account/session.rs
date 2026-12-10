@@ -35,15 +35,27 @@ use super::{
 };
 use crate::{conn::Emitter, error::Result, util::boxed};
 
+/// How long the homeserver must have refused the sync, from its first
+/// refusal to its latest with no sync answer between, before the session
+/// shows the sync offline. The sync goes on asking through refusals (a busy
+/// homeserver, a proxy whose homeserver is down) and shows itself running;
+/// past this, the user is told that nothing comes, and is until a sync is
+/// answered. A refusal is sent again within seconds, so the refusals of a
+/// shorter hiccup never get this far, whenever the answer that ends it
+/// comes.
+pub(crate) const REFUSED_FOR: Duration = Duration::from_secs(10);
+
 /// The sync's state as the session shows it. `ended`: the homeserver ended
 /// the session, and the sync was stopped for it; the SDK may still name the
-/// answer that ended it as an error.
-fn sync_state(state: &State, ended: bool) -> (SyncState, Option<String>) {
+/// answer that ended it as an error. `refused`: the homeserver has refused
+/// the sync for [`REFUSED_FOR`] and answered none since.
+fn sync_state(state: &State, ended: bool, refused: bool) -> (SyncState, Option<String>) {
     if ended {
         return (SyncState::Idle, None);
     }
     match state {
         State::Idle | State::Terminated => (SyncState::Idle, None),
+        State::Running if refused => (SyncState::Offline, None),
         State::Running => (SyncState::Running, None),
         State::Error(error) => (SyncState::Error, Some(crate::error::sync_message(error))),
         State::Offline => (SyncState::Offline, None),
@@ -193,7 +205,11 @@ impl Active {
     }
 
     fn session(&self, verified: Option<bool>, verification_error: bool) -> Session {
-        let (sync, sync_error) = sync_state(&self.sync.state().get(), self.ended.get());
+        let (sync, sync_error) = sync_state(
+            &self.sync.state().get(),
+            self.ended.get(),
+            self.refused.get(),
+        );
         let reset = self.reset.get();
         let (room_list_loaded, room_count) = match self.room_list.loading_state().get() {
             RoomListLoadingState::NotLoaded => (false, None),
@@ -222,6 +238,7 @@ impl Active {
             unreachable: matches!(sync, SyncState::Offline | SyncState::Error)
                 .then(|| self.unreachable.get())
                 .flatten(),
+            refused: self.refused.get() && sync == SyncState::Offline,
             room_list_loaded,
             room_count,
             recovery,
@@ -306,6 +323,7 @@ impl Active {
             boxed(self.reset.subscribe().map(|_| false)),
             boxed(self.identity_replaced.subscribe().map(|_| false)),
             boxed(self.unreachable.subscribe().map(|_| false)),
+            boxed(self.refused.subscribe().map(|_| false)),
             boxed(self.served_own_keys_answers.subscribe().map(|_| true)),
         ]);
         // Opening the client only needs the session and room list. Neither
@@ -720,6 +738,24 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
         }
     };
 
+    // The homeserver refusing the sync for [`REFUSED_FOR`], with no sync
+    // answer since: as the HTTP client tells its refusals.
+    let refusals = {
+        let active = active.clone();
+        async move {
+            let mut refusals = active.client.http_client().refusals();
+            loop {
+                let refused = refusals
+                    .get()
+                    .is_some_and(|refusals| refusals.lasted() >= REFUSED_FOR);
+                active.refused.set_if_not_eq(refused);
+                if refusals.next().await.is_none() {
+                    return;
+                }
+            }
+        }
+    };
+
     // While the sync is offline or failing, the homeserver is asked why,
     // as the SDK's client would meet it, at once and then every minute: a
     // refused certificate is said as such instead of "reconnecting".
@@ -754,6 +790,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
 
     let mut sync_states = active.sync.state();
     let mut ended = active.ended.subscribe();
+    let mut refused = active.refused.subscribe();
     let touches = active.touches();
     futures_util::pin_mut!(touches);
     let updates = async {
@@ -788,7 +825,8 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     notifications: sum.notifications.saturating_add(share.notifications),
                     mentions: sum.mentions.saturating_add(share.mentions),
                 });
-            let (sync, _) = sync_state(&sync_states.get(), active.ended.get());
+            let (sync, _) =
+                sync_state(&sync_states.get(), active.ended.get(), active.refused.get());
             inner.update_summary(|s| {
                 s.sync = sync;
                 s.unread = unread;
@@ -801,6 +839,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
                     recount = Some(HashSet::new());
                 }
                 Some(_) = ended.next() => recount = Some(HashSet::new()),
+                Some(_) = refused.next() => recount = Some(HashSet::new()),
                 touch = touches.next() => {
                     let Some(touch) = touch else {
                         return;
@@ -835,7 +874,7 @@ pub(super) async fn summary_task(inner: Arc<Inner>, active: Arc<Active>) {
         }
     };
     tokio::select! {
-        _ = async { futures_util::join!(profile, updates, diagnosis) } => {}
+        _ = async { futures_util::join!(profile, updates, diagnosis, refusals) } => {}
         _ = names => {}
     }
 }
@@ -1107,14 +1146,28 @@ mod tests {
         let failed = State::Error(Arc::new(matrix_sdk_ui::sync_service::Error::Supervisor));
         // The SDK can leave its sync failed by the answer that ended the
         // session; the session shows it stopped.
-        assert_eq!(sync_state(&failed, true), (SyncState::Idle, None));
-        assert_eq!(sync_state(&State::Running, true), (SyncState::Idle, None));
-        // Any other failure shows as it is.
-        assert_eq!(sync_state(&failed, false).0, SyncState::Error);
+        assert_eq!(sync_state(&failed, true, false), (SyncState::Idle, None));
         assert_eq!(
-            sync_state(&State::Running, false),
+            sync_state(&State::Running, true, false),
+            (SyncState::Idle, None)
+        );
+        // Any other failure shows as it is.
+        assert_eq!(sync_state(&failed, false, false).0, SyncState::Error);
+        assert_eq!(
+            sync_state(&State::Running, false, false),
             (SyncState::Running, None)
         );
+        // A sync the homeserver has refused for a while shows offline while
+        // it goes on asking, and stopped when it is stopped.
+        assert_eq!(
+            sync_state(&State::Running, false, true),
+            (SyncState::Offline, None)
+        );
+        assert_eq!(
+            sync_state(&State::Offline, false, true).0,
+            SyncState::Offline
+        );
+        assert_eq!(sync_state(&State::Idle, false, true).0, SyncState::Idle);
     }
 
     #[test]

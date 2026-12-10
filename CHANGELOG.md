@@ -42,6 +42,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - In the desktop and Android apps, a connection that is slow to answer for a few seconds no longer fails every request on it at once (sync, images and older messages together), and a request the homeserver turns away unprocessed, as it does when it closes an idle connection, is sent again.
 - When renewing a sign-in, sending a message, sharing a room's history, or loading a call's pictures fails for want of a connection, Dirac says so in words, as for any dropped connection, instead of showing an error with the homeserver's address.
 - A busy homeserver that turns the sync away for a few seconds (“Server is unavailable”) no longer shows the connection as lost: the app keeps asking and carries on once the homeserver takes requests again.
+- When the homeserver goes on turning the sync away (overloaded, or down behind a server that answers for it), “Connection Lost” shows after about ten seconds and stays until the homeserver answers again, instead of coming and going or showing only after half a minute.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.

@@ -2599,6 +2599,13 @@ syncError?: string,
  */
 unreachable?: BackendError,
 /**
+ * True while `sync` is `offline` because the homeserver has refused the
+ * sync for about ten seconds and answered none since (busy, or down
+ * behind a proxy that answers for it). The sync goes on asking; it is
+ * shown offline at once, having been waited for already.
+ */
+refused: boolean,
+/**
  * False until the first sync response has been applied. A room list
  * rendered before that is a cached one, or empty on a first login.
  */
