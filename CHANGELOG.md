@@ -27,6 +27,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - Dirac no longer loses the connection when several requests find your session expired at the same time.
 - In the browser, Dirac reconnects within seconds after your homeserver comes back from an outage, and the Connection Lost banner stays steady while it is away.
 - Images load without pressing Retry when your session is renewed or your homeserver briefly refuses or drops a request.
+- The Connection Lost banner no longer flashes when your homeserver is slow, refuses a request, or renews your session: it shows after a few seconds without a connection.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 

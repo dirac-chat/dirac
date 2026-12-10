@@ -1,0 +1,254 @@
+// A homeserver that is slow in bursts, refuses a request now and then, or
+// renews sessions the way an authentication service that delegates to MAS
+// does, is no lost connection: the app keeps quiet about it. One account,
+// signed in through a proxy that misbehaves on demand
+// (`support/faultProxy.mjs`):
+//
+// - one sync request answered 429, 502, cut off, or held 15 seconds, or
+//   every request answered 429 "Server is unavailable" for two seconds: no
+//   "Connection Lost" banner at all, and a friend's message still arrives;
+// - the access token stops working at once ("Token is not active") while the
+//   renewal is held 8 seconds, and a room with an image nobody has loaded yet
+//   is opened right then: the image shows once the session is renewed,
+//   without a press of Retry, and no banner shows;
+// - the homeserver cannot be reached for 40 seconds, its connections cut, a
+//   while after a single refused request: the banner shows, stays shown without a gap until the homeserver is back, and
+//   is gone within 10 seconds of that.
+//
+// It needs what the `app` suite needs, and two accounts. `CONNECTION_FLAP_ONLY`
+// names the steps to run (refused, renewal, outage).
+
+import assert from 'node:assert/strict';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { launchBackendBrowser } from './support/backendBrowser.mjs';
+import { device, eventually, goOnUnverified, png } from './support/homeserver.mjs';
+import { faultProxy } from './support/faultProxy.mjs';
+
+const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  console.log('skipped: DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS are not set');
+  process.exit(0);
+}
+const only = process.env.CONNECTION_FLAP_ONLY?.split(',');
+const runs = (step) => !only || only.includes(step);
+
+const browserName = process.env.BACKEND_TEST_BROWSER ?? 'msedge';
+const browser = await launchBackendBrowser(browserName);
+const PATIENCE = { timeout: 60_000 };
+/** How long the page is watched for a banner after a single fault. */
+const QUIET_MS = 12_000;
+/** The sliding sync endpoint. */
+const SYNC = '/org\\.matrix\\.simplified_msc3575/sync$';
+
+const proxy = await faultProxy(homeserver);
+const errors = [];
+
+/** Waits until the proxy has met `fault` once, then lets everything pass again. */
+const once = async (faults, fault) => {
+  const from = proxy.log.length;
+  proxy.faults = faults;
+  await eventually(() => proxy.log.slice(from).some((entry) => entry.fault === fault), PATIENCE);
+  proxy.faults = {};
+};
+
+/** The banners the page showed since the last call, with how long each stayed. */
+const banners = (page) =>
+  page.evaluate(() => {
+    const seen = Reflect.get(window, 'bannerLog');
+    const shown = seen.splice(0);
+    if (seen.current) shown.push({ ...seen.current, open: true });
+    return shown;
+  });
+
+const run = async (page) => {
+  const me = await device(homeserver, accounts[0]);
+  const friend = await device(homeserver, accounts[1]);
+  const room = await friend.createRoom({
+    name: 'Breakwater',
+    preset: 'private_chat',
+    invite: [me.userId],
+  });
+  await me.join(room);
+  await friend.send(room, 'before the weather');
+  // A second room with an image, for the renewal: there from the start, so
+  // that the step does not wait on a room joined while signed in.
+  const harbor = await friend.createRoom({
+    name: 'Harbor',
+    preset: 'private_chat',
+    invite: [me.userId],
+  });
+  await me.join(harbor);
+  const mxc = await friend.upload(png(64, [30, 120, 200]));
+  await friend.sendEvent(harbor, 'm.room.message', {
+    msgtype: 'm.image',
+    body: 'harbor.png',
+    url: mxc,
+    info: { mimetype: 'image/png', w: 64, h: 64, size: 200 },
+  });
+
+  const context = page.context();
+  await context.route('**/config.json', (route) =>
+    route.fulfill({
+      json: {
+        defaultHomeserver: 0,
+        homeserverList: [proxy.url],
+        allowCustomHomeservers: false,
+        hashRouter: { enabled: true, basename: '/' },
+      },
+    })
+  );
+  // Every banner, however short, from a watch of the page's text.
+  await context.addInitScript(() => {
+    const log = [];
+    Reflect.set(window, 'bannerLog', log);
+    const look = () => {
+      const match = /Connection Lost![^\n]*/.exec(document.body?.innerText ?? '');
+      const now = Date.now();
+      if (match && !log.current) log.current = { text: match[0], at: now };
+      if (!match && log.current) {
+        log.push({ ...log.current, ms: now - log.current.at });
+        log.current = undefined;
+      }
+    };
+    new MutationObserver(look).observe(document, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
+    setInterval(look, 50);
+  });
+  await goOnUnverified(page);
+  await page.goto(`${base}/`);
+  await page.waitForURL(/#\/login\//, PATIENCE);
+  await page.locator('input[name="usernameInput"]').fill(accounts[0].user, PATIENCE);
+  await page.locator('input[name="passwordInput"]').fill(accounts[0].password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.waitForURL(/#\/home\//, PATIENCE);
+  await page.getByText('Breakwater', { exact: true }).first().click(PATIENCE);
+  await page.getByText('before the weather').waitFor(PATIENCE);
+  await sleep(3_000);
+  assert.deepEqual(await banners(page), [], 'a banner while signing in');
+
+  if (runs('refused')) {
+    const kinds = [
+      { name: '429', faults: { tooManyShare: 1, paths: SYNC }, fault: 'limit' },
+      { name: '502', faults: { badGatewayShare: 1, paths: SYNC }, fault: 'bad-gateway' },
+      { name: 'cut', faults: { resetShare: 1, paths: SYNC }, fault: 'reset' },
+      { name: 'slow', faults: { delayMs: [15_000, 15_000], paths: SYNC }, fault: undefined },
+      { name: 'burst', faults: { overloadShare: 1 }, fault: 'overload', forMs: 2_000 },
+    ];
+    for (const kind of kinds) {
+      if (kind.forMs) {
+        // Everything refused for a while, from the first refusal on.
+        const from = proxy.log.length;
+        proxy.faults = kind.faults;
+        await eventually(
+          () => proxy.log.slice(from).some((entry) => entry.fault === kind.fault),
+          PATIENCE
+        );
+        await sleep(kind.forMs);
+        proxy.faults = {};
+      } else if (kind.fault) {
+        await once(kind.faults, kind.fault);
+      } else {
+        // Holds one sync answer back, by holding every one for a moment.
+        const from = proxy.log.length;
+        proxy.faults = kind.faults;
+        await eventually(
+          () =>
+            proxy.log.slice(from).some((entry) => /sync$/.test(entry.path) && entry.ms >= 15_000),
+          PATIENCE
+        );
+        proxy.faults = {};
+      }
+      await sleep(QUIET_MS);
+      const text = `after one ${kind.name}`;
+      await friend.send(room, text);
+      await page.getByText(text).waitFor(PATIENCE);
+      assert.deepEqual(await banners(page), [], `a banner for one sync request ${kind.name}`);
+      console.log(`refused ${kind.name}: no banner`);
+    }
+  }
+
+  if (runs('renewal') && !proxy.renewable()) {
+    // Without a refresh token a refused token ends the session: nothing to renew.
+    console.log('renewal: skipped, the homeserver handed out no refresh token');
+  } else if (runs('renewal')) {
+    await page.getByText('Harbor', { exact: true }).first().waitFor(PATIENCE);
+    await sleep(2_000);
+    // As MAS: a renewal revokes the token it replaces, and is slow.
+    proxy.tokens = { revokeOnRefresh: true };
+    proxy.faults = { delayMs: [8_000, 8_000], paths: '/refresh$', spareRefresh: false };
+    const from = proxy.log.length;
+    proxy.revoke();
+    await page.getByText('Harbor', { exact: true }).first().click(PATIENCE);
+    const image = page.getByRole('img', { name: 'harbor.png' });
+    await eventually(
+      () => image.evaluate((img) => img.complete && img.naturalWidth > 0).catch(() => false),
+      { timeout: 40_000 }
+    ).catch(async () => {
+      const retry = await page.getByRole('button', { name: 'Retry' }).count();
+      const media = proxy.log
+        .slice(from)
+        .filter((entry) => /\/media\//.test(entry.path))
+        .map((entry) => `${entry.status} ${entry.fault ?? ''}`);
+      assert.fail(`the image did not show (Retry buttons: ${retry}, media answers: ${media})`);
+    });
+    proxy.faults = {};
+    await friend.send(harbor, 'after the renewal');
+    await page.getByText('after the renewal').waitFor(PATIENCE);
+    assert.deepEqual(await banners(page), [], 'a banner for a session renewal');
+    const refreshes = proxy.log.slice(from).filter((entry) => entry.fault === 'refresh').length;
+    console.log(`renewal: image shown, no banner, ${refreshes} refresh(es)`);
+    proxy.tokens = undefined;
+  }
+
+  if (runs('outage')) {
+    await page.getByText('Breakwater', { exact: true }).first().click(PATIENCE);
+    await page.getByText('before the weather').waitFor(PATIENCE);
+    // One sync request refused first: the homeserver is asked whether it can
+    // be reached, without a token, and a browser keeps that answer. It must
+    // not stand in for the asking while the homeserver is down.
+    await once({ badGatewayShare: 1, paths: SYNC }, 'bad-gateway');
+    await sleep(8_000);
+    await banners(page);
+    proxy.faults = { resetShare: 1 };
+    proxy.drop();
+    const cut = Date.now();
+    await page.getByText(/^Connection Lost!/).waitFor(PATIENCE);
+    const shownAfter = Date.now() - cut;
+    await sleep(Math.max(0, 40_000 - (Date.now() - cut)));
+    const during = await banners(page);
+    proxy.faults = {};
+    const back = Date.now();
+    await page.getByText(/^Connection Lost!/).waitFor({ state: 'detached', timeout: 60_000 });
+    const goneAfter = Date.now() - back;
+    // Only the banner still shown when the homeserver came back may be open.
+    assert.deepEqual(
+      during.filter((banner) => !banner.open).map((banner) => banner.ms),
+      [],
+      'the banner went away while the homeserver could not be reached'
+    );
+    assert.ok(
+      goneAfter < 10_000,
+      `the banner stayed ${goneAfter} ms after the homeserver was back`
+    );
+    await friend.send(room, 'after the outage');
+    await page.getByText('after the outage').waitFor(PATIENCE);
+    console.log(`outage: banner after ${shownAfter} ms, gone ${goneAfter} ms after the return`);
+  }
+};
+
+try {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  page.on('pageerror', (error) => errors.push(String(error)));
+  await run(page);
+  assert.deepEqual(errors, [], 'page errors');
+  console.log('connection-flap: all steps passed');
+} finally {
+  proxy.close();
+  await browser.close();
+}

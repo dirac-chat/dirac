@@ -1,16 +1,56 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, config, Line, Text } from 'folds';
 import { ContainerColor } from '../../styles/ContainerColor.css';
 import { useAccount, useStreamValue } from '../../../backend/hooks';
+import { Session } from '../../../backend/protocol.gen';
 import { unreachableText } from './unreachable';
 
-/** A banner while the account's sync is not running. */
+/**
+ * How long the sync must have been stopped before the banner says so. A
+ * request the homeserver refused or answered late, or a session renewal,
+ * stops the sync, which starts again within moments: that is no lost
+ * connection to tell about.
+ */
+export const SHOW_AFTER_MS = 5_000;
+
+/**
+ * How long the sync must run again before the banner goes. While the
+ * homeserver cannot be reached, each try to start the sync again shows it
+ * running for a moment before it stops again.
+ */
+export const HIDE_AFTER_MS = 2_000;
+
+const isDown = (session: Session | undefined): boolean =>
+  session?.sync === 'offline' || session?.sync === 'error';
+
+/**
+ * Whether the banner shows: once the sync has been down for
+ * `SHOW_AFTER_MS`, until it has run again for `HIDE_AFTER_MS`.
+ */
+export function useDownForAWhile(down: boolean): boolean {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    if (down === shown) return undefined;
+    const timer = window.setTimeout(() => setShown(down), down ? SHOW_AFTER_MS : HIDE_AFTER_MS);
+    return () => window.clearTimeout(timer);
+  }, [down, shown]);
+  return shown;
+}
+
+/** A banner while the account's sync has not been running for a while. */
 export function SyncStatus() {
   const account = useAccount();
   const session = useStreamValue('session', {}, account);
-  const sync = session?.sync;
+  const down = isDown(session);
+  const shown = useDownForAWhile(down);
+  // While it goes, the banner keeps saying what it said.
+  const last = useRef(session);
+  if (down) last.current = session;
+  if (!shown) return null;
+  const said = down ? session : last.current;
+  const sync = said?.sync;
 
-  if ((sync === 'offline' || sync === 'error') && session?.unreachable) {
+  if (said?.unreachable) {
     return (
       <Box direction="Column" shrink="No">
         <Box
@@ -20,7 +60,7 @@ export function SyncStatus() {
           justifyContent="Center"
         >
           <Text size="L400" align="Center">
-            {unreachableText(session.unreachable.message)}
+            {unreachableText(said.unreachable.message)}
           </Text>
         </Box>
         <Line variant="Critical" size="300" />
