@@ -777,6 +777,7 @@ impl Active {
             let authenticated = request
                 .headers()
                 .contains_key(reqwest::header::AUTHORIZATION);
+            let sent_with = self.client.access_token();
             let response = send(client, request, ANSWER_WAIT).await?;
             let status = response.status();
             if status == StatusCode::OK {
@@ -794,7 +795,12 @@ impl Active {
                 && !refreshed
             {
                 refreshed = true;
-                if self.client.refresh_access_token().await.is_ok() {
+                // A token another request's refresh replaced meanwhile is
+                // not refreshed again: that would replace the new one, which
+                // the other requests carry now.
+                if self.client.access_token() != sent_with
+                    || self.client.refresh_access_token().await.is_ok()
+                {
                     continue;
                 }
             }
