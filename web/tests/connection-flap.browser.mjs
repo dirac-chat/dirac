@@ -57,7 +57,7 @@ const once = async (faults, fault) => {
 const banners = (page) =>
   page.evaluate(() => {
     const seen = Reflect.get(window, 'bannerLog');
-    const shown = seen.splice(0);
+    const shown = seen.closed.splice(0);
     if (seen.current) shown.push({ ...seen.current, open: true });
     return shown;
   });
@@ -101,14 +101,15 @@ const run = async (page) => {
   );
   // Every banner, however short, from a watch of the page's text.
   await context.addInitScript(() => {
-    const log = [];
+    /** @type {{ closed: object[], current: { text: string, at: number } | undefined }} */
+    const log = { closed: [], current: undefined };
     Reflect.set(window, 'bannerLog', log);
     const look = () => {
       const match = /Connection Lost![^\n]*/.exec(document.body?.innerText ?? '');
       const now = Date.now();
       if (match && !log.current) log.current = { text: match[0], at: now };
       if (!match && log.current) {
-        log.push({ ...log.current, ms: now - log.current.at });
+        log.closed.push({ ...log.current, ms: now - log.current.at });
         log.current = undefined;
       }
     };
