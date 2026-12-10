@@ -1139,7 +1139,7 @@ impl Active {
                 is_recoverable,
             } => SendState::Failed {
                 recoverable: *is_recoverable,
-                error: error.to_string(),
+                error: crate::error::sdk_message(error),
                 too_large: too_large(error),
                 encryption_hold: encryption_hold(error),
             },
@@ -2011,11 +2011,12 @@ impl Active {
                     // Leave the draft with the composer, and remove this
                     // failed attempt so retrying the draft sends it only once.
                     match handle.abort_unless_being_sent().await {
-                        Ok(true) => return Err(BackendError::internal(error.to_string())),
+                        Ok(true) => return Err(crate::error::from_sdk(&error)),
                         Ok(false) => continue,
                         Err(cleanup) => {
                             return Err(BackendError::internal(format!(
-                                "{error}. Could not remove the failed event from the queue: {cleanup}"
+                                "{}. Could not remove the failed event from the queue: {cleanup}",
+                                crate::error::sdk_message(&error)
                             )));
                         }
                     }

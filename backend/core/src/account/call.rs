@@ -927,7 +927,7 @@ impl Active {
             .raw()
             .execute(request)
             .await
-            .map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+            .map_err(|e| crate::error::from_reqwest(&e))?;
         let status = response.status();
         if !status.is_success() {
             return Err(BackendError::new(
@@ -959,7 +959,8 @@ fn too_large() -> BackendError {
 }
 
 /// The whole of `body`, refused as soon as it is longer than `cap`: no more
-/// than that is ever held.
+/// than that is ever held. A body that stops coming is told in words: the
+/// HTTP client's text of it names the address.
 async fn read_capped<E: std::fmt::Display>(
     body: impl futures_util::Stream<Item = std::result::Result<impl AsRef<[u8]>, E>>,
     cap: usize,
@@ -967,7 +968,10 @@ async fn read_capped<E: std::fmt::Display>(
     let mut body = std::pin::pin!(body);
     let mut read = Vec::new();
     while let Some(part) = body.next().await {
-        let part = part.map_err(|e| BackendError::new(ErrorCode::Network, e.to_string()))?;
+        let part = part.map_err(|e| {
+            tracing::info!(error = %e, "a body stopped coming");
+            BackendError::new(ErrorCode::Network, crate::error::CONNECTION_LOST)
+        })?;
         let part = part.as_ref();
         if read.len() + part.len() > cap {
             return Err(too_large());

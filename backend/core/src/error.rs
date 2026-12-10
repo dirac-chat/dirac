@@ -28,6 +28,30 @@ pub trait IntoBackendError {
 }
 
 fn from_http(error: &HttpError) -> BackendError {
+    use matrix_sdk::{
+        RefreshTokenError,
+        authentication::oauth::error::{HttpClientError, OAuthError, RequestTokenError},
+    };
+    match error {
+        // A request that met an earlier request's failure, or a refused
+        // access token whose renewal failed: told as that failure, whose
+        // text names the address it went to.
+        HttpError::Cached(inner)
+        | HttpError::RefreshToken(RefreshTokenError::MatrixAuth(inner)) => {
+            return from_http(inner);
+        }
+        HttpError::RefreshToken(RefreshTokenError::OAuth(oauth)) => {
+            if let OAuthError::RefreshToken(RequestTokenError::Request(request)) = &**oauth {
+                return match request {
+                    HttpClientError::Reqwest(reqwest) => {
+                        connection_error(&**reqwest, unanswered(reqwest))
+                    }
+                    _ => BackendError::new(ErrorCode::Network, CONNECTION_LOST.to_owned()),
+                };
+            }
+        }
+        _ => {}
+    }
     let message = error.to_string();
     if let Some(api) = error.as_client_api_error() {
         let status = api.status_code.as_u16();
@@ -252,7 +276,7 @@ impl IntoBackendError for matrix_sdk::Error {
     }
 }
 
-fn from_sdk(error: &matrix_sdk::Error) -> BackendError {
+pub(crate) fn from_sdk(error: &matrix_sdk::Error) -> BackendError {
     match error {
         matrix_sdk::Error::Http(http) => from_http(http),
         // Larger than the homeserver says it takes: the SDK does not send
@@ -320,6 +344,63 @@ impl IntoBackendError for matrix_sdk_ui::timeline::Error {
     }
 }
 
+/// What the user is told of the SDK's error: the homeserver's words or the
+/// connection's, never the HTTP client's text, which names the address.
+pub(crate) fn sdk_message(error: &matrix_sdk::Error) -> String {
+    from_sdk(error).message
+}
+
+/// The SDK's error a room list's error carries, when a request failed.
+fn room_list_sdk_error(
+    error: &matrix_sdk_ui::room_list_service::Error,
+) -> Option<&matrix_sdk::Error> {
+    use matrix_sdk_ui::room_list_service::Error;
+    match error {
+        Error::SlidingSync(error) => Some(error),
+        Error::EventCache(error) => event_cache_sdk_error(error),
+        _ => None,
+    }
+}
+
+/// The SDK's error a sync's error carries, when a request failed.
+fn sync_sdk_error(error: &matrix_sdk_ui::sync_service::Error) -> Option<&matrix_sdk::Error> {
+    use matrix_sdk_ui::{encryption_sync_service, sync_service::Error};
+    match error {
+        Error::RoomList(error) => room_list_sdk_error(error),
+        Error::EncryptionSync(
+            encryption_sync_service::Error::SlidingSync(error)
+            | encryption_sync_service::Error::ClientError(error),
+        ) => Some(error),
+        _ => None,
+    }
+}
+
+/// What the session says of a sync that stopped on `error` ([`sdk_message`]).
+pub(crate) fn sync_message(error: &matrix_sdk_ui::sync_service::Error) -> String {
+    match sync_sdk_error(error) {
+        Some(error) => sdk_message(error),
+        None => error.to_string(),
+    }
+}
+
+impl IntoBackendError for matrix_sdk_ui::sync_service::Error {
+    fn into_backend_error(self) -> BackendError {
+        match sync_sdk_error(&self) {
+            Some(error) => from_sdk(error),
+            None => BackendError::internal(self.to_string()),
+        }
+    }
+}
+
+impl IntoBackendError for matrix_sdk_ui::room_list_service::Error {
+    fn into_backend_error(self) -> BackendError {
+        match room_list_sdk_error(&self) {
+            Some(error) => from_sdk(error),
+            None => BackendError::internal(self.to_string()),
+        }
+    }
+}
+
 impl IntoBackendError for matrix_sdk::event_cache::EventCacheError {
     fn into_backend_error(self) -> BackendError {
         match event_cache_sdk_error(&self) {
@@ -353,8 +434,6 @@ internal_error!(
     matrix_sdk::ClientBuildError,
     matrix_sdk::StoreError,
     matrix_sdk::IdParseError,
-    matrix_sdk_ui::sync_service::Error,
-    matrix_sdk_ui::room_list_service::Error,
     url::ParseError,
     std::io::Error,
 );
@@ -480,6 +559,43 @@ mod tests {
         assert_eq!(from_reqwest(&refused).message, CANNOT_REACH);
         assert!(dropped_reqwest(&refused));
         assert!(!dropped(&HttpError::RefreshedNotReplayed));
+    }
+
+    /// A refused access token whose renewal got no answer, a request that
+    /// met an earlier one's failure, and a sync that stopped on either are
+    /// told in words a page can retry on: the HTTP client's own text names
+    /// the homeserver's address.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_renewal_that_got_no_answer_is_said_in_words() {
+        use matrix_sdk::{
+            RefreshTokenError,
+            authentication::oauth::error::{HttpClientError, OAuthError, RequestTokenError},
+        };
+        use matrix_sdk_ui::{room_list_service, sync_service};
+        use std::sync::Arc;
+
+        let renewal = HttpError::RefreshToken(RefreshTokenError::MatrixAuth(Arc::new(
+            HttpError::Reqwest(a_dropped_connection().await),
+        )));
+        let cached = HttpError::Cached(Arc::new(HttpError::Reqwest(a_dropped_connection().await)));
+        let oauth = HttpError::RefreshToken(RefreshTokenError::OAuth(Arc::new(
+            OAuthError::RefreshToken(RequestTokenError::Request(HttpClientError::Reqwest(
+                Box::new(a_dropped_connection().await),
+            ))),
+        )));
+        for error in [renewal, cached, oauth] {
+            let said = from_http(&error);
+            assert_eq!(said.code, ErrorCode::Network, "{error}");
+            assert_eq!(said.message, CONNECTION_LOST, "{error}");
+        }
+
+        let sync = sync_service::Error::RoomList(room_list_service::Error::SlidingSync(
+            matrix_sdk::Error::Http(Box::new(HttpError::Reqwest(a_dropped_connection().await))),
+        ));
+        assert_eq!(sync_message(&sync), CONNECTION_LOST);
+        let said = sync.into_backend_error();
+        assert_eq!(said.code, ErrorCode::Network);
+        assert_eq!(said.message, CONNECTION_LOST);
     }
 
     #[test]

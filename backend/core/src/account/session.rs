@@ -45,7 +45,7 @@ fn sync_state(state: &State, ended: bool) -> (SyncState, Option<String>) {
     match state {
         State::Idle | State::Terminated => (SyncState::Idle, None),
         State::Running => (SyncState::Running, None),
-        State::Error(error) => (SyncState::Error, Some(error.to_string())),
+        State::Error(error) => (SyncState::Error, Some(crate::error::sync_message(error))),
         State::Offline => (SyncState::Offline, None),
     }
 }

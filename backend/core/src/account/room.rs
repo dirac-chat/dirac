@@ -2341,10 +2341,10 @@ fn history_share(shared: matrix_sdk::Result<usize>) -> HistoryShare {
         Err(matrix_sdk::Error::HistoryNotShared(HistoryNotShared::NoKeys)) => HistoryShare::NoKeys,
         Err(matrix_sdk::Error::HistorySentInPart { devices, error }) => HistoryShare::SentInPart {
             devices: crate::util::clamp_u32(devices),
-            error: error.to_string(),
+            error: crate::error::sdk_message(&error),
         },
         Err(error) => HistoryShare::Failed {
-            error: error.to_string(),
+            error: crate::error::sdk_message(&error),
         },
     }
 }
