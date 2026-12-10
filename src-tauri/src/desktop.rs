@@ -34,6 +34,14 @@ pub const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ID: &str = "main";
 const TRAY_TOGGLE_VISIBILITY_ID: &str = "tray-toggle-visibility";
 const TRAY_CLOSE_TO_TRAY_ID: &str = "tray-close-to-tray";
+
+/// As the app ends, once its windows are gone: a launch from now on starts
+/// a new copy rather than being handed to this one, which can no longer
+/// show a window, and the tray icon goes with the windows.
+pub fn let_go_as_the_app_ends(app: &AppHandle) {
+    tauri_plugin_single_instance::destroy(app);
+    let _ = app.remove_tray_by_id(TRAY_ID);
+}
 const TRAY_DISABLE_PROXY_ID: &str = "tray-disable-proxy";
 const TRAY_QUIT_ID: &str = "tray-quit";
 /// The Quit of the app menu on macOS: ours, so that it asks as the tray's

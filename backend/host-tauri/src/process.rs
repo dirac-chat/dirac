@@ -159,9 +159,21 @@ pub(crate) struct Process {
     /// app exists in the process. A headless backend has nothing to open
     /// one in.
     opener: Arc<Mutex<Option<Opener>>>,
+    /// How long a start waits for another copy of the app to let go of the
+    /// folder (`ENDING_COPY_PATIENCE`).
+    lock_patience: std::time::Duration,
     #[cfg(any(target_os = "android", test))]
     pub(crate) background: Mutex<Background>,
 }
+
+/// How long the backend's start waits for another copy of the app to let go
+/// of the data folder: a copy that is ending first lets a session renewal
+/// under way be stored (`RENEWAL_PATIENCE`), then stops its syncs (2 s). A
+/// copy that restarts (an update, the Restart command) starts its successor
+/// just before it exits, and an app opened again while the one before is
+/// still ending is not handed to it (the desktop's single instance).
+pub(crate) const ENDING_COPY_PATIENCE: std::time::Duration =
+    dirac_core::RENEWAL_PATIENCE.saturating_add(std::time::Duration::from_secs(10));
 
 impl Process {
     /// The backend for the folder `root`, made ready for its data, not yet
@@ -199,9 +211,17 @@ impl Process {
             backend: OnceCell::new(),
             unusable: None,
             opener: Arc::default(),
+            lock_patience: ENDING_COPY_PATIENCE,
             #[cfg(any(target_os = "android", test))]
             background: Mutex::default(),
         }
+    }
+
+    /// Waits only `patience` for another copy to let go of the folder.
+    #[cfg(test)]
+    pub(crate) fn with_lock_patience(mut self, patience: std::time::Duration) -> Self {
+        self.lock_patience = patience;
+        self
     }
 
     /// Keeps the backend from starting, for the reason given: nothing that
@@ -253,11 +273,16 @@ impl Process {
             return Err(why.clone());
         }
         // Only the process that holds the data folder's lock starts the
-        // backend there. The first start waited for it; while another copy
-        // of the app still holds it, every start (Retry on the page) tries
-        // again at once, and succeeds once that copy has closed.
+        // backend there. While another copy of the app holds it, a start
+        // waits for that copy to end, off the async threads, and then
+        // starts; past the patience it fails, and the next start (Retry on
+        // the page) waits again.
         if self.backend.get().is_none() {
-            self.host.take_root_lock(std::time::Duration::ZERO)?;
+            let host = self.host.clone();
+            let patience = self.lock_patience;
+            tokio::task::spawn_blocking(move || host.take_root_lock(patience))
+                .await
+                .map_err(|error| format!("Dirac could not lock its data: {error}"))??;
         }
         let backend = self
             .backend

@@ -131,6 +131,22 @@ fn main() {
     let proxy = None;
     #[cfg(desktop)]
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
+    // Before the backend's own (plugins hear the app's events in the order
+    // they were added): as the app ends, with its windows gone, it is no
+    // longer the app's single instance and shows no tray icon, while the
+    // backend may still wait for a session renewal to be stored. Opening
+    // the app meanwhile starts it anew, which waits for this one to let go
+    // of its data.
+    #[cfg(desktop)]
+    let builder = builder.plugin(
+        tauri::plugin::Builder::<tauri::Wry>::new("dirac-ending")
+            .on_event(|app, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    desktop::let_go_as_the_app_ends(app);
+                }
+            })
+            .build(),
+    );
     let builder = builder.plugin(dirac_host_tauri::init(dirac_host_tauri::Options {
         proxy,
         ..Default::default()

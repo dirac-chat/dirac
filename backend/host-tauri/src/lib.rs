@@ -661,9 +661,11 @@ async fn stage_share(state: State<'_, HostState>, share: String) -> Result<FileR
     state.stage_share(&share)
 }
 
-/// How long a starting app waits for the lock on its data folder: an app
-/// that restarts (an update, the Restart command) starts its successor just
-/// before it exits.
+/// How long a starting app on Android waits for the lock on its data folder
+/// as it sets up: an app that restarts (the Restart command) starts its
+/// successor just before it exits. On a desktop the backend's start waits
+/// instead (`process::ENDING_COPY_PATIENCE`), with the window open.
+#[cfg_attr(desktop, allow(dead_code))]
 pub(crate) const ROOT_LOCK_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Makes the backend's folder, readable by the user alone on a desktop's
@@ -876,7 +878,13 @@ pub fn init<R: Runtime>(options: Options) -> TauriPlugin<R> {
                     Err(_) => process.unusable(NO_SECURE_CONNECTIONS),
                 };
                 // Whatever else opens the stores takes the same lock first.
+                // On a desktop the backend's start waits for it instead
+                // (`Process::backend`), and the window opens meanwhile: the
+                // copy that holds it may be one still ending.
+                #[cfg(not(desktop))]
                 process.take_root_lock(ROOT_LOCK_PATIENCE);
+                #[cfg(desktop)]
+                process.take_root_lock(std::time::Duration::ZERO);
                 Ok::<_, std::io::Error>(process)
             })?;
             // The activity of a process started for a push uses its
@@ -1194,9 +1202,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A copy of the app opened while the one before still ends (it lets a
+    /// session renewal be stored first) waits for it, and then starts.
     #[tokio::test]
     async fn a_backend_whose_folder_is_in_use_starts_once_it_is_free() {
         let (state, dir) = state();
+        let other = std::fs::File::create_new(dir.join("stores.lock")).unwrap();
+        other.lock().expect("the folder's lock");
+        let starting = state.process.clone();
+        let mut started = tokio::spawn(async move { starting.backend().await.map(|_| ()) });
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        assert!(!started.is_finished(), "the start waits for the other copy");
+        assert!(state.process.started().is_none(), "nothing was started");
+        assert!(!state.host.opens_stores_alone());
+
+        // Release explicitly: a sibling test may have forked while this
+        // descriptor was open, and close-on-exec only runs after the fork.
+        other.unlock().expect("released the folder's lock");
+        tokio::time::timeout(std::time::Duration::from_secs(10), &mut started)
+            .await
+            .expect("started once the other copy let go")
+            .unwrap()
+            .expect("started");
+        assert!(state.host.opens_stores_alone());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder another copy keeps past the patience: the start fails, and
+    /// says why, and the next start (Retry) succeeds once it is free.
+    #[tokio::test]
+    async fn a_backend_whose_folder_stays_in_use_says_so() {
+        let dir = test_dir();
+        let process = process::Process::with_host(DirHost::new(&dir, "Dirac test"), dir.clone())
+            .with_lock_patience(std::time::Duration::from_millis(200));
+        let state = state_of(process, &dir);
         let other = std::fs::File::create_new(dir.join("stores.lock")).unwrap();
         other.lock().expect("the folder's lock");
         for _ in 0..2 {
@@ -1204,11 +1243,6 @@ mod tests {
             assert!(error.starts_with("Another copy of Dirac"), "{error}");
         }
         assert!(state.process.started().is_none(), "nothing was started");
-        assert!(!state.host.opens_stores_alone());
-
-        // Release explicitly: a sibling test may have forked while this
-        // descriptor was open, and close-on-exec only runs after the fork.
-        // Retry starts the backend as the only user of the folder's stores.
         other.unlock().expect("released the folder's lock");
         state.backend().await.expect("started");
         assert!(state.host.opens_stores_alone());
