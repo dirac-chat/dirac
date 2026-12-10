@@ -417,12 +417,23 @@ export function MessageKeysDialog({
   openDevices: () => void;
 }) {
   const account = useAccount();
+  const command = useCommand();
   const session = useSessionVerification(account);
   const { status, progress, error, partial, acknowledge } = useMessageKeys();
   const [recover, setRecover] = useState(false);
+  // A restore that failed on its way is asked for again: the failure, or
+  // the progress, shows from the key backup's stream.
+  const [retryState, retry] = useAsyncCallback(
+    useCallback(() => command('crypto.restoreBackup', {}), [command])
+  );
   if (recover) return <VerifyWithRecovery onClose={onClose} recoverKeys />;
   const verified = deviceVerification(session);
   const needsHelp = verified && (status === 'stalled' || status === 'failed');
+  const incomplete = session?.recovery === 'incomplete';
+  // Keys that could not be read stay so: only a restore that did not get
+  // through is tried again.
+  const canRetry = needsHelp && status === 'failed' && !!error && !incomplete;
+  const retrying = retryState.status === AsyncStatus.Loading;
   const unverified = session?.identityReplaced
     ? IDENTITY_REPLACED_NOTICE
     : 'Verify this device to recover your message keys.';
@@ -435,14 +446,21 @@ export function MessageKeysDialog({
             : unverified)}
       </Text>
       {verified && progress && <BackupProgress {...progress} />}
-      {needsHelp && (
+      {canRetry && (
         <Button
           variant="Secondary"
-          onClick={session?.recovery === 'incomplete' ? () => setRecover(true) : openDevices}
+          disabled={retrying}
+          before={retrying && <Spinner size="200" variant="Secondary" fill="Solid" />}
+          onClick={() => {
+            retry().catch(() => undefined);
+          }}
         >
-          <Text size="B400">
-            {session?.recovery === 'incomplete' ? 'Enter Recovery Key' : 'Open Devices'}
-          </Text>
+          <Text size="B400">Try Again</Text>
+        </Button>
+      )}
+      {needsHelp && !canRetry && (
+        <Button variant="Secondary" onClick={incomplete ? () => setRecover(true) : openDevices}>
+          <Text size="B400">{incomplete ? 'Enter Recovery Key' : 'Open Devices'}</Text>
         </Button>
       )}
       <Button

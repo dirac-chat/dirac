@@ -886,6 +886,56 @@ try {
     });
   });
   await keysRail.locator(failedBadge).waitFor(PATIENCE);
+  // A restore that did not get through is tried again from the warning;
+  // keys that could not be read are not.
+  await keysRail.locator(failedBadge).click(PATIENCE);
+  await warning
+    .getByText('This device is verified. The homeserver did not answer.')
+    .waitFor(PATIENCE);
+  await warning.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(keysRail, 'crypto.restoreBackup');
+  assert.equal(
+    await warning.getByRole('button', { name: 'Try Again' }).isDisabled(),
+    true,
+    'Try Again is offered again while the restore runs'
+  );
+  await keysRail.evaluate(() => {
+    window.cryptoDialogs.backup({
+      restoreFailed: false,
+      restoreError: undefined,
+      restore: { done: 1, total: 4 },
+    });
+  });
+  await warning.getByText('Message keys are still loading.', { exact: false }).waitFor(PATIENCE);
+  await keysRail.evaluate(() => {
+    window.cryptoDialogs.backup({ restore: undefined, restoreFailed: true, restoreError: 'Cut.' });
+  });
+  await answer(keysRail, 'crypto.restoreBackup', null, { code: 'internal', message: 'Cut.' });
+  await warning.getByText('This device is verified. Cut.').waitFor(PATIENCE);
+  await warning.getByRole('button', { name: 'Try Again' }).click(PATIENCE);
+  await waitingFor(keysRail, 'crypto.restoreBackup');
+  await keysRail.evaluate(() => {
+    window.cryptoDialogs.backup({ restoreFailed: false, restoreError: undefined });
+  });
+  await answer(keysRail, 'crypto.restoreBackup', { version: '1', total: 4, imported: 4 });
+  await keysRail.locator(failedBadge).waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await callsOf(keysRail, 'crypto.restoreBackup').then((c) => c.length), 2);
+  await warning.getByText('This device is verified.', { exact: true }).waitFor(PATIENCE);
+  await warning.getByRole('button', { name: 'Done' }).click(PATIENCE);
+  await warning.waitFor({ state: 'detached', ...PATIENCE });
+  // Keys that could not be read, without a restore that failed on its way.
+  await keysRail.evaluate(() =>
+    window.cryptoDialogs.backup({
+      restoreFailed: true,
+      restoreError: undefined,
+      restorePartial: { total: 10, failed: 3 },
+    })
+  );
+  await keysRail.locator(failedBadge).click(PATIENCE);
+  await warning
+    .getByText('3 of 10 message keys could not be loaded.', { exact: false })
+    .waitFor(PATIENCE);
+  assert.equal(await warning.getByRole('button', { name: 'Try Again' }).count(), 0);
 
   const recover = await open('verify-with-recovery');
   await recover.evaluate(() => {

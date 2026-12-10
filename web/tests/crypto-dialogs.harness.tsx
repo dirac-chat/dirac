@@ -98,6 +98,7 @@ backend.handle('crypto.dropRecoveryKey', () => hold('crypto.dropRecoveryKey'));
 backend.handle('crypto.keepRecoveryKey', () => hold('crypto.keepRecoveryKey'));
 backend.handle('crypto.backupDeletionPlan', () => hold('crypto.backupDeletionPlan'));
 backend.handle('crypto.deleteBackup', () => hold('crypto.deleteBackup'));
+backend.handle('crypto.restoreBackup', () => hold('crypto.restoreBackup'));
 
 // The Devices page: this device and two others, a backup in use, and the
 // identity provider's pages the suite sets (none at first).
