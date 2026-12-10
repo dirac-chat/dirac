@@ -229,7 +229,6 @@ function MemberList({
     memberSearchStrings,
     SEARCH_OPTIONS
   );
-  if (!result && searchInputRef.current?.value) search(searchInputRef.current.value);
 
   // Presence is asked about while the list shows: the rows in view first,
   // then every other joined member.

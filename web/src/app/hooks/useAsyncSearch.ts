@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import {
   MatchHandler,
-  AsyncSearch,
+  KeptSearch,
   AsyncSearchHandler,
   AsyncSearchOption,
   MatchQueryOption,
   NormalizeOption,
   normalize,
   matchQuery,
-  ResultHandler,
 } from '../utils/AsyncSearch';
 import { sanitizeForRegex } from '../utils/regex';
 
@@ -26,6 +25,9 @@ export type UseAsyncSearchResult<TSearchItem extends object | string | number> =
   query: string;
   items: TSearchItem[];
 };
+
+type ScopedResult<TSearchItem extends object | string | number> =
+  UseAsyncSearchResult<TSearchItem> & { scope: unknown };
 
 export type SearchResetHandler = () => void;
 
@@ -104,52 +106,51 @@ export const orderSearchItems = <TSearchItem extends object | string | number>(
   return orderedItems;
 };
 
+/**
+ * A list filter. The result is kept per query: when `list` (or how it is
+ * matched) changes, the same query runs over the new list and its complete
+ * result replaces the old one in one step (`KeptSearch`). The result is
+ * never cleared nor shown in part because the data changed; only the reset
+ * handler, the user's own act, clears it.
+ *
+ * `scope` names which list the user chose, where they can choose (a kind of
+ * room, say): a result of another scope is never returned, from the render
+ * the scope changes in, while the new scope's result is on its way.
+ */
 export const useAsyncSearch = <TSearchItem extends object | string | number>(
   list: TSearchItem[],
   getItemStr: SearchItemStrGetter<TSearchItem>,
-  options?: UseAsyncSearchOptions
+  options?: UseAsyncSearchOptions,
+  scope?: unknown
 ): [UseAsyncSearchResult<TSearchItem> | undefined, AsyncSearchHandler, SearchResetHandler] => {
-  const [result, setResult] = useState<UseAsyncSearchResult<TSearchItem>>();
+  const [result, setResult] = useState<ScopedResult<TSearchItem>>();
+  const [kept] = useState(() => new KeptSearch<TSearchItem, ScopedResult<TSearchItem>>(setResult));
 
-  const [searchCallback, terminateSearch] = useMemo(() => {
-    setResult(undefined);
-
-    const handleMatch: MatchHandler<TSearchItem> = (item, query) => {
-      const itemStr = getItemStr(item, query);
-
-      const strWithMatch = performMatch(itemStr, query, options);
-      return typeof strWithMatch === 'string';
-    };
-
-    const handleResult: ResultHandler<TSearchItem> = (results, query) =>
-      setResult({
+  useEffect(() => {
+    const handleMatch: MatchHandler<TSearchItem> = (item, query) =>
+      typeof performMatch(getItemStr(item, query), query, options) === 'string';
+    kept.source(
+      list,
+      handleMatch,
+      (items, query) => ({
         query,
-        items: orderSearchItems(query, results, getItemStr, options),
-      });
+        items: orderSearchItems(query, items, getItemStr, options),
+        scope,
+      }),
+      options
+    );
+  }, [kept, list, options, getItemStr, scope]);
 
-    return AsyncSearch(list, handleMatch, handleResult, options);
-  }, [list, options, getItemStr]);
+  useEffect(() => () => kept.stop(), [kept]);
 
+  const normalizeOptions = options?.normalizeOptions;
   const searchHandler: AsyncSearchHandler = useCallback(
-    (query) => {
-      const normalizedQuery = normalize(query, options?.normalizeOptions);
-      searchCallback(normalizedQuery);
-    },
-    [searchCallback, options?.normalizeOptions]
+    (query) => kept.search(normalize(query, normalizeOptions)),
+    [kept, normalizeOptions]
   );
 
-  const resetHandler: SearchResetHandler = useCallback(() => {
-    terminateSearch();
-    setResult(undefined);
-  }, [terminateSearch]);
+  const resetHandler: SearchResetHandler = useCallback(() => kept.reset(), [kept]);
 
-  useEffect(
-    () => () => {
-      // terminate any ongoing search request on unmount.
-      terminateSearch();
-    },
-    [terminateSearch]
-  );
-
-  return [result, searchHandler, resetHandler];
+  const shown = result && Object.is(result.scope, scope) ? result : undefined;
+  return [shown, searchHandler, resetHandler];
 };

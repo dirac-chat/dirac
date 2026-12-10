@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { launchBackendBrowser } from './support/backendBrowser.mjs';
 import { device, png } from './support/homeserver.mjs';
+import { watchKeptShown } from './support/keptShown.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -223,6 +224,21 @@ const run = async (context, page) => {
   // is offered, and Enter opens nothing.
   await finder.fill('lounge');
   await found(lounge).waitFor(PATIENCE);
+  // What is found stays while the rooms change underneath: a room renamed
+  // and messages arriving elsewhere never empty the results, not even for a
+  // frame.
+  const stopWatching = await watchKeptShown(page, {
+    shown: [`[data-focus-index][data-room-id="${lounge}"]`],
+  });
+  await me.setState(bench, 'm.room.name', '', { name: 'Bench, moved' });
+  await page.getByTestId('room-title').getByText('Bench, moved').waitFor(PATIENCE);
+  await me.send(bench, 'a message while the finder is open');
+  await me.send(lounge, 'and one in the room found');
+  await me.setState(bench, 'm.room.name', '', { name: 'Bench' });
+  await page.getByTestId('room-title').getByText('Bench', { exact: true }).waitFor(PATIENCE);
+  await page.waitForTimeout(1000);
+  const kept = await stopWatching();
+  assert.deepEqual(kept.broken, [], `the finder's results flashed (${kept.checks} checks)`);
   const before = page.url();
   await finder.evaluate((input) => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, '@lounge');

@@ -413,6 +413,12 @@ export function EmojiBoard({
   );
 
   const searchedItems = result?.items.slice(0, 100);
+  // A popup's search box is new on each tab (keyed by it), so a tab switch,
+  // the user's act, clears the query with it. Inline keeps the box and its
+  // query, and the hook searches the new tab's list for it.
+  useEffect(() => {
+    if (!inline) resetSearch();
+  }, [tab, inline, resetSearch]);
 
   const handleOnChange: ChangeEventHandler<HTMLInputElement> = useDebounce(
     useCallback(
@@ -497,14 +503,6 @@ export function EmojiBoard({
       virtualizer.scrollToIndex(0, { align: 'start' });
     }
   }, [tab, virtualizer, groups]);
-
-  // Inline keeps the search box mounted across tab switches (so it doesn't drop
-  // the keyboard), so re-run the current query against the new tab's list —
-  // otherwise the results would be stale from the previous tab.
-  useEffect(() => {
-    if (inline && result?.query) search(result.query);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
 
   return (
     <FocusTrap

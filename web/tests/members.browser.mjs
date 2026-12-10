@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chromium, firefox, webkit } from 'playwright-core';
 import { device, eventually } from './support/homeserver.mjs';
+import { watchKeptShown } from './support/keptShown.mjs';
 
 const base = process.env.BACKEND_TEST_URL ?? 'http://127.0.0.1:8096';
 const homeserver = process.env.DIRAC_TEST_HOMESERVER;
@@ -191,6 +192,25 @@ const run = async (page) => {
   await search.fill(localpart(friend.userId));
   await drawer.getByText('1 Result').waitFor(PATIENCE);
   assert.equal(await row(me.userId).count(), 0);
+  // The filtered list stays while the members change underneath: a new
+  // name for the one found never empties the list or shows everyone.
+  const stopWatching = await watchKeptShown(page, {
+    shown: [`[data-testid="members-drawer"] [data-user-id="${friend.userId}"]`],
+    hidden: [`[data-testid="members-drawer"] [data-user-id="${me.userId}"]`],
+  });
+  const friendMember = await memberEvent(friend.userId);
+  await friend.setState(hall, 'm.room.member', friend.userId, {
+    ...friendMember,
+    displayname: 'Filtered friend',
+  });
+  await row(friend.userId).getByText('Filtered friend').waitFor(PATIENCE);
+  await page.waitForTimeout(1000);
+  const kept = await stopWatching();
+  assert.deepEqual(kept.broken, [], `the member filter flashed (${kept.checks} checks)`);
+  await friend.setState(hall, 'm.room.member', friend.userId, friendMember);
+  await row(friend.userId)
+    .getByText('Filtered friend')
+    .waitFor({ state: 'detached', ...PATIENCE });
   await search.fill('');
   await row(me.userId).waitFor(PATIENCE);
 

@@ -275,7 +275,14 @@ export function SearchContent({
     [account, getRoom, mDirects]
   );
 
-  const [result, search, resetSearch] = useAsyncSearch(targetRooms, getTargetStr, SEARCH_OPTIONS);
+  // The kind of room a prefix names is the user's choice: a result of
+  // another kind is never offered.
+  const [result, search, resetSearch] = useAsyncSearch(
+    targetRooms,
+    getTargetStr,
+    SEARCH_OPTIONS,
+    searchRoomType
+  );
   useEffect(() => {
     if (query === '') resetSearch();
     else search(query);

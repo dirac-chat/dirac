@@ -36,67 +36,111 @@ export const matchQuery = (item: string, query: string, options?: MatchQueryOpti
   return item.startsWith(query);
 };
 
+/**
+ * Runs one search at a time over `list`, in slices of about 8 ms so that a
+ * long list never holds the page. `onResult` is called once per search, with
+ * the complete result, and never with a part of it: a list that is searched
+ * again for a query already answered keeps showing the old answer until the
+ * new one is whole (see `KeptSearch`).
+ */
 export const AsyncSearch = <TSearchItem extends object | string | number>(
   list: TSearchItem[],
   match: MatchHandler<TSearchItem>,
   onResult: ResultHandler<TSearchItem>,
   options?: AsyncSearchOption
 ): [AsyncSearchHandler, TerminateAsyncSearch] => {
-  let resultList: TSearchItem[] = [];
-
-  let searchIndex = 0;
-  let sessionStartTimestamp = 0;
-  let sessionScheduleId: number | undefined;
+  let session = 0;
+  let scheduled: ReturnType<typeof setTimeout> | undefined;
 
   const terminateSearch: TerminateAsyncSearch = () => {
-    resultList = [];
-    searchIndex = 0;
-    sessionStartTimestamp = 0;
-    if (sessionScheduleId) clearTimeout(sessionScheduleId);
-    sessionScheduleId = undefined;
-  };
-
-  const find = (query: string, sessionTimestamp: number) => {
-    const findingCount = resultList.length;
-    sessionScheduleId = undefined;
-    // return if find session got reset
-    if (sessionTimestamp !== sessionStartTimestamp) return;
-
-    sessionStartTimestamp = window.performance.now();
-    for (; searchIndex < list.length; searchIndex += 1) {
-      if (match(list[searchIndex], query)) {
-        resultList.push(list[searchIndex]);
-        if (typeof options?.limit === 'number' && resultList.length >= options.limit) {
-          break;
-        }
-      }
-
-      const matchFinishTime = window.performance.now();
-      if (matchFinishTime - sessionStartTimestamp > 8) {
-        const currentFindingCount = resultList.length;
-        const thisSessionTimestamp = sessionStartTimestamp;
-        if (findingCount !== currentFindingCount) onResult(resultList, query);
-
-        searchIndex += 1;
-        sessionScheduleId = window.setTimeout(() => find(query, thisSessionTimestamp), 1);
-        return;
-      }
-    }
-
-    if (findingCount !== resultList.length || findingCount === 0) {
-      onResult(resultList, query);
-    }
-    terminateSearch();
+    session += 1;
+    if (scheduled !== undefined) clearTimeout(scheduled);
+    scheduled = undefined;
   };
 
   const search: AsyncSearchHandler = (query: string) => {
     terminateSearch();
+    const own = session;
+    const found: TSearchItem[] = [];
     if (query === '') {
-      onResult(resultList, query);
+      onResult(found, query);
       return;
     }
-    find(query, sessionStartTimestamp);
+    let index = 0;
+    const slice = () => {
+      scheduled = undefined;
+      if (own !== session) return;
+      const start = performance.now();
+      for (; index < list.length; index += 1) {
+        if (match(list[index], query)) {
+          found.push(list[index]);
+          if (typeof options?.limit === 'number' && found.length >= options.limit) {
+            index = list.length;
+            break;
+          }
+        }
+        if (performance.now() - start > 8 && index + 1 < list.length) {
+          index += 1;
+          scheduled = setTimeout(slice, 1);
+          return;
+        }
+      }
+      onResult(found, query);
+    };
+    slice();
   };
 
   return [search, terminateSearch];
 };
+
+/**
+ * The search behind a list filter. It keeps its last complete result until
+ * the next complete one replaces it: a change of the list (a room renamed, a
+ * member joined, a pack loaded) searches the new list for the same query and
+ * swaps the answer in whole, so the shown result never empties, flashes the
+ * unfiltered list or grows piece by piece because the data moved. Only
+ * `reset` (the user cleared the query) takes the result away.
+ */
+export class KeptSearch<TSearchItem extends object | string | number, TResult> {
+  private query: string | undefined;
+
+  private run: [AsyncSearchHandler, TerminateAsyncSearch] | undefined;
+
+  private readonly publish: (result: TResult | undefined) => void;
+
+  constructor(publish: (result: TResult | undefined) => void) {
+    this.publish = publish;
+  }
+
+  /** A new list, or a new way of matching it: the current query runs again. */
+  source(
+    list: TSearchItem[],
+    match: MatchHandler<TSearchItem>,
+    toResult: (items: TSearchItem[], query: string) => TResult,
+    options?: AsyncSearchOption
+  ): void {
+    this.run?.[1]();
+    this.run = AsyncSearch(
+      list,
+      match,
+      (items, query) => this.publish(toResult(items, query)),
+      options
+    );
+    if (this.query !== undefined) this.run[0](this.query);
+  }
+
+  search(query: string): void {
+    this.query = query;
+    this.run?.[0](query);
+  }
+
+  reset(): void {
+    this.query = undefined;
+    this.run?.[1]();
+    this.publish(undefined);
+  }
+
+  stop(): void {
+    this.run?.[1]();
+  }
+}
