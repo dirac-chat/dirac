@@ -1,3 +1,4 @@
+import classNames from 'classnames';
 import React, {
   FocusEvent,
   KeyboardEvent,
@@ -28,7 +29,7 @@ import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
 import { memberName, useMembers } from '../../../hooks/useMembers';
-import { SearchFieldText } from '../../message-search/searchField.css';
+import { DrawnPlaceholder, SearchFieldText } from '../../message-search/searchField.css';
 import { aliasOrRoomId } from '../../../state/rooms';
 import {
   getHomeSearchPath,
@@ -325,6 +326,8 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const placeholder =
+    scope === 'room' ? 'Search' : `Search ${scope === 'global' ? 'every room' : everywhere}`;
   // The chips: the scope, each filter, and an order other than the newest first.
   const chips: Array<{ label: string; remove: () => void }> = [];
   if (scope === 'room') chips.push({ label: roomName, remove: () => setScope('all') });
@@ -518,30 +521,60 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
           <Text size="B300">{`+${chips.length - chipsShown}`}</Text>
         </Chip>
       )}
-      <input
-        ref={inputRef}
-        className={SearchFieldText}
-        aria-label="Search messages"
-        value={text}
-        onChange={(event) => setText(event.target.value)}
-        onFocus={showFilters}
-        onKeyDown={onKeyDown}
-        placeholder={
-          scope === 'room' ? 'Search' : `Search ${scope === 'global' ? 'every room' : everywhere}`
-        }
+      {/* The placeholder is drawn here and not by the field: browsers stop
+          ending a field's placeholder in an ellipsis while the field has focus. */}
+      <span
         style={{
+          position: 'relative',
+          display: 'flex',
+          alignItems: 'center',
           // What is typed keeps room to be read beside the chips.
           flex: `1 0 ${toRem(96)}`,
           minWidth: toRem(96),
           width: 0,
-          border: 'none',
-          outline: 'none',
-          background: 'transparent',
-          color: 'inherit',
-          font: 'inherit',
-          fontSize: toRem(14),
         }}
-      />
+      >
+        {!text && (
+          <span
+            aria-hidden
+            style={{
+              position: 'absolute',
+              left: 0,
+              right: 0,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              pointerEvents: 'none',
+              userSelect: 'none',
+              fontSize: toRem(14),
+              opacity: 0.55,
+            }}
+          >
+            {placeholder}
+          </span>
+        )}
+        <input
+          ref={inputRef}
+          className={classNames(SearchFieldText, DrawnPlaceholder)}
+          aria-label="Search messages"
+          placeholder={placeholder}
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          onFocus={showFilters}
+          onKeyDown={onKeyDown}
+          style={{
+            flex: '1 1 auto',
+            minWidth: 0,
+            width: '100%',
+            border: 'none',
+            outline: 'none',
+            background: 'transparent',
+            color: 'inherit',
+            font: 'inherit',
+            fontSize: toRem(14),
+          }}
+        />
+      </span>
       {text && (
         <IconButton
           size="300"

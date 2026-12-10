@@ -19,3 +19,11 @@ globalStyle(
   `input${SearchFieldText}::placeholder, ${SearchFieldText} input::placeholder`,
   ellipsis
 );
+
+/**
+ * A field whose placeholder is drawn by an element over it, because browsers
+ * stop ending a field's own placeholder in an ellipsis while the field has
+ * focus. The attribute stays for assistive technology; its text is not painted.
+ */
+export const DrawnPlaceholder = style({});
+globalStyle(`input${DrawnPlaceholder}::placeholder`, { color: 'transparent' });
