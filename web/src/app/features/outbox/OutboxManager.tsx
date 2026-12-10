@@ -48,6 +48,7 @@ import { PreparedAttachment, prepareAttachment } from '../room/msgContent';
 import { usePushNotice } from '../../hooks/useNotice';
 import { directRetryDelay } from './directRetry';
 import { followSendsInHand, isTauriApp, setSendsInHand } from '../../utils/desktop';
+import { noteSendsInHand } from '../../utils/updateHold';
 
 /**
  * In a browser the send queue keeps a file in IndexedDB until it is uploaded,
@@ -516,6 +517,7 @@ export function OutboxManager() {
       if (now === reported) return;
       reported = now;
       setSendsInHand(now);
+      noteSendsInHand(account, now);
     };
 
     // Entries waiting behind another tab's earlier message to their room, and
@@ -684,6 +686,7 @@ export function OutboxManager() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('beforeunload', onBeforeUnload);
       if (reported) setSendsInHand(false);
+      noteSendsInHand(account, false);
       stopAnsweringInHand();
       // Client swap, logout or unmount: entries stay written down for the
       // session, which takes them up at its next start; the account's

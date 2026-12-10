@@ -56,6 +56,7 @@ import { getEventDisplayBody } from '../../utils/room';
 import { useSetting } from '../../state/hooks/settings';
 import { useConnectionState } from '../../state/hooks/connectionState';
 import { isConnected } from '../../state/connectionState';
+import { carriedEditIn, onUpdateReload, takeCarriedPosition } from '../../state/updateCarry';
 import { MessageLayout, MessageSpacing, settingsAtom } from '../../state/settings';
 import { Reactions, Message, Event } from './message';
 import { MessageViewerRenderer } from './message/MessageViewerRenderer';
@@ -1613,7 +1614,13 @@ export function RoomTimeline({
     if (viewport.height === 0) return true;
 
     const box = element.getBoundingClientRect();
-    const top = exact ? Math.max(0, (viewport.height - box.height) / 2) : 0;
+    // Where an update's reload found the user reading: the same place, unmarked.
+    const carriedTop = exact ? takeCarriedPosition(account, roomId, linkedId) : undefined;
+    if (carriedTop !== undefined) exact = false;
+    let top = exact ? Math.max(0, (viewport.height - box.height) / 2) : 0;
+    // Partly above the view, as the user left it, or within it.
+    if (carriedTop !== undefined)
+      top = Math.min(Math.max(-box.height, carriedTop), viewport.height - 1);
     scroll.scrollTop += box.top - viewport.top - top;
     eventAnchorRef.current = {
       id,
@@ -1645,6 +1652,8 @@ export function RoomTimeline({
     recordAnchor,
     setFollowingState,
     showRowsAround,
+    account,
+    roomId,
   ]);
 
   // The window's edges: a placeholder above and below the mounted rows while
@@ -2604,6 +2613,30 @@ export function RoomTimeline({
     }
     showRowsAround(index);
   }, [editId, rows, allRows, showRowsAround]);
+
+  // An edit an update's reload interrupted opens again once its message is
+  // here (its text is the editor's to take).
+  useEffect(() => {
+    if (editId) return;
+    const carried = carriedEditIn(account, roomId);
+    if (!carried) return;
+    const item = items.find((entry) => entry.kind === 'event' && entry.eventId === carried);
+    if (item?.kind === 'event') onEdit(item);
+  }, [account, roomId, editId, items, onEdit]);
+
+  // An update's reload opens the room where the user was reading, unless
+  // that is the newest messages, where it opens anyway.
+  useEffect(
+    () =>
+      onUpdateReload(() => {
+        const anchor = anchorRef.current;
+        if (inThread || eventId || followingRef.current || !anchor) return undefined;
+        const item = itemsRef.current.find((entry) => entry.id === anchor.id);
+        if (item?.kind !== 'event' || !item.eventId) return undefined;
+        return { position: { account, roomId, eventId: item.eventId, top: anchor.top } };
+      }),
+    [account, roomId, inThread, eventId]
+  );
 
   // A message deleted while it is being edited can no longer be changed: the
   // edit ends, and the user is told why.

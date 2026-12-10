@@ -2478,6 +2478,9 @@ const run = async () => {
   );
   await toRoomList();
   await page.locator(`[data-room-id="${talk}"]`).waitFor(PATIENCE);
+  // The app updates through its store or its own download: the web client's
+  // update tile never shows on its rail.
+  assert.equal(await page.getByTestId('update-tab').count(), 0, 'the web update tile shows');
   assert.deepEqual(await devices(), devicesBeforeClear, 'the devices after the clear');
   await page.locator(`[data-room-id="${talk}"]`).getByText('Talk', { exact: true }).click(PATIENCE);
   await page.getByTestId('timeline').getByText('phone-notes.txt').first().waitFor(PATIENCE);

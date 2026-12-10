@@ -31,7 +31,7 @@ export const followSendsInHand = (inHand: () => boolean): (() => void) => {
   };
 };
 
-const anySendsInHand = (): boolean =>
+export const anySendsInHand = (): boolean =>
   [...inHandChecks].some((inHand) => {
     try {
       return inHand();
@@ -39,6 +39,40 @@ const anySendsInHand = (): boolean =>
       return true;
     }
   });
+
+/**
+ * In a browser every tab of the app shares one backend, and the first tab to
+ * load a new version takes it over from the others. A tab with a message in
+ * hand holds this lock, shared, so that a reload into an update, which asks
+ * for it alone, waits until no tab has anything left to lose.
+ */
+const SENDING_LOCK = 'dirac-sends-in-hand';
+const sendingOwners = new Set<string>();
+let releaseSending: (() => void) | undefined;
+
+/** Follows whether `owner` (an account's send queue) has a message in hand. */
+export const noteSendsInHand = (owner: string, inHand: boolean) => {
+  if (inHand) sendingOwners.add(owner);
+  else sendingOwners.delete(owner);
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (!locks) return;
+  if (sendingOwners.size > 0 && !releaseSending) {
+    const held = new Promise<void>((resolve) => {
+      releaseSending = resolve;
+    });
+    locks.request(SENDING_LOCK, { mode: 'shared' }, () => held).catch(() => undefined);
+  } else if (sendingOwners.size === 0 && releaseSending) {
+    releaseSending();
+    releaseSending = undefined;
+  }
+};
+
+/** Resolves once no tab of the app has a message in hand. */
+export const noSendsInAnyTab = async (): Promise<void> => {
+  const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+  if (!locks) return;
+  await locks.request(SENDING_LOCK, { mode: 'exclusive' }, () => undefined);
+};
 
 /**
  * Whether the desktop app is installing an update, and submissions are

@@ -103,6 +103,8 @@ export function createWebUpdateMonitor(
 
   return {
     getSnapshot: () => snapshot,
+    /** The build the site serves, once a check has read it. */
+    latestBuild: () => latest?.builtAt,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -151,6 +153,28 @@ const monitor = createWebUpdateMonitor(
 export const useWebUpdateAvailable = () =>
   useSyncExternalStore(monitor.subscribe, monitor.getSnapshot);
 
+/**
+ * How a tab reloads into the update; the app sets one that keeps the drafts
+ * (`updateCarry`), kept apart so that this module stays light to load.
+ */
+let reloadTab: () => void = () => window.location.reload();
+export const setUpdateReload = (reload: () => void) => {
+  reloadTab = reload;
+};
+
+/**
+ * The user asked for the new version: every other tab on an older build is
+ * told to reload too, then this one reloads, keeping what the user had open.
+ */
+export function reloadIntoUpdate() {
+  const build = monitor.latestBuild();
+  if (build && channel) {
+    const message: WebUpdateMessage = { type: 'update-now', build };
+    channel.postMessage(message);
+  }
+  reloadTab();
+}
+
 /** Records a failed code load or the existing backend handoff to a newer build. */
 export const noteWebReloadRequired = () => {
   if (endpoint) monitor.requireReload();
@@ -164,6 +188,12 @@ export function startWebUpdateChecks() {
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel(WEB_UPDATE_CHANNEL);
     channel.onmessage = ({ data }) => {
+      const message = data as Partial<WebUpdateMessage> | null;
+      // Another tab took the update: this one follows unless it is already there.
+      if (message?.type === 'update-now') {
+        if (validBuildId(message.build) && message.build !== BUILD) reloadTab();
+        return;
+      }
       monitor.receive(data);
     };
   }

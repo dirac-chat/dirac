@@ -19,7 +19,8 @@ import App from './app/pages/App';
 // import i18n (needs to be bundled ;))
 import './app/i18n';
 import { AppErrorBoundary } from './app/components/error-boundary';
-import { startWebUpdateChecks } from './app/state/webUpdate';
+import { setUpdateReload, startWebUpdateChecks } from './app/state/webUpdate';
+import { carryOverAndReload, restoreCarriedOver } from './app/state/updateCarry';
 
 document.body.classList.add(configClass, varsClass);
 if (/Android/i.test(window.navigator.userAgent)) {
@@ -30,6 +31,9 @@ window.addEventListener('pageshow', revalidateRestoredSso);
 (window as Window & { __diracHandleBack?: () => boolean }).__diracHandleBack = handleAndroidBack;
 
 if (!nativeHostAvailable()) startWebUpdateChecks();
+// An update's reload keeps the drafts; the reload that just happened may have left some.
+setUpdateReload(carryOverAndReload);
+restoreCarriedOver();
 
 // Register Service Worker. The desktop and mobile apps have none: their
 // backend serves media through a protocol of its own.

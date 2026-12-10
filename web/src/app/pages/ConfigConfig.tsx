@@ -1,8 +1,9 @@
-import { Box, Button, Dialog, Spinner, Text, color, config } from 'folds';
-import React from 'react';
+import { Box, Button, Dialog, Icon, Icons, Spinner, Text, color, config } from 'folds';
+import React, { useEffect } from 'react';
 import { SplashScreen } from '../components/splash-screen';
 import { DiracMark } from '../components/dirac-mark';
 import { BackendStartError, StartWait } from '../state/backend';
+import { carryOverAndReload } from '../state/updateCarry';
 
 const WAITING: Record<StartWait, string> = {
   callElsewhere:
@@ -36,7 +37,9 @@ type BackendLoadErrorProps = {
   error: Error;
   retry: () => void;
 };
-const startProblem = (error: Error): { text: string; detail?: string; reload: boolean } => {
+const startProblem = (
+  error: Error
+): { title?: string; text: string; detail?: string; reload: boolean; update?: boolean } => {
   const reason = error instanceof BackendStartError ? error.reason : 'failed';
   switch (reason) {
     case 'otherTab':
@@ -45,9 +48,12 @@ const startProblem = (error: Error): { text: string; detail?: string; reload: bo
         reload: false,
       };
     case 'updated':
+      // The same words and glyph as the update tile on the rail.
       return {
-        text: 'Dirac was updated in another tab. Reload this tab to use the new version.',
+        title: 'Update Ready',
+        text: 'Dirac was updated in another tab. Reload this tab to use the new version. The open room and what you typed are kept.',
         reload: true,
+        update: true,
       };
     case 'blocked':
       return {
@@ -71,6 +77,18 @@ const startProblem = (error: Error): { text: string; detail?: string; reload: bo
 
 export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
   const problem = startProblem(error);
+  const { update } = problem;
+  // A tab out of sight that another tab updated reloads by itself: it cannot
+  // go on, and the user finds it on the new version when they come back.
+  useEffect(() => {
+    if (!update) return undefined;
+    const reloadHidden = () => {
+      if (document.hidden) carryOverAndReload();
+    };
+    reloadHidden();
+    document.addEventListener('visibilitychange', reloadHidden);
+    return () => document.removeEventListener('visibilitychange', reloadHidden);
+  }, [update]);
   return (
     <SplashScreen>
       <Box grow="Yes" direction="Column" gap="400" alignItems="Center" justifyContent="Center">
@@ -81,7 +99,16 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
             gap="400"
             data-testid="backend-load-error"
           >
+            {update && (
+              <Icon
+                size="600"
+                src={Icons.Download}
+                style={{ color: color.Success.Main }}
+                aria-hidden
+              />
+            )}
             <Box direction="Column" gap="100">
+              {problem.title && <Text size="H4">{problem.title}</Text>}
               <Text>{problem.text}</Text>
               {problem.detail && (
                 <Text size="T300" style={{ color: color.Critical.Main }}>
@@ -91,7 +118,14 @@ export function BackendLoadError({ error, retry }: BackendLoadErrorProps) {
             </Box>
             <Button
               variant={problem.reload ? 'Primary' : 'Critical'}
-              onClick={problem.reload ? () => window.location.reload() : retry}
+              onClick={
+                // eslint-disable-next-line no-nested-ternary
+                update
+                  ? carryOverAndReload
+                  : problem.reload
+                  ? () => window.location.reload()
+                  : retry
+              }
             >
               <Text as="span" size="B400">
                 {problem.reload ? 'Reload' : 'Retry'}

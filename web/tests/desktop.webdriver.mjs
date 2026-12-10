@@ -513,6 +513,9 @@ const run = async () => {
   // The room list fills from the backend's streams.
   await waitFor(`[data-room-id="${talk}"]`);
   await waitFor(`[data-room-id="${vault}"]`);
+  // The app updates through its own updater: the web client's update tile
+  // never shows on its rail.
+  assert.equal(await exists('[data-testid="update-tab"]'), false, 'the web update tile shows');
   await shot('2-room-list');
 
   // Search, open a result far down, and go back: the same search at the same

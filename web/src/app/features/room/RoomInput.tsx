@@ -119,6 +119,7 @@ import { EditAborted, getMessageEditInitialValue, saveMessageEdit } from './mess
 import { isCancelledEdit, useEditSave } from './message/useEditSave';
 import { mobileOrTablet } from '../../utils/user-agent';
 import { isInstallingUpdate } from '../../utils/desktop';
+import { onUpdateReload, takeCarriedEditText, takeCarriedFiles } from '../../state/updateCarry';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
 import { ReplyLayout, ThreadIndicator } from '../../components/message';
 import { useSenderLook } from '../../hooks/usePowerTags';
@@ -441,6 +442,27 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       },
       [canSend, draftId, setSelectedFiles, buildUploadItems]
     );
+    // Files attached here before an update's reload are attached again.
+    useEffect(() => {
+      let cancelled = false;
+      takeCarriedFiles(draftId, () => cancelled).then(async (carried) => {
+        if (!carried.length) return;
+        setUploadBoard(true);
+        const built = await buildUploadItems(carried.map(({ file }) => file));
+        const fileItems = built.map((item, index) =>
+          carried[index]?.spoiler
+            ? { ...item, metadata: { ...item.metadata, markedAsSpoiler: true } }
+            : item
+        );
+        fileItems.forEach((item) => uploadDraftsRef.current.set(item.id, draftId));
+        setSelectedFiles({ type: 'PUT', item: fileItems });
+      });
+      return () => {
+        cancelled = true;
+      };
+      // Once per draft: a later carry is for a later load.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [draftId]);
     const pickFile = useFilePicker(handleFiles, true);
     const handlePaste = useFilePasteHandler(handleFiles);
     const dropZoneVisible = useFileDropZone(fileDropContainerRef, handleFiles);
@@ -705,6 +727,40 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
       [draftId, editor, jotaiStore, signIn, textDraftAtom]
     );
 
+    // An update's reload takes the text still in the editor along, as
+    // leaving the room would park it, and a phone edit under way with it
+    // (see `updateCarry`).
+    const editEventId = editing ? editItem?.eventId : undefined;
+    useEffect(
+      () =>
+        onUpdateReload(() => {
+          const state = editStateRef.current;
+          const value = state.editKey === undefined ? editor.children : state.stashed;
+          const draft =
+            value && (state.editKey !== undefined || !isEmptyEditor(editor))
+              ? {
+                  draft: {
+                    key: draftId,
+                    text: JSON.parse(JSON.stringify(value)) as Descendant[],
+                  },
+                }
+              : undefined;
+          const edit =
+            state.editKey !== undefined && editEventId
+              ? {
+                  edit: {
+                    account: ownUserId,
+                    roomId,
+                    eventId: editEventId,
+                    text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
+                  },
+                }
+              : undefined;
+          return [draft, edit];
+        }),
+      [draftId, editor, editEventId, ownUserId, roomId]
+    );
+
     useLayoutEffect(() => {
       if (!composerEdit) return;
       const state = editStateRef.current;
@@ -725,7 +781,10 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
             : JSON.parse(JSON.stringify(editor.children));
         }
         state.editKey = editKey;
-        replaceEditorContent(getMessageEditInitialValue(editItem, isMarkdown));
+        replaceEditorContent(
+          takeCarriedEditText(ownUserId, roomId, editItem.eventId) ??
+            getMessageEditInitialValue(editItem, isMarkdown)
+        );
       } else if (!editKey && state.editKey !== undefined) {
         state.editKey = undefined;
         if (state.stashed) {
@@ -735,7 +794,7 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         }
         state.stashed = null;
       }
-    }, [composerEdit, editItem, editKey, editor, isMarkdown]);
+    }, [composerEdit, editItem, editKey, editor, isMarkdown, ownUserId, roomId]);
 
     // The draft atom is a hand-off, not a live mirror: consume it into the
     // editor and clear it, so text staged while we're mounted (e.g. an Android

@@ -1,0 +1,366 @@
+/**
+ * What an update's reload takes along. The open room, thread and search are
+ * in the address and come back with it. What is only in memory is written
+ * down right before the reload and put back after it: the text in the
+ * composers and the messages they answer (in the tab's session storage,
+ * before the app mounts), a message being edited and where the room was
+ * scrolled to (when its timeline comes back), and files attached to a
+ * message not yet sent (in IndexedDB, as session storage takes no files).
+ * Messages already sent are the send queue's: it keeps them across a reload
+ * itself, and the reload waits until it has.
+ */
+import { getDefaultStore } from 'jotai';
+import type { Descendant } from 'slate';
+import {
+  roomIdToMsgDraftAtomFamily,
+  roomIdToReplyDraftAtomFamily,
+  roomIdToUploadItemsAtomFamily,
+  type IReplyDraft,
+} from './room/roomInputDrafts';
+import { anySendsInHand, noSendsInAnyTab } from '../utils/updateHold';
+import { mobileNavOpenAtom } from './mobileNav';
+
+const CARRY_KEY = 'dirac.updateCarry';
+const FILES_DB = 'dirac-update-carry';
+const FILES_STORE = 'files';
+/** A carry older than this belongs to some other load, not the one just started. */
+const CARRY_LIFETIME_MS = 60_000;
+/** After this long waiting for messages being sent, the tile says what it waits for. */
+const SENDS_NOTICE_MS = 1_000;
+
+/** A message being edited, found again by its event. */
+export type CarriedEdit = { account: string; roomId: string; eventId: string; text: Descendant[] };
+/** The message at the top of a room's timeline scrolled away from the newest, and how far down it was. */
+export type CarriedPosition = { account: string; roomId: string; eventId: string; top: number };
+/** Part of what a mounted view adds to the carry. */
+export type CarryPart =
+  | { draft: { key: string; text: Descendant[] } }
+  | { edit: CarriedEdit }
+  | { position: CarriedPosition };
+
+export type Carry = {
+  at: number;
+  drafts: { key: string; text: Descendant[]; reply?: IReplyDraft }[];
+  edits?: CarriedEdit[];
+  positions?: CarriedPosition[];
+  /** Where in IndexedDB the files of this carry went: its time, and a tab's own part. */
+  files?: string;
+  /** Whether a phone showed its list over the open room. */
+  navOpen?: boolean;
+};
+
+/** Views on screen, whose state is in their components rather than in an atom. */
+type TakeParts = () => CarryPart | (CarryPart | undefined)[] | undefined;
+const liveParts = new Set<TakeParts>();
+export const onUpdateReload = (take: TakeParts): (() => void) => {
+  liveParts.add(take);
+  return () => {
+    liveParts.delete(take);
+  };
+};
+
+type Store = ReturnType<typeof getDefaultStore>;
+
+/** Every draft with text or a reply, the composers' live text first, as a composer that unmounts parks it. */
+export function collectCarry(store: Store, now = Date.now()): Carry {
+  const drafts = new Map<string, Carry['drafts'][number]>();
+  const edits: CarriedEdit[] = [];
+  const positions: CarriedPosition[] = [];
+  const entry = (key: string) => {
+    let found = drafts.get(key);
+    if (!found) {
+      found = { key, text: [] };
+      drafts.set(key, found);
+    }
+    return found;
+  };
+  liveParts.forEach((take) => {
+    let parts: ReturnType<TakeParts>;
+    try {
+      parts = take();
+    } catch {
+      return;
+    }
+    (Array.isArray(parts) ? parts : [parts]).forEach((part) => {
+      if (!part) return;
+      if ('draft' in part) {
+        if (part.draft.text.length) entry(part.draft.key).text.push(...part.draft.text);
+      } else if ('edit' in part) edits.push(part.edit);
+      else positions.push(part.position);
+    });
+  });
+  Array.from(roomIdToMsgDraftAtomFamily.getParams()).forEach((key) => {
+    const text = store.get(roomIdToMsgDraftAtomFamily(key));
+    if (text.length) entry(key).text.push(...text);
+  });
+  Array.from(roomIdToReplyDraftAtomFamily.getParams()).forEach((key) => {
+    const reply = store.get(roomIdToReplyDraftAtomFamily(key));
+    if (reply) entry(key).reply = reply;
+  });
+  return {
+    at: now,
+    drafts: Array.from(drafts.values()),
+    edits,
+    positions,
+    navOpen: store.get(mobileNavOpenAtom) || undefined,
+  };
+}
+
+let carriedEdits: CarriedEdit[] = [];
+let carriedPositions: CarriedPosition[] = [];
+let carriedAt = 0;
+let carriedNavOpen = false;
+const fresh = () => Date.now() - carriedAt < CARRY_LIFETIME_MS;
+
+/** Puts a carry's drafts back, for composers that mount after it, and keeps its edits and positions for their views. */
+export function restoreCarry(store: Store, carry: Carry, now = Date.now()): number {
+  if (!carry || !Array.isArray(carry.drafts) || !(now - carry.at < CARRY_LIFETIME_MS)) return 0;
+  let restored = 0;
+  carry.drafts.forEach(({ key, text, reply }) => {
+    if (typeof key !== 'string') return;
+    if (Array.isArray(text) && text.length) {
+      store.set(roomIdToMsgDraftAtomFamily(key), text);
+      restored += 1;
+    }
+    if (reply && typeof reply.eventId === 'string') {
+      store.set(roomIdToReplyDraftAtomFamily(key), reply);
+    }
+  });
+  carriedAt = carry.at;
+  carriedEdits = Array.isArray(carry.edits) ? carry.edits : [];
+  carriedPositions = Array.isArray(carry.positions) ? carry.positions : [];
+  carriedNavOpen = carry.navOpen === true;
+  return restored;
+}
+
+/** Whether a phone's list was open over the room before the reload, once. */
+export function takeCarriedNavOpen(): boolean {
+  const open = carriedNavOpen && fresh();
+  carriedNavOpen = false;
+  return open;
+}
+
+/** The event of a message whose edit the reload interrupted in this room, if any. */
+export const carriedEditIn = (account: string, roomId: string): string | undefined =>
+  fresh()
+    ? carriedEdits.find((edit) => edit.account === account && edit.roomId === roomId)?.eventId
+    : undefined;
+
+/** The text of that edit, once, for the editor that opens on it. */
+export function takeCarriedEditText(
+  account: string,
+  roomId: string,
+  eventId: string | undefined
+): Descendant[] | undefined {
+  const index = carriedEdits.findIndex(
+    (edit) => edit.account === account && edit.roomId === roomId && edit.eventId === eventId
+  );
+  if (index < 0) return undefined;
+  const [edit] = carriedEdits.splice(index, 1);
+  return fresh() && Array.isArray(edit.text) && edit.text.length ? edit.text : undefined;
+}
+
+/** The message a room's timeline was scrolled to before the reload, if any. */
+export const carriedPositionIn = (account: string, roomId: string): string | undefined =>
+  fresh()
+    ? carriedPositions.find(
+        (position) => position.account === account && position.roomId === roomId
+      )?.eventId
+    : undefined;
+
+/** How far from the top that message was, once, for the timeline that places it. */
+export function takeCarriedPosition(
+  account: string,
+  roomId: string,
+  eventId: string
+): number | undefined {
+  const index = carriedPositions.findIndex(
+    (position) =>
+      position.account === account && position.roomId === roomId && position.eventId === eventId
+  );
+  if (index < 0) return undefined;
+  const [position] = carriedPositions.splice(index, 1);
+  return fresh() && typeof position.top === 'number' ? position.top : undefined;
+}
+
+type CarriedFile = { key: string; file: File; spoiler: boolean };
+
+const openFiles = (): Promise<IDBDatabase> =>
+  new Promise((resolve, reject) => {
+    const request = indexedDB.open(FILES_DB, 1);
+    request.onupgradeneeded = () => request.result.createObjectStore(FILES_STORE);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+
+const filesTransaction = async <T>(
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore) => IDBRequest<T>
+): Promise<T> => {
+  const db = await openFiles();
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      const transaction = db.transaction(FILES_STORE, mode);
+      const request = run(transaction.objectStore(FILES_STORE));
+      transaction.oncomplete = () => resolve(request.result);
+      transaction.onerror = () => reject(transaction.error);
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally {
+    db.close();
+  }
+};
+
+/** Files attached to messages not yet sent, by draft. */
+function collectFiles(store: Store): CarriedFile[] {
+  const files: CarriedFile[] = [];
+  Array.from(roomIdToUploadItemsAtomFamily.getParams()).forEach((key) => {
+    store.get(roomIdToUploadItemsAtomFamily(key)).forEach((item) => {
+      const file = item.originalFile ?? item.file;
+      if (file instanceof File) files.push({ key, file, spoiler: item.metadata.markedAsSpoiler });
+    });
+  });
+  return files;
+}
+
+let carriedFiles: Promise<CarriedFile[]> = Promise.resolve([]);
+
+/**
+ * The files attached to a draft before the reload, once, for its composer to
+ * attach again; left for the next composer of the draft if this one is gone.
+ */
+export async function takeCarriedFiles(
+  key: string,
+  gone: () => boolean
+): Promise<{ file: File; spoiler: boolean }[]> {
+  const all = await carriedFiles;
+  const mine = all.filter((file) => file.key === key);
+  if (!mine.length || gone()) return [];
+  carriedFiles = Promise.resolve(all.filter((file) => file.key !== key));
+  return mine.map(({ file, spoiler }) => ({ file, spoiler }));
+}
+
+/**
+ * Files parked by a reload that never read them back (its tab was closed
+ * meanwhile) are not kept: every start drops those older than a carry
+ * lives. Other tabs reloading at the same moment keep theirs.
+ */
+const dropStaleFiles = async () => {
+  const known = await indexedDB.databases?.();
+  if (!known?.some((database) => database.name === FILES_DB)) return;
+  await filesTransaction('readwrite', (store) => {
+    const request = store.getAllKeys();
+    request.onsuccess = () => {
+      request.result.forEach((key) => {
+        if (!(Date.now() - parseInt(String(key), 10) < CARRY_LIFETIME_MS)) store.delete(key);
+      });
+    };
+    return request;
+  });
+};
+
+/** Called once before the app mounts. */
+export function restoreCarriedOver() {
+  let raw: string | null = null;
+  try {
+    raw = window.sessionStorage.getItem(CARRY_KEY);
+    window.sessionStorage.removeItem(CARRY_KEY);
+  } catch {
+    raw = null;
+  }
+  let carry: Carry | undefined;
+  try {
+    carry = raw ? JSON.parse(raw) : undefined;
+    if (carry) restoreCarry(getDefaultStore(), carry);
+  } catch {
+    // A carry that cannot be read is dropped, as a reload without one is.
+    carry = undefined;
+  }
+  const filesKey = carry?.files;
+  if (typeof filesKey !== 'string' || !fresh()) {
+    if (typeof indexedDB !== 'undefined') dropStaleFiles().catch(() => undefined);
+    return;
+  }
+  carriedFiles = filesTransaction<CarriedFile[] | undefined>('readwrite', (store) => {
+    const request = store.get(filesKey);
+    request.onsuccess = () => store.delete(filesKey);
+    return request;
+  })
+    .then((files) => (Array.isArray(files) ? files : []))
+    .catch(() => []);
+}
+
+// The indicator shows the reload under way, from the click until the page
+// goes, and says so when it waits for messages being sent.
+export type ReloadStage = false | 'reloading' | 'waiting';
+const reloadingListeners = new Set<() => void>();
+let reloading: ReloadStage = false;
+const setStage = (stage: ReloadStage) => {
+  reloading = stage;
+  reloadingListeners.forEach((listener) => listener());
+};
+export const reloadStage = () => reloading;
+export const subscribeReloading = (listener: () => void) => {
+  reloadingListeners.add(listener);
+  return () => {
+    reloadingListeners.delete(listener);
+  };
+};
+
+/**
+ * Messages being sent go first, in every tab: the first tab on the new
+ * version takes over the backend the others share. Most are in the send
+ * queue's own storage in a moment and are sent after the reload; a file too
+ * large for it uploads straight away, and the reload waits for it to finish,
+ * however long.
+ */
+const waitForSends = async () => {
+  const notice = setTimeout(() => {
+    if (reloading === 'reloading') setStage('waiting');
+  }, SENDS_NOTICE_MS);
+  try {
+    while (anySendsInHand()) {
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((resolve) => {
+        setTimeout(resolve, 250);
+      });
+    }
+    await noSendsInAnyTab();
+  } finally {
+    clearTimeout(notice);
+  }
+};
+
+/**
+ * Reloads this tab into the deployed build, keeping what the user had open,
+ * typed and attached.
+ */
+export async function carryOverAndReload() {
+  if (reloading) return;
+  setStage('reloading');
+  await waitForSends();
+  const store = getDefaultStore();
+  const carry = collectCarry(store);
+  const files = collectFiles(store);
+  if (files.length) {
+    try {
+      const filesKey = `${carry.at}-${Math.random().toString(36).slice(2)}`;
+      await filesTransaction('readwrite', (db) => db.put(files, filesKey));
+      carry.files = filesKey;
+    } catch {
+      // Without IndexedDB the files cannot be kept; the composer says so
+      // nowhere after a reload, so the user is asked first.
+      // eslint-disable-next-line no-alert
+      if (!window.confirm('The attached files cannot be kept across the update. Reload anyway?')) {
+        setStage(false);
+        return;
+      }
+    }
+  }
+  try {
+    window.sessionStorage.setItem(CARRY_KEY, JSON.stringify(carry));
+  } catch {
+    // Without session storage the reload still happens; the drafts stay behind.
+  }
+  window.location.reload();
+}

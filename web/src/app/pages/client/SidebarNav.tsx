@@ -10,11 +10,13 @@ import {
 import { SettingsTab, SearchTab } from './sidebar';
 import { MessageSearchTab } from './sidebar/MessageSearchTab';
 import { AccountRail } from './sidebar/AccountRail';
+import { UpdateTab } from './sidebar/UpdateTab';
 
 /**
  * The rail: one group per signed-in account (its avatar, which opens its
  * Home, its spaces and its add button), Add Account, and below them, fixed,
- * Search Messages, Find Rooms and Settings.
+ * the update tile when there is a new version, Search Messages, Find Rooms
+ * and Settings.
  */
 // Where the rail was scrolled to. The rail is mounted afresh with each
 // account's client, and a switch of account must not move it.
@@ -87,6 +89,7 @@ export function SidebarNav() {
           <>
             <SidebarStackSeparator />
             <SidebarStack>
+              <UpdateTab />
               <MessageSearchTab />
               <SearchTab />
               <SettingsTab />

@@ -1,5 +1,6 @@
 import { useLayoutEffect } from 'react';
 import { matchPath, useLocation } from 'react-router-dom';
+import { takeCarriedNavOpen } from '../state/updateCarry';
 import { useSetMobileNavOpen } from '../state/mobileNav';
 import { HOME_PATH, DIRECT_PATH, SPACE_PATH, EXPLORE_PATH, INBOX_PATH } from '../pages/paths';
 
@@ -43,8 +44,9 @@ export function useCloseMobileNavOnRoute(): boolean {
       // At a top-level path with no room content — show the nav
       setNavOpen(true);
     } else {
-      // At a room or sub-page — close the nav to show the content
-      setNavOpen(false);
+      // At a room or sub-page — close the nav to show the content, unless an
+      // update's reload is putting back the list the user had open over it.
+      setNavOpen(takeCarriedNavOpen());
     }
     // Re-run on every pathname change, not only when isIndexRoute flips:
     // moving between two rooms must re-close a nav the user swiped open.

@@ -20,7 +20,7 @@ import {
   color,
   config,
 } from 'folds';
-import { Editor, Transforms } from 'slate';
+import { Descendant, Editor, Transforms } from 'slate';
 import { ReactEditor } from 'slate-react';
 import { isKeyHotkey } from 'is-hotkey';
 import {
@@ -48,6 +48,7 @@ import { EventItem, Focus, JsonValue } from '../../../../backend/protocol.gen';
 import { useAccount, useCommand } from '../../../../backend/hooks';
 import { mobileOrTablet } from '../../../utils/user-agent';
 import { isCancelledEdit, useEditSave } from './useEditSave';
+import { onUpdateReload, takeCarriedEditText } from '../../../state/updateCarry';
 import { useComposingCheck } from '../../../hooks/useComposingCheck';
 import { PopOut } from '../../../components/popout';
 import { useEscapeWhile } from '../../../hooks/useEscapeWhile';
@@ -198,7 +199,9 @@ export const MessageEditor = as<'div', MessageEditorProps>(
       // The item changes when its echo is confirmed; the draft is seeded once.
       if (initializedKey.current === item.id) return;
       initializedKey.current = item.id;
-      const initialValue = getMessageEditInitialValue(item, isMarkdown);
+      const initialValue =
+        takeCarriedEditText(ownUserId, roomId, item.eventId) ??
+        getMessageEditInitialValue(item, isMarkdown);
 
       Transforms.select(editor, {
         anchor: Editor.start(editor, []),
@@ -207,7 +210,26 @@ export const MessageEditor = as<'div', MessageEditorProps>(
 
       editor.insertFragment(initialValue);
       if (!mobileOrTablet()) ReactEditor.focus(editor);
-    }, [editor, item, isMarkdown]);
+    }, [editor, item, isMarkdown, ownUserId, roomId]);
+
+    // An update's reload takes the edit along and opens it again (see `updateCarry`).
+    const { eventId } = item;
+    useEffect(
+      () =>
+        onUpdateReload(() =>
+          eventId
+            ? {
+                edit: {
+                  account: ownUserId,
+                  roomId,
+                  eventId,
+                  text: JSON.parse(JSON.stringify(editor.children)) as Descendant[],
+                },
+              }
+            : undefined
+        ),
+      [editor, eventId, ownUserId, roomId]
+    );
 
     useEffect(() => {
       if (saveState.status === AsyncStatus.Success && saveState.data) {

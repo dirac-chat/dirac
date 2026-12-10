@@ -1,0 +1,484 @@
+// The update tile on the rail, on real production builds swapped the way a
+// deployment swaps them (see web-update.browser.mjs): it appears when a newer
+// build is deployed, turns amber when the loaded build's files are gone or
+// one failed to load, shows a spinner while it reloads, and a click reloads
+// every tab into the new build keeping what the user had open, typed,
+// attached, was editing and was reading; a tab uploading a file too large
+// for the send queue reloads once the upload is done. In light and dark, on a desktop
+// window and a phone. `WEB_UPDATE_SHOTS=<dir>` saves a capture of each state.
+// Needs two Matrix test accounts; starts its own static server and builds.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { cp, mkdir, mkdtemp, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright-core';
+import { serveDist } from './support/dist-server.mjs';
+import { device, eventually, keepLinkPreviewsOff, png } from './support/homeserver.mjs';
+import { uploadGate } from './support/uploadGate.mjs';
+
+const { mergeAssets } = await import(
+  new URL('../../scripts/web-asset-history.mjs', import.meta.url).href
+);
+
+const homeserver = process.env.DIRAC_TEST_HOMESERVER;
+const accounts = JSON.parse(process.env.DIRAC_TEST_ACCOUNTS ?? '[]');
+if (!homeserver || accounts.length < 2) {
+  throw new Error('Set DIRAC_TEST_HOMESERVER and two DIRAC_TEST_ACCOUNTS');
+}
+// Beside the suite runner's own port when it gives one.
+// The app reaches the homeserver through a gate that can hold an upload
+// under way, and that says the homeserver takes files over 100 MiB.
+const gate = await uploadGate(homeserver, { uploadLimit: 200 * 1024 * 1024 });
+const port = Number(
+  process.env.WEB_UPDATE_TEST_PORT ?? (process.env.PORT ? Number(process.env.PORT) + 1 : 8109)
+);
+const shots = process.env.WEB_UPDATE_SHOTS;
+const base = `http://127.0.0.1:${port}`;
+const PATIENCE = { timeout: 45_000 };
+const versions = ['2.0.0-alpha.4', '2.0.0-alpha.5'];
+
+const root = await mkdtemp(join(tmpdir(), 'dirac-web-update-tile-'));
+const a = join(root, 'a');
+const b = join(root, 'b');
+const rawB = join(root, 'b-without-retention');
+const serving = join(root, 'live');
+const next = join(root, 'next');
+const buildFixture = fileURLToPath(new URL('./support/web-update-build.mjs', import.meta.url));
+/** @type {Awaited<ReturnType<typeof serveDist>> | undefined} */
+let stop;
+/** @type {import('playwright-core').Browser | undefined} */
+let browser;
+
+async function showBuild(dir) {
+  await symlink(dir, next);
+  await rename(next, serving);
+}
+
+const prepare = (page) =>
+  page.addLocatorHandler(page.getByTestId('verify-later'), async (button) => {
+    await button.click();
+  });
+const signIn = async (page, account) => {
+  await page.goto(`${base}/#/login/${encodeURIComponent(gate.url)}/`);
+  await page.locator('input[name="usernameInput"]').fill(account.user, PATIENCE);
+  await page.locator('input[name="passwordInput"]').fill(account.password);
+  await page.getByRole('button', { name: 'Login', exact: true }).click();
+  await page.getByTestId('home-tab').waitFor(PATIENCE);
+};
+const snapshot = (page) => page.evaluate(() => /** @type {any} */ (window).diracUpdateProbe);
+const recheck = (pages) =>
+  Promise.all(pages.map((page) => page.evaluate(() => window.dispatchEvent(new Event('focus')))));
+const tile = (page) => page.getByTestId('update-tab');
+const tileState = (page, state) =>
+  page.locator(`[data-testid="update-tab"][data-state="${state}"]`).waitFor(PATIENCE);
+const shot = async (page, name, settle = 900) => {
+  if (!shots) return;
+  // Let the tile's colors, the tooltip's fade and a phone's slide settle.
+  await page.waitForTimeout(settle);
+  const later = page.getByTestId('verify-later');
+  if (await later.isVisible()) {
+    // The suite's handler for it may answer first.
+    await later.click({ timeout: 3000 }).catch(() => undefined);
+    await page.waitForTimeout(settle);
+  }
+  await page.screenshot({ path: join(shots, `${name}.png`) });
+};
+const tooltip = async (page, text) => {
+  // From off the tile: a click on it closes its tooltip until the pointer comes back.
+  await page.mouse.move(640, 400);
+  await tile(page).hover();
+  await page.locator('#portalContainer').getByText(text).last().waitFor(PATIENCE);
+};
+const unhover = (page) => page.mouse.move(640, 400);
+/**
+ * Marks the page, to tell a reloaded one from it, and records the states the
+ * tile goes through in the tab's session storage, which the reload keeps.
+ */
+const mark = (page) =>
+  page.evaluate(() => {
+    Object.assign(window, { diracOldLoad: true });
+    window.sessionStorage.setItem('test.tileStates', '');
+    const note = () => {
+      const state = document
+        .querySelector('[data-testid="update-tab"]')
+        ?.getAttribute('data-state');
+      const seen = window.sessionStorage.getItem('test.tileStates') ?? '';
+      if (state && !seen.endsWith(state)) {
+        window.sessionStorage.setItem('test.tileStates', `${seen} ${state}`.trim());
+      }
+    };
+    note();
+    new MutationObserver(note).observe(document.body, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      attributeFilter: ['data-state'],
+    });
+  });
+const tileStates = (page) =>
+  page.evaluate(() => window.sessionStorage.getItem('test.tileStates')?.split(' '));
+const reloadedIntoB = (page) =>
+  page.waitForFunction(
+    () =>
+      !(/** @type {any} */ (window).diracOldLoad) &&
+      /** @type {any} */ (window).diracUpdateProbe === null,
+    undefined,
+    PATIENCE
+  );
+/** The first message reaching into the timeline's view, and how far below its top. */
+const topMessage = (page) =>
+  page.getByTestId('timeline').evaluate((scroll) => {
+    const top = scroll.getBoundingClientRect().top;
+    const row = [...scroll.querySelectorAll('[data-message-id]')].find(
+      (element) => element.getBoundingClientRect().bottom > top
+    );
+    return (
+      row && {
+        id: row.getAttribute('data-message-id'),
+        offset: row.getBoundingClientRect().top - top,
+      }
+    );
+  });
+
+try {
+  for (const [dir, version] of [
+    [a, versions[0]],
+    [b, versions[1]],
+  ]) {
+    execFileSync(process.execPath, [buildFixture, dir, version], { stdio: 'inherit' });
+  }
+  await cp(b, rawB, { recursive: true });
+  const bFiles = new Set(await readdir(join(b, 'assets')));
+  const lazyA = (await readdir(join(a, 'assets'))).find((file) => /^ReactPrism-.*\.js$/.test(file));
+  assert.ok(lazyA && !bFiles.has(lazyA), 'A and B must have different highlighter chunks');
+  await showBuild(a);
+  stop = await serveDist(serving, port);
+  await mergeAssets({ dir: a, origin: base, target: 'staging' });
+  await mergeAssets({ dir: b, origin: base, target: 'staging' });
+  if (shots) await mkdir(shots, { recursive: true });
+
+  const [me, second] = await Promise.all(
+    accounts.slice(0, 2).map((account) => device(homeserver, account))
+  );
+  browser = await chromium.launch();
+
+  for (const scheme of /** @type {const} */ (['light', 'dark'])) {
+    await showBuild(a);
+    const harbor = await me.createRoom({ name: 'Harbor Log', preset: 'public_chat' });
+    const railway = await me.createRoom({ name: 'Railway Journal', preset: 'public_chat' });
+    await second.join(harbor);
+    const notes = [];
+    for (let index = 1; index <= 40; index += 1) {
+      notes.push(await me.send(harbor, `Harbor note ${index}: the tide and the boats`));
+    }
+    const asked = notes[11];
+    const train = await me.send(railway, 'Train at seven');
+
+    const config = (context) =>
+      context.route(`${base}/config.json`, (route) =>
+        route.fulfill({
+          json: {
+            defaultHomeserver: 0,
+            homeserverList: [gate.url],
+            allowCustomHomeservers: false,
+            hashRouter: { enabled: true, basename: '/' },
+          },
+        })
+      );
+    const desktop = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      colorScheme: scheme,
+    });
+    const phone = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      colorScheme: scheme,
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36',
+    });
+    await config(desktop);
+    await config(phone);
+
+    const page = await desktop.newPage();
+    await prepare(page);
+    await keepLinkPreviewsOff(page);
+    await signIn(page, accounts[0]);
+    const peer = await desktop.newPage();
+    await prepare(peer);
+    await peer.goto(base);
+    await peer.getByTestId('home-tab').waitFor(PATIENCE);
+    const hand = await phone.newPage();
+    await prepare(hand);
+    await keepLinkPreviewsOff(hand);
+    await signIn(hand, accounts[1]);
+    const all = [page, peer, hand];
+    for (const each of all) {
+      await each.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
+    }
+
+    // The desktop tab reads older messages, answers one and attaches a file.
+    await page.bringToFront();
+    await page.locator(`[data-room-id="${harbor}"]`).first().click();
+    const timeline = page.getByTestId('timeline');
+    const askedRow = timeline.locator(`[data-message-id="${asked}"]`);
+    await eventually(async () => {
+      await timeline.evaluate((scroll) => scroll.scrollBy(0, -400));
+      return (await askedRow.count()) > 0 && (await askedRow.isVisible());
+    }, PATIENCE);
+    await askedRow.scrollIntoViewIfNeeded();
+    await timeline.evaluate((scroll) => scroll.scrollBy(0, 120));
+    await askedRow.hover();
+    await askedRow.getByRole('button', { name: 'Reply', exact: true }).click();
+    await page.getByRole('button', { name: 'Cancel reply' }).waitFor(PATIENCE);
+    const composer = page.locator('[data-editable-name="RoomInput"]');
+    await composer.click();
+    await page.keyboard.type('Half a sentence');
+    const chooser = page.waitForEvent('filechooser');
+    await page.getByRole('button', { name: 'Attach' }).click();
+    await (
+      await chooser
+    ).setFiles({ name: 'tide-chart.png', mimeType: 'image/png', buffer: png(48, [40, 120, 200]) });
+    await page.getByTestId('upload-board').getByText('tide-chart.png').waitFor(PATIENCE);
+    await page.waitForTimeout(500);
+    const reading = await topMessage(page);
+    assert.ok(reading?.id && reading.id !== notes.at(-1), 'the desktop tab reads older messages');
+
+    // The second tab edits a message.
+    await peer.bringToFront();
+    await peer.locator(`[data-room-id="${railway}"]`).first().click();
+    const trainRow = peer.getByTestId('timeline').locator(`[data-message-id="${train}"]`);
+    await trainRow.hover(PATIENCE);
+    await trainRow.getByRole('button', { name: 'Edit message' }).click();
+    const inline = peer.locator('[data-slate-editor]:not([data-editable-name])');
+    await inline.waitFor(PATIENCE);
+    await inline.click();
+    await peer.keyboard.press('End');
+    await peer.keyboard.type(' sharp');
+
+    // The phone has a draft in the room, then goes back to the list.
+    await hand.locator(`[data-room-id="${harbor}"]`).first().tap();
+    await hand.locator('[data-editable-name="RoomInput"]').tap();
+    await hand.keyboard.type('From the pier');
+    await hand.getByRole('button', { name: 'Back', exact: true }).first().tap();
+    await hand.getByTestId('home-tab').waitFor(PATIENCE);
+
+    for (const each of all) assert.equal(await tile(each).count(), 0, 'no tile before an update');
+    await page.bringToFront();
+    await shot(page, `desktop-${scheme}-0-before`);
+    await shot(hand, `phone-${scheme}-0-before`);
+
+    // A new build is deployed; this one's files are still served.
+    await showBuild(b);
+    await recheck(all);
+    for (const each of all) await tileState(each, 'available');
+    assert.deepEqual(await snapshot(page), {
+      version: versions[1],
+      assetsAvailable: true,
+      reloadRequired: false,
+    });
+    await shot(page, `desktop-${scheme}-1-available`);
+    await tooltip(page, 'Update Ready');
+    await page.getByText(`Dirac ${versions[1]} · Click to reload`).waitFor(PATIENCE);
+    await shot(page, `desktop-${scheme}-2-available-tooltip`);
+    await unhover(page);
+    await shot(hand, `phone-${scheme}-1-available`);
+    // Inside a room a phone shows no rail, and no tile.
+    await hand.locator(`[data-room-id="${harbor}"]`).first().tap();
+    await hand.getByTestId('timeline').waitFor(PATIENCE);
+    // The list is a drawer that slides away: the tile is out of sight.
+    await eventually(
+      () =>
+        tile(hand).evaluate((element) => {
+          const box = element.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          const y = box.top + box.height / 2;
+          return (
+            x < 0 || x > window.innerWidth || !element.contains(document.elementFromPoint(x, y))
+          );
+        }),
+      PATIENCE
+    );
+    await shot(hand, `phone-${scheme}-2-room-no-tile`);
+    await hand.getByRole('button', { name: 'Back', exact: true }).first().tap();
+    await tileState(hand, 'available');
+
+    // The deployment after it no longer serves this build's files.
+    await showBuild(rawB);
+    await recheck(all);
+    for (const each of all) await tileState(each, 'urgent');
+    await shot(page, `desktop-${scheme}-3-stale`);
+    await tooltip(page, 'Reload to Update');
+    await page.getByText(/parts of this version may stop loading/).waitFor(PATIENCE);
+    await shot(page, `desktop-${scheme}-4-stale-tooltip`);
+    await unhover(page);
+    await shot(hand, `phone-${scheme}-3-stale`);
+
+    // Code this build had not loaded yet fails to load in the second tab;
+    // every tab of the build hears it.
+    const source = 'const tide = 1;';
+    await me.sendEvent(railway, 'm.room.message', {
+      msgtype: 'm.text',
+      body: source,
+      format: 'org.matrix.custom.html',
+      formatted_body: `<pre><code class="language-javascript">${source}</code></pre>`,
+    });
+    await eventually(async () => (await snapshot(page))?.reloadRequired === true, PATIENCE);
+    await tooltip(page, 'Reload to Update');
+    await page.getByText(/Part of Dirac failed to load/).waitFor(PATIENCE);
+    await shot(page, `desktop-${scheme}-5-failed-tooltip`);
+    await unhover(page);
+
+    // The second tab is uploading a file too large for the send queue to
+    // keep across a reload (over 100 MiB): the homeserver's gate holds it.
+    gate.mode = 'hold';
+    const bigFile = join(root, 'timetable-scan.bin');
+    await writeFile(bigFile, randomBytes(101 * 1024 * 1024));
+    await peer.bringToFront();
+    const peerChooser = peer.waitForEvent('filechooser');
+    await peer.getByRole('button', { name: 'Attach' }).click();
+    await (await peerChooser).setFiles(bigFile);
+    await peer.getByText('timetable-scan.bin').first().waitFor(PATIENCE);
+    await peer.locator('[data-editable-name="RoomInput"]').click();
+    await peer.keyboard.type('Timetable scan');
+    await peer.keyboard.press('Enter');
+    await eventually(() => gate.holding === 1, PATIENCE);
+
+    // The click: every tab waits for the upload before any reloads, as the
+    // first tab on the new build takes over the backend they share.
+    await showBuild(b);
+    await mark(page);
+    await mark(peer);
+    await page.bringToFront();
+    await tile(page).click();
+    await tileState(page, 'waiting');
+    await tileState(peer, 'waiting');
+    await tooltip(page, 'Updating');
+    await page.getByText(/still being sent, then reloading/).waitFor(PATIENCE);
+    await shot(page, `desktop-${scheme}-6-waiting-for-upload`);
+    await unhover(page);
+    for (const each of [page, peer]) {
+      assert.equal(await each.evaluate(() => /** @type {any} */ (window).diracOldLoad), true);
+    }
+    gate.release('stand-in');
+    await reloadedIntoB(page);
+    await reloadedIntoB(peer);
+    assert.deepEqual(await tileStates(page), ['urgent', 'reloading', 'waiting']);
+    await eventually(
+      async () =>
+        (
+          await me.latest(railway, 20)
+        ).some(
+          (event) =>
+            event.content?.body === 'Timetable scan' ||
+            event.content?.filename === 'timetable-scan.bin'
+        ),
+      PATIENCE
+    );
+
+    // The room, the answer, the text, the file and the reading position.
+    await page.bringToFront();
+    const after = page.locator('[data-editable-name="RoomInput"]');
+    await after.getByText('Half a sentence').waitFor(PATIENCE);
+    await page.getByRole('button', { name: 'Cancel reply' }).waitFor(PATIENCE);
+    assert.equal(
+      await page.evaluate(() =>
+        document
+          .querySelector('[aria-label="Cancel reply"]')
+          ?.closest('div')
+          ?.textContent?.includes('Harbor note 12')
+      ),
+      true,
+      'the answer is to the same message'
+    );
+    await page.getByTestId('upload-board').getByText('tide-chart.png').waitFor(PATIENCE);
+    assert.ok(page.url().includes(encodeURIComponent(harbor)) || page.url().includes(harbor));
+    await eventually(async () => {
+      const now = await topMessage(page);
+      return now?.id === reading.id && Math.abs(now.offset - reading.offset) <= 4;
+    }, PATIENCE).catch(async () => {
+      throw new Error(
+        `reading ${JSON.stringify(reading)} came back as ${JSON.stringify(await topMessage(page))}`
+      );
+    });
+    await page.getByTestId('upload-board').getByText('tide-chart.png').waitFor(PATIENCE);
+    await shot(page, `desktop-${scheme}-7-after`);
+    assert.equal(await tile(page).count(), 0, 'no tile on the new build');
+
+    // The edit in the other tab is open again with what was typed.
+    const reopened = peer.locator('[data-slate-editor]:not([data-editable-name])');
+    await reopened.getByText('Train at seven sharp').waitFor(PATIENCE);
+
+    // The phone, a tab of another browser, reloads on its own tap.
+    assert.equal(await tile(hand).count(), 1, 'the phone was not told to reload');
+    await recheck([hand]);
+    await tileState(hand, 'available');
+    await mark(hand);
+    await tile(hand).tap();
+    await reloadedIntoB(hand);
+    assert.deepEqual(await tileStates(hand), ['available', 'reloading']);
+    await hand.getByTestId('home-tab').waitFor(PATIENCE);
+    assert.equal(await tile(hand).count(), 0);
+    await shot(hand, `phone-${scheme}-4-after`);
+    await hand.locator(`[data-room-id="${harbor}"]`).first().tap();
+    await hand
+      .locator('[data-editable-name="RoomInput"]')
+      .getByText('From the pier')
+      .waitFor(PATIENCE);
+    await shot(hand, `phone-${scheme}-5-draft-kept`);
+
+    // A tab left on the old build after another tab loaded the new one by
+    // itself (a new tab, a reload by hand) cannot go on: the new build took
+    // the backend over. Its card says so in the tile's words.
+    await showBuild(a);
+    const elsewhere = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      colorScheme: scheme,
+    });
+    await config(elsewhere);
+    const left = await elsewhere.newPage();
+    await prepare(left);
+    await signIn(left, accounts[0]);
+    await left.waitForFunction(() => /** @type {any} */ (window).diracUpdateProbe === null);
+    await left.locator(`[data-room-id="${railway}"]`).first().click();
+    await left.locator('[data-editable-name="RoomInput"]').click();
+    await left.keyboard.type('Kept through the card');
+    await showBuild(b);
+    const opened = await elsewhere.newPage();
+    await prepare(opened);
+    await opened.goto(base);
+    await opened.getByTestId('home-tab').waitFor(PATIENCE);
+    await left.bringToFront();
+    const card = left.getByTestId('backend-load-error');
+    await card.getByText('Update Ready').waitFor(PATIENCE);
+    await card.getByText(/Dirac was updated in another tab/).waitFor(PATIENCE);
+    await shot(left, `desktop-${scheme}-8-updated-in-another-tab`);
+    await mark(left);
+    await card.getByRole('button', { name: 'Reload' }).click();
+    await reloadedIntoB(left);
+    await left
+      .locator('[data-editable-name="RoomInput"]')
+      .getByText('Kept through the card')
+      .waitFor(PATIENCE);
+    await elsewhere.close();
+
+    await desktop.close();
+    await phone.close();
+    // The next round's lists show only its own rooms.
+    for (const roomId of [harbor, railway]) {
+      await me.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {});
+      await second.post(`/rooms/${encodeURIComponent(roomId)}/leave`, {}).catch(() => undefined);
+    }
+  }
+  console.log(
+    'web update tile: available, stale, failed, reloading; every tab reloads keeping drafts, reply, files, edit and position; phone; light and dark'
+  );
+} finally {
+  await browser?.close();
+  await stop?.();
+  gate.close();
+  await rm(root, { recursive: true, force: true });
+}

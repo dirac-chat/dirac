@@ -25,6 +25,7 @@ import { useSetting } from '../../state/hooks/settings';
 import { PerfProfiler } from '../../perf/PerfProbe';
 import { PanelErrorBoundary } from '../../components/error-boundary';
 import { useElementSizeObserver } from '../../hooks/useElementSizeObserver';
+import { carriedPositionIn } from '../../state/updateCarry';
 import { useAccount, useRetainStream } from '../../../backend/hooks';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
@@ -137,7 +138,13 @@ export function RoomView({
     threadRootId?: string;
     targetId?: string;
     liveHandoff?: TimelineLiveHandoff;
-  }>({ roomId, eventId, threadRootId });
+  }>(() => ({
+    roomId,
+    eventId,
+    threadRootId,
+    // After an update's reload, the room opens where the user was reading.
+    targetId: eventId || threadRootId ? undefined : carriedPositionIn(account, roomId),
+  }));
   const sameRoute =
     jump.roomId === roomId && jump.eventId === eventId && jump.threadRootId === threadRootId;
   if (!sameRoute) {

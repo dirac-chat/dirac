@@ -1,0 +1,70 @@
+import React, { useSyncExternalStore } from 'react';
+import { Icon, Icons, Spinner, Text } from 'folds';
+import { SidebarAvatar, SidebarItem, SidebarItemTooltip } from '../../../components/sidebar';
+import { reloadIntoUpdate, useWebUpdateAvailable } from '../../../state/webUpdate';
+import { reloadStage, subscribeReloading } from '../../../state/updateCarry';
+import { nativeHostAvailable } from '../../../../backend/tauriTransport';
+import * as css from './UpdateTab.css';
+import { UpdateTabState, updateTabWords } from './updateTabWords';
+
+/**
+ * The update tile at the bottom of the rail, above Search Messages: it
+ * appears once a newer version of the web client is deployed, and a click
+ * reloads every tab of the app into it, keeping the open room, the search,
+ * what was typed or attached, an edit and the reading position. The desktop
+ * and Android apps never show it: they update through their own updaters.
+ */
+export function UpdateTab() {
+  const update = useWebUpdateAvailable();
+  const stage = useSyncExternalStore(subscribeReloading, reloadStage);
+  // The apps never check the site for builds; this says so here too.
+  if (!update || nativeHostAvailable()) return null;
+
+  const failed = update.reloadRequired;
+  const urgent = failed || update.assetsAvailable === false;
+  const reloading = !!stage;
+  const state: UpdateTabState = stage || (urgent ? 'urgent' : 'available');
+  const { title, detail } = updateTabWords(state, update.version, failed);
+
+  return (
+    <SidebarItem
+      as="button"
+      type="button"
+      data-testid="update-tab"
+      data-state={state}
+      aria-label={`${title}. ${detail}`}
+      aria-busy={reloading || undefined}
+      aria-disabled={reloading || undefined}
+      onClick={reloadIntoUpdate}
+    >
+      <SidebarItemTooltip
+        tooltip={
+          <>
+            {title}
+            <Text as="span" size="T200" className={css.UpdateTooltipDetail}>
+              {detail}
+            </Text>
+          </>
+        }
+      >
+        {(triggerRef) => (
+          <SidebarAvatar
+            ref={triggerRef}
+            outlined
+            className={state === 'urgent' ? css.UpdateUrgentAvatar : undefined}
+          >
+            {reloading ? (
+              <Spinner variant="Success" fill="Solid" size="300" />
+            ) : (
+              <Icon
+                className={state === 'urgent' ? undefined : css.UpdateGlyph}
+                src={Icons.Download}
+                filled={state === 'urgent'}
+              />
+            )}
+          </SidebarAvatar>
+        )}
+      </SidebarItemTooltip>
+    </SidebarItem>
+  );
+}
