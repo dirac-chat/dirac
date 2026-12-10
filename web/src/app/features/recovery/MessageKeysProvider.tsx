@@ -12,7 +12,7 @@ import {
   useAccount,
   useSignIn,
   useStreamValue,
-  useSessionVerification,
+  useShownSessionVerification,
 } from '../../../backend/hooks';
 import { MessageKeysStatus, messageKeysStatus } from './messageKeys';
 
@@ -25,6 +25,11 @@ const acknowledgedFailures = new Map<string, string>();
 
 const MessageKeysContext = createContext<{
   status?: MessageKeysStatus;
+  /**
+   * `status` rests on this device's verification as last read, which is
+   * being checked again: shown, but nothing acts on it until this clears.
+   */
+  rechecking?: boolean;
   progress?: RestoreProgress;
   error?: string;
   partial?: PartialBackupRestore;
@@ -35,7 +40,11 @@ const MessageKeysContext = createContext<{
 export function MessageKeysProvider({ children }: { children: ReactNode }) {
   const account = useAccount();
   const signIn = useSignIn();
-  const session = useSessionVerification(account);
+  // What is shown keeps the last state through a recheck of this device's
+  // verification, with `rechecking` beside it; an answer that is worse
+  // replaces it at once.
+  const session = useShownSessionVerification(account);
+  const rechecking = session?.rechecking ?? false;
   const backup = useStreamValue('keyBackup', {}, account);
   const choice = useStreamValue('accountData', { type: KEY_BACKUP_EVENT }, account);
   const oldChoice = useStreamValue('accountData', { type: BACKUP_DISABLED_EVENT }, account);
@@ -70,13 +79,14 @@ export function MessageKeysProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       status: shown,
+      rechecking: shown !== undefined && rechecking,
       progress,
       error,
       partial,
       acknowledged: dismissed,
       acknowledge,
     }),
-    [shown, progress, error, partial, dismissed, acknowledge]
+    [shown, rechecking, progress, error, partial, dismissed, acknowledge]
   );
   return <MessageKeysContext.Provider value={value}>{children}</MessageKeysContext.Provider>;
 }

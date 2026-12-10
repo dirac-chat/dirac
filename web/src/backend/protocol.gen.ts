@@ -2727,6 +2727,13 @@ verified?: boolean,
  */
 verificationError: boolean,
 /**
+ * `verified` and `verification_error` are the last read of this
+ * sign-in, or none yet, and are being read again. They are shown, but
+ * nothing that acts on this device's verification may act on them
+ * until this clears.
+ */
+verificationChecking: boolean,
+/**
  * Where an identity reset this device started stands, from before its
  * keys go out until the user kept its new recovery key; none otherwise.
  */

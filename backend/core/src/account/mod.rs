@@ -248,9 +248,14 @@ pub(crate) struct Active {
     pub notifications: notifications::Feed,
     /// Told when a command changed the account's devices.
     pub devices_changed: tokio::sync::broadcast::Sender<()>,
-    /// The last device descriptions in this sign-in, across subscriptions.
-    /// Trust is always read again from the crypto store.
+    /// The last list of devices read in this sign-in, trust included,
+    /// across subscriptions: what a new `devices` subscription shows as
+    /// `Checking` until it has read the list again.
     pub device_descriptions: std::sync::Mutex<Vec<dirac_protocol::devices::Device>>,
+    /// The last read of this device's verification in this sign-in, across
+    /// subscriptions: what a new `session` subscription shows, marked as
+    /// being checked again, until its own read answers.
+    pub session_trust: std::sync::Mutex<session::SessionTrust>,
     /// The state events this device set, as the homeserver will send them.
     pub state_sent: tokio::sync::broadcast::Sender<(OwnedRoomId, serde_json::Value)>,
     /// The account data this device wrote and the homeserver took: room

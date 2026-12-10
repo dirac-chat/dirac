@@ -8,6 +8,7 @@ import {
   useStreamStatus,
   useStreamValue,
   useSessionVerification,
+  useShownSessionVerification,
 } from '../../../backend/hooks';
 import { EndedElsewhere, Verification } from '../../../backend/protocol.gen';
 import { RecoveryDialog } from '../recovery/RecoveryDialogs';
@@ -112,12 +113,18 @@ function OtherDeviceOutcome({
   const ready = useStreamStatus('devices', {}, account) === 'ready' && list?.status === 'ready';
   const row = ready ? list.devices.find((device) => device.deviceId === deviceId) : undefined;
   const sameKeys = deviceKey !== undefined && row?.ed25519Key === deviceKey;
+  // Decided only on a list read now; once a read list proved the device
+  // verified, a recheck of the list keeps saying so until the next read
+  // answers, and an answer that says otherwise replaces it at once.
+  const proven = ready ? !!row && sameKeys && deviceVerification(row) === true : undefined;
+  const [kept, setKept] = useState(false);
+  if (proven !== undefined && proven !== kept) setKept(proven);
   const [overdue, setOverdue] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setOverdue(true), OUTCOME_SETTLING_MS);
     return () => clearTimeout(timer);
   }, []);
-  if (row && sameKeys && deviceVerification(row) === true) {
+  if (proven ?? kept) {
     return (
       <>
         <b>{name}</b> is verified. It can now receive the keys to your encrypted messages.
@@ -144,8 +151,13 @@ export function DeviceVerification() {
   const account = useAccount();
   const verification = useStreamValue('verification', {}, account) ?? undefined;
   // A verified device asks one other device, from Settings > Devices.
+  // Who verifies whom, and Accept, rest on what is proven now; the end of a
+  // verification shows this device's verification as last read, also while
+  // it is checked again.
   const session = useSessionVerification(account);
   const verifiedHere = deviceVerification(session);
+  const shown = useShownSessionVerification(account);
+  const shownHere = deviceVerification(shown);
   const { status: messageKeys, progress, error: messageKeysError, partial } = useMessageKeys();
   const command = useCommand();
   const canScan = useCanScan();
@@ -289,15 +301,16 @@ export function DeviceVerification() {
   const verifiesOtherDevice =
     !otherUser && verifier?.verified === true && verifier.flowId === flowId;
   const checkingRole = !otherUser && verifiedHere === undefined;
+  const shownCheckingRole = !otherUser && shownHere === undefined;
   const waitingForTrust =
-    checkingRole ||
-    (!verifiedHere && (session?.identityReplaced || (!otherUser && !verifiesOtherDevice)));
+    shownCheckingRole ||
+    (!shownHere && (shown?.identityReplaced || (!otherUser && !verifiesOtherDevice)));
   const scannedCode = verification.scanned;
   const scannerOpen = scanning === flowId && phase === 'ready' && verification.canScan;
   const other = otherUser ?? otherDeviceLabel(verification);
   let waitingText: React.ReactNode = 'Waiting for this device to be verified…';
-  if (checkingRole) waitingText = verificationCheckDescription(session?.verificationError);
-  else if (session?.identityReplaced) waitingText = IDENTITY_REPLACED_NOTICE;
+  if (shownCheckingRole) waitingText = verificationCheckDescription(shown?.verificationError);
+  else if (shown?.identityReplaced) waitingText = IDENTITY_REPLACED_NOTICE;
   const dismiss = () => setDismissed(flowId);
   // Closing only takes the dialog out of sight: the verification goes on,
   // and Cancel or Decline end it.
@@ -615,7 +628,7 @@ export function DeviceVerification() {
               )}
             </Text>
           )}
-          {!otherUser && !verifiesOtherDevice && verifiedHere && progress && (
+          {!otherUser && !verifiesOtherDevice && shownHere && progress && (
             <BackupProgress {...progress} />
           )}
           <Button variant="Primary" onClick={dismiss}>

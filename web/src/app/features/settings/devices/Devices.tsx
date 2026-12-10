@@ -41,7 +41,7 @@ import {
   drawerAwareClickOutsideDeactivates,
 } from '../../../components/drawer/focusTrap';
 import { PopOut } from '../../../components/popout';
-import { UiaStep, useUia } from '../../../components/uia';
+import { UiaQuestion, UiaStep, useUia } from '../../../components/uia';
 import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { BreakWord } from '../../../styles/Text.css';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
@@ -54,11 +54,12 @@ import {
   useAccount,
   useCommand,
   useSessionVerification,
+  useShownSessionVerification,
   useSignIn,
   useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
-import { Device } from '../../../../backend/protocol.gen';
+import { Device, UiaAnswer } from '../../../../backend/protocol.gen';
 import { BackendError } from '../../../../backend/client';
 import { openExternalUrl, openExternalUrlOnceKnown } from '../../../utils/desktop';
 import {
@@ -109,6 +110,25 @@ function DeviceActiveTime({ ts }: { ts: number }) {
       </Text>
       {`${day} ${timeHourMinute(ts, hour24Clock, zone)}`}
     </Text>
+  );
+}
+
+/**
+ * Beside trust that is shown as last read while it is checked again: what
+ * acts on it waits for the answer.
+ */
+function RecheckingMark() {
+  return (
+    <Box
+      as="span"
+      alignItems="Center"
+      role="status"
+      aria-label="Checking again"
+      title="Checking again"
+      data-testid="trust-rechecking"
+    >
+      <Spinner size="50" variant="Secondary" />
+    </Box>
   );
 }
 
@@ -197,6 +217,13 @@ type DeviceTileProps = {
   /** Whether this device can verify the tile's device: it is verified itself. */
   canVerify?: boolean;
   /**
+   * Verify is shown but held: the trust it rests on is being checked again,
+   * and it waits for the answer.
+   */
+  verifyHeld?: boolean;
+  /** The trust shown is the last one read, and is being checked again. */
+  rechecking?: boolean;
+  /**
    * The identity provider's page that removes the device: Sign Out opens it
    * instead of picking the device.
    */
@@ -213,6 +240,8 @@ function DeviceTile({
   picked,
   onPick,
   canVerify,
+  verifyHeld = false,
+  rechecking = false,
   removeUrl,
   onRemoveAtProvider,
   signOutHeld,
@@ -266,6 +295,7 @@ function DeviceTile({
               gap="200"
               style={phone ? { flexWrap: 'wrap' } : undefined}
             >
+              {rechecking && (verified || unverified) && <RecheckingMark />}
               {verified && (
                 <Badge variant="Success" fill="Soft" radii="Pill" outlined>
                   <Text size="L400">Verified</Text>
@@ -280,9 +310,9 @@ function DeviceTile({
                 <Chip
                   variant="Primary"
                   radii="Pill"
-                  disabled={asking}
+                  disabled={asking || verifyHeld}
                   before={asking && <Spinner size="50" variant="Primary" fill="Solid" />}
-                  onClick={() => verify().catch(onActionError)}
+                  onClick={verifyHeld ? undefined : () => verify().catch(onActionError)}
                   data-testid="verify-device"
                 >
                   <Text size="B300">Verify</Text>
@@ -383,10 +413,31 @@ type SignOutBarProps = {
   onCancel: () => void;
   onActionError: (error: unknown) => void;
 };
-/** Signs the picked devices out, asking what the homeserver asks first. */
+/**
+ * Signs the picked devices out, asking what the homeserver asks first. It
+ * stays mounted while the list is checked again: a password being typed is
+ * kept, and an answer given while `held` waits for the hold to end (the
+ * homeserver's list read again, and the removal pages for these devices)
+ * before it is sent. The backend checks the list once more as it sends.
+ */
 function SignOutBar({ deviceIds, held, onDone, onCancel, onActionError }: SignOutBarProps) {
   const command = useCommand();
-  const { question, run } = useUia();
+  const { question: asked, run } = useUia();
+  const [waiting, setWaiting] = useState<{ question: UiaQuestion; answer: UiaAnswer }>();
+  const pending = waiting?.question === asked ? waiting : undefined;
+  useEffect(() => {
+    if (held || !pending) return;
+    setWaiting(undefined);
+    pending.question.answer(pending.answer);
+  }, [held, pending]);
+  const question: UiaQuestion | undefined = asked && {
+    ...asked,
+    busy: asked.busy || !!pending,
+    answer: (answer) => {
+      if (answer !== null && held) setWaiting({ question: asked, answer });
+      else asked.answer(answer);
+    },
+  };
   const active = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
@@ -409,7 +460,9 @@ function SignOutBar({ deviceIds, held, onDone, onCancel, onActionError }: SignOu
     failure = (error instanceof Error && error.message) || 'Unexpected Error!';
   }
   const giveUp = () => {
-    if (question && !question.busy) question.answer(null);
+    if (!asked || asked.busy) return;
+    setWaiting(undefined);
+    asked.answer(null);
   };
 
   return (
@@ -480,6 +533,11 @@ function SignOutBar({ deviceIds, held, onDone, onCancel, onActionError }: SignOu
           <Box style={{ padding: config.space.S400, paddingTop: 0 }} direction="Column">
             {question && (
               <UiaStep question={question} action="signs devices out" submit="Sign Out" />
+            )}
+            {pending && (
+              <Text size="T200" priority="300" data-testid="sign-out-waiting">
+                Checking your devices before signing out…
+              </Text>
             )}
           </Box>
         </Dialog>
@@ -634,7 +692,12 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
   const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const account = useAccount();
   const command = useCommand();
+  // Trust is shown as last read, with a mark while it is checked again
+  // (`shown`); every action that rests on it reads what is proven now
+  // (`session`, `listReady`) and is held until then.
+  const shown = useShownSessionVerification(account);
   const session = useSessionVerification(account);
+  const rechecking = shown?.rechecking ?? false;
   const { status, error: recoveryError, partial } = useMessageKeys();
   const list = useStreamValue('devices', {}, account);
   const listStreamReady = useStreamStatus('devices', {}, account) === 'ready';
@@ -658,7 +721,6 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
     [devices]
   );
   const {
-    generation,
     management,
     signOutHeld,
     failed: managementFailed,
@@ -717,23 +779,26 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
     [command, retryManagement]
   );
 
+  // What acts: proven now.
   const need = recoveryNeed(session);
   const verified = deviceVerification(session);
-  const messageKeys = status ?? (verified && partial ? 'failed' : undefined);
-  const verificationFailed = session?.verificationError;
-  const currentRowProof = verified === true && listReady ? current?.verified : undefined;
+  // What is shown: the last read. A button for it is held while it is
+  // checked again; when the answer differs, the page changes with it.
+  const shownNeed = recoveryNeed(shown);
+  const shownVerified = deviceVerification(shown);
+  const messageKeys = status ?? (shownVerified && partial ? 'failed' : undefined);
+  const verificationFailed = shown?.verificationError;
+  const currentRowProof = shownVerified === true ? current?.verified : undefined;
   const verificationErrors = [
     unavailable,
     listFailed && 'Unexpected Error!',
     verificationFailed && verificationCheckDescription(true),
-    listReady &&
-      devices.some((device) => device.verificationError) &&
-      'Could not load device keys.',
+    devices.some((device) => device.verificationError) && 'Could not load device keys.',
   ]
     .filter(Boolean)
     .join(' ');
-  const knownTrustLabel = verified ? 'Verified' : 'Unverified';
-  const knownTrustVariant = verified ? 'Success' : 'Critical';
+  const knownTrustLabel = shownVerified ? 'Verified' : 'Unverified';
+  const knownTrustVariant = shownVerified ? 'Success' : 'Critical';
   const keysNeedHelp = messageKeys === 'stalled' || messageKeys === 'failed';
 
   return (
@@ -760,6 +825,7 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                 data-testid="device-security"
                 data-recovery={session?.recovery}
                 data-keys={messageKeys}
+                data-rechecking={rechecking || undefined}
               >
                 <Text size="L400">Security</Text>
                 <SequenceCard
@@ -773,26 +839,29 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                     title="Device Verification"
                     description={
                       verificationErrors ||
-                      (verified && messageKeysDescription(messageKeys, recoveryError, partial)) ||
-                      (need === 'damaged' && (
+                      (shownVerified &&
+                        messageKeysDescription(messageKeys, recoveryError, partial)) ||
+                      (shownNeed === 'damaged' && (
                         <span data-testid="identity-damaged">{DAMAGED_IDENTITY_NOTICE}</span>
                       )) ||
-                      (session?.identityReplaced &&
+                      (shown?.identityReplaced &&
                         'Your identity was reset on another device. Verify this device again.') ||
-                      (verified === false
+                      (shownVerified === false
                         ? 'Verify this device to read your encrypted messages on it.'
                         : verificationCheckDescription())
                     }
                     after={
                       <Box gap="200" alignItems="Center" wrap={phone ? 'Wrap' : undefined}>
+                        {rechecking && shownVerified !== undefined && <RecheckingMark />}
                         <Badge
-                          variant={verified === undefined ? 'Secondary' : knownTrustVariant}
+                          variant={shownVerified === undefined ? 'Secondary' : knownTrustVariant}
                           fill="Soft"
                           radii="Pill"
                           outlined
+                          data-testid="device-verification-badge"
                         >
                           <Text size="L400">
-                            {verified === undefined ? 'Unknown' : knownTrustLabel}
+                            {shownVerified === undefined ? 'Unknown' : knownTrustLabel}
                           </Text>
                         </Badge>
                         {listFailed && (
@@ -806,17 +875,22 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                             <Text size="B300">Try Again</Text>
                           </Button>
                         )}
-                        {need && !verificationFailed && (
+                        {shownNeed && !verificationFailed && (
                           <Button
                             size="300"
                             radii="300"
-                            variant={need === 'setup' ? 'Secondary' : 'Critical'}
+                            variant={shownNeed === 'setup' ? 'Secondary' : 'Critical'}
                             fill="Soft"
-                            onClick={() => setDialog(need === 'damaged' ? 'damagedReset' : need)}
+                            // Held until the need is proven again: it opens
+                            // only for the need as it is now.
+                            disabled={need !== shownNeed}
+                            onClick={() => {
+                              if (need) setDialog(need === 'damaged' ? 'damagedReset' : need);
+                            }}
                           >
                             <Text size="B300">
-                              {(need === 'setup' && 'Set Up Recovery') ||
-                                (need === 'damaged' && 'Reset') ||
+                              {(shownNeed === 'setup' && 'Set Up Recovery') ||
+                                (shownNeed === 'damaged' && 'Reset') ||
                                 'Verify'}
                             </Text>
                           </Button>
@@ -855,11 +929,12 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                   <DeviceTile
                     device={{
                       ...current,
-                      verified: verified === false ? false : currentRowProof,
+                      verified: shownVerified === false ? false : currentRowProof,
                       verificationError:
-                        verified !== false &&
-                        (Boolean(verificationFailed) || (listReady && current.verificationError)),
+                        shownVerified !== false &&
+                        (Boolean(verificationFailed) || current.verificationError),
                     }}
+                    rechecking={rechecking || !listReady}
                     actionsHeld={!listReady}
                     onActionError={reportActionError}
                   />
@@ -915,12 +990,12 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                   {others.map((device) => (
                     <DeviceTile
                       key={device.deviceId}
-                      device={
-                        listReady ? device : { ...device, verified: undefined, hasKeys: undefined }
-                      }
+                      device={device}
                       picked={pickedIds.includes(device.deviceId)}
                       onPick={togglePick}
-                      canVerify={listReady && verified === true}
+                      canVerify={shownVerified === true}
+                      verifyHeld={!listReady || verified !== true}
+                      rechecking={!listReady || rechecking}
                       actionsHeld={!listReady}
                       onActionError={reportActionError}
                       removeUrl={management?.remove[device.deviceId]}
@@ -953,7 +1028,10 @@ function DevicesForSignIn({ requestClose }: DevicesProps) {
                   )}
                   {pickedIds.length > 0 && (
                     <SignOutBar
-                      key={JSON.stringify([generation, signOutHeld, pickedIds.slice().sort()])}
+                      // The confirmation belongs to this selection: picking
+                      // or a real removal starts it over. A recheck of the
+                      // list holds it (`held`) and never remounts it.
+                      key={pickedIds.slice().sort().join(' ')}
                       deviceIds={pickedIds}
                       held={signOutHeld}
                       onDone={clearPicked}

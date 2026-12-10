@@ -6,7 +6,7 @@ import { onSignInsChanged } from '../../../state/signIns';
 import * as railCss from './AccountRail.css';
 import {
   useAccount,
-  useSessionVerification,
+  useShownSessionVerification,
   useStreamStatus,
   useStreamValue,
 } from '../../../../backend/hooks';
@@ -201,7 +201,9 @@ function UnverifiedOthersTab({ account }: { account: string | undefined }) {
  */
 export function UnverifiedTab() {
   const account = useAccount();
-  const session = useSessionVerification(account);
+  // The shield shows this device's verification as last read, also while it
+  // is checked again; the dialogs it opens act only on what is proven now.
+  const session = useShownSessionVerification(account);
   const current = recoveryNeed(session);
   const verified = deviceVerification(session);
   const { status: keys, acknowledged } = useMessageKeys();
@@ -338,7 +340,9 @@ export function AccountShieldMark({
 }
 
 function BackgroundAccountShield({ account, onClick }: { account: string; onClick: () => void }) {
-  const session = useSessionVerification(account);
+  // Shown as last read, also while it is checked again: it only opens the
+  // account.
+  const session = useShownSessionVerification(account);
   const current = recoveryNeed(session);
   const checking = deviceVerification(session) === undefined;
   const settled = useSettled(account, checking || current === 'unverified');

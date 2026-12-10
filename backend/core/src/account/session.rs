@@ -204,7 +204,11 @@ impl Active {
             .map(|_| false))
     }
 
-    fn session(&self, verified: Option<bool>, verification_error: bool) -> Session {
+    fn session(&self, trust: SessionTrust, verification_checking: bool) -> Session {
+        let SessionTrust {
+            verified,
+            error: verification_error,
+        } = trust;
         let (sync, sync_error) = sync_state(
             &self.sync.state().get(),
             self.ended.get(),
@@ -244,6 +248,7 @@ impl Active {
             recovery,
             verified,
             verification_error,
+            verification_checking,
             reset_progress: reset.map(|(progress, _)| progress),
             reset_id: reset.map(|(_, id)| id),
             identity_replaced: self.identity_replaced.get(),
@@ -328,7 +333,24 @@ impl Active {
         ]);
         // Opening the client only needs the session and room list. Neither
         // their first snapshot nor their updates should wait for crypto.
-        let mut last = self.session(None, false);
+        // Until this subscription's own read answers, it shows the last
+        // read of this sign-in, marked as being checked again: a new
+        // subscription (a reconnect, a lost message) never blanks what the
+        // user was shown. What acts on it waits for `verification_checking`
+        // to clear, and the backend's own decisions read the proof anew
+        // (`own_device_verified()`).
+        // A read that does not answer within `RECHECK_BOUND` is shown as one
+        // that failed ("Could not check…"), and asked again: the last read
+        // is never shown as being checked for ever.
+        let kept = || *self.session_trust.lock().unwrap();
+        let unchecked = SessionTrust {
+            verified: None,
+            error: true,
+        };
+        let checking_until = matrix_sdk::ruma::time::Instant::now() + RECHECK_BOUND;
+        let overdue =
+            || checking_until.saturating_duration_since(matrix_sdk::ruma::time::Instant::now());
+        let mut last = self.session(kept(), true);
         emitter.snap(&last);
         let trust_changes = self.device_trust_changes();
         tokio::pin!(trust_changes);
@@ -339,11 +361,19 @@ impl Active {
                     if change.is_none() {
                         return Ok(());
                     }
-                    let session = self.session(None, false);
+                    let session = if last.verification_checking {
+                        self.session(kept(), true)
+                    } else {
+                        self.session(unchecked, false)
+                    };
                     if last != session {
                         emitter.snap(&session);
                         last = session;
                     }
+                }
+                () = sleep(overdue()), if last.verification_checking => {
+                    last = self.session(unchecked, false);
+                    emitter.snap(&last);
                 }
             }
         };
@@ -356,16 +386,30 @@ impl Active {
                     if let Err(error) = &trust {
                         tracing::debug!(%error, "could not read this device's verification");
                     }
-                    let (verified, verification_error) = verification_read(trust);
-                    let session = self.session(verified, verification_error);
+                    let trust = self.keep_trust(verification_read(trust));
+                    let session = self.session(trust, false);
                     if last != session {
                         emitter.snap(&session);
                         last = session;
                     }
                     tokio::select! {
                         change = changes.next() => change,
-                        () = sleep(Duration::from_secs(5)), if verification_error => Some(false),
+                        () = sleep(Duration::from_secs(5)), if trust.error => Some(false),
                     }
+                }
+                // The read did not answer in time: shown as failed, and
+                // asked again (every five seconds while it fails).
+                () = sleep(if last.verification_checking {
+                    overdue()
+                } else {
+                    Duration::from_secs(5)
+                }), if last.verification_checking || last.verification_error => {
+                    if last.verification_checking {
+                        let session = self.session(unchecked, false);
+                        emitter.snap(&session);
+                        last = session;
+                    }
+                    Some(false)
                 }
             };
             let Some(changed_trust) = change else {
@@ -374,12 +418,16 @@ impl Active {
             // A change that may move the proof has it read again before the
             // session is published: published unknown in between, it turned
             // what depends on this device being verified off and on again.
-            let (verified, error) = if changed_trust {
-                verification_read(read_trust().await)
+            let session = if changed_trust {
+                let trust = self.keep_trust(verification_read(read_trust().await));
+                self.session(trust, false)
             } else {
-                (last.verified, last.verification_error)
+                let trust = SessionTrust {
+                    verified: last.verified,
+                    error: last.verification_error,
+                };
+                self.session(trust, last.verification_checking)
             };
-            let session = self.session(verified, error);
             if last != session {
                 emitter.snap(&session);
                 last = session;
@@ -421,10 +469,41 @@ impl std::fmt::Display for TrustUnread {
     }
 }
 
-fn verification_read<E>(proof: std::result::Result<Option<bool>, E>) -> (Option<bool>, bool) {
+fn verification_read<E>(proof: std::result::Result<Option<bool>, E>) -> SessionTrust {
     match proof {
-        Ok(proof) => (proof, false),
-        Err(_) => (None, true),
+        Ok(verified) => SessionTrust {
+            verified,
+            error: false,
+        },
+        Err(_) => SessionTrust {
+            verified: None,
+            error: true,
+        },
+    }
+}
+
+/// How long a subscription shows the last read of this device's
+/// verification as being checked again before it says it could not check.
+#[cfg(not(test))]
+const RECHECK_BOUND: Duration = Duration::from_secs(30);
+#[cfg(test)]
+const RECHECK_BOUND: Duration = Duration::from_secs(2);
+
+/// A read of this device's verification, as the `session` stream publishes
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SessionTrust {
+    pub verified: Option<bool>,
+    /// The read failed.
+    pub error: bool,
+}
+
+impl Active {
+    /// Keeps a read of this device's verification as the last one of this
+    /// sign-in, for the next subscription to show until it reads its own.
+    fn keep_trust(&self, trust: SessionTrust) -> SessionTrust {
+        *self.session_trust.lock().unwrap() = trust;
+        trust
     }
 }
 
@@ -922,6 +1001,82 @@ mod tests {
         active.identity_replaced.set(true);
         next(true).await;
         stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new subscription (a reconnect, a lost message) shows the last read
+    /// of this device's verification, marked as being checked again, until
+    /// its own read answers: never unknown in between.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_subscription_shows_the_last_verification_while_it_rechecks() {
+        use dirac_protocol::Down;
+
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let subscribe = |read: Option<bool>| {
+            let (sender, snapshots) = mpsc::unbounded_channel();
+            let connection = crate::conn::Connection::new(Arc::new(move |message| {
+                let _ = sender.send(message);
+            }));
+            let active = active.clone();
+            let stream = tokio::spawn(async move {
+                let emitter = Emitter::new(connection, 1);
+                match read {
+                    Some(proof) => {
+                        active
+                            .session_stream_with(&emitter, || std::future::ready(Ok(Some(proof))))
+                            .await
+                    }
+                    None => {
+                        active
+                            .session_stream_with(&emitter, std::future::pending)
+                            .await
+                    }
+                }
+            });
+            (stream, snapshots)
+        };
+        let next = async |snapshots: &mut mpsc::UnboundedReceiver<Down>,
+                          done: &dyn Fn(&Session) -> bool| {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(message) = snapshots.recv().await {
+                    if let Down::Snap { data, .. } = message {
+                        let got: Session =
+                            serde_json::from_value(data).expect("a session snapshot");
+                        if done(&got) {
+                            return got;
+                        }
+                    }
+                }
+                panic!("the session stream ended")
+            })
+            .await
+            .expect("a session snapshot in time")
+        };
+        // First ever: nothing known, being checked.
+        let (first, mut snapshots) = subscribe(Some(true));
+        let unknown = next(&mut snapshots, &|_| true).await;
+        assert_eq!(unknown.verified, None);
+        assert!(unknown.verification_checking);
+        let read = next(&mut snapshots, &|got| !got.verification_checking).await;
+        assert_eq!(read.verified, Some(true));
+        first.abort();
+        // Subscribed again, with a read that has not answered: the last one.
+        let (second, mut snapshots) = subscribe(None);
+        let kept = next(&mut snapshots, &|_| true).await;
+        assert_eq!(kept.verified, Some(true));
+        assert!(kept.verification_checking);
+        active.identity_replaced.set(true);
+        let changed = next(&mut snapshots, &|got| got.identity_replaced).await;
+        assert_eq!(changed.verified, Some(true));
+        assert!(changed.verification_checking);
+        // The read never answers: past the bound it is shown as one that
+        // failed, never as the last read checked for ever.
+        let unchecked = next(&mut snapshots, &|got| !got.verification_checking).await;
+        assert_eq!(unchecked.verified, None);
+        assert!(unchecked.verification_error);
+        second.abort();
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

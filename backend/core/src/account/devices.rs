@@ -217,11 +217,13 @@ impl Active {
             }),
         ]);
 
+        // The last list of this sign-in, trust included, marked `Checking`
+        // until it is read again: a new subscription never blanks what the
+        // user was shown, and nothing acts on a row's trust before `Ready`.
         let mut snapshot = DeviceList {
             devices: self.device_descriptions.lock().unwrap().clone(),
             ..Default::default()
         };
-        clear_device_trust(&mut snapshot.devices);
         emitter.snap(&snapshot);
         let mut backoff = RETRY;
         let mut ingest = false;
@@ -268,9 +270,10 @@ impl Active {
             };
             match change {
                 None => return Ok(()),
+                // A change that may move trust holds what acts on it until
+                // the list is read again; the rows keep their last trust.
                 Some(true) if snapshot.status != DeviceListStatus::Checking => {
                     snapshot.status = DeviceListStatus::Checking;
-                    clear_device_trust(&mut snapshot.devices);
                     emitter.snap(&snapshot);
                 }
                 Some(_) => {}
@@ -286,20 +289,21 @@ impl Active {
     ) {
         let next = match result {
             Ok(updated) => {
-                let mut descriptions = self.device_descriptions.lock().unwrap();
-                descriptions.clone_from(&updated);
-                clear_device_trust(&mut descriptions);
+                self.device_descriptions
+                    .lock()
+                    .unwrap()
+                    .clone_from(&updated);
                 DeviceList {
                     devices: updated,
                     status: DeviceListStatus::Ready,
                 }
             }
+            // The failure shows beside the last rows, which stay as they
+            // were; nothing acts on them until a read succeeds.
             Err(error) => {
                 tracing::debug!(%error.message, "could not list the devices");
-                let mut devices = snapshot.devices.clone();
-                clear_device_trust(&mut devices);
                 DeviceList {
-                    devices,
+                    devices: snapshot.devices.clone(),
                     status: DeviceListStatus::Error,
                 }
             }
@@ -475,16 +479,6 @@ fn require_listed<'a>(
         }
     }
     Ok(())
-}
-
-fn clear_device_trust(devices: &mut [Device]) {
-    for device in devices {
-        device.has_keys = None;
-        device.verified = None;
-        device.ed25519_key = None;
-        device.verification_error = false;
-        device.keys_changed = false;
-    }
 }
 
 /// How soon a failed or unresolved read of the list or its keys is tried
@@ -1131,8 +1125,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        Device, RowTrust, Served, ServedRow, StoredDevice, StoredIdentity, clear_device_trust,
-        provider, require_listed, row_trust, served_key_is,
+        Device, RowTrust, Served, ServedRow, StoredDevice, StoredIdentity, provider,
+        require_listed, row_trust, served_key_is,
     };
 
     const A: (&str, &str) = ("master-a", "ssk-a");
@@ -1416,10 +1410,26 @@ mod tests {
         assert_eq!(row_trust(now(), Ok(&phone), Ok(&a), true), UNRESOLVED);
     }
 
-    #[test]
-    fn a_stale_list_retains_descriptions_without_obsolete_proof() {
-        let mut devices = [Device {
-            device_id: "DEVICE".into(),
+    /// A new subscription, and a list that cannot be read again, show the
+    /// last rows of the sign-in with their trust, as `Checking` and then
+    /// `Error`: never blanked to unknown while trust is read again.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_recheck_keeps_the_last_trust_shown() {
+        use std::{sync::Arc, time::Duration};
+
+        use dirac_protocol::{
+            Down,
+            devices::{DeviceList, DeviceListStatus},
+        };
+        use tokio::sync::mpsc;
+
+        use crate::conn::{Connection, Emitter};
+
+        // The homeserver does not answer the list: every read fails.
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        let known = Device {
+            device_id: "PHONE".into(),
             display_name: Some("Phone".into()),
             last_seen_ts: None,
             last_seen_ip: None,
@@ -1428,13 +1438,40 @@ mod tests {
             verified: Some(true),
             ed25519_key: Some("PHONEKEY".into()),
             verification_error: false,
-            keys_changed: true,
-        }];
-        clear_device_trust(&mut devices);
-        assert_eq!(devices[0].display_name.as_deref(), Some("Phone"));
-        assert_eq!(devices[0].has_keys, None);
-        assert_eq!(devices[0].verified, None);
-        assert!(!devices[0].keys_changed);
+            keys_changed: false,
+        };
+        *active.device_descriptions.lock().unwrap() = vec![known.clone()];
+        let (sender, mut snapshots) = mpsc::unbounded_channel();
+        let connection = Connection::new(Arc::new(move |message| {
+            let _ = sender.send(message);
+        }));
+        let stream = tokio::spawn({
+            let active = active.clone();
+            async move {
+                let emitter = Emitter::new(connection, 1);
+                active.devices_stream(&emitter).await
+            }
+        });
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    if let Some(Down::Snap { data, .. }) = snapshots.recv().await {
+                        return serde_json::from_value::<DeviceList>(data).expect("a device list");
+                    }
+                }
+            })
+            .await
+            .expect("a device list in time")
+        };
+        let first = next().await;
+        assert_eq!(first.status, DeviceListStatus::Checking);
+        assert_eq!(first.devices, vec![known.clone()]);
+        let failed = next().await;
+        assert_eq!(failed.status, DeviceListStatus::Error);
+        assert_eq!(failed.devices, vec![known]);
+        stream.abort();
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

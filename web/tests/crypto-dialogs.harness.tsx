@@ -17,6 +17,7 @@ import {
   DeleteMessageBackup,
   FinishReset,
   MessageKeysDialog,
+  SetUpRecovery,
   ResetProgressNotice,
   VerifyWithRecovery,
 } from '../src/app/features/recovery/RecoveryDialogs';
@@ -60,6 +61,7 @@ const baseSession: Session = {
   recovery: 'enabled',
   verified: true,
   verificationError: false,
+  verificationChecking: false,
   identityReplaced: false,
   identityDamaged: false,
   identityMissing: false,
@@ -100,6 +102,7 @@ backend.handle('crypto.keepRecoveryKey', () => hold('crypto.keepRecoveryKey'));
 backend.handle('crypto.backupDeletionPlan', () => hold('crypto.backupDeletionPlan'));
 backend.handle('crypto.deleteBackup', () => hold('crypto.deleteBackup'));
 backend.handle('crypto.restoreBackup', () => hold('crypto.restoreBackup'));
+backend.handle('crypto.enableRecovery', () => hold('crypto.enableRecovery'));
 
 // The Devices page: this device and two others, a backup in use, and the
 // identity provider's pages the suite sets (none at first).
@@ -289,6 +292,9 @@ function Page() {
         <Closable>{(close) => <MessageKeysDialog onClose={close} openDevices={close} />}</Closable>
       </MessageKeysProvider>
     );
+  }
+  if (view === 'set-up-recovery') {
+    return <Closable>{(close) => <SetUpRecovery onClose={close} />}</Closable>;
   }
   if (view === 'verify-with-recovery') {
     return <Closable>{(close) => <VerifyWithRecovery onClose={close} />}</Closable>;

@@ -307,6 +307,9 @@ export class MockBackend {
   /** How many command answers have reached the page. */
   answered = 0;
 
+  /** What the page answered to the questions it was asked, in order. */
+  readonly replies: unknown[] = [];
+
   /** Files the page staged, by the reference it got. */
   readonly staged = new Map<string, Blob>();
 
@@ -534,6 +537,9 @@ export class MockBackend {
         fixture.begin(sub);
         break;
       }
+      case 'answer':
+        this.replies.push(up.result);
+        break;
       case 'unsub': {
         const open = this.subscriptions.get(up.id);
         if (!open) break;
@@ -625,6 +631,7 @@ export type MockBackendView = {
   calls: () => Call[];
   unhandled: () => string[];
   answered: () => number;
+  replies: () => unknown[];
 };
 
 declare global {
@@ -639,6 +646,7 @@ export const exposeMockBackend = (backend: MockBackend): void => {
     calls: () => JSON.parse(JSON.stringify(backend.calls)),
     unhandled: () => backend.unhandled.slice(),
     answered: () => backend.answered,
+    replies: () => JSON.parse(JSON.stringify(backend.replies)),
   };
   window.mockBackend = view;
 };

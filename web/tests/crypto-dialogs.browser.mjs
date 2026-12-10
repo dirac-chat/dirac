@@ -390,6 +390,24 @@ try {
     window.cryptoDialogs.device('OTHERDEVICE', { ed25519Key: 'OTHERKEY' })
   );
   await claim.waitFor(PATIENCE);
+  // The list read again keeps the claim until it answers, in every frame.
+  await verifier.evaluate(() => window.cryptoDialogs.gap('devices'));
+  for (let frame = 0; frame < 10; frame += 1) {
+    assert.ok(await claim.isVisible(), 'the claim stays while the list is read again');
+    // eslint-disable-next-line no-await-in-loop
+    await verifier.waitForTimeout(50);
+  }
+  await verifier.evaluate(() => window.cryptoDialogs.resume('devices'));
+  await verifier.evaluate(() => window.cryptoDialogs.devicesStatus('checking'));
+  await verifier.waitForTimeout(300);
+  assert.ok(await claim.isVisible(), 'the claim stays while trust is checked again');
+  // An answer that is worse replaces it at once.
+  await verifier.evaluate(() => {
+    window.cryptoDialogs.device('OTHERDEVICE', { verified: false });
+    window.cryptoDialogs.devicesStatus('ready');
+  });
+  await claim.waitFor({ state: 'detached', ...PATIENCE });
+  await verifier.getByText('is verified…', { exact: false }).waitFor(PATIENCE);
 
   // A row that stays unverified under the compared keys, or a device that
   // has no keys at all, does not leave the end checking for ever.
@@ -552,7 +570,9 @@ try {
   assert.ok(await phone.getByTestId('remove-at-provider').isDisabled());
   assert.ok(await phone.getByRole('button', { name: 'Rename' }).isDisabled());
   assert.ok(await rename.isDisabled(), 'the already open rename cannot submit');
-  assert.equal(await phone.getByText('Verified', { exact: true }).count(), 0);
+  // The badge stays as last read, marked, beside the error.
+  assert.ok(await phone.getByText('Verified', { exact: true }).isVisible());
+  assert.ok(await phone.getByTestId('trust-rechecking').isVisible());
   await devices.getByTestId('device-security').getByRole('button', { name: 'Try Again' }).click();
   await phone.locator('[data-testid="remove-at-provider"]:enabled').waitFor(PATIENCE);
   assert.ok(await rename.isEnabled());
@@ -654,27 +674,89 @@ try {
   assert.ok(await otherRow.getByTestId('sign-out-device').isVisible());
   await interrupted.evaluate(() => window.cryptoDialogs.device('PHONE', { keysChanged: false }));
   await keysChanged.waitFor({ state: 'detached', ...PATIENCE });
+  // A recheck shows trust as last read, with a mark beside it, and holds
+  // every action that rests on it until the answer: no frame shows it blank.
+  const securityBadge = interruptedSecurity.getByTestId('device-verification-badge');
+  const otherBadge = otherRow.getByText('Unverified', { exact: true });
+  const rechecking = (row) => row.getByTestId('trust-rechecking');
+  const neverBlank = async (what) => {
+    for (let frame = 0; frame < 10; frame += 1) {
+      assert.ok(await currentBadge.isVisible(), `${what}: this device's row lost its badge`);
+      assert.ok(await otherBadge.isVisible(), `${what}: the other device lost its badge`);
+      assert.equal(await securityBadge.innerText(), 'Verified', `${what}: the badge changed`);
+      // eslint-disable-next-line no-await-in-loop
+      await interrupted.waitForTimeout(50);
+    }
+  };
   await interrupted.evaluate(() => window.cryptoDialogs.gap('devices'));
-  await currentBadge.waitFor({ state: 'detached', ...PATIENCE });
+  await rechecking(currentRow).waitFor(PATIENCE);
+  await neverBlank('devices rechecked');
   assert.ok(await currentRow.getByText('This laptop').isVisible());
   assert.ok(await otherRow.getByText('Device PHONE').isVisible());
   assert.ok(await otherRow.getByRole('button', { name: 'Rename' }).isDisabled());
-  assert.equal(await verifyOther.count(), 0);
+  assert.ok(await verifyOther.isDisabled(), 'Verify waits for the list read again');
   await interrupted.evaluate(() => window.cryptoDialogs.resume('devices'));
-  await currentBadge.waitFor(PATIENCE);
-  await verifyOther.waitFor(PATIENCE);
+  await rechecking(currentRow).waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(await verifyOther.isEnabled());
   await interrupted.evaluate(() => window.cryptoDialogs.gap('session'));
-  await interruptedSecurity.getByText('Checking this device’s verification.').waitFor(PATIENCE);
-  assert.equal(await currentBadge.count(), 0);
-  assert.equal(await verifyOther.count(), 0);
+  await rechecking(interruptedSecurity).waitFor(PATIENCE);
+  await neverBlank('session rechecked');
+  assert.equal(
+    await interruptedSecurity.getByText('Checking this device’s verification.').count(),
+    0
+  );
+  assert.ok(await verifyOther.isDisabled(), 'Verify waits for this device read again');
   await interrupted.evaluate(() => window.cryptoDialogs.resume('session'));
-  await currentBadge.waitFor(PATIENCE);
+  await rechecking(interruptedSecurity).waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(await verifyOther.isEnabled());
+  // The backend reads this device's verification again (a new subscription
+  // after a reconnect): the last read stays, marked, and Verify waits.
+  await interrupted.evaluate(() => window.cryptoDialogs.session({ verificationChecking: true }));
+  await rechecking(interruptedSecurity).waitFor(PATIENCE);
+  await neverBlank('verification read again');
+  assert.ok(await verifyOther.isDisabled());
+  await interrupted.evaluate(() => window.cryptoDialogs.session({ verificationChecking: false }));
+  await rechecking(interruptedSecurity).waitFor({ state: 'detached', ...PATIENCE });
+  assert.ok(await verifyOther.isEnabled());
+
+  // An open password confirmation outlives a recheck of the list with what
+  // was typed, and its answer waits for the list read again.
+  await otherRow.getByText('Sign Out', { exact: true }).click(PATIENCE);
+  const interruptedBar = interrupted.getByTestId('sign-out-bar');
+  await interruptedBar.getByRole('button', { name: 'Sign Out' }).click(PATIENCE);
+  const password = interrupted.getByTestId('devices-password');
+  await password.waitFor(PATIENCE);
+  const passwordInput = password.locator('input[name="passwordInput"]');
+  await passwordInput.fill('a throwaway password');
+  await interrupted.evaluate(() => window.cryptoDialogs.devicesStatus('checking'));
+  await rechecking(otherRow).waitFor(PATIENCE);
+  assert.ok(await password.isVisible(), 'the confirmation stays open through a recheck');
+  assert.equal(await passwordInput.inputValue(), 'a throwaway password');
+  await password.getByRole('button', { name: 'Sign Out' }).click(PATIENCE);
+  await password.getByTestId('sign-out-waiting').waitFor(PATIENCE);
+  await interrupted.waitForTimeout(300);
+  assert.deepEqual(await interrupted.evaluate(() => window.mockBackend.replies()), []);
+  await interrupted.evaluate(() => window.cryptoDialogs.devicesStatus('ready'));
+  await interrupted.waitForFunction(
+    () => window.mockBackend.replies().length === 1,
+    null,
+    PATIENCE
+  );
+  assert.equal(
+    (await interrupted.evaluate(() => window.mockBackend.replies()))[0]?.stage,
+    'm.login.password'
+  );
+  await answer(interrupted, 'devices.delete', null);
+  await interruptedBar.waitFor({ state: 'detached', ...PATIENCE });
+
+  // An answer worse than the one shown replaces it at once.
   await interrupted.evaluate(() => {
     window.cryptoDialogs.device('MOCKDEVICE', { hasKeys: undefined, verified: undefined });
     window.cryptoDialogs.session({ verified: false });
     window.cryptoDialogs.devicesStatus('checking');
   });
   await currentRow.getByText('Unverified', { exact: true }).waitFor(PATIENCE);
+  assert.equal(await securityBadge.innerText(), 'Unverified');
 
   const rail = await open('rail');
   await rail.evaluate(() => window.cryptoDialogs.session({ verified: undefined }));
@@ -855,6 +937,18 @@ try {
   const keys = await open('message-keys');
   const keysDialog = keys.getByTestId('message-keys-dialog');
   await keysDialog.getByText('This device is verified.').waitFor(PATIENCE);
+  // A lost message on the session's stream keeps the status in every frame.
+  await keys.evaluate(() => window.cryptoDialogs.gap('session'));
+  for (let frame = 0; frame < 10; frame += 1) {
+    assert.ok(
+      // eslint-disable-next-line no-await-in-loop
+      await keysDialog.getByText('This device is verified.').isVisible(),
+      'the Message Keys status stays while the session is read again'
+    );
+    // eslint-disable-next-line no-await-in-loop
+    await keys.waitForTimeout(50);
+  }
+  await keys.evaluate(() => window.cryptoDialogs.resume('session'));
   await keys.evaluate(() => {
     window.cryptoDialogs.session({
       verified: false,
@@ -872,6 +966,16 @@ try {
     (restorePartial) => window.cryptoDialogs.backup({ restoreFailed: true, restorePartial }),
     restoreFailure
   );
+  await keysRail.locator(failedBadge).waitFor(PATIENCE);
+  // The shield keeps its Message Keys state while the session is read again.
+  await keysRail.evaluate(() => window.cryptoDialogs.gap('session'));
+  for (let frame = 0; frame < 10; frame += 1) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await keysRail.locator(failedBadge).count(), 1, 'the shield kept its state');
+    // eslint-disable-next-line no-await-in-loop
+    await keysRail.waitForTimeout(50);
+  }
+  await keysRail.evaluate(() => window.cryptoDialogs.resume('session'));
   await keysRail.locator(failedBadge).click(PATIENCE);
   const warning = keysRail.getByTestId('message-keys-dialog');
   await warning
@@ -1001,6 +1105,78 @@ try {
   await checkingRecovery.getByRole('button', { name: 'Verify', exact: true }).click(PATIENCE);
   await waitingFor(checkingRecovery, 'crypto.recover');
 
+  // --- Every action held on a recheck waits for the answer read now.
+  // Set Up Recovery: Continue waits while the verification is checked again,
+  // and an answer that this device is not verified takes the form away.
+  const setUp = await open('set-up-recovery');
+  await setUp.evaluate(() => window.cryptoDialogs.session({ recovery: 'disabled' }));
+  const setUpContinue = setUp.getByRole('button', { name: 'Continue' });
+  await setUpContinue.waitFor(PATIENCE);
+  assert.ok(await setUpContinue.isEnabled(), 'Continue on a device verified now');
+  await setUp.evaluate(() => window.cryptoDialogs.session({ verificationChecking: true }));
+  await setUp.getByText('Checking this device’s verification.').waitFor(PATIENCE);
+  assert.ok(await setUpContinue.isDisabled(), 'Continue waits while it is checked again');
+  await setUp.evaluate(() =>
+    window.cryptoDialogs.session({ verificationChecking: false, verified: false })
+  );
+  const notNeeded = setUp.getByTestId('setup-not-needed');
+  await notNeeded.getByText('not verified', { exact: false }).waitFor(PATIENCE);
+  assert.equal(await setUpContinue.count(), 0, 'no Continue on an unverified device');
+  await notNeeded.getByRole('button', { name: 'Verify This Device' }).click(PATIENCE);
+  // Recovery is off and this device is not verified: the notice for that.
+  await setUp.getByText('Unverified Device', { exact: true }).waitFor(PATIENCE);
+  assert.deepEqual(await callsOf(setUp, 'crypto.enableRecovery'), []);
+
+  // Message Keys: Try Again waits while the verification is checked again.
+  const retryKeys = await open('message-keys');
+  await retryKeys.evaluate(() =>
+    window.cryptoDialogs.backup({
+      backupAvailable: true,
+      recoveryError: 'The backup could not be read.',
+    })
+  );
+  const retryButton = retryKeys.getByRole('button', { name: 'Try Again' });
+  await retryButton.waitFor(PATIENCE);
+  assert.ok(await retryButton.isEnabled());
+  await retryKeys.evaluate(() => window.cryptoDialogs.gap('session'));
+  await retryKeys.waitForFunction(
+    () => document.querySelector('button[disabled]')?.textContent === 'Try Again',
+    null,
+    PATIENCE
+  );
+  assert.ok(await retryButton.isDisabled(), 'Try Again waits for the session read again');
+  await retryKeys.evaluate(() => window.cryptoDialogs.resume('session'));
+  await retryButton.and(retryKeys.locator(':enabled')).waitFor(PATIENCE);
+  await retryKeys.evaluate(() => window.cryptoDialogs.session({ verificationChecking: true }));
+  await retryButton.and(retryKeys.locator(':disabled')).waitFor(PATIENCE);
+  assert.deepEqual(await callsOf(retryKeys, 'crypto.restoreBackup'), []);
+
+  // Devices: the Set Up Recovery and Verify buttons wait too.
+  const needs = await open('devices');
+  const needsSecurity = needs.getByTestId('device-security');
+  await needs.evaluate(() => window.cryptoDialogs.session({ recovery: 'disabled' }));
+  const setUpButton = needsSecurity.getByRole('button', { name: 'Set Up Recovery' });
+  await setUpButton.waitFor(PATIENCE);
+  assert.ok(await setUpButton.isEnabled());
+  await needs.evaluate(() => window.cryptoDialogs.session({ verificationChecking: true }));
+  await setUpButton.and(needs.locator(':disabled')).waitFor(PATIENCE);
+  await setUpButton.click({ force: true }).catch(() => undefined);
+  assert.equal(await needs.getByRole('button', { name: 'Continue' }).count(), 0);
+  await needs.evaluate(() =>
+    window.cryptoDialogs.session({
+      verificationChecking: false,
+      recovery: 'enabled',
+      verified: false,
+    })
+  );
+  const verifyButton = needsSecurity.getByRole('button', { name: 'Verify', exact: true });
+  await verifyButton.waitFor(PATIENCE);
+  assert.ok(await verifyButton.isEnabled());
+  await needs.evaluate(() => window.cryptoDialogs.gap('session'));
+  await verifyButton.and(needs.locator(':disabled')).waitFor(PATIENCE);
+  await needs.evaluate(() => window.cryptoDialogs.resume('session'));
+  await verifyButton.and(needs.locator(':enabled')).waitFor(PATIENCE);
+
   for (const page of [
     failedRecovery,
     checkingRecovery,
@@ -1017,6 +1193,9 @@ try {
     keys,
     recover,
     completedRecovery,
+    setUp,
+    retryKeys,
+    needs,
   ]) {
     assert.deepEqual(await page.evaluate(() => window.mockBackend.unhandled()), []);
   }

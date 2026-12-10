@@ -25,7 +25,7 @@ import {
   color,
   config,
 } from 'folds';
-import { deviceVerification, verificationCheckDescription } from './recoveryNeed';
+import { deviceVerification, recoveryNeed, verificationCheckDescription } from './recoveryNeed';
 import { PasswordInput } from '../../components/password-input';
 import { UiaStep, useUia } from '../../components/uia';
 import { ContainerColor } from '../../styles/ContainerColor.css';
@@ -41,6 +41,7 @@ import {
   useCommand,
   useStreamValue,
   useSessionVerification,
+  useShownSessionVerification,
 } from '../../../backend/hooks';
 import { BackendError } from '../../../backend/client';
 import type { BackupDeletionPlan, RecoveryKey, ResetProgress } from '../../../backend/protocol.gen';
@@ -281,8 +282,11 @@ export function VerifyWithRecovery({
   const session = useSessionVerification(account);
   const replaced = session?.identityReplaced === true;
   const verified = deviceVerification(session);
-  const checking = verified === undefined;
-  const onlyKeys = recoverKeys && verified === true;
+  // Shown as last read while it is checked again: the dialog does not turn
+  // to "checking" under the user. What it sends waits on `verified`.
+  const shownVerified = deviceVerification(useShownSessionVerification(account));
+  const checking = shownVerified === undefined;
+  const onlyKeys = recoverKeys && shownVerified === true;
   const keys = useMessageKeys();
   const [state, recover] = useAsyncCallback<null, unknown, [string]>(
     useCallback((key) => command('crypto.recover', { key }), [command])
@@ -299,7 +303,7 @@ export function VerifyWithRecovery({
   // that). A recovery that failed is never covered by it: its failure shows.
   // Recovering message keys on a verified device succeeds on its own answer.
   const succeeded =
-    verified === true &&
+    shownVerified === true &&
     (state.status === AsyncStatus.Success ||
       (!recoverKeys && (state.status === AsyncStatus.Idle || recovering)));
 
@@ -418,8 +422,11 @@ export function MessageKeysDialog({
 }) {
   const account = useAccount();
   const command = useCommand();
-  const session = useSessionVerification(account);
-  const { status, progress, error, partial, acknowledge } = useMessageKeys();
+  // Shown as last read, also while it is checked again; Try Again, which
+  // acts on it, is held until it is proven again.
+  const session = useShownSessionVerification(account);
+  const { status, rechecking, progress, error, partial, acknowledge } = useMessageKeys();
+  const held = rechecking || session?.rechecking;
   const [recover, setRecover] = useState(false);
   // A restore that failed on its way is asked for again: the failure, or
   // the progress, shows from the key backup's stream.
@@ -449,7 +456,7 @@ export function MessageKeysDialog({
       {canRetry && (
         <Button
           variant="Secondary"
-          disabled={retrying}
+          disabled={retrying || held}
           before={retrying && <Spinner size="200" variant="Secondary" fill="Solid" />}
           onClick={() => {
             retry().catch(() => undefined);
@@ -800,13 +807,30 @@ function NewKeyDialog({
   );
 }
 
+export const DAMAGED_IDENTITY_NOTICE =
+  'Your encryption identity on the homeserver is damaged, so this device cannot be verified with it. Reset your identity to use encryption here. People and devices that verified you will have to verify you again.';
+
 type SetUpRecoveryProps = {
   onClose: () => void;
+  /**
+   * Recovery for the new identity of this device's own reset: not held on
+   * the need to set recovery up (the backend finishes the reset).
+   */
+  afterReset?: boolean;
 };
 /** Turns recovery on for the account and shows the key it made, once. */
-export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
+export function SetUpRecovery({ onClose, afterReset = false }: SetUpRecoveryProps) {
   const command = useCommand();
   const backupOff = useBackupTurnedOff();
+  // Continue acts only on the need as it is proven now: while this device's
+  // verification is checked again it waits, and an answer that removes the
+  // need takes the form away for what to do instead. The backend refuses
+  // recovery on a device that is not verified as well.
+  const session = useSessionVerification(useAccount());
+  const need = recoveryNeed(session);
+  const checking = deviceVerification(session) === undefined;
+  const held = !afterReset && need !== 'setup';
+  const [next, setNext] = useState<'verify' | 'unverified' | 'damaged'>();
   const [state, enable] = useAsyncCallback<RecoveryKey, unknown, [string | undefined]>(
     useCallback(
       async (passphrase) =>
@@ -818,7 +842,7 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
 
   const handleSubmit: FormEventHandler<HTMLFormElement> = (evt) => {
     evt.preventDefault();
-    if (loading) return;
+    if (loading || held) return;
     const input = (evt.target as HTMLFormElement).passphraseInput as HTMLInputElement | undefined;
     enable(input?.value || undefined).catch(() => undefined);
   };
@@ -833,6 +857,35 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
         reset={!!state.data.change}
         retry="The new key is not in place yet; try again."
       />
+    );
+  }
+  if (next === 'verify') return <VerifyWithRecovery onClose={onClose} />;
+  // eslint-disable-next-line no-use-before-define
+  if (next === 'unverified') return <UnverifiedNotice onClose={onClose} />;
+  // eslint-disable-next-line no-use-before-define
+  if (next === 'damaged') return <DamagedIdentityNotice onClose={onClose} />;
+  if (held && !checking && !loading) {
+    // The answer read now leaves nothing to set up here.
+    const notVerified = need === 'verify' || need === 'unverified';
+    let text = 'Recovery is already set up for your account.';
+    if (notVerified) {
+      text = 'This device is not verified, so it cannot set up recovery. Verify this device first.';
+    } else if (need === 'damaged') text = DAMAGED_IDENTITY_NOTICE;
+    return (
+      <RecoveryDialog title="Set Up Recovery" onClose={onClose} testId="setup-not-needed">
+        <Text size="T300" role="status">
+          {text}
+        </Text>
+        {need ? (
+          <Button variant="Primary" onClick={() => setNext(need)}>
+            <Text size="B400">{need === 'damaged' ? 'Reset' : 'Verify This Device'}</Text>
+          </Button>
+        ) : (
+          <Button variant="Primary" onClick={onClose}>
+            <Text size="B400">Close</Text>
+          </Button>
+        )}
+      </RecoveryDialog>
     );
   }
 
@@ -869,11 +922,16 @@ export function SetUpRecovery({ onClose }: SetUpRecoveryProps) {
         <Button
           type="submit"
           variant="Primary"
-          disabled={loading}
+          disabled={loading || held}
           before={loading && <Spinner size="200" variant="Primary" fill="Solid" />}
         >
           <Text size="B400">Continue</Text>
         </Button>
+        {held && checking && (
+          <Text size="T200" priority="300" role="status">
+            {verificationCheckDescription(session?.verificationError)}
+          </Text>
+        )}
         {state.status === AsyncStatus.Error && (
           <Text size="T200" style={{ color: color.Critical.Main }}>
             <b>{state.error instanceof Error ? state.error.message : 'Unexpected Error!'}</b>
@@ -950,7 +1008,7 @@ export function FinishReset({ onClose }: FinishResetProps) {
     );
   }
   if (state.status === AsyncStatus.Success) {
-    return <SetUpRecovery onClose={onClose} />;
+    return <SetUpRecovery onClose={onClose} afterReset />;
   }
   return null;
 }
@@ -1359,8 +1417,6 @@ export function SetUpMessageBackup({ onClose }: SetUpMessageBackupProps) {
 }
 
 /** Said where the verification state shows while `identityDamaged` is set. */
-export const DAMAGED_IDENTITY_NOTICE =
-  'Your encryption identity on the homeserver is damaged, so this device cannot be verified with it. Reset your identity to use encryption here. People and devices that verified you will have to verify you again.';
 
 type ResetIdentityProps = {
   onClose: () => void;

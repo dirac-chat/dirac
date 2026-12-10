@@ -10,6 +10,7 @@ import React, {
 } from 'react';
 import { BackendClient, RequestOptions, StreamName } from './client';
 import { Commands, Streams } from './protocol.gen';
+import { freshSessionVerification, shownSession } from './sessionTrust';
 import {
   ItemOf,
   KeyedStore,
@@ -398,18 +399,24 @@ export const useStreamStatus = <S extends StreamName>(
   return useSyncExternalStore(store.subscribe, get);
 };
 
-/** Retains the session's details while a replacement snapshot is pending. */
-export const useSessionVerification = (account: string | undefined) => {
+/**
+ * The account's session as last read, for display: during a recheck (a
+ * replacement snapshot pending after a lost message, or the backend reading
+ * this device's verification again, as after a reconnect) the verification
+ * shown stays the last one read, with `rechecking` set. Never decide
+ * anything on it: decisions use `useSessionVerification`.
+ */
+export const useShownSessionVerification = (account: string | undefined) => {
   const session = useStreamValue('session', {}, account);
   const status = useStreamStatus('session', {}, account);
-  return useMemo(() => {
-    if (status === 'ready' || !session) return session;
-    return {
-      ...session,
-      verified: undefined,
-      verificationError: false,
-      identityDamaged: false,
-      identityMissing: false,
-    };
-  }, [session, status]);
+  return useMemo(() => shownSession(session, status === 'ready'), [session, status]);
+};
+
+/**
+ * This device's verification as proven now, for every decision that rests on
+ * it; see `freshSessionVerification`.
+ */
+export const useSessionVerification = (account: string | undefined) => {
+  const shown = useShownSessionVerification(account);
+  return useMemo(() => freshSessionVerification(shown), [shown]);
 };

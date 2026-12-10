@@ -5221,14 +5221,16 @@ async fn a_failed_device_list_holds_actions_until_membership_is_current() {
     let mut ui = Ui::connect(&backend);
     let me = login(&mut ui, &proxy.url, &accounts[15]).await;
     let devices = ui.subscribe::<p::Devices>(Some(&me), Empty {}).await;
-    let device_id = ui
+    let (device_id, read) = ui
         .wait(devices, "the current device is listed", |r| {
-            r.value["devices"]
+            if r.value["status"] != "ready" {
+                return None;
+            }
+            let row = r.value["devices"]
                 .as_array()?
                 .iter()
-                .find(|row| row["current"] == true)?["deviceId"]
-                .as_str()
-                .map(str::to_owned)
+                .find(|row| row["current"] == true)?;
+            Some((row["deviceId"].as_str()?.to_owned(), row.clone()))
         })
         .await;
     let rename = || RenameDeviceParams {
@@ -5238,15 +5240,14 @@ async fn a_failed_device_list_holds_actions_until_membership_is_current() {
 
     *list_answer.lock().unwrap() = Some((503, json!({ "errcode": "M_UNKNOWN" })));
     ui.request::<p::DevicesRefresh>(Some(&me), Empty {}).await;
+    // The failure shows beside the row as last read, its trust included;
+    // what acts on it is held.
     ui.wait(
         devices,
-        "the failed list keeps the device without its proof",
+        "the failed list keeps the device as last read",
         |r| {
-            (r.value["status"] == "error"
-                && r.value["devices"].as_array()?.iter().any(|device| {
-                    device["deviceId"] == device_id.as_str() && device.get("verified").is_none()
-                }))
-            .then_some(())
+            (r.value["status"] == "error" && r.value["devices"].as_array()?.contains(&read))
+                .then_some(())
         },
     )
     .await;

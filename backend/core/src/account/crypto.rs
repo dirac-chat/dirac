@@ -49,6 +49,14 @@ fn refused(error: &BackendError) -> bool {
             .is_some_and(|matrix| (400..500).contains(&matrix.status))
 }
 
+/// Recovery asked for on a device that is not verified now.
+fn unverified_recovery() -> BackendError {
+    BackendError::new(
+        ErrorCode::BadRequest,
+        "This device is not verified, so it cannot set up recovery. Verify this device first.",
+    )
+}
+
 pub(super) fn recovery_error(error: RecoveryError) -> BackendError {
     match error {
         RecoveryError::Sdk(error) => error.into_backend_error(),
@@ -1295,6 +1303,12 @@ impl Active {
         if let Some(reset) = self.reset_follow_up().await? {
             return self.finish_identity_reset(reset, params.passphrase).await;
         }
+        // Only a device verified now holds the identity's keys to put in
+        // secret storage: one that is not would set up a recovery key that
+        // verifies nothing. Read here, whatever the page showed.
+        if self.own_device_verified().await != Some(true) {
+            return Err(unverified_recovery());
+        }
         if self.backup_turned_off().await? {
             return self.recovery_without_backup(params.passphrase, None).await;
         }
@@ -2206,6 +2220,29 @@ mod tests {
                 .any(|request| request.contains("/keys/device_signing/upload")),
             "the identity was replaced: {:?}",
             log.lock().unwrap()
+        );
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Recovery is set up only from a device that is verified now: one that
+    /// is not is refused before anything is written, whatever a page showed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unverified_device_does_not_set_up_recovery() {
+        let (account, active, dir, log) = crate::account::auth::tests::signed_in(|_| None).await;
+        assert_ne!(active.own_device_verified().await, Some(true));
+        let before = log.lock().unwrap().len();
+        let error = active
+            .enable_recovery(dirac_protocol::crypto::EnableRecoveryParams::default())
+            .await
+            .expect_err("an unverified device sets no recovery up");
+        assert_eq!(error.code, ErrorCode::BadRequest);
+        assert!(error.message.contains("not verified"), "{error:?}");
+        let sent: Vec<String> = log.lock().unwrap()[before..].to_vec();
+        assert!(
+            !sent.iter().any(|request| request.starts_with("PUT ")
+                || request.contains("room_keys/version")),
+            "nothing was written: {sent:?}"
         );
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
