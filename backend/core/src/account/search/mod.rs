@@ -560,12 +560,19 @@ pub(crate) struct SearchIndex {
     /// Counts the user's choices to index or not: a read of the index's
     /// state begun before one is older than it, and is not taken (`load`).
     choices: std::sync::atomic::AtomicU64,
+    /// Held while whether indexing is on is checked and published (`load`,
+    /// a choice of the user's), so that the two never cross.
+    publishing: tokio::sync::Mutex<()>,
     #[cfg(test)]
     drain_held: tokio::sync::RwLock<()>,
     /// For tests: a reader (`Active::as_known_here`) tells the first and
     /// waits for the second between its two look-ups.
     #[cfg(test)]
     known_between: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
+    /// For tests: a read of the index's state (`load`) tells the first and
+    /// waits for the second between its check and what it publishes.
+    #[cfg(test)]
+    state_between: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     /// For tests: the index's look-up of what it knows deleted fails.
     #[cfg(test)]
     pub(crate) tombstones_fail: std::sync::atomic::AtomicBool,
@@ -656,10 +663,13 @@ impl SearchIndex {
             stop_fetch_at: Mutex::new(None),
             lost_rooms: Mutex::new(None),
             choices: std::sync::atomic::AtomicU64::new(0),
+            publishing: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             drain_held: tokio::sync::RwLock::new(()),
             #[cfg(test)]
             known_between: Mutex::new(None),
+            #[cfg(test)]
+            state_between: Mutex::new(None),
             #[cfg(test)]
             tombstones_fail: std::sync::atomic::AtomicBool::new(false),
         })
@@ -973,11 +983,22 @@ impl SearchIndex {
         // than what it answers: the answer does not replace it.
         let choices = self.choices.load(std::sync::atomic::Ordering::SeqCst);
         let unchanged = || self.choices.load(std::sync::atomic::Ordering::SeqCst) == choices;
-        if let Ok(Reply::State(state)) = self.run(Op::State).await
-            && unchanged()
-        {
-            self.enabled.send_replace(state.enabled);
-            self.settled.send_replace(state.settled);
+        if let Ok(Reply::State(state)) = self.run(Op::State).await {
+            // Checked and published under the lock a choice publishes
+            // under: a choice made after the check publishes after this.
+            let _publishing = self.publishing.lock().await;
+            if unchanged() {
+                #[cfg(test)]
+                {
+                    let between = self.state_between.lock().unwrap().take();
+                    if let Some((reached, resume)) = between {
+                        reached.notify_one();
+                        resume.notified().await;
+                    }
+                }
+                self.enabled.send_replace(state.enabled);
+                self.settled.send_replace(state.settled);
+            }
         }
         if let Ok(Reply::Rooms(rooms)) = self.run(Op::Picked).await {
             *self.picked.lock().unwrap() = rooms.into_iter().collect();
@@ -1007,8 +1028,11 @@ impl SearchIndex {
             _ => None,
         };
         // Read before a newer choice was made: that one reads its own.
+        // Checked under the lock it is set under, so that a read that
+        // passed the check is never set after that newer one.
+        let mut kept = self.choice.lock().unwrap();
         if self.choices.load(std::sync::atomic::Ordering::SeqCst) == choices {
-            *self.choice.lock().unwrap() = choice;
+            *kept = choice;
         }
     }
 
@@ -2124,8 +2148,11 @@ impl Active {
                 .choices
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.search.change(Op::SetEnabled(params.enabled)).await?;
-            self.search.enabled.send_replace(params.enabled);
-            self.search.settled.send_replace(true);
+            {
+                let _publishing = self.search.publishing.lock().await;
+                self.search.enabled.send_replace(params.enabled);
+                self.search.settled.send_replace(true);
+            }
             self.search.load_choice().await;
         }
         if self.search.indexing() && !was {
@@ -8351,6 +8378,99 @@ mod tests {
         }
         assert_eq!(state.unavailable, None, "{state:?}");
         assert!(state.enabled && state.settled, "{state:?}");
+        account.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A read of the index's state that passed its check before the user
+    /// turned indexing off, and publishes only after that choice did,
+    /// never puts the old choice back: an index then made again takes the
+    /// user's.
+    #[cfg(not(target_family = "wasm"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_state_read_begun_before_an_opt_out_never_publishes_the_old_choice() {
+        let (account, active, dir, _) = crate::account::auth::tests::signed_in(|_| None).await;
+        active.search.known_for_tests().await;
+        active
+            .search_set_indexing(SetIndexingParams {
+                enabled: true,
+                only_if_unset: false,
+            })
+            .await
+            .unwrap();
+        let (reached, resume) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+        *active.search.state_between.lock().unwrap() = Some((reached.clone(), resume.clone()));
+        let reader = {
+            let active = active.clone();
+            tokio::spawn(async move { active.search.load().await })
+        };
+        reached.notified().await;
+        let opt_out = {
+            let active = active.clone();
+            tokio::spawn(async move {
+                active
+                    .search_set_indexing(SetIndexingParams {
+                        enabled: false,
+                        only_if_unset: false,
+                    })
+                    .await
+            })
+        };
+        // The opt-out is written to the index meanwhile.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Ok(Reply::State(state)) = active.search.run(Op::State).await
+                && !state.enabled
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the opt-out was not written"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        resume.notify_one();
+        reader.await.unwrap();
+        opt_out.await.unwrap().unwrap();
+        assert!(!active.search.is_enabled(), "the old choice was published");
+
+        // The index cannot be read and is made again: with the opt-out.
+        let Transport::Thread { path, .. } = &active.search.transport else {
+            panic!("not an index of its own");
+        };
+        let path = path.clone();
+        FAIL_SPAWN.lock().unwrap().push(path.clone());
+        active.search.start_again_for_tests().await;
+        FAIL_SPAWN
+            .lock()
+            .unwrap()
+            .retain(|failing| *failing != path);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut journal = path.as_os_str().to_owned();
+            journal.push(suffix);
+            let _ = std::fs::remove_file(journal);
+        }
+        std::fs::write(&path, b"not an index at all ".repeat(400)).unwrap();
+        active.search.start_again_for_tests().await;
+        active
+            .search_reset(ResetIndexParams { keep_picks: true })
+            .await
+            .unwrap();
+        let mut state = active.search_index_state_for_tests().await;
+        for _ in 0..50 {
+            if !matches!(
+                state.unavailable,
+                Some(IndexUnavailable::Busy | IndexUnavailable::Opening)
+            ) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            state = active.search_index_state_for_tests().await;
+        }
+        assert_eq!(state.unavailable, None, "{state:?}");
+        assert!(state.settled && !state.enabled, "{state:?}");
         account.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -12,6 +12,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - On phones, Account shows Optimize profile pictures on its own row, and the Blocked Users and Hidden Media Users tabs keep their names on one line.
 - On phones, a setting's controls move below its name and description instead of squeezing them, on every Settings page and in room and space settings, and image compression thresholds use the full width.
 - On phones, options too wide to sit beside their setting show below it: download filenames, image quality, notification modes, room and space permissions, device verification, and Encryption Backup.
+- Turning off message indexing while Dirac is starting stays off, also when the search index is reset afterwards.
 - On Android, the notification for an edit of a deleted message is taken down even when the deletion becomes known only after Dirac was offline for a long time.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
