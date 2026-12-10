@@ -6,6 +6,7 @@ import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { useCallPreferences } from '../../state/hooks/callPreferences';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
+import { serverCalls } from '../../../backend/serverHost';
 
 type RoomCallButtonProps = {
   roomId: string;
@@ -36,8 +37,12 @@ export function RoomCallButton({ roomId, direct, canCall }: RoomCallButtonProps)
   const inOtherWindow = callEmbed === undefined && call?.mine === true;
 
   let reason: string | undefined;
-  if (callsDisabled) reason = 'Calls are disabled in Desktop settings';
-  else if (webrtcMissing()) reason = "This system's web engine cannot make calls";
+  if (callsDisabled) {
+    reason =
+      serverCalls() === 'off'
+        ? 'Calls are off on this Dirac server'
+        : 'Calls are disabled in Desktop settings';
+  } else if (webrtcMissing()) reason = "This system's web engine cannot make calls";
   else if (!canCall) reason = "You don't have permission to call here";
   else if (inOtherCall) reason = 'End the current call to call here';
   else if (inOtherWindow) reason = 'You are in this call in another window';

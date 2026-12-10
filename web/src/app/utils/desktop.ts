@@ -5,6 +5,7 @@ import { mobileOrTablet } from './user-agent';
 import { NativeDestination, nativeSaveBytes } from './nativeSave';
 import type { DownloadSaveMode } from '../state/downloads';
 import { followHold } from './updateHold';
+import { serverCalls } from '../../backend/serverHost';
 
 export type DesktopSettings = {
   closeToTrayEnabled: boolean;
@@ -407,6 +408,7 @@ export const getDesktopSettingsSnapshot = (): DesktopSettings | undefined => des
 export const webrtcMissing = (): boolean => typeof window.RTCPeerConnection !== 'function';
 
 export const areCallsDisabled = (): boolean => {
+  if (serverCalls() === 'off') return true;
   if (!inDesktopShell) return false;
   return desktopSettings === undefined || desktopSettings.callsDisabled;
 };

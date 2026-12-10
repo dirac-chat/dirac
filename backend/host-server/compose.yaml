@@ -29,6 +29,9 @@ services:
       # Caddy, on this network, says how browsers reached it.
       DIRAC_SERVER_TRUSTED_PROXIES: private
       # DIRAC_SERVER_STORE_KEY_FILE: /run/secrets/store-key
+      # Calls are off: a call connects each browser to the call service
+      # itself, which sees the device's address. "direct" allows them.
+      # DIRAC_SERVER_CALLS: direct
     # secrets: [store-key]
     volumes:
       - dirac-data:/data

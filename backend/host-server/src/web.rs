@@ -10,6 +10,8 @@ use axum::{
     http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, header},
 };
 
+use crate::config::Calls;
+
 /// What tells the page it is served by this server.
 pub const HOST_META: &str = r#"<meta name="dirac-host" content="server" />"#;
 
@@ -66,6 +68,40 @@ fn parse_headers(text: &str) -> Vec<Rule> {
     rules
 }
 
+/// The Content Security Policy the server sends beside the web client's
+/// own, with every answer: a page, frame or worker of this server loads
+/// from and connects to this server only, so that the browser contacts
+/// nothing else, even where a part of the client would try. Only
+/// Element Call's frame, when calls are direct, may connect elsewhere and
+/// use WebRTC. `origin` is the server's, for its WebSocket.
+pub fn own_origin_policy(origin: Option<&str>, path: &str, calls: Calls) -> String {
+    let socket = origin.and_then(|origin| {
+        origin
+            .strip_prefix("https://")
+            .map(|host| format!(" wss://{host}"))
+            .or_else(|| {
+                origin
+                    .strip_prefix("http://")
+                    .map(|host| format!(" ws://{host}"))
+            })
+    });
+    let direct_call = calls == Calls::Direct && path.starts_with("/public/element-call/");
+    let mut policy = String::new();
+    if !direct_call {
+        policy.push_str(&format!(
+            "connect-src 'self' blob: data:{}; webrtc 'block'; ",
+            socket.unwrap_or_default()
+        ));
+    }
+    policy.push_str(
+        "img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; \
+         style-src 'self' 'unsafe-inline'; frame-src 'self'; child-src 'self' blob:; \
+         worker-src 'self' blob:; manifest-src 'self'; object-src 'none'; form-action 'self'; \
+         base-uri 'self'",
+    );
+    policy
+}
+
 pub struct Web {
     root: PathBuf,
     rules: Vec<Rule>,
@@ -74,7 +110,9 @@ pub struct Web {
 }
 
 impl Web {
-    pub fn load(root: &Path) -> Result<Self, String> {
+    /// The web client at `root`, its page saying who serves it and what
+    /// calls may do (`calls`).
+    pub fn load(root: &Path, calls: Calls) -> Result<Self, String> {
         let root = root
             .canonicalize()
             .map_err(|e| format!("the web client is not at {}: {e}", root.display()))?;
@@ -85,7 +123,12 @@ impl Web {
             )
         })?;
         let index = match page.find("</head>") {
-            Some(at) => format!("{}{HOST_META}\n{}", &page[..at], &page[at..]),
+            Some(at) => format!(
+                "{}{HOST_META}\n<meta name=\"dirac-calls\" content=\"{}\" />\n{}",
+                &page[..at],
+                calls.name(),
+                &page[at..]
+            ),
             None => return Err("the web client's index.html has no </head>".to_owned()),
         };
         let mut rules =
@@ -244,7 +287,7 @@ mod tests {
         std::fs::write(dir.join("web-build.json"), "{}").unwrap();
         std::fs::write(dir.join("public/element-call/index.html"), "call").unwrap();
         std::fs::write(dir.parent().unwrap().join("outside-dirac-web.txt"), "no").unwrap();
-        (Web::load(&dir).unwrap(), dir)
+        (Web::load(&dir, Calls::Off).unwrap(), dir)
     }
 
     #[tokio::test]
@@ -274,11 +317,41 @@ mod tests {
         let body = String::from_utf8(body.to_vec()).unwrap();
         assert!(body.contains(HOST_META));
         assert!(body.find(HOST_META).unwrap() < body.find("</head>").unwrap());
+        assert!(body.contains(r#"<meta name="dirac-calls" content="off" />"#));
         assert_eq!(
             web.serve("/missing.js").await.status(),
             StatusCode::NOT_FOUND
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_browser_contacts_this_server_only() {
+        let page = own_origin_policy(Some("https://dirac.example.org"), "/", Calls::Direct);
+        assert!(page.starts_with(
+            "connect-src 'self' blob: data: wss://dirac.example.org; webrtc 'block'; "
+        ));
+        for directive in [
+            "img-src 'self' data: blob:",
+            "media-src 'self' data: blob:",
+            "font-src 'self' data:",
+            "frame-src 'self'",
+            "worker-src 'self' blob:",
+            "form-action 'self'",
+        ] {
+            assert!(page.contains(directive), "{directive}");
+        }
+        let plain = own_origin_policy(Some("http://127.0.0.1:8787"), "/", Calls::Off);
+        assert!(plain.starts_with("connect-src 'self' blob: data: ws://127.0.0.1:8787; "));
+        // Element Call's frame connects elsewhere only when calls are direct.
+        let call = "/public/element-call/index.html";
+        assert!(
+            own_origin_policy(None, call, Calls::Off)
+                .starts_with("connect-src 'self' blob: data:; ")
+        );
+        let direct = own_origin_policy(None, call, Calls::Direct);
+        assert!(!direct.contains("connect-src") && !direct.contains("webrtc"));
+        assert!(direct.contains("img-src 'self' data: blob:"));
     }
 
     #[tokio::test]

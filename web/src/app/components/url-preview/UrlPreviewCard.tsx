@@ -22,6 +22,7 @@ import {
   config,
 } from 'folds';
 import { isAppMediaUrl, receivedImage } from '../../utils/media/receivedMedia';
+import { serverHostAvailable } from '../../../backend/serverHost';
 import { AsyncStatus, useAsyncCallback } from '../../hooks/useAsyncCallback';
 import { useMediaClient } from '../../hooks/useMediaClient';
 import { MediaClient } from '../../utils/media/mediaClient';
@@ -282,8 +283,10 @@ function useAuthenticatedImgSrc(
   // fetched for this sign-in.
   const ready = (): string | null => {
     if (!httpUrl) return null;
-    const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
     const mustFetch = isAppMediaUrl(httpUrl);
+    // A page of a Dirac server shows only what comes through the server.
+    if (!mustFetch && serverHostAvailable()) return null;
+    const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
     if (!mustFetch && (!useAuthentication || !token)) return httpUrl;
     return (
       cachedPreviewImage(imageKey(owner, httpUrl, useAuthentication ? token : undefined)) ?? null
@@ -308,6 +311,13 @@ function useAuthenticatedImgSrc(
     // host rejects, failing the request before the catch below could fall back.
     const token = tokenForSameOrigin(httpUrl, baseUrl, accessToken);
     const mustFetch = isAppMediaUrl(httpUrl);
+    // A page of a Dirac server contacts nothing but the server: a picture
+    // elsewhere on the web is not shown at all.
+    if (!mustFetch && serverHostAvailable()) {
+      setBlobUrl(null);
+      setFailedFor(httpUrl);
+      return undefined;
+    }
     if (!mustFetch && (!useAuthentication || !token)) {
       setBlobUrl(httpUrl);
       return undefined;
@@ -702,7 +712,6 @@ function formatCompactCount(value: number): string {
     maximumFractionDigits: 1,
   }).format(value);
 }
-
 
 // A referrer-free player with an opaque origin.
 function PreviewVideoFrame({
@@ -1378,8 +1387,14 @@ export const UrlPreviewCard = as<
   const owner = previewOwner(useAccount(), useSignIn());
   const useAuthentication = useMediaAuthentication();
   const gallery = useContext(UrlPreviewGalleryContext);
-  const profileHandle = getTwitterProfileHandle(url);
-  const twitterStatusApiUrl = getTwitterStatusApiUrl(url, getPreviewTargetLang());
+  // fxTwitter is asked from the page itself: never by a page of a Dirac
+  // server, which contacts nothing but the server. The homeserver's preview
+  // stands in.
+  const pageMayAskOthers = !serverHostAvailable();
+  const profileHandle = pageMayAskOthers ? getTwitterProfileHandle(url) : null;
+  const twitterStatusApiUrl = pageMayAskOthers
+    ? getTwitterStatusApiUrl(url, getPreviewTargetLang())
+    : null;
   const profileKey = profileHandle ? twitterKey(owner, profileHandle) : '';
   const statusKey = twitterStatusApiUrl ? twitterKey(owner, twitterStatusApiUrl) : '';
   const [profile, setProfile] = useState<TwitterProfile | null>(() =>
@@ -1616,6 +1631,7 @@ export const UrlPreviewCard = as<
   const resolveGalleryImage = useCallback<UrlPreviewImageResolver>(async () => {
     if (!galleryImageInfo) return null;
     const mustFetch = isAppMediaUrl(galleryImageInfo.src);
+    if (!mustFetch && serverHostAvailable()) return null;
     if (useAuthentication || mustFetch) {
       try {
         const blob = await downloadMedia(galleryImageInfo.src, mx.getAccessToken());
@@ -1726,9 +1742,11 @@ export const UrlPreviewCard = as<
     }
 
     // YouTube embed
-    const ytMatch = url.match(
-      /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/
-    );
+    // YouTube's player is a frame of YouTube's: not on a page of a Dirac
+    // server, which shows the homeserver's preview instead.
+    const ytMatch = serverHostAvailable()
+      ? null
+      : url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/shorts\/)([\w-]+)/);
     if (ytMatch) {
       const videoId = ytMatch[1];
       const startSeconds = getYouTubeStartSeconds(url);

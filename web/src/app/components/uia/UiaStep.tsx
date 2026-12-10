@@ -7,6 +7,7 @@ import { useLaunchProxy } from '../../hooks/useLaunchProxy';
 import { ProxyChoice } from '../ProxyChoice';
 import type { UiaQuestion } from './useUia';
 import { TERMS_UNAVAILABLE, termsPolicies } from './terms';
+import { serverHostAvailable } from '../../../backend/serverHost';
 
 const STAGE_NAMES: Record<string, string> = {
   'm.login.sso': 'single sign-on',
@@ -185,6 +186,12 @@ function FallbackStep({ question, url, action }: FallbackStepProps) {
             even if your browser is signed in already.
           </Text>
         </ProxyChoice>
+      )}
+      {serverHostAvailable() && !opened && (
+        <Text size="T300" data-testid="page-from-this-device">
+          This page opens in this browser, not through the Dirac server: your homeserver (and a
+          sign-in provider, if it sends you to one) see this device&apos;s IP address.
+        </Text>
       )}
       {opened ? (
         <BusyButton

@@ -38,6 +38,40 @@ pub struct Config {
     /// from the data folder, so that a copy of the data alone reads nothing.
     /// Without it, nothing is encrypted.
     pub store_key_file: Option<PathBuf>,
+    /// What calls may do in a browser of this server.
+    pub calls: Calls,
+}
+
+/// What calls may do in a browser of this server. A call runs in the
+/// browser: Element Call there connects to the call service, and its media
+/// to the call's server (the SFU).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Calls {
+    /// No calls. Everything else a browser does goes through this server;
+    /// a call would connect it to the call service itself, which sees the
+    /// device's address.
+    Off,
+    /// Calls connect each browser to the call service and the SFU
+    /// directly, by the owner's choice: those see the device's address.
+    Direct,
+}
+
+impl Calls {
+    /// The name the setting and the page give it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Calls::Off => "off",
+            Calls::Direct => "direct",
+        }
+    }
+
+    fn parse(value: Option<String>) -> Result<Self, String> {
+        match value.as_deref().map(str::trim) {
+            None | Some("off") => Ok(Calls::Off),
+            Some("direct") => Ok(Calls::Direct),
+            Some(other) => Err(format!("DIRAC_SERVER_CALLS is off or direct, not {other}")),
+        }
+    }
 }
 
 /// An address or a range of addresses.
@@ -129,6 +163,7 @@ impl Config {
     /// | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` |
     /// | `DIRAC_SERVER_PROXY` | none |
     /// | `DIRAC_SERVER_STORE_KEY_FILE` | none (nothing encrypted) |
+    /// | `DIRAC_SERVER_CALLS` | `off` (or `direct`) |
     pub fn from_env() -> Result<Self, String> {
         let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
         let listen = var("DIRAC_SERVER_LISTEN")
@@ -154,6 +189,7 @@ impl Config {
             device_name: var("DIRAC_SERVER_DEVICE_NAME").unwrap_or_else(|| "Dirac server".into()),
             proxy: var("DIRAC_SERVER_PROXY"),
             store_key_file: var("DIRAC_SERVER_STORE_KEY_FILE").map(PathBuf::from),
+            calls: Calls::parse(var("DIRAC_SERVER_CALLS"))?,
         })
     }
 }
@@ -193,6 +229,17 @@ mod tests {
         assert!(!held("198.51.100.1"));
         assert!(Net::parse("10.0.0.0/33").is_err());
         assert!(Net::parse("everyone").is_err());
+    }
+
+    #[test]
+    fn calls_are_off_unless_the_owner_says_direct() {
+        assert_eq!(Calls::parse(None).unwrap(), Calls::Off);
+        assert_eq!(Calls::parse(Some("off".into())).unwrap(), Calls::Off);
+        assert_eq!(
+            Calls::parse(Some(" direct ".into())).unwrap(),
+            Calls::Direct
+        );
+        assert!(Calls::parse(Some("on".into())).is_err());
     }
 
     #[test]

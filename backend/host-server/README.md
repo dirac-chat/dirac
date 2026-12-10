@@ -60,3 +60,53 @@ Where the key lives decides what it protects against:
 Keep a copy of the key: without it the data cannot be read, and every account has to sign in again (encrypted history comes back from the account's key backup).
 
 The data folder records whether its data was made with a key, and which. The server does not start with another key, without the key, or with a key on data made without one, and says which of these it is.
+
+## What a browser contacts
+
+A browser that uses the server contacts the server and nothing else: everything an account does, from its sync to its pictures, link previews and downloads, goes from the server to the homeserver. The server's Content Security Policy makes the browser hold to that: a page, frame or worker of the server can load from and connect to the server only, so a part of the client that tried otherwise would be refused by the browser itself. The test suite `web/tests/server-traffic.browser.mjs` records everything a browser opens through a whole session and fails on any other host.
+
+Three things still reach other hosts from the browser, each only when you choose it:
+
+- Single sign-on opens the homeserver's sign-in page in the browser, which the sign-in form says: the homeserver and its sign-in provider see the device's address while you sign in, and the homeserver learns the address the browser uses for this server. Signing in with a password goes through the server only.
+- Calls, when `DIRAC_SERVER_CALLS` is `direct`: Element Call in the browser then connects to the call service and its media server itself, which see the device's address. With the default, `off`, the app does not start or join calls and says why.
+- Links you open, such as a link in a message, a location's map, or the homeserver's account page from Devices, open in the browser like any link.
+
+## Through a VPN
+
+To keep the address of the machine the server runs on from the homeserver too, give the server's container no network but a VPN's: it shares the network of a VPN client container, which lets traffic out through the tunnel only. If the tunnel is down, the server reaches nothing, not even a DNS server, rather than falling back to the machine's own connection. Browsers still reach the server through Caddy on your network.
+
+With [gluetun](https://github.com/qdm12/gluetun) as the VPN client (its documentation lists the settings for each VPN provider), the services in `compose.yaml` become:
+
+```yaml
+services:
+  vpn:
+    image: qmcgaw/gluetun
+    restart: unless-stopped
+    cap_add: [NET_ADMIN]
+    devices: [/dev/net/tun:/dev/net/tun]
+    environment:
+      VPN_SERVICE_PROVIDER: your-provider
+      # ...the provider's own settings...
+      # Caddy reaches the server through the VPN container's firewall.
+      FIREWALL_INPUT_PORTS: "8787"
+
+  dirac:
+    image: dirac-server
+    restart: unless-stopped
+    network_mode: "service:vpn"
+    depends_on: [vpn]
+    environment:
+      DIRAC_SERVER_LISTEN: 0.0.0.0:8787
+      DIRAC_SERVER_TRUSTED_PROXIES: private
+    volumes:
+      - dirac-data:/data
+```
+
+and the `Caddyfile` sends requests to `vpn:8787` instead of `dirac:8787`. gluetun's firewall lets nothing out of the shared network but the tunnel and the VPN server itself, and answers DNS itself through the tunnel.
+
+Check it, from a throwaway container on the same network (`docker ps` shows the VPN container's name):
+
+1. `docker run --rm --network container:<vpn container> curlimages/curl -s https://ifconfig.me` prints the VPN's address, not yours.
+2. Cut the tunnel: on the host, drop traffic to the VPN server for a moment (`sudo iptables -I DOCKER-USER -d <VPN server address> -j DROP`). The same command now fails instead of printing your address, and `docker run --rm --network container:<vpn container> busybox nslookup example.org` finds nothing. Remove the rule afterwards (`sudo iptables -D DOCKER-USER -d <VPN server address> -j DROP`).
+
+`DIRAC_SERVER_PROXY` sends the homeserver requests of every account through a proxy instead, but only those: the VPN covers everything the server does.

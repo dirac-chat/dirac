@@ -34,7 +34,7 @@ The web package's module ships without the names of its functions, which would b
 
 `host-server` builds `dirac-server`: the backend as a long-running service for one person, with the web client in browser tabs. It is always online, like an IRC bouncer: the accounts stay signed in and keep syncing with no tab open, and every tab, from any browser that has signed in to the server, is a connection to the same backend, as each window of the desktop app is. It serves:
 
-- the built web client, with a `<meta name="dirac-host" content="server">` in its page, by which the client talks to the server instead of starting its WebAssembly backend; no service worker is registered;
+- the built web client, with a `<meta name="dirac-host" content="server">` in its page, by which the client talks to the server instead of starting its WebAssembly backend, and a `<meta name="dirac-calls">` saying whether calls are allowed; no service worker is registered. Every answer carries, beside the web client's own Content Security Policy, the server's: pages, frames and workers load from and connect to the server only (and, while calls are off, use no WebRTC), so the browser contacts no other host; only Element Call's frame may connect elsewhere, and only when calls are `direct`;
 - `/_dirac/ws`: the protocol, one `Up` as JSON per text frame from the tab and a JSON array of `Down` per frame to it. A tab that loses the socket connects again, opens its streams anew and fails its unanswered commands as lost;
 - `/_dirac/media/...`: media in the same address form as `dirac-media` in the apps (`host-tauri/src/media.rs`), and `?download=<name>` on a whole file streams it as an attachment;
 - `/_dirac/stage`: files the page stages for uploads, in parts;
@@ -56,6 +56,7 @@ Without a store key, whoever can read the data directory can read every account'
 | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` | The name new sessions give their device. |
 | `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers. |
 | `DIRAC_SERVER_STORE_KEY_FILE` | none | The store key; without it nothing is encrypted. |
+| `DIRAC_SERVER_CALLS` | `off` | `direct` lets calls connect each browser to the call service itself; off, the app makes no calls. |
 
 How to run it, in Docker, with TLS and a store key: `host-server/README.md`. `host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
 

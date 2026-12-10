@@ -1,6 +1,7 @@
 import { Avatar, AvatarImage, Box, Button, Text, color } from 'folds';
 import React, { useEffect, useRef, useState } from 'react';
 import { noteSsoDeparture } from './authHistory';
+import { serverHostAvailable } from '../../../backend/serverHost';
 
 /** The window single sign-on runs in, where it has one of its own. */
 const SIGN_ON_WINDOW = 'popup,width=520,height=720';
@@ -29,6 +30,20 @@ type SSOLoginProps = {
   iconUrl?: (mxc: string) => string | undefined;
   saveScreenSpace?: boolean;
 };
+/**
+ * Said beside single sign-on on a page of a Dirac server: everything else
+ * goes through the server, this step does not.
+ */
+export function SsoFromThisDevice() {
+  return (
+    <Text size="T300" data-testid="sso-from-this-device">
+      Single sign-on opens your homeserver&apos;s page in this browser, not through the Dirac
+      server: your homeserver and the sign-in provider see this device&apos;s IP address while you
+      sign in. Signing in with a password goes through the Dirac server only.
+    </Text>
+  );
+}
+
 export function SSOLogin({
   providers,
   ssoUrl,
@@ -98,6 +113,7 @@ export function SSOLogin({
 
   return (
     <Box direction="Column" gap="400">
+      {serverHostAvailable() && <SsoFromThisDevice />}
       {blocked && (
         <Text size="T300" style={{ color: color.Critical.Main }} data-testid="sso-window-blocked">
           The sign-in window could not open. Allow pop-up windows for this site, then try again.

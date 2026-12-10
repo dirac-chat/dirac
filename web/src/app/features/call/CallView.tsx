@@ -24,6 +24,7 @@ import type { CallEmbed } from '../../plugins/call/CallEmbed';
 import { useLivekitSupport } from '../../hooks/useLivekitSupport';
 import { useDesktopSettings } from '../../hooks/useDesktopSettings';
 import { areCallsDisabled, webrtcMissing } from '../../utils/desktop';
+import { serverCalls } from '../../../backend/serverHost';
 
 // Warning, not a block: joining stays the user's choice, but the proxy setting
 // promises to hide their IP and WebRTC media does not go through an HTTP/SOCKS
@@ -47,6 +48,33 @@ function CallsDisabledMessage() {
       Calls are disabled in Desktop settings to prevent WebRTC from revealing your IP address.
     </Text>
   );
+}
+
+function ServerCallsOffMessage() {
+  return (
+    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
+      Calls are off on this Dirac server: a call would connect this device to the call service
+      directly and reveal its IP address. The server&#39;s owner can allow direct calls.
+    </Text>
+  );
+}
+
+function ServerDirectCallWarning() {
+  return (
+    <Text style={{ color: color.Warning.Main }} size="T200" align="Center">
+      This Dirac server lets calls connect directly: the call service sees this device&#39;s IP
+      address.
+    </Text>
+  );
+}
+
+/** What the call view says about calls and the device's address. */
+function AddressNotice() {
+  const desktopSettings = useDesktopSettings();
+  const server = serverCalls();
+  if (server === 'off') return <ServerCallsOffMessage />;
+  if (server === 'direct') return <ServerDirectCallWarning />;
+  return desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />;
 }
 
 function LivekitServerMissingMessage() {
@@ -178,7 +206,7 @@ function CallPrescreen({ details, direct }: CallViewProps) {
             ongoing={hasParticipant}
             canJoin={canJoin}
           />
-          {desktopSettings?.callsDisabled ? <CallsDisabledMessage /> : <ProxyCallWarning />}
+          <AddressNotice />
           <Box className={css.PrescreenMessage} alignItems="Center">
             {noWebrtc && <NoWebrtcMessage />}
             {!noWebrtc && (refused === 'elsewhere' || inOtherWindow) && <InOtherWindowMessage />}

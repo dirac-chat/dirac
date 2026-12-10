@@ -99,7 +99,7 @@ impl Server {
             .map_err(|e| format!("could not make {}: {e}", server_dir.display()))?;
         let auth = auth::Auth::new(&secret, server_dir.join("sessions.json"));
         let stage = stage::Staging::new(server_dir.join("staging"))?;
-        let web = web::Web::load(&config.web_dir)?;
+        let web = web::Web::load(&config.web_dir, config.calls)?;
         let host = Arc::new(
             DirHost::new(&root, config.device_name.clone())
                 .with_kind(HostKind::Bouncer)
@@ -255,9 +255,20 @@ async fn transport(
         );
     }
     request.extensions_mut().insert(reached);
+    let policy = web::own_origin_policy(
+        server.origin(&reached, request.headers()).as_deref(),
+        request.uri().path(),
+        server.config.calls,
+    );
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    // Beside the web client's own policy, which the browser holds too.
+    if let Ok(policy) = HeaderValue::from_str(&policy) {
+        headers.append(header::CONTENT_SECURITY_POLICY, policy);
+    }
+    // Not even the names in a page's links are looked up ahead.
+    headers.insert("x-dns-prefetch-control", HeaderValue::from_static("off"));
     // No Strict-Transport-Security: it holds for every port of the host's
     // name, and a server for one person often shares its machine with
     // services on plain HTTP. The proxy in front may add it.
