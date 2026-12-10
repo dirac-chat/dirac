@@ -680,7 +680,7 @@ const run = async () => {
   await p.getByTestId('header-search-bar').getByText(/^\+\d+$/).waitFor(PATIENCE);
   await bar().click();
   await bar().fill('beacon lantern harbor signal');
-  const fit = await bar().evaluate((field) => {
+  const measureBar = () => bar().evaluate((field) => {
     const barBox = field.closest('[data-testid="header-search-bar"]').getBoundingClientRect();
     const fieldBox = field.getBoundingClientRect();
     const clear = field.parentElement.querySelector('button[aria-label="Clear"]').getBoundingClientRect();
@@ -690,12 +690,45 @@ const run = async () => {
       fieldInBar: fieldBox.right <= barBox.right + 0.5,
       clearInBar: clear.right <= barBox.right + 0.5,
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
+      // A chip is whole, its label readable (at least eight characters or
+      // all of it), or not shown at all.
+      chips: [...field.parentElement.querySelectorAll('[data-search-chip]')].map((chip) => {
+        const box = chip.getBoundingClientRect();
+        const holder = chip.parentElement.getBoundingClientRect();
+        const label = chip.querySelector('p, span') ?? chip;
+        return {
+          whole: box.left >= holder.left - 0.5 && box.right <= holder.right + 0.5,
+          label: Math.round(label.clientWidth),
+          needs: Math.min(label.scrollWidth, 56),
+        };
+      }),
     };
   });
-  assert.ok(fit.field >= 96, `typed text has ${fit.field}px`);
-  assert.ok(fit.barInWindow && fit.fieldInBar && fit.clearInBar && !fit.overflowX, JSON.stringify(fit));
+  const assertFits = (fit) => {
+    assert.ok(fit.field >= 96, `typed text has ${fit.field}px`);
+    assert.ok(fit.barInWindow && fit.fieldInBar && fit.clearInBar && !fit.overflowX, JSON.stringify(fit));
+    assert.ok(
+      fit.chips.every((chip) => chip.whole && chip.label >= chip.needs),
+      `chips cut: ${JSON.stringify(fit.chips)}`
+    );
+  };
+  const fit = await measureBar();
+  assertFits(fit);
+  // A small laptop: fewer chips, never stubs.
+  const wide = p.viewportSize();
+  await p.setViewportSize({ width: 1024, height: 600 });
+  await eventually(async () => {
+    try {
+      assertFits(await measureBar());
+      return true;
+    } catch {
+      return false;
+    }
+  }, { timeout: 5_000 }).catch(async () => assertFits(await measureBar()));
+  const small = await measureBar();
+  await p.setViewportSize(wide);
   await bar().press('Escape');
-  step('many chips: the typed text and Clear stay in sight', fit);
+  step('many chips: the typed text and Clear stay in sight, chips whole', { fit, small });
 
   // Closed: the member column is back.
   await column.getByRole('button', { name: 'Close the search' }).first().click();
@@ -779,15 +812,65 @@ const run = async () => {
     !(await p.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)),
     'no overflow at 900 px'
   );
+  // The header's button there goes on with that search in the full page:
+  // its words, scope and filters, results showing.
+  const pageField = p.locator('input[name="searchInput"]');
+  const pageCarries = async (what, wanted) => {
+    await pageField.waitFor(PATIENCE);
+    assert.equal(await pageField.inputValue(), 'lantern', `${what}: the words carried`);
+    const query = new URLSearchParams(p.url().split('?')[1] ?? '');
+    Object.entries(wanted).forEach(([key, value]) =>
+      assert.equal(query.get(key), value, `${what}: ${key} carried`)
+    );
+    assert.equal(query.get('search'), null, `${what}: no column on the full page`);
+    // Its results, or its answer that none match.
+    await p
+      .getByTestId('search-result')
+      .or(p.getByTestId('search-no-results'))
+      .first()
+      .waitFor(PATIENCE);
+    assert.equal(await p.getByRole('tab').count(), 0, `${what}: one list, no tabs`);
+    await column.waitFor({ state: 'detached', ...PATIENCE });
+  };
+  await p.getByRole('button', { name: 'Search in this room' }).click();
+  await pageCarries('stepped aside', { term: 'lantern' });
+  await p.getByTestId('search-result').first().waitFor(PATIENCE);
+  await p.goBack();
   await p.setViewportSize({ width: 1440, height: 900 });
   await column.waitFor(PATIENCE);
   await column.getByRole('button', { name: 'Close the search' }).first().click();
   await column.waitFor({ state: 'detached', ...PATIENCE });
   await p.setViewportSize({ width: 900, height: 800 });
   await p.getByRole('button', { name: 'Search in this room' }).click();
-  await p.locator('input[name="searchInput"]').waitFor(PATIENCE);
+  await pageField.waitFor(PATIENCE);
   assert.equal(await column.count(), 0);
   step('narrow window: full-page search');
+
+  // A laptop at 150% zoom (911 by 433 px of page): words typed in the bar,
+  // a filter and the order picked there, then Enter: the full page, with
+  // all of it carried and results showing.
+  await p.goBack();
+  await p.setViewportSize({ width: 911, height: 433 });
+  await p.getByTestId('room-title').waitFor(PATIENCE);
+  const zoomBar = p.getByTestId('header-search-bar');
+  if (await zoomBar.isVisible().catch(() => false)) {
+    await bar().click();
+    const zoomMenu = p.getByTestId('header-search-filters');
+    await zoomMenu.waitFor(PATIENCE);
+    await zoomMenu.getByText('Mentions you', { exact: true }).click();
+    await zoomBar.getByText(/^mentions/i).waitFor(PATIENCE);
+    await bar().fill('lantern');
+    await bar().press('Enter');
+    await pageCarries('zoomed, from the bar', { term: 'lantern', mentionedUser: 'true' });
+    step('zoomed laptop: the bar opens the full page with its search', { bar: true });
+  } else {
+    await p.getByRole('button', { name: 'Search in this room' }).click();
+    await pageField.waitFor(PATIENCE);
+    await pageField.fill('lantern');
+    await pageField.press('Enter');
+    await pageCarries('zoomed, from the button', { term: 'lantern' });
+    step('zoomed laptop: the button opens the full page with its search', { bar: false });
+  }
   await context.close();
 
   // A phone keeps its full-page search, and no bar.

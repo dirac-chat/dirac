@@ -76,7 +76,6 @@ import {
 /** What of the address the bar edits before a search is sent: its scope, filters and order. */
 const DRAFT_PARAMS = ['rooms', 'global', 'order', ...FILTER_PARAMS];
 
-
 const draftOf = (params: URLSearchParams): URLSearchParams => {
   const draft = new URLSearchParams();
   DRAFT_PARAMS.forEach((key) => {
@@ -119,7 +118,11 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const members = useMembers(room.roomId);
   const people = useMemo(() => members.map((member) => member.userId), [members]);
   // A person as the room calls them, for the chips.
-  const nameOf = (userId: string) => memberName(members.find((m) => m.userId === userId), userId);
+  const nameOf = (userId: string) =>
+    memberName(
+      members.find((m) => m.userId === userId),
+      userId
+    );
   const open = params.get(SIDE_PARAM) === '1';
   const sent = open && params.has('mode');
 
@@ -135,7 +138,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
   // The address changed (a search sent, a filter changed in the column):
   // the bar shows it.
-  const {search} = location;
+  const { search } = location;
   const lastSearch = useRef(search);
   useEffect(() => {
     if (lastSearch.current === search) return;
@@ -402,8 +405,9 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
       onClick={remove}
       after={<Icon size="50" src={Icons.Cross} />}
       aria-label={`Remove ${label}`}
-      // Chips narrow before the typed text does.
-      style={{ flexShrink: 1, minWidth: toRem(72), maxWidth: 'fit-content' }}
+      // Whole or not at all: a chip that does not fit goes into "+N".
+      data-search-chip
+      style={{ flexShrink: 0 }}
     >
       <Text size="B300" truncate style={{ maxWidth: toRem(96) }}>
         {label}
@@ -490,12 +494,7 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     >
       <Icon size="100" src={Icons.Search} style={{ opacity: config.opacity.P400, flexShrink: 0 }} />
       {chipsShown > 0 && chips.length > 0 && (
-        <Box
-          alignItems="Center"
-          gap="100"
-          shrink="Yes"
-          style={{ minWidth: 0, overflow: 'hidden' }}
-        >
+        <Box alignItems="Center" gap="100" shrink="Yes" style={{ minWidth: 0, overflow: 'hidden' }}>
           {chips.slice(0, chipsShown).map(({ label, remove }) => chip(label, remove))}
         </Box>
       )}

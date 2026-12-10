@@ -33,9 +33,13 @@ export const useRoomWidth = () => useContext(RoomWidthContext);
 
 /** The chips the search bar shows at most before the rest are counted in one. */
 const CHIPS_SHOWN = 2;
-/** What a chip needs to be read, and what the rest of the bar keeps (icon, typed text, "+N", Clear). */
-const CHIP_ROOM = 80;
-const BAR_KEEPS = 200;
+/**
+ * The most a chip takes (its label is cut at about twelve characters), and what
+ * the rest of the bar keeps (icon, typed text, "+N", Clear). A chip is shown
+ * whole or not at all: what does not fit is counted in "+N".
+ */
+const CHIP_ROOM = 150;
+const BAR_KEEPS = 230;
 /** The chips a search bar this wide shows (0: not measured yet): fewer as it narrows, the rest in "+N". */
 export const chipsFitting = (barWidth: number): number =>
   barWidth === 0

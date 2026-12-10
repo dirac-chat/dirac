@@ -42,7 +42,7 @@ test('the column fits from its least room on, and before the room is measured', 
 
 test('the search bar shows fewer chips as it narrows, none rather than stubs', () => {
   assert.equal(chipsFitting(0), 2);
-  assert.equal(chipsFitting(380), 2);
-  assert.equal(chipsFitting(290), 1);
-  assert.equal(chipsFitting(220), 0);
+  assert.equal(chipsFitting(540), 2);
+  assert.equal(chipsFitting(380), 1);
+  assert.equal(chipsFitting(320), 0);
 });
