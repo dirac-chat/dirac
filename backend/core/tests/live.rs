@@ -24355,6 +24355,84 @@ async fn a_page_or_a_file_whose_connection_drops_is_asked_again() {
     assert_eq!(drops.load(SeqCst), 0, "the file came from the homeserver");
 }
 
+/// A homeserver whose front turns requests away while it is busy answers
+/// sync with 429 and M_UNKNOWN ("Server is unavailable"), with no time to
+/// wait, for a few seconds: the account does not show the connection as
+/// lost, and syncs on once the homeserver takes requests again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_homeserver_refusing_sync_for_a_moment_is_not_a_lost_connection() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let refusing = Arc::new(AtomicBool::new(false));
+    let refused = Arc::new(AtomicUsize::new(0));
+    let proxy = Proxy::start(&homeserver, {
+        let (refusing, refused) = (refusing.clone(), refused.clone());
+        move |request| {
+            if refusing.load(SeqCst) && request.method == "POST" && request.path.ends_with("/sync")
+            {
+                refused.fetch_add(1, SeqCst);
+                return Verdict::Answer(
+                    429,
+                    json!({ "errcode": "M_UNKNOWN", "error": "Server is unavailable" }),
+                );
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let dir = data_dir("refused-sync");
+    let backend = start(&dir).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let session = ui
+        .subscribe::<p::SessionStream>(Some(&account), Empty {})
+        .await;
+    ui.wait(session, "the sync to run", |r| {
+        (r.value["sync"] == "running").then_some(())
+    })
+    .await;
+
+    refusing.store(true, SeqCst);
+    let until = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+    while tokio::time::Instant::now() < until {
+        ui.pump(std::time::Duration::from_millis(100)).await;
+    }
+    refusing.store(false, SeqCst);
+    let during = refused.load(SeqCst);
+    assert!(
+        during >= 4,
+        "the homeserver refused the sync again and again: {during}"
+    );
+    let syncs = proxy.count("/sync");
+    tokio::time::timeout(PATIENCE, async {
+        while proxy.count("/sync") < syncs + 2 {
+            ui.pump(std::time::Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the sync to go on once the homeserver takes requests");
+    let lost: Vec<_> = ui
+        .replica(session)
+        .values
+        .iter()
+        .filter_map(|value| value["sync"].as_str())
+        .filter(|sync| matches!(*sync, "offline" | "error"))
+        .collect();
+    assert!(
+        lost.is_empty(),
+        "the connection was shown as lost: {lost:?}"
+    );
+    assert_eq!(ui.replica(session).value["sync"], "running");
+
+    drop(ui);
+    backend.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_search_index_keeps_what_the_rooms_say() {
     let Some((homeserver, accounts)) = live() else {

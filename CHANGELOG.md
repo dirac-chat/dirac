@@ -33,6 +33,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The member list starts with its member count; the magnifier next to it opens the member search. The members button in the room header opens and closes the list.
 - Loading a room’s older messages, showing images and files, and saving a file try again by themselves when the connection to the homeserver drops before the answer, instead of failing at once.
 - In the desktop and Android apps, a connection that is slow to answer for a few seconds no longer fails every request on it at once (sync, images and older messages together), and a request the homeserver turns away unprocessed, as it does when it closes an idle connection, is sent again.
+- A busy homeserver that turns the sync away for a few seconds (“Server is unavailable”) no longer shows the connection as lost: the app keeps asking and carries on once the homeserver takes requests again.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.
