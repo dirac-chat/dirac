@@ -36,6 +36,7 @@ import { StateEvent } from '../../../../types/matrix/room';
 import { suffixRename } from '../../../utils/common';
 import { AsyncStatus, useAsyncCallback } from '../../../hooks/useAsyncCallback';
 import { useAlive } from '../../../hooks/useAlive';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 import { deleteRoomPack } from '../../../plugins/custom-emoji/managePack';
 
 type CreatePackTileProps = {
@@ -141,6 +142,7 @@ type RoomPacksProps = {
   onViewPack: (imagePack: ImagePack) => void;
 };
 export function RoomPacks({ onViewPack }: RoomPacksProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const mx = usePackClient();
   const media = useMediaClient();
   const useAuthentication = useMediaAuthentication();
@@ -217,6 +219,58 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
     const { address } = pack;
     if (!address) return null;
     const removed = !!removedPacks.find((p) => packAddressEqual(p.address, address));
+    const removeButton =
+      canEdit &&
+      (removed ? (
+        <Button
+          size="300"
+          radii="Pill"
+          variant="Critical"
+          onClick={() => handleUndoRemove(address)}
+          disabled={applyingChanges}
+        >
+          <Text size="B300">Undo</Text>
+        </Button>
+      ) : (
+        <Button
+          size="300"
+          radii="Pill"
+          variant="Secondary"
+          onClick={() => handleRemove(pack)}
+          disabled={applyingChanges}
+        >
+          <Text size="B300">Delete…</Text>
+        </Button>
+      ));
+    const packAvatar = (
+      <Avatar size="300" radii="300">
+        {avatarUrl ? (
+          <PackMedia
+            mxc={avatarMxc!}
+            persist
+            size={32}
+            alt={pack.meta.name ?? 'Pack'}
+            style={{ width: '100%', height: '100%', objectFit: 'contain' }}
+          />
+        ) : (
+          <AvatarFallback>
+            <Icon size="400" src={Icons.Sticker} filled />
+          </AvatarFallback>
+        )}
+      </Avatar>
+    );
+    const viewButton = !removed && (
+      <Button
+        variant="Secondary"
+        fill="Soft"
+        size="300"
+        radii="300"
+        outlined
+        onClick={() => onViewPack(pack)}
+      >
+        <Text size="B300">View</Text>
+      </Button>
+    );
 
     return (
       <SequenceCard
@@ -235,58 +289,21 @@ export function RoomPacks({ onViewPack }: RoomPacksProps) {
           description={<span className={LineClamp2}>{pack.meta.attribution}</span>}
           before={
             <Box alignItems="Center" gap="300">
-              {canEdit &&
-                (removed ? (
-                  <Button
-                    size="300"
-                    radii="Pill"
-                    variant="Critical"
-                    onClick={() => handleUndoRemove(address)}
-                    disabled={applyingChanges}
-                  >
-                    <Text size="B300">Undo</Text>
-                  </Button>
-                ) : (
-                  <Button
-                    size="300"
-                    radii="Pill"
-                    variant="Secondary"
-                    onClick={() => handleRemove(pack)}
-                    disabled={applyingChanges}
-                  >
-                    <Text size="B300">Delete…</Text>
-                  </Button>
-                ))}
-              <Avatar size="300" radii="300">
-                {avatarUrl ? (
-                  <PackMedia
-                    mxc={avatarMxc!}
-                    persist
-                    size={32}
-                    alt={pack.meta.name ?? 'Pack'}
-                    style={{ width: '100%', height: '100%', objectFit: 'contain' }}
-                  />
-                ) : (
-                  <AvatarFallback>
-                    <Icon size="400" src={Icons.Sticker} filled />
-                  </AvatarFallback>
-                )}
-              </Avatar>
+              {!phone && removeButton}
+              {packAvatar}
             </Box>
           }
           after={
-            !removed && (
-              <Button
-                variant="Secondary"
-                fill="Soft"
-                size="300"
-                radii="300"
-                outlined
-                onClick={() => onViewPack(pack)}
-              >
-                <Text size="B300">View</Text>
-              </Button>
-            )
+            // On a phone Delete goes below the name, beside View, so the
+            // name keeps the width.
+            phone
+              ? (removeButton || viewButton) && (
+                  <Box alignItems="Center" gap="200" wrap="Wrap">
+                    {removeButton}
+                    {viewButton}
+                  </Box>
+                )
+              : viewButton
           }
         />
       </SequenceCard>

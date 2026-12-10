@@ -33,6 +33,7 @@ import { useSetting } from '../../../state/hooks/settings';
 import { settingsAtom } from '../../../state/settings';
 import { useAlive } from '../../../hooks/useAlive';
 import { RoomPermissionsAPI } from '../../../hooks/useRoomPermissions';
+import { ScreenSize, useScreenSizeContext } from '../../../hooks/useScreenSize';
 
 type RoomProfileEditProps = {
   canEditAvatar: boolean;
@@ -254,6 +255,7 @@ type RoomProfileProps = {
   permissions: RoomPermissionsAPI;
 };
 export function RoomProfile({ permissions }: RoomProfileProps) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const userId = useAccount();
   const { roomId, summary } = useSettingsRoom();
 
@@ -292,7 +294,9 @@ export function RoomProfile({ permissions }: RoomProfileProps) {
             onClose={handleCloseEdit}
           />
         ) : (
-          <Box gap="400">
+          // On a phone the picture goes above the name, which then has the
+          // whole width.
+          <Box gap="400" direction={phone ? 'ColumnReverse' : undefined}>
             <Box grow="Yes" direction="Column" gap="300">
               <Box direction="Column" gap="100">
                 <Text className={BreakWord} size="H5">
