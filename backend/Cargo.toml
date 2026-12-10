@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["protocol", "index", "index-web", "core", "host-web", "host-tauri"]
+members = ["protocol", "index", "index-web", "core", "host-web", "host-tauri", "host-server"]
 # matrix-rust-sdk, our fork as a submodule; see README.md.
 exclude = ["sdk"]
 

@@ -10,6 +10,7 @@ The Matrix side of Dirac: [matrix-rust-sdk](https://github.com/matrix-org/matrix
 | `core` | The backend itself: the account registry, and per account the SDK client, its sync and the handlers. No host dependencies; builds for native targets and for `wasm32`. |
 | `host-web` | The web host: `core` compiled to WebAssembly, running in workers that every tab shares. One hub worker holds the account registry; each account has a worker of its own. |
 | `host-tauri` | The host of the desktop and mobile apps: a Tauri plugin that runs `core` in the app's own process. A window talks to it with the commands `connect` (passing a channel that the backend's messages arrive on, in batches; the answer numbers the connection) and `send` (which names that number, so that messages from a page that has since reloaded go nowhere); media loads from its `dirac-media` scheme, and files are saved with `begin_download`, `download` and `save` (see "Saving files"). `src-tauri` registers it. |
+| `host-server` | The Dirac server: `core` in a process of its own, which serves the web client and speaks the protocol to its tabs over a WebSocket. See "Server". |
 
 Every account has a *slot*, a random name that is fixed before login. It names the account's stores and, on the web, its worker. The UI names accounts by MXID.
 
@@ -28,6 +29,34 @@ In the apps, the process that runs the backend holds an OS lock on `stores.lock`
 Run them in this directory. The app shell (`src-tauri`) builds `host-tauri` with the toolchain of the repository root, which must stay the same version as this one's. On Linux, `host-tauri` needs the GTK and WebKitGTK development packages that Tauri needs (`libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `libsoup-3.0-dev`).
 
 The web package's module ships without the names of its functions, which would be nearly half of it. A panic in the browser still logs its message and where in the source it happened, but the stack trace shows `wasm-function[N]` in place of each name. A `--fast` build keeps the names. The function numbers are the same in a build of the same commit with names, so such a build can read a trace from the shipped module. The build fails when the shipped module is over 24 MiB, a little under the 25 MiB that Cloudflare Workers, where the web client is deployed, accepts for one file.
+
+## Server
+
+`host-server` builds `dirac-server`: the backend as a long-running service for one person, with the web client in browser tabs. It is always online, like an IRC bouncer: the accounts stay signed in and keep syncing with no tab open, and every tab, from any browser that has signed in to the server, is a connection to the same backend, as each window of the desktop app is. It serves:
+
+- the built web client, with a `<meta name="dirac-host" content="server">` in its page, by which the client talks to the server instead of starting its WebAssembly backend; no service worker is registered;
+- `/_dirac/ws`: the protocol, one `Up` as JSON per text frame from the tab and a JSON array of `Down` per frame to it. A tab that loses the socket connects again, opens its streams anew and fails its unanswered commands as lost;
+- `/_dirac/media/...`: media in the same address form as `dirac-media` in the apps (`host-tauri/src/media.rs`), and `?download=<name>` on a whole file streams it as an attachment;
+- `/_dirac/stage`: files the page stages for uploads, in parts;
+- `/_dirac/signin`, `/_dirac/signout`, `/_dirac/session`: signing in to the server itself, and `/_dirac/health`, the only address that needs no session.
+
+Only someone with the server's sign-in secret gets in. The secret (256 random bits) is written at first start to a file only its owner can read, and never logged; signing in sets an `HttpOnly`, `SameSite=Lax` session cookie (`__Host-` and `Secure` over HTTPS) good for 30 days of disuse, of which the server stores only a hash. Five wrong tries from one address lock it out for a minute, doubling to an hour, and 30 in an hour lock everyone out. Every request that changes something, and every socket, must come from the server's own origin. Changing the secret signs every browser out; signing out closes that browser's sockets. Plain HTTP is served to this machine alone: anything else must come through a TLS proxy (or `DIRAC_SERVER_ALLOW_HTTP`), since browsers give pages over plain HTTP no calls, notifications or Web Crypto anyway.
+
+Whoever can read the data directory can read every account's messages, as on the desktop: the stores are not encrypted beyond what the disk is. The server marks its device with host `bouncer`; the backend sets presence only while a tab is open, and reads nothing on its own.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `DIRAC_SERVER_LISTEN` | `127.0.0.1:8787` | Address and port, plain HTTP. |
+| `DIRAC_SERVER_DATA` | `data` | The accounts' stores and the server's sessions. |
+| `DIRAC_SERVER_WEB` | `web` | The built web client (`web/dist`). |
+| `DIRAC_SERVER_SECRET_FILE` | `$DIRAC_SERVER_DATA/sign-in-secret` | Made at first start if missing; at least 16 characters if given. |
+| `DIRAC_SERVER_ORIGIN` | from `Host` | The origin browsers use, such as `https://dirac.example.org`. |
+| `DIRAC_SERVER_TRUSTED_PROXIES` | none | Peers whose `X-Forwarded-Proto` and `X-Forwarded-For` count: addresses, ranges such as `10.0.0.0/8`, or `private` for any private or loopback address. |
+| `DIRAC_SERVER_ALLOW_HTTP` | off | Serves plain HTTP to other machines. |
+| `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` | The name new sessions give their device. |
+| `DIRAC_SERVER_PROXY` | none | A proxy for the homeservers. |
+
+`host-server/Dockerfile` builds an image of the server and the web client from the repository root; `host-server/compose.yaml` runs it behind Caddy (`host-server/Caddyfile`), with a certificate of Caddy's own. `dirac-server health` asks the server its environment describes whether it is up, for a container's health check. The live tests (`cargo test -p dirac-host-server --test live`, with the variables of "Live tests") drive the server over its socket and HTTP; the `server` browser suite runs the web client against it.
 
 ## Search index
 

@@ -1,0 +1,353 @@
+//! The Dirac backend on a server of your own: [`dirac_core::Backend`] in a
+//! process that serves the web client to browser tabs, every account
+//! syncing whether or not a tab is open.
+//!
+//! - `/` and the rest: the built web client ([`web`]), its page marked as
+//!   served by this server, which makes it talk to this backend.
+//! - `/_dirac/ws`: the protocol over a WebSocket ([`socket`]). Each tab is a
+//!   connection of its own to the one backend, as each window of the
+//!   desktop app is.
+//! - `/_dirac/media/...`: media by URL ([`media`]).
+//! - `/_dirac/stage`: files handed to the backend ([`stage`]).
+//! - `/_dirac/signin`, `/_dirac/signout`: signing in to the server itself
+//!   ([`auth`]); `/_dirac/health`, for a container's health check.
+//!
+//! The server speaks plain HTTP and expects a reverse proxy in front of it
+//! for TLS (see [`guard`]).
+
+pub mod auth;
+pub mod config;
+pub mod media;
+mod page;
+mod socket;
+pub mod stage;
+pub mod web;
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    body::Body,
+    extract::{ConnectInfo, Request, State},
+    http::{HeaderValue, Method, Response, StatusCode, header},
+    middleware::{self, Next},
+    response::IntoResponse,
+    routing::{any, get, post},
+};
+use dirac_core::{Backend, host::native::DirHost};
+use dirac_protocol::HostKind;
+
+pub use config::Config;
+
+/// How long a starting server waits for another process to let go of its
+/// data folder.
+const ROOT_LOCK_PATIENCE: Duration = Duration::from_secs(10);
+
+pub struct Server {
+    pub backend: Backend,
+    pub host: Arc<DirHost>,
+    pub auth: auth::Auth,
+    pub config: Config,
+    web: web::Web,
+    media: media::Cache,
+    pub stage: stage::Staging,
+    /// Set once the server stops: every socket closes.
+    pub closing: tokio::sync::watch::Sender<bool>,
+    /// The key of each session signed out: its sockets close.
+    pub signed_out: tokio::sync::broadcast::Sender<String>,
+}
+
+/// How a request reached the server.
+#[derive(Clone, Copy, Debug)]
+pub struct Reached {
+    /// The browser's address, as the proxy in front tells it when trusted.
+    pub client: IpAddr,
+    /// Whether the browser's connection is TLS (through the proxy).
+    pub https: bool,
+    /// Whether the peer is this machine, without a proxy that says otherwise.
+    pub loopback: bool,
+}
+
+impl Server {
+    /// Sets the server up: its folders, the sign-in secret, the web client
+    /// and the backend, which starts every account.
+    pub async fn start(config: Config) -> Result<Arc<Self>, String> {
+        let root = config.data_dir.join("backend");
+        prepare_private(&config.data_dir)
+            .map_err(|e| format!("could not make {}: {e}", config.data_dir.display()))?;
+        prepare_private(&root).map_err(|e| format!("could not make {}: {e}", root.display()))?;
+        let secret = auth::load_or_make_secret(&config.secret_file)?;
+        let server_dir = config.data_dir.join("server");
+        prepare_private(&server_dir)
+            .map_err(|e| format!("could not make {}: {e}", server_dir.display()))?;
+        let auth = auth::Auth::new(&secret, server_dir.join("sessions.json"));
+        let stage = stage::Staging::new(server_dir.join("staging"))?;
+        let web = web::Web::load(&config.web_dir)?;
+        let host = Arc::new(
+            DirHost::new(&root, config.device_name.clone())
+                .with_kind(HostKind::Bouncer)
+                .with_proxy(config.proxy.clone()),
+        );
+        host.take_root_lock(ROOT_LOCK_PATIENCE)?;
+        let backend = Backend::start(host.clone())
+            .await
+            .map_err(|e| format!("the backend did not start: {e}"))?;
+        Ok(Arc::new(Self {
+            backend,
+            host,
+            auth,
+            config,
+            web,
+            media: media::Cache::default(),
+            stage,
+            closing: tokio::sync::watch::Sender::new(false),
+            signed_out: tokio::sync::broadcast::Sender::new(16),
+        }))
+    }
+
+    /// The routes.
+    pub fn router(self: &Arc<Self>) -> Router {
+        let guarded = Router::new()
+            .route("/_dirac/ws", get(socket::upgrade))
+            .route("/_dirac/media/{*path}", any(media_route))
+            .route("/_dirac/stage", post(stage::route))
+            .route("/_dirac/signout", post(page::sign_out))
+            // What a tab asks once its socket is lost: whether the server
+            // still knows this browser (401 if not).
+            .route("/_dirac/session", get(|| async { StatusCode::NO_CONTENT }))
+            .fallback(app_route)
+            .layer(middleware::from_fn_with_state(self.clone(), guard));
+        Router::new()
+            .route("/_dirac/health", get(health))
+            .route(
+                "/_dirac/signin",
+                get(page::sign_in_page).post(page::sign_in),
+            )
+            .merge(guarded)
+            .layer(middleware::from_fn_with_state(self.clone(), transport))
+            .with_state(self.clone())
+    }
+
+    /// How a request reached the server, given its peer and headers.
+    pub fn reached(&self, peer: SocketAddr, headers: &http::HeaderMap) -> Reached {
+        let peer_ip = config::canonical(peer.ip());
+        let proxied = self
+            .config
+            .trusted_proxies
+            .iter()
+            .any(|net| net.contains(peer_ip));
+        let forwarded = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        if proxied && let Some(proto) = forwarded("x-forwarded-proto") {
+            let client = forwarded("x-forwarded-for")
+                .and_then(|list| list.rsplit(',').next().map(|s| s.trim().to_owned()))
+                .and_then(|ip| ip.parse().ok())
+                .map(config::canonical)
+                .unwrap_or(peer_ip);
+            return Reached {
+                client,
+                https: proto.trim().eq_ignore_ascii_case("https"),
+                loopback: false,
+            };
+        }
+        Reached {
+            client: peer_ip,
+            https: false,
+            loopback: peer_ip.is_loopback(),
+        }
+    }
+
+    /// The origin pages of this server have: the one configured, or the
+    /// one the request names, over the scheme it came by.
+    pub fn origin(&self, reached: &Reached, headers: &http::HeaderMap) -> Option<String> {
+        if let Some(origin) = &self.config.origin {
+            return Some(origin.clone());
+        }
+        let host = headers.get(header::HOST)?.to_str().ok()?;
+        let scheme = if reached.https { "https" } else { "http" };
+        Some(format!("{scheme}://{}", host.to_ascii_lowercase()))
+    }
+
+    /// Whether a request comes from a page of this server: its `Origin`
+    /// is this server's.
+    pub fn same_origin(&self, reached: &Reached, headers: &http::HeaderMap) -> bool {
+        let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        self.origin(reached, headers)
+            .is_some_and(|own| own == origin.to_ascii_lowercase())
+    }
+
+    /// The session cookie's value, if it names a live session.
+    pub fn session(&self, headers: &http::HeaderMap) -> Option<String> {
+        headers
+            .get_all(header::COOKIE)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .filter_map(auth::cookie_value)
+            .find(|token| self.auth.check(token))
+            .map(str::to_owned)
+    }
+
+    /// Stops every account's sync, before the process exits.
+    pub async fn shutdown(&self) {
+        self.backend.shutdown().await;
+    }
+}
+
+/// Makes a folder that only this user can open.
+fn prepare_private(dir: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::symlink_metadata(dir)?;
+        if !meta.file_type().is_symlink() && meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+/// Refuses what came over plain HTTP from another machine: it would carry
+/// the secret and the session in the clear, and the browser withholds from
+/// such a page what calls and notifications need. Loopback, HTTPS through a
+/// trusted proxy, or `DIRAC_SERVER_ALLOW_HTTP` pass.
+async fn transport(
+    State(server): State<Arc<Server>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+    next: Next,
+) -> Response<Body> {
+    let reached = server.reached(peer, request.headers());
+    let health = request.uri().path() == "/_dirac/health";
+    if !(reached.https || reached.loopback || server.config.allow_http || health) {
+        return web::status(
+            StatusCode::FORBIDDEN,
+            "Dirac server: reach this server over HTTPS, through the reverse proxy in front of it.",
+        );
+    }
+    request.extensions_mut().insert(reached);
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert("referrer-policy", HeaderValue::from_static("same-origin"));
+    // No Strict-Transport-Security: it holds for every port of the host's
+    // name, and a server for one person often shares its machine with
+    // services on plain HTTP. The proxy in front may add it.
+    response
+}
+
+/// Lets through only requests of a signed-in browser, and of those only
+/// the ones a page of this server sent where it matters: every request
+/// that changes something, and the socket, must carry this server's
+/// `Origin`.
+async fn guard(
+    State(server): State<Arc<Server>>,
+    mut request: Request,
+    next: Next,
+) -> Response<Body> {
+    let reached = *request
+        .extensions()
+        .get::<Reached>()
+        .expect("the transport layer runs first");
+    let Some(session) = server.session(request.headers()) else {
+        let wants_page = request.method() == Method::GET
+            && !request.uri().path().starts_with("/_dirac/")
+            && request
+                .headers()
+                .get(header::ACCEPT)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|accept| accept.contains("text/html"));
+        if wants_page {
+            return Response::builder()
+                .status(StatusCode::SEE_OTHER)
+                .header(header::LOCATION, "/_dirac/signin")
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::empty())
+                .unwrap();
+        }
+        return web::status(
+            StatusCode::UNAUTHORIZED,
+            "sign in to the Dirac server first",
+        );
+    };
+    let reads = matches!(*request.method(), Method::GET | Method::HEAD);
+    let upgrade = request.headers().contains_key(header::UPGRADE);
+    if (!reads || upgrade) && !server.same_origin(&reached, request.headers()) {
+        return web::status(
+            StatusCode::FORBIDDEN,
+            "this request does not come from this server's page",
+        );
+    }
+    request.extensions_mut().insert(Session(session));
+    next.run(request).await
+}
+
+/// The session of a signed-in request.
+#[derive(Clone)]
+pub struct Session(pub String);
+
+async fn health(State(server): State<Arc<Server>>) -> impl IntoResponse {
+    let _ = &server.backend;
+    web::status(StatusCode::OK, "ok")
+}
+
+async fn app_route(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
+    match *request.method() {
+        Method::GET | Method::HEAD => server.web.serve(request.uri().path()).await,
+        _ => web::status(StatusCode::METHOD_NOT_ALLOWED, "only GET"),
+    }
+}
+
+async fn media_route(State(server): State<Arc<Server>>, request: Request) -> Response<Body> {
+    let path = request
+        .uri()
+        .path()
+        .strip_prefix("/_dirac/media")
+        .unwrap_or_default()
+        .to_owned();
+    let range = request
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    media::respond(
+        &server.backend,
+        &server.media,
+        request.method(),
+        &path,
+        request.uri().query(),
+        range.as_deref(),
+    )
+    .await
+}
+
+/// Serves until `stop` resolves, then stops every account's sync.
+pub async fn serve(
+    server: Arc<Server>,
+    listener: tokio::net::TcpListener,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let app = server
+        .router()
+        .into_make_service_with_connect_info::<SocketAddr>();
+    let closing = server.closing.clone();
+    let stop = async move {
+        stop.await;
+        // Sockets stay open until told: the server would wait for them.
+        closing.send_replace(true);
+    };
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(stop)
+        .await;
+    server.shutdown().await;
+    served
+}

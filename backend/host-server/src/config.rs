@@ -1,0 +1,200 @@
+//! What the server is told at start, from its environment.
+
+use std::{
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+};
+
+/// The server's settings. Every one has an environment variable (see
+/// [`Config::from_env`]) and a default fit for a container.
+#[derive(Clone, Debug)]
+pub struct Config {
+    /// Where it listens, plain HTTP.
+    pub listen: SocketAddr,
+    /// Where the backend keeps the account registry and every account's
+    /// stores, and the server its sessions and staged files.
+    pub data_dir: PathBuf,
+    /// The built web client (`web/dist`).
+    pub web_dir: PathBuf,
+    /// The file holding the sign-in secret, made at first start.
+    pub secret_file: PathBuf,
+    /// The origin browsers reach the server at, such as
+    /// `https://dirac.example.org`. Without it, the origin a request names
+    /// in its `Host` header, over the scheme it came by.
+    pub origin: Option<String>,
+    /// Peers whose `X-Forwarded-Proto` and `X-Forwarded-For` are believed:
+    /// the reverse proxy in front.
+    pub trusted_proxies: Vec<Net>,
+    /// Serves browsers that reach it over plain HTTP from another machine.
+    /// Off: such a request is refused, since it carries the secret and the
+    /// session in the clear.
+    pub allow_http: bool,
+    /// The name new devices get when a login does not give one.
+    pub device_name: String,
+    /// The proxy every request to a homeserver goes through.
+    pub proxy: Option<String>,
+}
+
+/// An address or a range of addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Net {
+    /// Loopback, and the private ranges of IPv4 and IPv6 (RFC 1918, RFC 4193).
+    Private,
+    Range(IpAddr, u8),
+}
+
+impl Net {
+    pub fn parse(text: &str) -> Result<Vec<Net>, String> {
+        let mut nets = Vec::new();
+        for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if part == "private" {
+                nets.push(Net::Private);
+                continue;
+            }
+            let (ip, len) = match part.split_once('/') {
+                Some((ip, len)) => (ip, Some(len)),
+                None => (part, None),
+            };
+            let ip: IpAddr = ip
+                .parse()
+                .map_err(|_| format!("not an address or range: {part}"))?;
+            let max = if ip.is_ipv4() { 32 } else { 128 };
+            let len = match len {
+                Some(len) => len
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|len| *len <= max)
+                    .ok_or_else(|| format!("not a prefix length: {part}"))?,
+                None => max,
+            };
+            nets.push(Net::Range(ip, len));
+        }
+        Ok(nets)
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = canonical(ip);
+        match *self {
+            Net::Private => match ip {
+                IpAddr::V4(v4) => v4.is_loopback() || v4.is_private(),
+                IpAddr::V6(v6) => v6.is_loopback() || (v6.segments()[0] & 0xfe00) == 0xfc00,
+            },
+            Net::Range(net, len) => match (canonical(net), ip) {
+                (IpAddr::V4(net), IpAddr::V4(ip)) => {
+                    let mask = u32::MAX.checked_shl(32 - u32::from(len)).unwrap_or(0);
+                    u32::from(net) & mask == u32::from(ip) & mask
+                }
+                (IpAddr::V6(net), IpAddr::V6(ip)) => {
+                    let mask = u128::MAX.checked_shl(128 - u32::from(len)).unwrap_or(0);
+                    u128::from(net) & mask == u128::from(ip) & mask
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+/// An IPv4 address that came as IPv6 (`::ffff:a.b.c.d`), as IPv4.
+pub fn canonical(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        v4 => v4,
+    }
+}
+
+fn flag(value: Option<String>) -> bool {
+    value.is_some_and(|v| matches!(v.trim(), "1" | "true" | "yes"))
+}
+
+impl Config {
+    /// The settings from the environment:
+    ///
+    /// | Variable | Default |
+    /// | --- | --- |
+    /// | `DIRAC_SERVER_LISTEN` | `127.0.0.1:8787` |
+    /// | `DIRAC_SERVER_DATA` | `./data` |
+    /// | `DIRAC_SERVER_WEB` | `./web` |
+    /// | `DIRAC_SERVER_SECRET_FILE` | `sign-in-secret` in the data folder |
+    /// | `DIRAC_SERVER_ORIGIN` | none |
+    /// | `DIRAC_SERVER_TRUSTED_PROXIES` | none (`private`, addresses, ranges) |
+    /// | `DIRAC_SERVER_ALLOW_HTTP` | off |
+    /// | `DIRAC_SERVER_DEVICE_NAME` | `Dirac server` |
+    /// | `DIRAC_SERVER_PROXY` | none |
+    pub fn from_env() -> Result<Self, String> {
+        let var = |name: &str| std::env::var(name).ok().filter(|v| !v.trim().is_empty());
+        let listen = var("DIRAC_SERVER_LISTEN")
+            .unwrap_or_else(|| "127.0.0.1:8787".to_owned())
+            .parse()
+            .map_err(|_| "DIRAC_SERVER_LISTEN is not an address and port".to_owned())?;
+        let data_dir = PathBuf::from(var("DIRAC_SERVER_DATA").unwrap_or_else(|| "data".into()));
+        let secret_file = var("DIRAC_SERVER_SECRET_FILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| data_dir.join("sign-in-secret"));
+        let origin = match var("DIRAC_SERVER_ORIGIN") {
+            Some(origin) => Some(check_origin(&origin)?),
+            None => None,
+        };
+        Ok(Self {
+            listen,
+            web_dir: PathBuf::from(var("DIRAC_SERVER_WEB").unwrap_or_else(|| "web".into())),
+            secret_file,
+            data_dir,
+            origin,
+            trusted_proxies: Net::parse(&var("DIRAC_SERVER_TRUSTED_PROXIES").unwrap_or_default())?,
+            allow_http: flag(var("DIRAC_SERVER_ALLOW_HTTP")),
+            device_name: var("DIRAC_SERVER_DEVICE_NAME").unwrap_or_else(|| "Dirac server".into()),
+            proxy: var("DIRAC_SERVER_PROXY"),
+        })
+    }
+}
+
+/// An origin as browsers write it: scheme, host and port, nothing else.
+fn check_origin(origin: &str) -> Result<String, String> {
+    let origin = origin.trim().trim_end_matches('/');
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .ok_or("DIRAC_SERVER_ORIGIN must start with https:// or http://")?;
+    if rest.is_empty() || rest.contains(['/', '?', '#', '@']) {
+        return Err(
+            "DIRAC_SERVER_ORIGIN must be a scheme and a host, such as https://dirac.example.org"
+                .into(),
+        );
+    }
+    Ok(origin.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_hold_what_they_should() {
+        let nets = Net::parse("private, 203.0.113.0/24, 2001:db8::1").unwrap();
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let held = |s: &str| nets.iter().any(|n| n.contains(ip(s)));
+        assert!(held("127.0.0.1"));
+        assert!(held("172.18.0.4"));
+        assert!(held("::ffff:10.1.2.3"));
+        assert!(held("fd00::5"));
+        assert!(held("203.0.113.77"));
+        assert!(held("2001:db8::1"));
+        assert!(!held("2001:db8::2"));
+        assert!(!held("198.51.100.1"));
+        assert!(Net::parse("10.0.0.0/33").is_err());
+        assert!(Net::parse("everyone").is_err());
+    }
+
+    #[test]
+    fn an_origin_is_only_scheme_and_host() {
+        assert_eq!(
+            check_origin("https://Dirac.Example.org/").unwrap(),
+            "https://dirac.example.org"
+        );
+        assert!(check_origin("dirac.example.org").is_err());
+        assert!(check_origin("https://dirac.example.org/app").is_err());
+    }
+}

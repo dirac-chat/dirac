@@ -1,0 +1,828 @@
+//! The server driven as browser tabs drive it: over HTTP and its socket,
+//! against a real homeserver. Like the backend's own live tests, these run
+//! only when `DIRAC_TEST_HOMESERVER` and `DIRAC_TEST_ACCOUNTS` are set (see
+//! `backend/README.md`); without them they check what needs no homeserver.
+
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
+
+use dirac_core::protocol::{Down, KeyedOp, ListOp, PROTOCOL_VERSION};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream,
+    tungstenite::{Message, client::IntoClientRequest},
+};
+
+const PATIENCE: Duration = Duration::from_secs(90);
+const SECRET: &str = "a secret for the server's live tests";
+
+#[derive(Clone, Deserialize)]
+struct TestAccount {
+    user: String,
+    password: String,
+}
+
+fn live() -> Option<(String, Vec<TestAccount>)> {
+    let homeserver = std::env::var("DIRAC_TEST_HOMESERVER").ok()?;
+    let accounts = std::env::var("DIRAC_TEST_ACCOUNTS").ok()?;
+    Some((
+        homeserver,
+        serde_json::from_str(&accounts).expect("a JSON array of accounts"),
+    ))
+}
+
+fn data_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "dirac-server-test-{name}-{}",
+        dirac_core::util::random_id()
+    ));
+    std::fs::create_dir_all(dir.join("web/res/svg")).unwrap();
+    std::fs::write(
+        dir.join("web/index.html"),
+        "<!doctype html><html><head><title>Dirac</title></head><body></body></html>",
+    )
+    .unwrap();
+    std::fs::write(dir.join("secret"), SECRET).unwrap();
+    dir
+}
+
+/// A server started from the built binary on `dir`, until it is stopped.
+/// A process of its own, as in use: a restart is a new process, which the
+/// stores' lock requires (an in-process server keeps holding it).
+struct Running {
+    child: Option<std::process::Child>,
+    addr: SocketAddr,
+}
+
+impl Running {
+    async fn start(dir: &std::path::Path) -> Self {
+        // A free port, for the moment between finding and taking it.
+        let addr = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"))
+            .env("DIRAC_SERVER_LISTEN", addr.to_string())
+            .env("DIRAC_SERVER_DATA", dir.join("data"))
+            .env("DIRAC_SERVER_WEB", dir.join("web"))
+            .env("DIRAC_SERVER_SECRET_FILE", dir.join("secret"))
+            .env("DIRAC_SERVER_TRUSTED_PROXIES", "127.0.0.1")
+            .env("DIRAC_SERVER_DEVICE_NAME", "Dirac server test")
+            .env(
+                "RUST_LOG",
+                std::env::var("RUST_LOG").unwrap_or_else(|_| "warn".to_owned()),
+            )
+            .spawn()
+            .expect("the server starts");
+        let mut running = Self {
+            child: Some(child),
+            addr,
+        };
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            if let Ok(answer) = http().get(running.url("/_dirac/health")).send().await
+                && answer.status() == 200
+            {
+                break;
+            }
+            if let Some(status) = running.child.as_mut().unwrap().try_wait().unwrap() {
+                panic!("the server stopped as it started: {status}");
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the server did not answer in time"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        running
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    fn origin(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Stops the server as a container stop does, and waits for its end.
+    async fn stop(mut self) {
+        let mut child = self.child.take().unwrap();
+        let term = std::process::Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(term.success());
+        let status =
+            tokio::time::timeout(PATIENCE, tokio::task::spawn_blocking(move || child.wait()))
+                .await
+                .expect("the server stops in time")
+                .unwrap()
+                .unwrap();
+        assert!(status.success(), "the server stopped with {status}");
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn http() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// Signs in to the server and returns the cookie to send.
+async fn sign_in(running: &Running) -> String {
+    let answer = http()
+        .post(running.url("/_dirac/signin"))
+        .header("origin", running.origin())
+        .form(&[("secret", SECRET)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 303, "the right secret signs in");
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap().to_owned();
+    cookie.split(';').next().unwrap().to_owned()
+}
+
+#[derive(Default)]
+struct Sub {
+    list: Vec<Value>,
+    keyed: HashMap<String, Value>,
+    value: Value,
+    snapshots: u32,
+    next_seq: u32,
+    key: Option<&'static str>,
+    ended: Option<Value>,
+}
+
+/// A tab: a socket to the server, and what it was told.
+struct Tab {
+    ws: WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    next_id: u32,
+    results: HashMap<u32, Result<Value, Value>>,
+    subs: HashMap<u32, Sub>,
+}
+
+impl Tab {
+    async fn open(running: &Running, cookie: &str) -> Self {
+        let mut request = format!("ws://{}/_dirac/ws", running.addr)
+            .into_client_request()
+            .unwrap();
+        request
+            .headers_mut()
+            .insert("cookie", cookie.parse().unwrap());
+        request
+            .headers_mut()
+            .insert("origin", running.origin().parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(request)
+            .await
+            .expect("a signed-in page opens the socket");
+        Self {
+            ws,
+            next_id: 0,
+            results: HashMap::new(),
+            subs: HashMap::new(),
+        }
+    }
+
+    async fn send(&mut self, up: Value) {
+        self.ws
+            .send(Message::Text(up.to_string().into()))
+            .await
+            .unwrap();
+    }
+
+    fn apply(&mut self, down: Down) {
+        let down = serde_json::to_value(down).unwrap();
+        match down["t"].as_str().unwrap() {
+            "res" => {
+                let id = down["id"].as_u64().unwrap() as u32;
+                let result = if down["ok"] == true {
+                    Ok(down.get("result").cloned().unwrap_or(Value::Null))
+                } else {
+                    Err(down["error"].clone())
+                };
+                self.results.insert(id, result);
+            }
+            "snap" | "diff" => {
+                let id = down["sub"].as_u64().unwrap() as u32;
+                let Some(sub) = self.subs.get_mut(&id) else {
+                    return;
+                };
+                assert_eq!(
+                    down["seq"].as_u64().unwrap() as u32,
+                    sub.next_seq,
+                    "a stream skipped a message"
+                );
+                sub.next_seq += 1;
+                if down["t"] == "snap" {
+                    sub.snapshots += 1;
+                    match sub.key {
+                        Some(key) => {
+                            sub.keyed = down["data"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|item| (item[key].as_str().unwrap().to_owned(), item.clone()))
+                                .collect();
+                        }
+                        None if down["data"].is_array() => {
+                            sub.list = down["data"].as_array().unwrap().clone();
+                        }
+                        None => sub.value = down["data"].clone(),
+                    }
+                } else {
+                    for op in down["ops"].as_array().unwrap() {
+                        match sub.key {
+                            Some(key) => match serde_json::from_value::<KeyedOp<Value>>(op.clone())
+                                .unwrap()
+                            {
+                                KeyedOp::Upsert { value } => {
+                                    sub.keyed
+                                        .insert(value[key].as_str().unwrap().to_owned(), value);
+                                }
+                                KeyedOp::Remove { key } => {
+                                    sub.keyed.remove(&key);
+                                }
+                            },
+                            None => serde_json::from_value::<ListOp<Value>>(op.clone())
+                                .unwrap()
+                                .apply(&mut sub.list),
+                        }
+                    }
+                }
+            }
+            "end" => {
+                let id = down["sub"].as_u64().unwrap() as u32;
+                if let Some(sub) = self.subs.get_mut(&id) {
+                    sub.ended = Some(down["error"].clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Takes in frames until `done` says so.
+    async fn until<T>(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> Option<T>) -> T {
+        let deadline = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            if let Some(value) = done(self) {
+                return value;
+            }
+            let frame = tokio::time::timeout_at(deadline, self.ws.next())
+                .await
+                .unwrap_or_else(|_| panic!("timed out waiting for: {what}"))
+                .unwrap_or_else(|| panic!("the socket closed while waiting for: {what}"))
+                .unwrap();
+            if let Message::Text(text) = frame {
+                if text.as_str() == "pong" {
+                    continue;
+                }
+                let batch: Vec<Down> = serde_json::from_str(text.as_str()).unwrap();
+                for down in batch {
+                    self.apply(down);
+                }
+            }
+        }
+    }
+
+    async fn try_request(
+        &mut self,
+        account: Option<&str>,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, Value> {
+        self.next_id += 1;
+        let id = self.next_id;
+        let mut up = json!({ "t": "req", "id": id, "method": method, "params": params });
+        if let Some(account) = account {
+            up["account"] = json!(account);
+        }
+        self.send(up).await;
+        self.until(method, |tab| tab.results.remove(&id)).await
+    }
+
+    async fn request(&mut self, account: Option<&str>, method: &str, params: Value) -> Value {
+        match self.try_request(account, method, params).await {
+            Ok(result) => result,
+            Err(error) => panic!("{method} failed: {error}"),
+        }
+    }
+
+    async fn subscribe(
+        &mut self,
+        account: Option<&str>,
+        stream: &str,
+        params: Value,
+        key: Option<&'static str>,
+    ) -> u32 {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.subs.insert(
+            id,
+            Sub {
+                key,
+                ..Default::default()
+            },
+        );
+        let mut up = json!({ "t": "sub", "id": id, "stream": stream, "params": params });
+        if let Some(account) = account {
+            up["account"] = json!(account);
+        }
+        self.send(up).await;
+        self.until(stream, |tab| {
+            let sub = &tab.subs[&id];
+            if let Some(error) = &sub.ended {
+                panic!("{stream} ended: {error}");
+            }
+            (sub.snapshots > 0).then_some(())
+        })
+        .await;
+        id
+    }
+
+    async fn wait<T>(&mut self, id: u32, what: &str, check: impl Fn(&Sub) -> Option<T>) -> T {
+        self.until(what, |tab| check(&tab.subs[&id])).await
+    }
+}
+
+async fn login(tab: &mut Tab, homeserver: &str, account: &TestAccount) -> String {
+    let pending = tab.request(None, "accounts.beginLogin", json!({})).await["account"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        match tab
+            .try_request(
+                Some(&pending),
+                "auth.discover",
+                json!({ "server": homeserver }),
+            )
+            .await
+        {
+            Ok(_) => break,
+            Err(error)
+                if error["matrix"]["errcode"] == "M_LIMIT_EXCEEDED"
+                    && tokio::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            Err(error) => panic!("auth.discover failed: {error}"),
+        }
+    }
+    tab.request(
+        Some(&pending),
+        "auth.loginPassword",
+        json!({ "server": homeserver, "user": account.user, "password": account.password }),
+    )
+    .await["account"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn bodies(list: &[Value]) -> Vec<String> {
+    list.iter()
+        .filter(|item| item["kind"] == "event" && item["body"]["t"] == "message")
+        .filter_map(|item| item["body"]["content"]["body"].as_str().map(str::to_owned))
+        .collect()
+}
+
+fn live_timeline(room_id: &str) -> Value {
+    json!({ "roomId": room_id, "focus": { "t": "live" }, "showHidden": false })
+}
+
+/// What needs no homeserver: sign-in, the guard, the page, and the socket's
+/// handshake.
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_signed_in_page_of_the_server_gets_in() {
+    let dir = data_dir("guard");
+    let running = Running::start(&dir).await;
+    let client = http();
+
+    // Health needs nothing.
+    let health = client
+        .get(running.url("/_dirac/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health.status(), 200);
+    // The app's page sends a browser to sign in; anything else is refused.
+    let page = client
+        .get(running.url("/"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 303);
+    assert_eq!(page.headers()["location"], "/_dirac/signin");
+    for path in [
+        "/_dirac/session",
+        "/_dirac/media/%40a%3Ab/download/b/c",
+        "/assets/index.js",
+    ] {
+        let refused = client.get(running.url(path)).send().await.unwrap();
+        assert_eq!(refused.status(), 401, "{path}");
+    }
+    let signin = client
+        .get(running.url("/_dirac/signin"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(signin.status(), 200);
+    let csp = signin.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.contains("default-src 'none'"));
+    assert!(!signin.text().await.unwrap().contains(SECRET));
+
+    // A wrong secret, and a right one from another site, sign nobody in.
+    let wrong = client
+        .post(running.url("/_dirac/signin"))
+        .header("origin", running.origin())
+        .form(&[("secret", "not it")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(wrong.status(), 401);
+    assert!(wrong.headers().get("set-cookie").is_none());
+    let elsewhere = client
+        .post(running.url("/_dirac/signin"))
+        .header("origin", "https://elsewhere.example")
+        .form(&[("secret", SECRET)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(elsewhere.status(), 403);
+
+    let cookie = sign_in(&running).await;
+    let session = client
+        .get(running.url("/_dirac/session"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(session.status(), 204);
+    let page = client
+        .get(running.url("/@someone:example.org/home/"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    assert!(
+        page.text()
+            .await
+            .unwrap()
+            .contains(r#"<meta name="dirac-host" content="server" />"#)
+    );
+
+    // A socket from another site's page is refused, signed in or not.
+    let mut request = format!("ws://{}/_dirac/ws", running.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("cookie", cookie.parse().unwrap());
+    request
+        .headers_mut()
+        .insert("origin", "https://elsewhere.example".parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(request).await.is_err());
+
+    // Over plain HTTP from another machine (here: a proxy that says so)
+    // nothing is served but health.
+    let plain = client
+        .get(running.url("/_dirac/signin"))
+        .header("x-forwarded-proto", "http")
+        .header("x-forwarded-for", "192.0.2.10")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(plain.status(), 403);
+
+    // The socket speaks the protocol: the handshake names this host.
+    let mut tab = Tab::open(&running, &cookie).await;
+    let hello = tab
+        .request(
+            None,
+            "app.hello",
+            json!({ "protocolVersion": PROTOCOL_VERSION }),
+        )
+        .await;
+    assert_eq!(hello["host"], "bouncer");
+    assert_eq!(hello["capabilities"], json!(["mediaCache"]));
+    let older = tab
+        .try_request(None, "app.hello", json!({ "protocolVersion": 1 }))
+        .await
+        .expect_err("another version of the protocol is refused");
+    assert_eq!(older["code"], "unsupported");
+    tab.ws.send(Message::Text("ping".into())).await.unwrap();
+    let pong = tokio::time::timeout(PATIENCE, tab.ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong, Message::Text("pong".into()));
+
+    // Signing out ends the session.
+    let out = client
+        .post(running.url("/_dirac/signout"))
+        .header("cookie", &cookie)
+        .header("origin", running.origin())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(out.status(), 303);
+    let gone = client
+        .get(running.url("/_dirac/session"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gone.status(), 401);
+    // and closes the session's open sockets.
+    let closed = tokio::time::timeout(PATIENCE, async {
+        loop {
+            match tab.ws.next().await {
+                None | Some(Err(_)) | Some(Ok(Message::Close(_))) => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "the tab's socket stayed open after sign-out"
+    );
+
+    running.stop().await;
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Two tabs on one account, files in and out over HTTP, and a restart of
+/// the server that keeps the account, the session and what was said.
+#[tokio::test(flavor = "multi_thread")]
+async fn tabs_share_one_backend_that_outlives_them() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[6];
+    let dir = data_dir("tabs");
+    let running = Running::start(&dir).await;
+    let cookie = sign_in(&running).await;
+    let mut first = Tab::open(&running, &cookie).await;
+    first
+        .request(
+            None,
+            "app.hello",
+            json!({ "protocolVersion": PROTOCOL_VERSION }),
+        )
+        .await;
+    let me = login(&mut first, &homeserver, account).await;
+    let accounts_sub = first
+        .subscribe(None, "accounts", json!({}), Some("account"))
+        .await;
+    first
+        .wait(accounts_sub, "the account ready", |s| {
+            (s.keyed.get(&me)?["phase"] == "ready").then_some(())
+        })
+        .await;
+    let rooms = first
+        .subscribe(Some(&me), "rooms", json!({}), Some("roomId"))
+        .await;
+    let room_id = first
+        .request(
+            Some(&me),
+            "room.create",
+            json!({ "request": { "name": "Server tabs" } }),
+        )
+        .await["roomId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Open only once the room has come in by sync, as the app does.
+    first
+        .wait(rooms, "the new room in the list", |s| {
+            s.keyed.contains_key(&room_id).then_some(())
+        })
+        .await;
+
+    // A second tab, attached to the same backend, sees what the first sends.
+    let mut second = Tab::open(&running, &cookie).await;
+    let timeline = second
+        .subscribe(Some(&me), "timeline", live_timeline(&room_id), None)
+        .await;
+    first
+        .request(
+            Some(&me),
+            "timeline.send",
+            json!({ "roomId": room_id, "focus": { "t": "live" }, "showHidden": false,
+                    "content": { "msgtype": "m.text", "body": "said in the first tab" } }),
+        )
+        .await;
+    second
+        .wait(timeline, "the first tab's message", |s| {
+            bodies(&s.list)
+                .iter()
+                .any(|b| b == "said in the first tab")
+                .then_some(())
+        })
+        .await;
+
+    // A file goes in over HTTP, in two parts, and comes back out by URL.
+    let client = http();
+    let content: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    let first_part = client
+        .post(running.url("/_dirac/stage"))
+        .header("cookie", &cookie)
+        .header("origin", running.origin())
+        .header("dirac-stage-more", "1")
+        .body(content[..100_000].to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(first_part.status(), 200);
+    let id = first_part.json::<Value>().await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let last_part = client
+        .post(running.url("/_dirac/stage"))
+        .header("cookie", &cookie)
+        .header("origin", running.origin())
+        .header("dirac-stage-id", &id)
+        .body(content[100_000..].to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(last_part.status(), 200);
+    let uploaded = first
+        .request(
+            Some(&me),
+            "media.upload",
+            json!({ "file": { "id": id }, "mimeType": "application/octet-stream" }),
+        )
+        .await;
+    let mxc = uploaded["url"].as_str().unwrap().to_owned();
+    let (server_name, media_id) = mxc.trim_start_matches("mxc://").split_once('/').unwrap();
+    let media = format!(
+        "/_dirac/media/{}/download/{server_name}/{media_id}",
+        percent_encoding::utf8_percent_encode(&me, percent_encoding::NON_ALPHANUMERIC)
+    );
+    let whole = client
+        .get(running.url(&media))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(whole.status(), 200);
+    assert_eq!(
+        whole.headers()["content-security-policy"],
+        "default-src 'none'; sandbox"
+    );
+    assert_eq!(whole.bytes().await.unwrap().to_vec(), content);
+    let range = client
+        .get(running.url(&media))
+        .header("cookie", &cookie)
+        .header("range", "bytes=1000-1999")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range.status(), 206);
+    assert_eq!(range.bytes().await.unwrap().to_vec(), content[1000..2000]);
+    let download = client
+        .get(running.url(&format!("{media}?download=numbers.bin")))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(download.status(), 200);
+    assert!(
+        download.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    assert_eq!(download.bytes().await.unwrap().to_vec(), content);
+    // Without the session, nothing.
+    let refused = client.get(running.url(&media)).send().await.unwrap();
+    assert_eq!(refused.status(), 401);
+
+    // Both tabs go; the server keeps syncing. A message sent meanwhile from
+    // another device is there when a tab comes back after a restart.
+    drop(first);
+    drop(second);
+    let mut elsewhere_dir = dir.clone();
+    elsewhere_dir.push("elsewhere");
+    let elsewhere = dirac_core::Backend::start(Arc::new(dirac_core::host::native::DirHost::new(
+        &elsewhere_dir,
+        "elsewhere",
+    )))
+    .await
+    .unwrap();
+    // Said while no tab is open, through a second device of the account.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Down>();
+    let conn = elsewhere.connect(Arc::new(move |down| {
+        let _ = tx.send(down);
+    }));
+    let mut asked = 0u32;
+    let mut ask = |method: &str, account: Option<&str>, params: Value| {
+        asked += 1;
+        let mut up = json!({ "t": "req", "id": asked, "method": method, "params": params });
+        if let Some(account) = account {
+            up["account"] = json!(account);
+        }
+        elsewhere.handle(&conn, serde_json::from_value(up).unwrap());
+        asked
+    };
+    let mut answer = async |id: u32| -> Result<Value, Value> {
+        loop {
+            let down = tokio::time::timeout(PATIENCE, rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let down = serde_json::to_value(down).unwrap();
+            if down["t"] == "res" && down["id"] == id {
+                return if down["ok"] == true {
+                    Ok(down["result"].clone())
+                } else {
+                    Err(down["error"].clone())
+                };
+            }
+        }
+    };
+    let id = ask("accounts.beginLogin", None, json!({}));
+    let pending = answer(id).await.unwrap()["account"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let id = ask(
+        "auth.discover",
+        Some(&pending),
+        json!({ "server": homeserver }),
+    );
+    answer(id).await.unwrap();
+    let id = ask(
+        "auth.loginPassword",
+        Some(&pending),
+        json!({ "server": homeserver, "user": account.user, "password": account.password }),
+    );
+    answer(id).await.unwrap();
+    // Sent once that device has the room from its first sync.
+    let deadline = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        let id = ask(
+            "timeline.send",
+            Some(&me),
+            json!({ "roomId": room_id, "focus": { "t": "live" }, "showHidden": false,
+                    "content": { "msgtype": "m.text", "body": "said while no tab was open" } }),
+        );
+        match answer(id).await {
+            Ok(_) => break,
+            Err(error) if tokio::time::Instant::now() < deadline => {
+                eprintln!("not sent yet: {error}");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            Err(error) => panic!("the other device could not send: {error}"),
+        }
+    }
+
+    running.stop().await;
+    let running = Running::start(&dir).await;
+    let mut back = Tab::open(&running, &cookie).await;
+    let accounts_sub = back
+        .subscribe(None, "accounts", json!({}), Some("account"))
+        .await;
+    back.wait(accounts_sub, "the account restored", |s| {
+        (s.keyed.get(&me)?["phase"] == "ready").then_some(())
+    })
+    .await;
+    let timeline = back
+        .subscribe(Some(&me), "timeline", live_timeline(&room_id), None)
+        .await;
+    back.wait(timeline, "both messages after the restart", |s| {
+        let said = bodies(&s.list);
+        (said.iter().any(|b| b == "said in the first tab")
+            && said.iter().any(|b| b == "said while no tab was open"))
+        .then_some(())
+    })
+    .await;
+
+    drop(back);
+    running.stop().await;
+    elsewhere.shutdown().await;
+    let _ = std::fs::remove_dir_all(dir);
+}

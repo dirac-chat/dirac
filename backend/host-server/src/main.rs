@@ -1,0 +1,101 @@
+//! `dirac-server`: the Dirac backend on a server of your own. Settings come
+//! from the environment (see `Config::from_env`); `RUST_LOG` sets what is
+//! logged.
+
+use dirac_host_server::{Config, Server, serve};
+
+fn main() -> std::process::ExitCode {
+    // `dirac-server health`: whether the server here answers, for a
+    // container's health check (the image has no HTTP client of its own).
+    if std::env::args().nth(1).as_deref() == Some("health") {
+        return health();
+    }
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                "info,matrix_sdk=warn,matrix_sdk_ui=warn,matrix_sdk_crypto=warn".into()
+            }),
+        )
+        .init();
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("dirac-server: {error}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let runtime = match dirac_core::runtime::runtime() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("dirac-server: could not start the runtime: {error}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(run(config)) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{error}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run(config: Config) -> Result<(), String> {
+    let listen = config.listen;
+    if !listen.ip().is_loopback() && !config.allow_http && config.trusted_proxies.is_empty() {
+        tracing::warn!(
+            %listen,
+            "no trusted proxy is set and plain HTTP is not allowed: only this machine can reach the server"
+        );
+    }
+    let server = Server::start(config).await?;
+    let listener = tokio::net::TcpListener::bind(listen)
+        .await
+        .map_err(|e| format!("could not listen on {listen}: {e}"))?;
+    tracing::info!(%listen, "the Dirac server is listening");
+    serve(server, listener, stopped())
+        .await
+        .map_err(|e| format!("the server stopped: {e}"))
+}
+
+/// Resolves when the process is asked to stop.
+async fn stopped() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut term = signal(SignalKind::terminate()).expect("signals can be heard");
+        tokio::select! {
+            _ = term.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = tokio::signal::ctrl_c().await;
+    tracing::info!("stopping");
+}
+
+/// Asks the server this environment describes whether it is up.
+fn health() -> std::process::ExitCode {
+    use std::io::{Read, Write};
+    let healthy = (|| {
+        let mut addr = Config::from_env().ok()?.listen;
+        if addr.ip().is_unspecified() {
+            addr.set_ip(std::net::Ipv4Addr::LOCALHOST.into());
+        }
+        let timeout = std::time::Duration::from_secs(4);
+        let mut stream = std::net::TcpStream::connect_timeout(&addr, timeout).ok()?;
+        stream.set_read_timeout(Some(timeout)).ok()?;
+        stream
+            .write_all(
+                b"GET /_dirac/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+            )
+            .ok()?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).ok()?;
+        answer.starts_with("HTTP/1.1 200").then_some(())
+    })();
+    match healthy {
+        Some(()) => std::process::ExitCode::SUCCESS,
+        None => std::process::ExitCode::FAILURE,
+    }
+}

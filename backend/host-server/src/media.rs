@@ -1,0 +1,564 @@
+//! Matrix media by URL, at the same addresses as the apps' `dirac-media`
+//! scheme, under `/_dirac/media`:
+//!
+//! ```text
+//! /_dirac/media/<account>/download/<server>/<media ID>
+//! /_dirac/media/<account>/thumbnail/<server>/<media ID>?width=96&height=96&method=crop&animated=true
+//! /_dirac/media/<account>/encrypted/<server>/<media ID>?file=<the event's `file`, as base64url JSON>
+//! ```
+//!
+//! The backend fetches the file for the account, from its media cache or the
+//! homeserver, and decrypts an encrypted one; the browser never holds a
+//! token. Answers honor `Range`. With `download=<name>`, the whole file is
+//! streamed from the homeserver as an attachment named so, a part at a time,
+//! decrypted and its hash checked as it comes, so that a large file is never
+//! held whole. Only pictures, sound and video are named by their type, and
+//! every answer forbids running anything, so that no file can act as a page
+//! of the server's origin.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    body::Body,
+    http::{HeaderValue, Method, Response, header},
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use dirac_core::{
+    Backend, Within,
+    protocol::{BackendError, ErrorCode},
+};
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, Shared},
+};
+use matrix_sdk::{
+    media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings},
+    ruma::{
+        OwnedMxcUri, UInt,
+        events::room::{EncryptedFile, MediaSource},
+        media::Method as ResizeMethod,
+    },
+};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+
+/// Bodies kept in memory for the requests that come in a row for one file,
+/// as a video's do while it plays and seeks.
+const CACHED_BODIES: usize = 8;
+const CACHED_BYTES: usize = 512 * 1024 * 1024;
+/// The status of a file larger than the page asked for (`within`).
+const TOO_LARGE: u16 = 413;
+/// The server name the send queue gives the files of attachments it has not
+/// uploaded yet.
+const QUEUED_MEDIA_SERVER: &str = "send-queue.localhost";
+
+type Fetched = Result<Arc<Vec<u8>>, (u16, String)>;
+
+/// Recent bodies, and fetches under way that several requests wait on.
+#[derive(Default)]
+pub struct Cache {
+    kept: Mutex<VecDeque<(String, Arc<Vec<u8>>)>>,
+    fetching: Mutex<HashMap<String, Shared<BoxFuture<'static, Fetched>>>>,
+}
+
+impl Cache {
+    fn kept(&self, key: &str) -> Option<Arc<Vec<u8>>> {
+        let mut kept = self.kept.lock().unwrap();
+        let at = kept.iter().position(|(k, _)| k == key)?;
+        let entry = kept.remove(at)?;
+        let body = entry.1.clone();
+        kept.push_front(entry);
+        Some(body)
+    }
+
+    fn keep(&self, key: &str, body: Arc<Vec<u8>>) {
+        let mut kept = self.kept.lock().unwrap();
+        kept.retain(|(k, _)| k != key);
+        kept.push_front((key.to_owned(), body));
+        kept.truncate(CACHED_BODIES);
+        while kept.len() > 1 && kept.iter().map(|(_, b)| b.len()).sum::<usize>() > CACHED_BYTES {
+            kept.pop_back();
+        }
+    }
+
+    /// Forgets what is kept of an account's media.
+    fn forget_account(&self, account: &str) {
+        let prefix = format!("{account}\n");
+        self.kept
+            .lock()
+            .unwrap()
+            .retain(|(k, _)| !k.starts_with(&prefix));
+    }
+
+    async fn get_or_fetch(
+        &self,
+        key: String,
+        fetch: impl FnOnce() -> BoxFuture<'static, Fetched>,
+    ) -> Fetched {
+        if let Some(body) = self.kept(&key) {
+            return Ok(body);
+        }
+        let shared = {
+            let mut fetching = self.fetching.lock().unwrap();
+            fetching
+                .entry(key.clone())
+                .or_insert_with(|| fetch().shared())
+                .clone()
+        };
+        let fetched = shared.await;
+        self.fetching.lock().unwrap().remove(&key);
+        if let Ok(body) = &fetched {
+            self.keep(&key, body.clone());
+        }
+        fetched
+    }
+}
+
+/// What a media address asks for.
+#[derive(Debug)]
+pub struct MediaUrl {
+    pub account: String,
+    pub request: MediaRequestParameters,
+    pub within: Option<u64>,
+    /// The name of a download, which streams the whole file as an attachment.
+    pub download: Option<String>,
+}
+
+fn query_pairs(query: &str) -> impl Iterator<Item = (String, String)> + '_ {
+    query.split('&').filter(|p| !p.is_empty()).map(|pair| {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let decode = |s: &str| {
+            percent_decode_str(&s.replace('+', " "))
+                .decode_utf8_lossy()
+                .into_owned()
+        };
+        (decode(key), decode(value))
+    })
+}
+
+fn dimension(value: Option<&String>) -> Result<UInt, String> {
+    let value = value.ok_or("a thumbnail needs a width and a height")?;
+    let number: f64 = value
+        .parse()
+        .map_err(|_| format!("not a dimension: {value}"))?;
+    UInt::new(number.round().clamp(1.0, 10_000.0) as u64)
+        .ok_or_else(|| format!("not a dimension: {value}"))
+}
+
+/// Reads a media address: the path after `/_dirac/media`, and the query.
+pub fn parse(path: &str, query: Option<&str>) -> Result<MediaUrl, String> {
+    let segments: Vec<String> = path
+        .trim_start_matches('/')
+        .split('/')
+        .map(|s| percent_decode_str(s).decode_utf8_lossy().into_owned())
+        .collect();
+    let [account, kind, server, media_id] = segments.as_slice() else {
+        return Err(format!("not a media address: {path}"));
+    };
+    if account.is_empty() || server.is_empty() || media_id.is_empty() {
+        return Err(format!("not a media address: {path}"));
+    }
+    let mxc = OwnedMxcUri::from(format!("mxc://{server}/{media_id}"));
+    if !mxc.is_valid() {
+        return Err(format!("not a valid mxc address: {mxc}"));
+    }
+    let params: HashMap<String, String> = query_pairs(query.unwrap_or_default()).collect();
+    let request = match kind.as_str() {
+        "download" => MediaRequestParameters {
+            source: MediaSource::Plain(mxc),
+            format: MediaFormat::File,
+        },
+        "thumbnail" => {
+            let method = match params.get("method").map(String::as_str) {
+                Some("crop") => ResizeMethod::Crop,
+                None | Some("scale") => ResizeMethod::Scale,
+                Some(other) => return Err(format!("unknown resize method {other}")),
+            };
+            let mut settings = MediaThumbnailSettings::with_method(
+                method,
+                dimension(params.get("width"))?,
+                dimension(params.get("height"))?,
+            );
+            settings.animated = params.get("animated").is_some_and(|v| v == "true");
+            MediaRequestParameters {
+                source: MediaSource::Plain(mxc),
+                format: MediaFormat::Thumbnail(settings),
+            }
+        }
+        "encrypted" => {
+            let file = params.get("file").ok_or("encrypted media needs its file")?;
+            let json = URL_SAFE_NO_PAD
+                .decode(file.trim_end_matches('='))
+                .map_err(|e| format!("the file is not base64url: {e}"))?;
+            let file: EncryptedFile = serde_json::from_slice(&json)
+                .map_err(|e| format!("the file is not an encrypted file: {e}"))?;
+            // The address in the path is what the cache knows the file by;
+            // it has to be the one the key belongs to.
+            if file.url != mxc {
+                return Err("the file belongs to another address".to_owned());
+            }
+            MediaRequestParameters {
+                source: MediaSource::Encrypted(Box::new(file)),
+                format: MediaFormat::File,
+            }
+        }
+        other => return Err(format!("unknown kind of media {other}")),
+    };
+    let within = params
+        .get("within")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| format!("not a number of bytes: {value}"))
+        })
+        .transpose()?;
+    let download = params.get("download").cloned();
+    if download.is_some() && !matches!(request.format, MediaFormat::File) {
+        return Err("only a whole file downloads".to_owned());
+    }
+    Ok(MediaUrl {
+        account: account.clone(),
+        request,
+        within,
+        download,
+    })
+}
+
+fn base(status: u16) -> http::response::Builder {
+    Response::builder()
+        .status(status)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "default-src 'none'; sandbox",
+        )
+        .header("cross-origin-resource-policy", "same-origin")
+}
+
+pub fn failure(status: u16, message: &str) -> Response<Body> {
+    base(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(message.to_owned()))
+        .unwrap()
+}
+
+/// The status a failed fetch is answered with.
+fn failure_status(error: &BackendError) -> u16 {
+    match error.matrix.as_ref().map(|m| m.status) {
+        Some(401 | 403) => 403,
+        Some(429) => 429,
+        // The homeserver has no such media, or none it will give.
+        Some(400..500) => 404,
+        _ if error.code == ErrorCode::NotFound => 404,
+        _ => 502,
+    }
+}
+
+/// The media type of a picture, a sound or a video, read from its first
+/// bytes; anything else is plain bytes, never a page or a script.
+fn content_type(body: &[u8]) -> &'static str {
+    infer::get(body)
+        .filter(|kind| {
+            matches!(
+                kind.matcher_type(),
+                infer::MatcherType::Image | infer::MatcherType::Video | infer::MatcherType::Audio
+            )
+        })
+        .map(|kind| kind.mime_type())
+        .unwrap_or("application/octet-stream")
+}
+
+/// The first range of a `Range` header, clamped to the body; `Err` when it
+/// cannot be satisfied, `None` when it is not one this answers.
+fn byte_range(header: &str, len: usize) -> Option<Result<(usize, usize), ()>> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start, end) = first.split_once('-')?;
+    if len == 0 {
+        return Some(Err(()));
+    }
+    let total = len as u64;
+    let last = total - 1;
+    let (start, end) = match (start.trim(), end.trim()) {
+        ("", "") => return Some(Err(())),
+        ("", suffix) => {
+            let n: u64 = suffix.parse().ok()?;
+            if n == 0 {
+                return Some(Err(()));
+            }
+            (total.saturating_sub(n), last)
+        }
+        (start, end) => {
+            let start: u64 = start.parse().ok()?;
+            let end: u64 = if end.is_empty() {
+                last
+            } else {
+                end.parse::<u64>().ok()?.min(last)
+            };
+            if start > end || start >= total {
+                return Some(Err(()));
+            }
+            (start, end)
+        }
+    };
+    Some(Ok((start as usize, end as usize)))
+}
+
+/// The answer to a body that was found, honoring `Range`. A decrypted body
+/// is never stored by the browser's cache, where it would sit on disk in the
+/// clear.
+fn body_response(body: &[u8], range: Option<&str>, no_store: bool, head: bool) -> Response<Body> {
+    let ok = |status: u16| {
+        base(status)
+            .header(header::CONTENT_TYPE, content_type(body))
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(
+                header::CACHE_CONTROL,
+                if no_store {
+                    "no-store"
+                } else {
+                    "private, max-age=31536000, immutable"
+                },
+            )
+    };
+    let len = body.len();
+    let payload = |bytes: &[u8]| {
+        if head {
+            Body::empty()
+        } else {
+            Body::from(bytes.to_vec())
+        }
+    };
+    match range.and_then(|r| byte_range(r, len)) {
+        None => ok(200)
+            .header(header::CONTENT_LENGTH, len)
+            .body(payload(body))
+            .unwrap(),
+        Some(Ok((start, end))) => ok(206)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"))
+            .header(header::CONTENT_LENGTH, end + 1 - start)
+            .body(payload(&body[start..=end]))
+            .unwrap(),
+        Some(Err(())) => base(416)
+            .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+            .body(Body::empty())
+            .unwrap(),
+    }
+}
+
+/// `Content-Disposition` for an attachment named `name`.
+fn attachment(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '/' | '\\'))
+        .take(240)
+        .collect();
+    let name = if name.trim().is_empty() {
+        "file".to_owned()
+    } else {
+        name
+    };
+    let ascii: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && c != '"' && c != ';' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!(
+        "attachment; filename=\"{ascii}\"; filename*=UTF-8''{}",
+        utf8_percent_encode(&name, NON_ALPHANUMERIC)
+    )
+}
+
+fn queued(source: &MediaSource) -> bool {
+    matches!(
+        source,
+        MediaSource::Plain(mxc)
+            if mxc.server_name().is_ok_and(|server| server.as_str() == QUEUED_MEDIA_SERVER)
+    )
+}
+
+/// Answers a media request: `path` is what follows `/_dirac/media`.
+pub async fn respond(
+    backend: &Backend,
+    cache: &Cache,
+    method: &Method,
+    path: &str,
+    query: Option<&str>,
+    range: Option<&str>,
+) -> Response<Body> {
+    if method != Method::GET && method != Method::HEAD {
+        return failure(405, "only GET and HEAD");
+    }
+    let media = match parse(path, query) {
+        Ok(media) => media,
+        Err(error) => return failure(400, &error),
+    };
+    // Nothing is given out for an account that is not signed in here.
+    if !backend.may_be_logged_in(&media.account) {
+        cache.forget_account(&media.account);
+        return failure(403, "not logged in");
+    }
+    let head = method == Method::HEAD;
+    if let Some(name) = &media.download {
+        return download(backend, &media, name, head).await;
+    }
+    let decrypted = matches!(media.request.source, MediaSource::Encrypted(_));
+    let queued = queued(&media.request.source);
+    if let Some(limit) = media.within {
+        return match backend
+            .media_content_within(&media.account, &media.request, limit, None)
+            .await
+        {
+            Ok(Within::Body(body)) => body_response(&body, range, decrypted || queued, head),
+            Ok(Within::TooLarge(size)) => {
+                let mut answer = failure(TOO_LARGE, "larger than asked for");
+                if let Some(size) = size
+                    && let Ok(value) = HeaderValue::from_str(&size.to_string())
+                {
+                    answer.headers_mut().insert("dirac-size", value);
+                }
+                answer
+            }
+            Err(error) => failure(failure_status(&error), &error.message),
+        };
+    }
+    let fetch = || {
+        let backend = backend.clone();
+        let account = media.account.clone();
+        let request = media.request.clone();
+        async move {
+            backend
+                .media_content(&account, &request)
+                .await
+                .map(Arc::new)
+                .map_err(|error| (failure_status(&error), error.message))
+        }
+        .boxed()
+    };
+    let fetched = if queued {
+        fetch().await
+    } else {
+        let key = format!("{}\n{}?{}", media.account, path, query.unwrap_or_default());
+        cache.get_or_fetch(key, fetch).await
+    };
+    match fetched {
+        Ok(body) => body_response(&body, range, decrypted || queued, head),
+        Err((status, message)) => failure(status, &message),
+    }
+}
+
+/// Streams a whole file from the homeserver as an attachment.
+async fn download(backend: &Backend, media: &MediaUrl, name: &str, head: bool) -> Response<Body> {
+    let started = backend
+        .download(&media.account, &media.request.source, None)
+        .await;
+    let file = match started {
+        Ok(file) => file,
+        Err(error) => return failure(failure_status(&error), &error.message),
+    };
+    let mut response = base(200)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_DISPOSITION, attachment(name))
+        .header(header::CACHE_CONTROL, "no-store");
+    if head {
+        return response.body(Body::empty()).unwrap();
+    }
+    if let Some(total) = file
+        .total()
+        .filter(|_| !matches!(media.request.source, MediaSource::Encrypted(_)))
+    {
+        response = response.header(header::CONTENT_LENGTH, total);
+    }
+    let stream = futures_util::stream::unfold(Some(file), |file| async move {
+        let mut file = file?;
+        match file.next_part().await {
+            Ok(Some(part)) => Some((
+                Ok::<_, std::io::Error>(bytes::Bytes::from(part)),
+                Some(file),
+            )),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(%error, "a download stopped");
+                // Failing the body makes the browser call the download failed.
+                Some((Err(std::io::Error::other(error.message)), None))
+            }
+        }
+    });
+    response.body(Body::from_stream(stream)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn addresses_read_as_the_apps_do() {
+        let url = parse(
+            "/%40a%3Aexample.org/thumbnail/example.org/abc",
+            Some("width=96&height=40.4&method=crop"),
+        )
+        .unwrap();
+        assert_eq!(url.account, "@a:example.org");
+        assert!(matches!(url.request.format, MediaFormat::Thumbnail(_)));
+        let url = parse(
+            "/%40a%3Aexample.org/download/example.org/abc",
+            Some("download=report%20(1).pdf"),
+        )
+        .unwrap();
+        assert_eq!(url.download.as_deref(), Some("report (1).pdf"));
+        assert!(
+            parse(
+                "/%40a%3Aexample.org/thumbnail/example.org/abc",
+                Some("width=1&height=1&download=x")
+            )
+            .is_err()
+        );
+        assert!(parse("/%40a%3Aexample.org/sideways/example.org/abc", None).is_err());
+        assert!(parse("/only/three/parts", None).is_err());
+    }
+
+    #[test]
+    fn ranges_cut_the_body() {
+        let body = b"0123456789";
+        assert_eq!(byte_range("bytes=2-4", 10), Some(Ok((2, 4))));
+        assert_eq!(byte_range("bytes=-3", 10), Some(Ok((7, 9))));
+        assert_eq!(byte_range("bytes=8-", 10), Some(Ok((8, 9))));
+        assert_eq!(byte_range("bytes=10-", 10), Some(Err(())));
+        let answer = body_response(body, Some("bytes=2-4"), false, false);
+        assert_eq!(answer.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(answer.headers()["content-range"], "bytes 2-4/10");
+        assert_eq!(answer.headers()["content-type"], "application/octet-stream");
+        assert_eq!(
+            answer.headers()["content-security-policy"],
+            "default-src 'none'; sandbox"
+        );
+    }
+
+    #[test]
+    fn only_pictures_sound_and_video_say_what_they_are() {
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        assert_eq!(content_type(&png), "image/png");
+        assert_eq!(
+            content_type(b"<html><script>alert(1)</script>"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn attachment_names_stay_names() {
+        let value = attachment("../evil\"; x=1\r\n.pdf");
+        assert!(!value.contains('\r') && !value.contains('/'));
+        assert!(value.starts_with("attachment; filename=\""));
+        assert!(attachment("").contains("filename=\"file\""));
+        assert!(attachment("café.txt").contains("filename*=UTF-8''caf%C3%A9%2Etxt"));
+    }
+}
