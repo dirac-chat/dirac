@@ -1762,6 +1762,9 @@ pub async fn erase(host: &dyn Host, slot: &str, cleanup: &Cleanup, revoke: bool)
         host.remove(&super::unread::rules_key(slot))
             .await
             .context("removing the unread rules")?;
+        host.remove(&super::presence::idle_key(slot))
+            .await
+            .context("removing the account's idle")?;
         host.remove(&super::pushers::record_key(slot))
             .await
             .context("removing the push tag")?;
@@ -3350,8 +3353,8 @@ impl Inner {
             .user_id()
             .ok_or_else(|| BackendError::internal("client has no session"))?
             .to_owned();
-        // The sync carries presence, which Tuwunel applies: an account no
-        // window shows is not online (`presence::own_task`).
+        // The sync carries presence, which Tuwunel applies: it says nothing
+        // until the account's own presence is read (`presence::own_task`).
         let _ = client
             .set_presence(
                 matrix_sdk::ruma::presence::PresenceState::Offline,
@@ -3788,7 +3791,11 @@ impl Inner {
             active.clone(),
         )));
         active.keep(spawn(super::presence::check_task(active.clone())));
-        active.keep(spawn(super::presence::own_task(active.clone())));
+        active.keep(spawn(super::presence::own_task(
+            active.clone(),
+            self.host.clone(),
+            super::presence::idle_key(&self.slot),
+        )));
         // A change of recovery key that the last run left half done.
         let settling = active.clone();
         active.keep(spawn(

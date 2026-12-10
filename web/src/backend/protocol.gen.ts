@@ -3471,6 +3471,7 @@ export interface Commands {
   'profile.setDisplayName': { params: SetDisplayNameParams; result: null };
   'profile.setAvatar': { params: SetAvatarParams; result: null };
   'profile.refresh': { params: Empty; result: null };
+  'presence.inUse': { params: Empty; result: null };
   'user.rooms': { params: UserParams; result: UserRooms };
   'user.ignore': { params: UsersParams; result: null };
   'user.unignore': { params: UsersParams; result: null };
@@ -3641,6 +3642,7 @@ export const COMMANDS = {
   'profile.setDisplayName': { scope: 'account' },
   'profile.setAvatar': { scope: 'account' },
   'profile.refresh': { scope: 'account' },
+  'presence.inUse': { scope: 'account' },
   'user.rooms': { scope: 'account' },
   'user.ignore': { scope: 'account' },
   'user.unignore': { scope: 'account' },

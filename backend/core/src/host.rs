@@ -346,7 +346,18 @@ pub trait Host: SendOutsideWasm + SyncOutsideWasm + 'static {
     fn prefetch(&self) -> Option<std::sync::Arc<crate::prefetch::Service>> {
         None
     }
+
+    /// How long after the last input in a window that shows an account the
+    /// account counts as idle (Matrix `unavailable`): [`IDLE_AFTER`] but in
+    /// tests.
+    fn idle_after(&self) -> std::time::Duration {
+        IDLE_AFTER
+    }
 }
+
+/// How long after the user's last input in Dirac an account that Dirac
+/// keeps present shows as idle to others, about as long as Discord waits.
+pub const IDLE_AFTER: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// What a host needs to fetch an account's media from its homeserver.
 #[derive(Clone, Debug)]
@@ -393,6 +404,7 @@ pub mod native {
         /// What the backend tells a UI it runs in (`app.hello`).
         kind: HostKind,
         proxy: Option<String>,
+        idle_after: Duration,
         opener: Option<Opener>,
         files: Mutex<HashMap<String, Staged>>,
         /// Files reserved for the backend to fill (`fill_file`).
@@ -416,6 +428,7 @@ pub mod native {
                 device_name: device_name.into(),
                 kind: HostKind::Native,
                 proxy: None,
+                idle_after: super::IDLE_AFTER,
                 opener: None,
                 files: Mutex::new(HashMap::new()),
                 reserved: Mutex::new(HashSet::new()),
@@ -489,6 +502,13 @@ pub mod native {
         /// Sends every request to a homeserver through this proxy.
         pub fn with_proxy(mut self, proxy: Option<String>) -> Self {
             self.proxy = proxy;
+            self
+        }
+
+        /// Counts an account idle this long after the last input in a
+        /// window that shows it ([`Host::idle_after`]).
+        pub fn with_idle_after(mut self, idle_after: Duration) -> Self {
+            self.idle_after = idle_after;
             self
         }
 
@@ -746,6 +766,10 @@ pub mod native {
 
         fn store_key(&self) -> Option<StoreKey> {
             self.store_key.clone()
+        }
+
+        fn idle_after(&self) -> Duration {
+            self.idle_after
         }
 
         async fn fill_file(&self, id: &str, data: Vec<u8>) -> Result<(), String> {

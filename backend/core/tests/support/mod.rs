@@ -92,6 +92,13 @@ pub async fn start(dir: &PathBuf) -> Backend {
     start_with_host(dir).await.0
 }
 
+/// Starts a backend whose accounts turn idle this long after the last input
+/// in a window (`Host::idle_after`).
+pub async fn start_idle_after(dir: &PathBuf, idle_after: Duration) -> Backend {
+    let host = Arc::new(DirHost::new(dir, "Dirac test").with_idle_after(idle_after));
+    Backend::start(host).await.expect("backend starts")
+}
+
 /// Starts a backend and also returns its host, for handing it files.
 pub async fn start_with_host(dir: &PathBuf) -> (Backend, Arc<DirHost>) {
     let host = Arc::new(DirHost::new(dir, "Dirac test"));
@@ -702,6 +709,24 @@ impl Ui {
             }
             (replica.snapshots > 0).then_some(())
         })
+        .await;
+        id
+    }
+
+    /// A window that shows the account with the user at it, as the UI
+    /// opens one in front of the user: the account's own presence stream,
+    /// and `presence.inUse`.
+    pub async fn window_in_use(&mut self, account: &str) -> u32 {
+        let id = self
+            .subscribe::<dirac_core::protocol::OwnPresenceStream>(
+                Some(account),
+                dirac_core::protocol::Empty {},
+            )
+            .await;
+        self.request::<dirac_core::protocol::PresenceInUse>(
+            Some(account),
+            dirac_core::protocol::Empty {},
+        )
         .await;
         id
     }

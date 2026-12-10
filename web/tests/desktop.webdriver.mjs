@@ -1460,44 +1460,79 @@ const run = async () => {
     'the exported keys are readable by others'
   );
 
-  // The account shows online while the window shows, and while it is
-  // hidden (minimized or in the tray) too, as Dirac 1.9 did for as long as
-  // it ran: sampled for longer than a homeserver keeps a device it does not
-  // hear from, every sample online.
+  // The account's presence follows the user, as Discord's does: online
+  // while they are at the window, and once it is hidden in the tray, idle
+  // (never offline) after the idle time with no input, held for longer than
+  // a homeserver keeps a device it does not hear from. Back at the window,
+  // online again. The harness shortens the idle time
+  // (DIRAC_TEST_IDLE_AFTER_SECS; ten minutes in the apps).
+  const idleAfter = Number(process.env.DIRAC_TEST_IDLE_AFTER_SECS ?? 0) * 1000;
   const myPresence = async () =>
     (await friend.get(`/presence/${encodeURIComponent(me.userId)}/status`)).presence;
+  // A click in the settings dialog still open: the user at the window.
+  await clickText('button', 'Devices');
   await eventually(async () => (await myPresence()) === 'online', {
     ...PATIENCE,
     what: 'the account online',
   });
-  const windows = execFileSync(xdotool, ['search', '--onlyvisible', '--class', '[Dd]irac'], {
-    encoding: 'utf8',
-  })
-    .split('\n')
-    .filter(Boolean);
-  assert.ok(windows.length > 0, 'the app window is found');
-  windows.forEach((win) =>
-    execFileSync(xdotool, ['windowunmap', '--sync', win], { stdio: 'ignore' })
-  );
+  const visibleWindows = () => {
+    try {
+      return execFileSync(xdotool, ['search', '--onlyvisible', '--name', '^Dirac'], {
+        encoding: 'utf8',
+      })
+        .split('\n')
+        .filter(Boolean)
+        .map(Number);
+    } catch {
+      return [];
+    }
+  };
+  const [appWindow] = visibleWindows();
+  assert.ok(appWindow, 'the app window is found');
+  // Closed as with the window's close button: hidden in the tray.
+  await askWindowToClose(appWindow);
+  await eventually(() => visibleWindows().length === 0 || undefined, {
+    ...PATIENCE,
+    what: 'the window hidden in the tray',
+  });
   await eventually(() => js("return document.visibilityState === 'hidden'"), {
     what: 'the page hidden with its window',
   });
-  const hiddenUntil = Date.now() + 70_000;
-  while (Date.now() < hiddenUntil) {
+  if (idleAfter) {
+    const hidden = Date.now();
+    await eventually(async () => (await myPresence()) === 'unavailable', {
+      timeout: idleAfter + 60_000,
+      what: 'the account idle in the tray',
+    });
+    console.log(`idle seen ${Date.now() - hidden} ms after the window hid`);
+  } else {
+    console.log('presence: idle not checked, DIRAC_TEST_IDLE_AFTER_SECS is not set');
+  }
+  const heldUntil = Date.now() + 70_000;
+  const wanted = idleAfter ? 'unavailable' : 'online';
+  while (Date.now() < heldUntil) {
     // eslint-disable-next-line no-await-in-loop
-    assert.equal(await myPresence(), 'online', 'the account while its window is hidden');
+    assert.equal(await myPresence(), wanted, 'the account while its window is in the tray');
     // eslint-disable-next-line no-await-in-loop
     await new Promise((resolve) => {
       setTimeout(resolve, 5_000);
     });
   }
-  windows.forEach((win) =>
-    execFileSync(xdotool, ['windowmap', '--sync', win], { stdio: 'ignore' })
-  );
+  // Opened again as from the desktop's menu: the second launch hands over to
+  // the app running, which shows its window, and ends.
+  execFileSync(app, [], { stdio: 'ignore', timeout: 60_000 });
+  await eventually(() => visibleWindows().length > 0 || undefined, {
+    ...PATIENCE,
+    what: 'the window back from the tray',
+  });
   await eventually(() => js("return document.visibilityState === 'visible'"), {
     what: 'the page shown with its window',
   });
-  assert.equal(await myPresence(), 'online', 'the account once its window shows again');
+  await clickText('button', 'Devices');
+  await eventually(async () => (await myPresence()) === 'online', {
+    ...PATIENCE,
+    what: 'the account online once the user is back at its window',
+  });
 
   // Restarting the app (a new proxy, an installed update) while a message is
   // still being prepared asks first, as quitting does. Declined, nothing

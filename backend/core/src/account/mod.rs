@@ -1827,6 +1827,10 @@ impl Inner {
                 self.reset_password(p, asker).await?
             )),
             Request::AuthLogout(_) => op!(reply::<AuthLogout>(self.logout(bound).await?)),
+            Request::PresenceInUse(_) => op!({
+                self.bound(bound).await?.presence.in_use();
+                reply::<dirac_protocol::PresenceInUse>(())
+            }),
             Request::ProfileRefresh(_) => op!(reply::<dirac_protocol::ProfileRefresh>(
                 self.bound(bound).await?.refresh_profile().await?
             )),

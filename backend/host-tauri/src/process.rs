@@ -188,15 +188,21 @@ impl Process {
         crate::prepare_root(&root)?;
         tracing::info!(root = %root.display(), "the backend keeps its data here");
         let opener: Arc<Mutex<Option<Opener>>> = Arc::default();
-        let host = DirHost::new(&root, device_name)
-            .with_proxy(proxy)
-            .with_opener({
-                let opener = opener.clone();
-                Arc::new(move |url: &str| match opener.lock().unwrap().clone() {
-                    Some(open) => open(url),
-                    None => Err("there is no window to open it from".to_owned()),
-                })
-            });
+        let mut host = DirHost::new(&root, device_name).with_proxy(proxy);
+        // The desktop suite's accounts turn idle sooner than the apps'.
+        if let Some(seconds) = std::env::var("DIRAC_TEST_IDLE_AFTER_SECS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            host = host.with_idle_after(std::time::Duration::from_secs(seconds));
+        }
+        let host = host.with_opener({
+            let opener = opener.clone();
+            Arc::new(move |url: &str| match opener.lock().unwrap().clone() {
+                Some(open) => open(url),
+                None => Err("there is no window to open it from".to_owned()),
+            })
+        });
         let mut process = Self::with_host(host, root);
         process.opener = opener;
         process.unusable = unusable;

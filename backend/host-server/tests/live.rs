@@ -67,7 +67,24 @@ impl Running {
         addr: SocketAddr,
         key: Option<&std::path::Path>,
     ) -> std::process::Command {
+        Self::command_with(dir, addr, key, None)
+    }
+
+    /// The server's command, with the accounts' idle time in `idle_after`
+    /// if given.
+    fn command_with(
+        dir: &std::path::Path,
+        addr: SocketAddr,
+        key: Option<&std::path::Path>,
+        idle_after: Option<Duration>,
+    ) -> std::process::Command {
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dirac-server"));
+        if let Some(idle_after) = idle_after {
+            command.env(
+                "DIRAC_TEST_IDLE_AFTER_SECS",
+                idle_after.as_secs().to_string(),
+            );
+        }
         if let Some(key) = key {
             command.env("DIRAC_SERVER_STORE_KEY_FILE", key);
         }
@@ -103,12 +120,20 @@ impl Running {
     }
 
     async fn start_keyed(dir: &std::path::Path, key: Option<&std::path::Path>) -> Self {
+        Self::start_with(dir, key, None).await
+    }
+
+    async fn start_with(
+        dir: &std::path::Path,
+        key: Option<&std::path::Path>,
+        idle_after: Option<Duration>,
+    ) -> Self {
         // A free port, for the moment between finding and taking it.
         let addr = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()
             .unwrap();
-        let child = Self::command(dir, addr, key)
+        let child = Self::command_with(dir, addr, key, idle_after)
             .spawn()
             .expect("the server starts");
         let mut running = Self {
@@ -1234,4 +1259,168 @@ async fn the_server_prefetches_pictures_sealed_with_its_key() {
     }
     assert_eq!(databases, 1);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Another device of a test account, outside Dirac, that reads the
+/// account's presence as the homeserver shows it to others. It tells no
+/// presence of its own.
+struct Reader {
+    homeserver: String,
+    token: String,
+    user_id: String,
+}
+
+impl Reader {
+    async fn login(homeserver: &str, account: &TestAccount) -> Self {
+        let answer: Value = http()
+            .post(format!("{homeserver}/_matrix/client/v3/login"))
+            .json(&json!({
+                "type": "m.login.password",
+                "identifier": { "type": "m.id.user", "user": account.user },
+                "password": account.password,
+                "initial_device_display_name": "Presence reader",
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        Self {
+            homeserver: homeserver.to_owned(),
+            token: answer["access_token"].as_str().expect("a token").to_owned(),
+            user_id: answer["user_id"].as_str().expect("a user").to_owned(),
+        }
+    }
+
+    async fn presence(&self) -> Value {
+        let user = percent_encoding::utf8_percent_encode(
+            &self.user_id,
+            percent_encoding::NON_ALPHANUMERIC,
+        );
+        http()
+            .get(format!(
+                "{}/_matrix/client/v3/presence/{user}/status",
+                self.homeserver
+            ))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap()
+    }
+
+    async fn logout(self) {
+        let answer = http()
+            .post(format!("{}/_matrix/client/v3/logout", self.homeserver))
+            .bearer_auth(&self.token)
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert!(answer.status().is_success(), "{answer:?}");
+    }
+
+    /// Waits until the account reads as `wanted`, for up to `within`.
+    async fn until(&self, what: &str, wanted: &str, within: Duration) -> Value {
+        let deadline = tokio::time::Instant::now() + within;
+        loop {
+            let now = self.presence().await;
+            if now["presence"] == wanted {
+                return now;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{what}: still {now} after {within:?}"
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+}
+
+/// While the server runs, an account no tab shows is never offline for
+/// want of a tab, as Discord keeps a user whose app is closed to the tray:
+/// online while in use, idle (`unavailable`) once nobody has used it for
+/// the idle time, and still idle long past the time a homeserver keeps a
+/// device it does not hear from. A tab opened then shows it idle, as others
+/// see it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_no_tab_shows_stays_idle_not_offline() {
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let account = &accounts[7];
+    let dir = data_dir("idle");
+    let idle_after = Duration::from_secs(20);
+    let running = Running::start_with(&dir, None, Some(idle_after)).await;
+    let cookie = sign_in(&running).await;
+    let mut tab = Tab::open(&running, &cookie).await;
+    tab.request(
+        None,
+        "app.hello",
+        json!({ "protocolVersion": PROTOCOL_VERSION }),
+    )
+    .await;
+    let me = login(&mut tab, &homeserver, account).await;
+    let accounts_sub = tab
+        .subscribe(None, "accounts", json!({}), Some("account"))
+        .await;
+    tab.wait(accounts_sub, "the account ready", |s| {
+        (s.keyed.get(&me)?["phase"] == "ready").then_some(())
+    })
+    .await;
+    // Others see the account's presence in a room.
+    tab.request(
+        Some(&me),
+        "room.create",
+        json!({ "request": { "name": "Server presence" } }),
+    )
+    .await;
+    let reader = Reader::login(&homeserver, account).await;
+
+    // In use in the tab: online.
+    tab.subscribe(Some(&me), "ownPresence", json!({}), None)
+        .await;
+    tab.request(Some(&me), "presence.inUse", json!({})).await;
+    reader
+        .until("online in use", "online", Duration::from_secs(60))
+        .await;
+
+    // The tab goes; the server runs on, with no tab: idle after the idle
+    // time, and still idle well past the time Synapse keeps a device it
+    // does not hear from (about half a minute).
+    drop(tab);
+    reader
+        .until(
+            "idle with no tab",
+            "unavailable",
+            idle_after + Duration::from_secs(60),
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(75)).await;
+    let now = reader.presence().await;
+    assert_eq!(now["presence"], "unavailable", "held idle: {now}");
+
+    // A tab opened again, nobody at it yet, shows the account idle.
+    let mut back = Tab::open(&running, &cookie).await;
+    back.request(
+        None,
+        "app.hello",
+        json!({ "protocolVersion": PROTOCOL_VERSION }),
+    )
+    .await;
+    let own = back
+        .subscribe(Some(&me), "ownPresence", json!({}), None)
+        .await;
+    back.wait(own, "the account shown idle", |s| {
+        (s.value["presence"] == "unavailable").then_some(())
+    })
+    .await;
+
+    drop(back);
+    reader.logout().await;
+    running.stop().await;
 }

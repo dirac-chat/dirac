@@ -657,6 +657,11 @@ commands! {
     /// A fetch the backend has under way answers it if it started after the
     /// ask; fails `network` when the homeserver could not be read.
     "profile.refresh" => ProfileRefresh(Empty) -> (), Account;
+    /// The user gave input (a key, a click, a touch, the wheel) in a window
+    /// that shows the account; a window tells it at most about once a
+    /// minute. The account is online until it has had none for the idle
+    /// time (ten minutes), and idle after.
+    "presence.inUse" => PresenceInUse(Empty) -> (), Account;
     /// The joined rooms this device knows a user to be in, or banned from.
     "user.rooms" => UserRoomsOf(UserParams) -> UserRooms, Account;
     /// Stops showing what these users send, invites included.
@@ -754,9 +759,10 @@ streams! {
     /// The presence of users shown on screen; see `PresenceParams`. While no
     /// subscription is open, the backend asks the homeserver nothing.
     "presence" => PresenceStream(PresenceParams) -> Shape::Keyed { key: "userId" }, UserPresence, Account;
-    /// What the account tells its homeserver about itself. A subscription
-    /// is a window that shows the account, hidden or not: the account is
-    /// online while one is open and the account syncs.
+    /// What the account tells its homeserver about itself: online while
+    /// the user is at Dirac (`presence.inUse`), idle (`unavailable`) while
+    /// it runs and the account syncs, with or without a window. A
+    /// subscription is a window that shows the account.
     "ownPresence" => OwnPresenceStream(Empty) -> Shape::Value, OwnPresence, Account;
     /// Runs the widget driver of Element Call in a room for as long as the
     /// stream is open; closing it, or the connection, ends the call's Matrix
