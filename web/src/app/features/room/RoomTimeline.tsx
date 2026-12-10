@@ -1506,6 +1506,18 @@ export function RoomTimeline({
   const joinLiveAtEnd = useCallback(
     (scroll: HTMLElement) => {
       if (live || editId || !atMountedEnd(scroll, 2)) return false;
+      // A link to a reply in a thread shows the reply where it was sent; the
+      // live timeline keeps thread replies in their thread, so it would take
+      // the reply away while it is on screen.
+      const linked = itemsRef.current.find(
+        (item) => item.kind === 'event' && item.eventId === focusedEventId
+      );
+      if (linked?.kind === 'event' && linked.threadRoot) {
+        const row = contentRef.current?.querySelector(`[data-item-id="${CSS.escape(linked.id)}"]`);
+        const box = row?.getBoundingClientRect();
+        const view = scroll.getBoundingClientRect();
+        if (box && box.bottom > view.top && box.top < view.bottom) return false;
+      }
       const highlighted = itemsRef.current.find(
         (item) => item.id === highlight?.id && item.kind === 'event'
       );
@@ -1517,7 +1529,7 @@ export function RoomTimeline({
       });
       return true;
     },
-    [live, editId, atMountedEnd, onJump, highlight]
+    [live, editId, atMountedEnd, onJump, highlight, focusedEventId]
   );
   const editingRef = useRef(!!editId);
   useEffect(() => {

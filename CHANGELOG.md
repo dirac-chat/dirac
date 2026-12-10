@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- A link to a reply in a thread keeps the reply on screen where it was sent, instead of losing it to the newest messages when the reply is near the end of the room.
 - A room with unread messages opens at its New Messages line also on homeservers that send little history at first, instead of at the bottom with the room marked as read.
 - Escape marks a room as read also while its call fills the view without the chat.
 - A message you are editing stays open with what you typed when you scroll to the end of a room you opened at an older message; the room follows new messages again once the edit is saved or canceled.

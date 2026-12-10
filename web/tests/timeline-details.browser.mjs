@@ -313,6 +313,15 @@ const run = async (page) => {
   // looking for more.
   await message('a thread starts here').waitFor(PATIENCE);
   await timeline.locator('[data-older-placeholders]').waitFor({ ...PATIENCE, state: 'detached' });
+  // The live timeline keeps the reply in its thread: the timeline around it
+  // stays while the reply is on screen, though it ends at the newest message.
+  await page.waitForTimeout(1000);
+  assert.equal(
+    await page.locator('[data-timeline-live]').count(),
+    0,
+    'the timeline around a linked thread reply gave way to the live one'
+  );
+  assert.ok(await message('first reply').isVisible(), 'the linked thread reply left the screen');
   await openMenu(message('first reply'), 'Read Receipts', seenBy);
   try {
     await Promise.all([friend, other, reader].map((account) => inList(account).waitFor(PATIENCE)));
