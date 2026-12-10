@@ -24,6 +24,9 @@ export const COMPACT_HEADER_BELOW = 520;
 export const SIDE_SEARCH_MIN = SEARCH_COLUMN_MIN + TIMELINE_MIN;
 /** The room's width from which the header has room for the search bar. */
 export const HEADER_BAR_MIN = 680;
+/** Whether the column fits beside the timeline in a room this wide (0: not measured yet). */
+export const sideSearchFits = (roomWidth: number): boolean =>
+  roomWidth === 0 || roomWidth >= SIDE_SEARCH_MIN;
 /** The room's width, timeline and side column together, as last measured. */
 export const RoomWidthContext = createContext(0);
 export const useRoomWidth = () => useContext(RoomWidthContext);
@@ -65,21 +68,40 @@ export const withoutSideSearch = (params: URLSearchParams): URLSearchParams => {
  * What of the address a result opened from the column carries to the room it
  * opens: the search, not the thread or servers of the room it was in.
  */
-export const sideSearchCarried = (search: string): string => {
+export const sideSearchCarried = (search: string, opened?: string): string => {
   const params = new URLSearchParams(search);
   [...params.keys()].forEach((key) => {
     if (!SEARCH_PARAMS.includes(key)) params.delete(key);
   });
   params.delete(FILTERS_PARAM);
+  // The result opened is the list's cursor there too: a reload of the room
+  // it opened shows the list on it.
+  if (opened) params.set('at', opened);
   const carried = params.toString();
   return carried ? `?${carried}` : '';
 };
 
-/** Whether the search column is open, and the address it reads. */
+/**
+ * The same search on the full-page search: every parameter of it, without
+ * the column's own or the room's thread and servers.
+ */
+export const fullPageSearch = (params: URLSearchParams): string => {
+  const next = new URLSearchParams(params);
+  [SIDE_PARAM, FILTERS_PARAM, 'thread', 'via'].forEach((key) => next.delete(key));
+  return next.toString();
+};
+
+/**
+ * Whether the search column is open, and the address it reads. Its address
+ * outlasts a window narrowed below the width that fits it: the column then
+ * steps aside (`shown`) and comes back as the window widens.
+ */
 export const useSideSearch = () => {
   const [params] = useSearchParams();
   const location = useLocation();
-  return { open: params.get(SIDE_PARAM) === '1', params, location };
+  const roomWidth = useRoomWidth();
+  const open = params.get(SIDE_PARAM) === '1';
+  return { open, shown: open && sideSearchFits(roomWidth), params, location };
 };
 
 /** The rooms "everywhere" means beside a room: its space's, or Home's. */

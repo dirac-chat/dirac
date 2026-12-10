@@ -80,6 +80,7 @@ import {
   TIMELINE_MIN,
   SIDE_PARAM,
   SIDE_SEARCH_MIN,
+  fullPageSearch,
   useRoomWidth,
   useSideSearch,
   withoutSideSearch,
@@ -364,14 +365,7 @@ export function RoomViewHeader({
   const navigate = useNavigate();
   const rooms = useRooms();
   const spaceId = useSpaceIdOptionally();
-  const handleSearchClick = () => {
-    const searchParams: _SearchPathSearchParams = {
-      mode: room.encrypted ? 'encrypted' : 'unencrypted',
-      rooms: room.roomId,
-    };
-    const path = spaceId ? getSpaceSearchPath(aliasOrRoomId(rooms, spaceId)) : getHomeSearchPath();
-    navigate(withSearchParam(path, searchParams));
-  };
+
   // The search bar sits at the top of the column beside the timeline (the
   // member list's or the results'), else at the header's right end while the
   // header has room for it; else a button stands for it. The button opens
@@ -382,13 +376,27 @@ export function RoomViewHeader({
   const roomWidth = useRoomWidth();
   const desktop = screenSize === ScreenSize.Desktop;
   const onPhone = screenSize === ScreenSize.Mobile;
-  const barInColumn = sideSearch.open || (desktop && membersOpen);
+  const barInColumn = sideSearch.shown || (desktop && membersOpen);
   const barInHeader = !onPhone && !barInColumn && roomWidth >= HEADER_BAR_MIN;
   const sideFits = !onPhone && roomWidth >= SIDE_SEARCH_MIN;
+  const handleSearchClick = () => {
+    const path = spaceId ? getSpaceSearchPath(aliasOrRoomId(rooms, spaceId)) : getHomeSearchPath();
+    // A search sent beside the room, whose column stepped aside in a window
+    // grown too narrow for it, goes on in the full page.
+    if (sideSearch.open && sideSearch.params.has('mode')) {
+      navigate(`${path}?${fullPageSearch(sideSearch.params)}`);
+      return;
+    }
+    const searchParams: _SearchPathSearchParams = {
+      mode: room.encrypted ? 'encrypted' : 'unencrypted',
+      rooms: room.roomId,
+    };
+    navigate(withSearchParam(path, searchParams));
+  };
   const openSideSearch = () => {
     const next = withoutSideSearch(sideSearch.params);
     // Pressed again, the button closes the column.
-    if (!sideSearch.open) next.set(SIDE_PARAM, '1');
+    if (!sideSearch.shown) next.set(SIDE_PARAM, '1');
     navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
   };
 
@@ -425,7 +433,7 @@ export function RoomViewHeader({
   // A phone's header keeps the call, the search and the menu beside the
   // room's name; the menu offers the members, pins and mentions first.
   // So does a header narrowed by a column beside the timeline.
-  const besideWidth = sideSearch.open
+  const besideWidth = sideSearch.shown
     ? Math.min(SEARCH_COLUMN_MAX, Math.max(SEARCH_COLUMN_MIN, roomWidth - TIMELINE_MIN))
     : 0;
   const narrowHeader = roomWidth > 0 && roomWidth - besideWidth < COMPACT_HEADER_BELOW;
@@ -682,7 +690,7 @@ export function RoomViewHeader({
               </FocusTrap>
             }
           />
-          {!barInHeader && !(desktop && membersOpen && !sideSearch.open) && (
+          {!barInHeader && !(desktop && membersOpen && !sideSearch.shown) && (
             <TooltipProvider
               position="Bottom"
               offset={4}
@@ -698,9 +706,9 @@ export function RoomViewHeader({
                   ref={triggerRef}
                   onClick={sideFits ? openSideSearch : handleSearchClick}
                   aria-label="Search in this room"
-                  aria-pressed={sideSearch.open}
+                  aria-pressed={sideSearch.shown}
                 >
-                  <Icon size="400" src={Icons.MessageSearch} filled={sideSearch.open} />
+                  <Icon size="400" src={Icons.MessageSearch} filled={sideSearch.shown} />
                 </IconButton>
               )}
             </TooltipProvider>

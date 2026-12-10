@@ -134,3 +134,17 @@ export const shouldAutoFocusSearch = ({
   restored: boolean;
   cursor?: string;
 }): boolean => !term && !hasFilters && !restored && !cursor;
+
+/**
+ * The row of `opened`, else the top row on screen, in the scrolling list
+ * `scroll`, and where it stands.
+ */
+export const topRow = (scroll: HTMLElement, opened?: string): PlaceAnchor | undefined => {
+  const { top } = scroll.getBoundingClientRect();
+  const rows = [...scroll.querySelectorAll('[data-testid="search-result"]')];
+  const row =
+    rows.find((candidate) => opened && candidate.getAttribute('data-event-id') === opened) ??
+    rows.find((candidate) => candidate.getBoundingClientRect().bottom > top + 1);
+  const eventId = row?.getAttribute('data-event-id');
+  return row && eventId ? { eventId, offset: row.getBoundingClientRect().top - top } : undefined;
+};

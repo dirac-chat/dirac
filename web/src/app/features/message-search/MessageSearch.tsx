@@ -87,6 +87,7 @@ import {
   placeKey,
   placeOf,
   shouldAutoFocusSearch,
+  topRow,
   writeCursor,
 } from './searchPlace';
 
@@ -97,20 +98,6 @@ type SearchMode = 'unencrypted' | 'encrypted';
 
 /** How long scrolling rests before the search's place is written into the address. */
 const CURSOR_SETTLE_MS = 400;
-
-/**
- * The row of `opened`, else the top row on screen, in the scrolling list
- * `scroll`, and where it stands.
- */
-const topRow = (scroll: HTMLElement, opened?: string): PlaceAnchor | undefined => {
-  const { top } = scroll.getBoundingClientRect();
-  const rows = [...scroll.querySelectorAll('[data-testid="search-result"]')];
-  const row =
-    rows.find((candidate) => opened && candidate.getAttribute('data-event-id') === opened) ??
-    rows.find((candidate) => candidate.getBoundingClientRect().bottom > top + 1);
-  const eventId = row?.getAttribute('data-event-id');
-  return row && eventId ? { eventId, offset: row.getBoundingClientRect().top - top } : undefined;
-};
 
 /** How soon a search that found nothing while history comes in is asked again. */
 const FILLING_RECHECK_MS = 3_000;
@@ -1694,7 +1681,7 @@ export function MessageSearch({
                         threadRootId,
                         column
                           ? {
-                              search: sideSearchCarried(location.search),
+                              search: sideSearchCarried(location.search, eventId),
                             }
                           : undefined
                       );

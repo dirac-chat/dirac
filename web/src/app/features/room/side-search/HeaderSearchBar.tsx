@@ -16,11 +16,24 @@ import {
 } from 'folds';
 import { createPortal } from 'react-dom';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { useRoomSummary } from '../../../hooks/useRooms';
+import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
+import { aliasOrRoomId } from '../../../state/rooms';
+import {
+  getHomeSearchPath,
+  getSpaceSearchPath,
+  decodeSearchParamValueArray,
+  encodeSearchParamValueArray,
+} from '../../../pages/pathUtils';
 import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
-import { decodeSearchParamValueArray, encodeSearchParamValueArray } from '../../../pages/pathUtils';
 import type { RoomSummary } from '../../../../backend/protocol.gen';
-import { FILTERS_PARAM, SIDE_PARAM, withoutSideSearch } from './sideSearch';
+import {
+  FILTERS_PARAM,
+  SIDE_PARAM,
+  fullPageSearch,
+  sideSearchFits,
+  useRoomWidth,
+  withoutSideSearch,
+} from './sideSearch';
 
 /** The kinds of attachment the bar offers to filter by, as the full filters name them. */
 const HAS_NAMES: Record<string, string> = { image: 'picture', file: 'file', url: 'link' };
@@ -51,6 +64,8 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const [params] = useSearchParams();
   const spaceId = useSpaceIdOptionally();
   const space = useRoomSummary(spaceId ?? '');
+  const roomStore = useRooms();
+  const roomWidth = useRoomWidth();
   const open = params.get(SIDE_PARAM) === '1';
   // A room in a space searches the whole space, as a server is searched;
   // the room is one choice away. A room in no space searches itself.
@@ -95,11 +110,20 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
     if (encrypted && has.length > 0) next.set('has', encodeSearchParamValueArray(has));
     if (encrypted && mentionsMe) next.set('mentionedUser', 'true');
     if (rank && scope === 'room') next.set('order', 'rank');
-    if (withFilters) next.set(FILTERS_PARAM, '1');
-    navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
     setAnchor(undefined);
     inputRef.current?.blur();
     onDone?.();
+    // Where the column does not fit beside the timeline, the search opens
+    // in the full page, as the header's button does there.
+    if (!sideSearchFits(roomWidth)) {
+      const path = spaceId
+        ? getSpaceSearchPath(aliasOrRoomId(roomStore, spaceId))
+        : getHomeSearchPath();
+      navigate(`${path}?${fullPageSearch(next)}`);
+      return;
+    }
+    if (withFilters) next.set(FILTERS_PARAM, '1');
+    navigate({ pathname: location.pathname, search: `?${next.toString()}` }, { replace: true });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {

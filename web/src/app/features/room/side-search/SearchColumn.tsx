@@ -11,11 +11,10 @@ import * as membersCss from '../MembersDrawer.css';
 import { HeaderSearchBar } from './HeaderSearchBar';
 import { MergedSearch } from './MergedSearch';
 import {
-  FILTERS_PARAM,
   SEARCH_COLUMN_MAX,
   SEARCH_COLUMN_MIN,
-  SIDE_PARAM,
   TIMELINE_MIN,
+  fullPageSearch,
   useSideSearchRooms,
   withoutSideSearch,
 } from './sideSearch';
@@ -58,15 +57,10 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
       { replace: true }
     );
   const fullPage = () => {
-    const next = new URLSearchParams(params);
-    next.delete(SIDE_PARAM);
-    next.delete(FILTERS_PARAM);
-    next.delete('thread');
-    next.delete('via');
     const path = spaceId
       ? getSpaceSearchPath(aliasOrRoomId(roomStore, spaceId))
       : getHomeSearchPath();
-    navigate(`${path}?${next.toString()}`);
+    navigate(`${path}?${fullPageSearch(params)}`);
   };
 
   // A whole space: both searches as one list. One room: that room's search.

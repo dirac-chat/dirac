@@ -35,7 +35,7 @@ import { getSpacePath } from '../../pages/pathUtils';
 import { useCloseUserRoomProfile } from '../../state/hooks/userRoomProfile';
 import { SearchColumn } from './side-search/SearchColumn';
 import { HeaderSearchBar } from './side-search/HeaderSearchBar';
-import { RoomWidthContext, useSideSearch } from './side-search/sideSearch';
+import { RoomWidthContext, sideSearchFits, useSideSearch } from './side-search/sideSearch';
 
 /**
  * The calls repair of a room created in no space whose form was closed
@@ -80,11 +80,12 @@ function JoinedRoom({ room, eventId }: { room: RoomSummary; eventId?: string }) 
   // A search beside the room takes the member list's place while it is open;
   // a narrower window shows it over the room's right side. A phone keeps
   // its full-page search.
-  const searchOpen = useSideSearch().open && screenSize !== ScreenSize.Mobile;
   // The room's width (timeline and side column): where the search bar goes,
   // and whether the column fits beside the timeline.
   const roomRef = useRef<HTMLDivElement>(null);
   const [roomWidth, setRoomWidth] = useState(0);
+  const searchOpen =
+    useSideSearch().open && screenSize !== ScreenSize.Mobile && sideSearchFits(roomWidth);
   useLayoutEffect(() => {
     const element = roomRef.current;
     if (!element) return undefined;
