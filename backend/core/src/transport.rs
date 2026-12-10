@@ -227,33 +227,64 @@ pub(crate) fn client_where(
     proxy: Option<String>,
     bodies: bool,
 ) -> Result<reqwest::Client> {
-    build_client(https_only, proxy, redirects(https_only, bodies))
+    build_client(https_only, proxy, redirects(https_only, bodies), bodies)
 }
 
 /// Notification artwork is fetched only from the signed-in homeserver.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn notification_media_client(proxy: Option<String>) -> Result<reqwest::Client> {
-    build_client(HTTPS_ONLY, proxy, reqwest::redirect::Policy::none())
+    build_client(HTTPS_ONLY, proxy, reqwest::redirect::Policy::none(), false)
 }
+
+/// How long an HTTP/2 connection may leave a ping unanswered before it is
+/// taken for dead, and every request on it fails. A ping goes out only
+/// after 10 s in which nothing came on the connection, so a connection that
+/// went dead (the device slept, or changed networks) is found within half a
+/// minute, while a slow link or a homeserver busy sending something else
+/// does not lose every request on the connection to an answer a few seconds
+/// late. (The web view's own network stack, which the apps used before,
+/// gave up on a connection only after 10 s in which nothing at all came.)
+const PING_ANSWER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn build_client(
     https_only: bool,
     proxy: Option<String>,
     redirect: reqwest::redirect::Policy,
+    bodies: bool,
 ) -> Result<reqwest::Client> {
+    client_builder(https_only, proxy, redirect, bodies)?
+        .build()
+        .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
+}
+
+/// [`build_client`], before it is built.
+fn client_builder(
+    https_only: bool,
+    proxy: Option<String>,
+    redirect: reqwest::redirect::Policy,
+    bodies: bool,
+) -> Result<reqwest::ClientBuilder> {
     use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
     let mut client = reqwest::Client::builder()
         .user_agent("matrix-rust-sdk")
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
         .http2_keep_alive_interval(std::time::Duration::from_secs(10))
-        .http2_keep_alive_timeout(std::time::Duration::from_secs(5))
+        .http2_keep_alive_timeout(PING_ANSWER_WAIT)
         .http2_keep_alive_while_idle(true)
         .timeout(std::time::Duration::from_secs(30))
-        .redirect(redirect)
-        // A request goes again only when the SDK decides so, never by
-        // reqwest's own retry of a refused HTTP/2 stream: a message in
-        // plaintext must not go again once its room is known encrypted.
-        .retry(reqwest::retry::never());
+        .redirect(redirect);
+    if bodies {
+        // A request with a body goes again only when the SDK decides so,
+        // never by reqwest's own retry of a refused HTTP/2 stream: a message
+        // in plaintext must not go again once its room is known encrypted.
+        client = client.retry(reqwest::retry::never());
+    }
+    // A request without a body keeps reqwest's own: one the homeserver
+    // refused before it did anything with it (an HTTP/2 stream refused, or
+    // a connection it is closing gracefully) goes again on another
+    // connection. No body goes over this client: the SDK sends them over
+    // the other one (`configure`), and so does the backend.
+
     if https_only {
         client = client.no_proxy().resolve_to_addrs(
             "localhost",
@@ -273,9 +304,7 @@ fn build_client(
             all
         });
     }
-    client
-        .build()
-        .map_err(|error| BackendError::internal(format!("the HTTP client: {error}")))
+    Ok(client)
 }
 
 /// What the user sees for a linked picture that is not fetched: one not on
@@ -1499,5 +1528,231 @@ mod tests {
         .unwrap_err();
         assert!(matches!(failure, LinkedFailure::Refused), "{failure:?}");
         assert!(requests.recv().await.unwrap().starts_with("GET /start"));
+    }
+
+    /// What a client sends on an HTTP/2 connection, read as it comes:
+    /// whether a ping (not an answer to one) is among it.
+    struct Pings {
+        preface_left: usize,
+        header: Vec<u8>,
+        payload_left: usize,
+    }
+
+    impl Pings {
+        fn new() -> Self {
+            // The client's connection preface comes before its frames.
+            Self {
+                preface_left: 24,
+                header: Vec::new(),
+                payload_left: 0,
+            }
+        }
+
+        fn in_(&mut self, mut bytes: &[u8]) -> bool {
+            let mut ping = false;
+            while !bytes.is_empty() {
+                let skip = if self.preface_left > 0 {
+                    &mut self.preface_left
+                } else {
+                    &mut self.payload_left
+                };
+                if *skip > 0 {
+                    let n = (*skip).min(bytes.len());
+                    *skip -= n;
+                    bytes = &bytes[n..];
+                    continue;
+                }
+                let n = (9 - self.header.len()).min(bytes.len());
+                self.header.extend_from_slice(&bytes[..n]);
+                bytes = &bytes[n..];
+                if let [a, b, c, kind, flags, ..] = self.header[..] {
+                    if self.header.len() < 9 {
+                        continue;
+                    }
+                    // PING (type 6) without ACK (flag 1).
+                    ping |= kind == 6 && flags & 1 == 0;
+                    self.payload_left = usize::from(a) << 16 | usize::from(b) << 8 | usize::from(c);
+                    self.header.clear();
+                }
+            }
+            ping
+        }
+    }
+
+    /// An HTTP/2 homeserver at `localhost`, with a certificate made for the
+    /// test, that [`trusting`] clients trust.
+    struct H2Homeserver {
+        port: u16,
+        certificate: rustls::pki_types::CertificateDer<'static>,
+        /// How many requests came.
+        asked: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    /// An [`H2Homeserver`] that refuses the first `refusals` requests
+    /// (`REFUSED_STREAM`: it did nothing with them) and answers the others
+    /// with `{}` after `answer_after`. Each time the client pings, the link
+    /// stalls: nothing reaches the client for `stall`, the ping's answer
+    /// included.
+    async fn h2_homeserver(
+        answer_after: std::time::Duration,
+        refusals: usize,
+        stall: std::time::Duration,
+    ) -> H2Homeserver {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use std::sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let made = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+        let certificate = CertificateDer::from(made.cert.der().to_vec());
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.key_pair.serialize_der()));
+        let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate.clone()], key)
+        .unwrap();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let Ok(tls) = acceptor.accept(socket).await else {
+                    continue;
+                };
+                // The link: the client's side, through the stall, to the
+                // homeserver's side.
+                let (link, homeserver) = tokio::io::duplex(1 << 20);
+                let (mut from_client, mut to_client) = tokio::io::split(tls);
+                let (mut from_homeserver, mut to_homeserver) = tokio::io::split(link);
+                let stalled_until = Arc::new(Mutex::new(None::<tokio::time::Instant>));
+                let stalls = stalled_until.clone();
+                tokio::spawn(async move {
+                    let mut pings = Pings::new();
+                    let mut buffer = vec![0u8; 64 * 1024];
+                    while let Ok(n @ 1..) = from_client.read(&mut buffer).await {
+                        if pings.in_(&buffer[..n]) && !stall.is_zero() {
+                            *stalls.lock().unwrap() = Some(tokio::time::Instant::now() + stall);
+                        }
+                        if to_homeserver.write_all(&buffer[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    let mut buffer = vec![0u8; 64 * 1024];
+                    while let Ok(n @ 1..) = from_homeserver.read(&mut buffer).await {
+                        let until = *stalled_until.lock().unwrap();
+                        if let Some(until) = until {
+                            tokio::time::sleep_until(until).await;
+                        }
+                        if to_client.write_all(&buffer[..n]).await.is_err()
+                            || to_client.flush().await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+                let counted = counted.clone();
+                tokio::spawn(async move {
+                    let Ok(mut connection) = h2::server::handshake(homeserver).await else {
+                        return;
+                    };
+                    while let Some(Ok((_, mut respond))) = connection.accept().await {
+                        if counted.fetch_add(1, Ordering::SeqCst) < refusals {
+                            respond.send_reset(h2::Reason::REFUSED_STREAM);
+                            continue;
+                        }
+                        tokio::spawn(async move {
+                            tokio::time::sleep(answer_after).await;
+                            let response = matrix_sdk::ruma::exports::http::Response::builder()
+                                .header("content-type", "application/json")
+                                .body(())
+                                .unwrap();
+                            if let Ok(mut body) = respond.send_response(response, false) {
+                                let _ = body
+                                    .send_data(matrix_sdk::bytes::Bytes::from_static(b"{}"), true);
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        H2Homeserver {
+            port,
+            certificate,
+            asked,
+        }
+    }
+
+    /// A client as [`client_where`] makes them (for requests with a body
+    /// when `bodies`), that trusts `homeserver`'s certificate.
+    fn trusting(homeserver: &H2Homeserver, bodies: bool) -> reqwest::Client {
+        client_builder(false, None, redirects(false, bodies), bodies)
+            .unwrap()
+            .tls_certs_merge(vec![
+                reqwest::Certificate::from_der(&homeserver.certificate).unwrap(),
+            ])
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ping_answered_late_fails_no_request_on_the_connection() {
+        use std::time::Duration;
+        // The homeserver takes 17 s to answer, as a long poll or a loaded
+        // homeserver does; the client pings after 10 s of nothing, and the
+        // link holds the answer for 7 s.
+        let homeserver = h2_homeserver(Duration::from_secs(17), 0, Duration::from_secs(7)).await;
+        let client = trusting(&homeserver, false);
+        let started = std::time::Instant::now();
+        let response = client
+            .get(format!(
+                "https://localhost:{}/_matrix/client/versions",
+                homeserver.port
+            ))
+            .send()
+            .await
+            .expect("answered on the connection whose ping came late");
+        assert_eq!(response.version(), reqwest::Version::HTTP_2);
+        assert_eq!(response.text().await.unwrap(), "{}");
+        assert!(started.elapsed() >= Duration::from_secs(17));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stream_refused_unprocessed_goes_again_only_without_a_body() {
+        use std::{sync::atomic::Ordering, time::Duration};
+        let homeserver = h2_homeserver(Duration::ZERO, 1, Duration::ZERO).await;
+        let url = format!(
+            "https://localhost:{}/_matrix/client/v3/sync",
+            homeserver.port
+        );
+        let response = trusting(&homeserver, false)
+            .get(&url)
+            .send()
+            .await
+            .expect("sent again by itself");
+        assert_eq!(response.version(), reqwest::Version::HTTP_2);
+        assert_eq!(homeserver.asked.load(Ordering::SeqCst), 2);
+
+        // A body never goes again but by the SDK's decision.
+        let homeserver = h2_homeserver(Duration::ZERO, 1, Duration::ZERO).await;
+        let url = format!(
+            "https://localhost:{}/_matrix/client/v3/rooms/!a:b.c/send/m.room.message/1",
+            homeserver.port
+        );
+        trusting(&homeserver, true)
+            .put(&url)
+            .body(r#"{"msgtype":"m.text","body":"words"}"#)
+            .send()
+            .await
+            .expect_err("sent once");
+        assert_eq!(homeserver.asked.load(Ordering::SeqCst), 1);
     }
 }

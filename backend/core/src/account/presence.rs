@@ -867,7 +867,15 @@ async fn client_request(
         .pop_if_empty()
         .extend(["_matrix", "client", "v3"])
         .extend(path);
-    let request = client.http_client().raw().request(method, url);
+    // A body goes over the client for bodies, which never sends it again
+    // on its own (`transport::configure`).
+    let http = client.http_client();
+    let request = if body.is_some() {
+        http.raw_for_bodies()
+    } else {
+        http.raw()
+    }
+    .request(method, url);
     let request = match body {
         Some(body) => request
             .header("Content-Type", "application/json")
