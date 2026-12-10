@@ -25,6 +25,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 - The Message Keys warning no longer shows your homeserver's error messages, and no longer appears when your homeserver fails to send your key backup for a moment: Dirac tries again.
 - The Message Keys warning no longer flickers when your homeserver sends updated device keys.
 - Dirac no longer loses the connection when several requests find your session expired at the same time.
+- In the browser, Dirac reconnects within seconds after your homeserver comes back from an outage, and the Connection Lost banner stays steady while it is away.
 
 ## [v2.0.0-alpha.4] - 2026-12-08
 
