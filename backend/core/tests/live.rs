@@ -13338,7 +13338,7 @@ async fn recent_mentions_are_found_in_the_history() {
         .await;
     }
     // Her own mention of herself does not count.
-    send_text(
+    let note = send_text(
         &mut ui,
         &judy,
         judy_timeline,
@@ -13357,6 +13357,17 @@ async fn recent_mentions_are_found_in_the_history() {
                 .then_some(())
         },
     )
+    .await;
+    // Her send is answered once her message is stored, but a homeserver
+    // busy with other rooms can hand out its history from a point short of
+    // it for a moment: until a sync has carried it to Ivan.
+    let note_body = format!("{judy_local}: note to self");
+    ui.wait(ivan_timeline, "Judy's note on Ivan's side", |r| {
+        messages(&r.list)
+            .iter()
+            .any(|(_, body)| *body == note_body)
+            .then_some(())
+    })
     .await;
 
     let page = |names: bool, from: Option<String>, until: Option<String>, limit: u32| {
@@ -13380,6 +13391,11 @@ async fn recent_mentions_are_found_in_the_history() {
     let all_read = read_mentions(&mut ui, &judy, &room_id, found_ids(&all), false).await;
     assert_eq!(mention_bodies(&all_read), [signal.clone(), points.clone()]);
     assert_eq!(all.undecryptable, 0, "every message was read");
+    assert_eq!(
+        all.newest.as_deref(),
+        Some(note.as_str()),
+        "the history is looked through from its latest message"
+    );
     assert!(all.end.is_none(), "one page held the whole history");
     assert!(!all.reached);
     let edited = &all_read[0];
