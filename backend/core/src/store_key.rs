@@ -84,6 +84,11 @@ impl StoreKey {
         self.derive("search index")
     }
 
+    /// The key of the media pre-fetch's bookkeeping database (SQLCipher's).
+    pub fn prefetch_db(&self) -> Zeroizing<[u8; KEY_LEN]> {
+        self.derive("media prefetch database")
+    }
+
     /// What tells this key from another without giving either away: kept
     /// beside data made with the key, so that a start with another one is
     /// refused rather than reading nothing.
@@ -94,51 +99,78 @@ impl StoreKey {
     /// Seals a value saved under `name`: it opens only with this key and
     /// under the same name.
     pub fn seal(&self, name: &str, value: &[u8]) -> Result<Vec<u8>, String> {
-        let cipher = self.value_cipher();
-        let mut nonce = [0u8; NONCE_LEN];
-        getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-        let sealed = cipher
-            .encrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: value,
-                    aad: name.as_bytes(),
-                },
-            )
-            .map_err(|_| "a value could not be sealed".to_owned())?;
-        let mut out = Vec::with_capacity(SEALED.len() + NONCE_LEN + sealed.len());
-        out.extend_from_slice(SEALED);
-        out.extend_from_slice(&nonce);
-        out.extend_from_slice(&sealed);
-        Ok(out)
+        seal_with(&self.value_cipher(), name, value)
+    }
+
+    /// Seals a file the media pre-fetch keeps under `name`, with a key of
+    /// its own: it opens only with `open_media` and under the same name.
+    pub fn seal_media(&self, name: &str, value: &[u8]) -> Result<Vec<u8>, String> {
+        seal_with(&self.media_cipher(), name, value)
+    }
+
+    /// Opens a file `seal_media` made under `name`.
+    pub fn open_media(&self, name: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
+        open_with(&self.media_cipher(), name, sealed)
     }
 
     /// Opens a value `seal` made under `name`.
     pub fn open(&self, name: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
-        let Some(rest) = sealed.strip_prefix(SEALED) else {
-            return Err(format!("the saved value {name} is not encrypted"));
-        };
-        if rest.len() < NONCE_LEN {
-            return Err(format!("the saved value {name} is cut short"));
-        }
-        let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
-        let nonce: [u8; NONCE_LEN] = nonce.try_into().expect("split at its length");
-        self.value_cipher()
-            .decrypt(
-                &XNonce::from(nonce),
-                Payload {
-                    msg: ciphertext,
-                    aad: name.as_bytes(),
-                },
-            )
-            .map(Zeroizing::new)
-            .map_err(|_| format!("the saved value {name} does not open with this store key"))
+        open_with(&self.value_cipher(), name, sealed)
     }
 
     fn value_cipher(&self) -> XChaCha20Poly1305 {
         let key = self.derive("values");
         <XChaCha20Poly1305 as KeyInit>::new_from_slice(&key[..]).expect("a key of 32 bytes")
     }
+
+    fn media_cipher(&self) -> XChaCha20Poly1305 {
+        let key = self.derive("media prefetch files");
+        <XChaCha20Poly1305 as KeyInit>::new_from_slice(&key[..]).expect("a key of 32 bytes")
+    }
+}
+
+fn seal_with(cipher: &XChaCha20Poly1305, name: &str, value: &[u8]) -> Result<Vec<u8>, String> {
+    let mut nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+    let sealed = cipher
+        .encrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: value,
+                aad: name.as_bytes(),
+            },
+        )
+        .map_err(|_| "a value could not be sealed".to_owned())?;
+    let mut out = Vec::with_capacity(SEALED.len() + NONCE_LEN + sealed.len());
+    out.extend_from_slice(SEALED);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&sealed);
+    Ok(out)
+}
+
+fn open_with(
+    cipher: &XChaCha20Poly1305,
+    name: &str,
+    sealed: &[u8],
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let Some(rest) = sealed.strip_prefix(SEALED) else {
+        return Err(format!("the saved value {name} is not encrypted"));
+    };
+    if rest.len() < NONCE_LEN {
+        return Err(format!("the saved value {name} is cut short"));
+    }
+    let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
+    let nonce: [u8; NONCE_LEN] = nonce.try_into().expect("split at its length");
+    cipher
+        .decrypt(
+            &XNonce::from(nonce),
+            Payload {
+                msg: ciphertext,
+                aad: name.as_bytes(),
+            },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| format!("the saved value {name} does not open with this store key"))
 }
 
 /// Whether `bytes` is a value `StoreKey::seal` made.
@@ -177,6 +209,14 @@ mod tests {
         let again = StoreKey::from_hex(&format!("  {}\n", *key.to_hex())).unwrap();
         assert_eq!(key.check_value(), again.check_value());
         assert_ne!(key.sdk_stores()[..], key.search_index()[..]);
+        assert_ne!(key.prefetch_db()[..], key.search_index()[..]);
+        let file = key.seal_media("f1", b"picture").unwrap();
+        assert_eq!(&key.open_media("f1", &file).unwrap()[..], b"picture");
+        assert!(key.open_media("f2", &file).is_err());
+        assert!(
+            key.open("f1", &file).is_err(),
+            "media and values keys differ"
+        );
         assert_ne!(hex(&key.sdk_stores()[..]), key.check_value());
         assert!(StoreKey::from_hex("abc").is_err());
         assert!(StoreKey::from_hex(&"g".repeat(64)).is_err());

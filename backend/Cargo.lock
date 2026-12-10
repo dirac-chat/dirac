@@ -1358,6 +1358,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "rqrr",
+ "rusqlite",
  "rustls",
  "serde",
  "serde_json",

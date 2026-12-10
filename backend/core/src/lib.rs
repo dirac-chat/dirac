@@ -18,6 +18,8 @@ pub mod app;
 pub mod conn;
 pub mod error;
 pub mod host;
+#[cfg(not(target_family = "wasm"))]
+pub mod prefetch;
 pub mod push;
 #[cfg(not(target_family = "wasm"))]
 pub mod runtime;
