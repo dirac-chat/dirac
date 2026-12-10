@@ -165,6 +165,104 @@ try {
     assert.ok((await view()).fromBottom < 2);
   });
 
+  // A link to a message further back than the room's loaded end opens a
+  // timeline around that message; scrolled to its end, the live timeline
+  // takes its place and follows what comes.
+  const openLink = async (target, eventId) => {
+    await open(origin);
+    await page.evaluate(
+      ({ roomId, id }) => {
+        window.location.hash = `#/home/${encodeURIComponent(roomId)}/${encodeURIComponent(id)}/`;
+      },
+      { roomId: target.roomId, id: eventId }
+    );
+    await timeline
+      .locator('[data-item-id]')
+      .filter({ hasText: `${target.name} read` })
+      .first()
+      .waitFor(PATIENCE);
+    await page.getByText('Jump to Latest', { exact: true }).waitFor(PATIENCE);
+  };
+  const latestOffered = () => page.getByText('Jump to Latest', { exact: true }).count();
+  await check('a link far back joins the live timeline at its end', async () => {
+    const target = await room('Far link', 'marker not loaded');
+    await openLink(target, target.read);
+    assert.ok(
+      !(await timeline.evaluate((scroll) => scroll.hasAttribute('data-timeline-live'))),
+      'the link opened the live timeline'
+    );
+    await timeline.hover();
+    await eventually(async () => {
+      await page.mouse.wheel(0, 1200);
+      return (await latestOffered()) === 0;
+    }, PATIENCE).catch(() => assert.fail('the timeline did not join the live one at its end'));
+    assert.ok(
+      await timeline.evaluate((scroll) => scroll.hasAttribute('data-timeline-live')),
+      'not the live timeline'
+    );
+    const next = await friend.send(target.roomId, 'After the far link');
+    await timeline.getByText('After the far link', { exact: true }).waitFor(PATIENCE);
+    await readUpTo(target, next);
+    assert.ok((await view()).fromBottom < 2, 'not following the live end');
+  });
+
+  // A message being edited near that end keeps its editor and what was
+  // typed: the live timeline takes over once the edit ends.
+  await check('an edit stays open when its timeline reaches the live end', async () => {
+    const target = await room('Far edit', 'marker not loaded');
+    const mine = 'Far edit mine';
+    await me.send(target.roomId, mine);
+    await friend.send(target.roomId, 'Far edit after 1\nand a line\nand another');
+    await friend.send(target.roomId, 'Far edit after 2\nand a line\nand another');
+    await friend.send(target.roomId, 'Far edit after 3\nand a line\nand another');
+    await openLink(target, target.read);
+    const isLive = () => timeline.evaluate((scroll) => scroll.hasAttribute('data-timeline-live'));
+    assert.equal(await isLive(), false, 'the link opened the live timeline');
+    const own = timeline.locator('[data-item-id]').filter({ hasText: mine }).last();
+    // Down to the own message, short of the end.
+    await timeline.hover();
+    await eventually(async () => {
+      const shown = await own
+        .evaluate((row) => {
+          const box = row.getBoundingClientRect();
+          const frame = row.closest('[data-testid="timeline"]').getBoundingClientRect();
+          return box.top >= frame.top && box.bottom <= frame.bottom;
+        })
+        .catch(() => false);
+      if (!shown) await page.mouse.wheel(0, 300);
+      return shown;
+    }, PATIENCE).catch(() => assert.fail('the own message did not come into view'));
+    await pause(SETTLE);
+    assert.equal(await isLive(), false, 'joined the live timeline before the edit');
+    await own.hover();
+    await page.getByRole('button', { name: 'Edit message' }).click(PATIENCE);
+    const editing = timeline.locator('[data-slate-editor]');
+    await editing.waitFor(PATIENCE).catch(() => assert.fail('no edit'));
+    await editing.click();
+    await page.keyboard.press('End');
+    await page.keyboard.type(' corrected');
+    // To the very end, where the live timeline takes over, or until the
+    // editor goes.
+    await timeline.hover();
+    await eventually(
+      async () => {
+        await page.mouse.wheel(0, 1200);
+        return (await isLive()) || (await editing.count()) === 0;
+      },
+      { timeout: 10_000 }
+    ).catch(() => undefined);
+    await pause(SETTLE);
+    assert.ok((await view()).fromBottom < 2, 'the view did not reach the end');
+    assert.equal(await editing.count(), 1, 'the edit closed at the live end');
+    assert.ok((await editing.innerText()).includes(`${mine} corrected`), 'the typed edit was lost');
+    await editing.click();
+    await page.keyboard.press('Escape');
+    await editing.waitFor({ state: 'detached', ...PATIENCE });
+    await eventually(isLive, PATIENCE).catch(() =>
+      assert.fail('the timeline did not join the live one once the edit ended')
+    );
+  });
+
   // eslint-disable-next-line no-restricted-syntax
   for (const { name, target } of cases) {
     // eslint-disable-next-line no-await-in-loop

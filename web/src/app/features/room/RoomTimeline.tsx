@@ -1499,9 +1499,11 @@ export function RoomTimeline({
     [atEnd]
   );
 
+  // The live timeline takes the place of this one, so a message being
+  // edited here would close with what was typed: it joins once the edit ends.
   const joinLiveAtEnd = useCallback(
     (scroll: HTMLElement) => {
-      if (live || !atMountedEnd(scroll, 2)) return false;
+      if (live || editId || !atMountedEnd(scroll, 2)) return false;
       const highlighted = itemsRef.current.find(
         (item) => item.id === highlight?.id && item.kind === 'event'
       );
@@ -1513,8 +1515,15 @@ export function RoomTimeline({
       });
       return true;
     },
-    [live, atMountedEnd, onJump, highlight]
+    [live, editId, atMountedEnd, onJump, highlight]
   );
+  const editingRef = useRef(!!editId);
+  useEffect(() => {
+    const ended = editingRef.current && !editId;
+    editingRef.current = !!editId;
+    const scroll = scrollRef.current;
+    if (ended && scroll && positionedRef.current) joinLiveAtEnd(scroll);
+  }, [editId, joinLiveAtEnd]);
 
   const handleScroll = useCallback(() => {
     const scroll = scrollRef.current;
@@ -2828,6 +2837,7 @@ export function RoomTimeline({
           style={{ overflowAnchor: 'none' }}
           data-testid="timeline"
           data-timeline-loading={status !== 'ready' || undefined}
+          data-timeline-live={live || undefined}
         >
           <Box
             ref={contentRef}

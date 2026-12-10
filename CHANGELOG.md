@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- A message you are editing stays open with what you typed when you scroll to the end of a room you opened at an older message; the room follows new messages again once the edit is saved or canceled.
 - Fetching a room’s older messages for search tries again by itself when the connection to the homeserver drops, and a request that fails for want of a connection now says so in words (“The connection to the homeserver was lost.”) instead of an error naming the server’s address.
 - Escape in a room takes the Jump to Unread and Mark as Read buttons away along with the New Messages line, and it marks the room as read at the first press when the last word in the message box starts with `:`, `@`, `#` or `/` but no suggestions are shown. A room read on another device also loses those buttons.
 - In the web client, an update button appears at the bottom of the left rail when a new version is out, and turns amber when the version you have open can no longer load all of its parts. Clicking it reloads every open tab into the new version, keeping your open rooms, drafts, replies, attached files, a message you were editing and where you were reading; it waits for messages and files still being sent.
