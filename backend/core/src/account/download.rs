@@ -432,18 +432,36 @@ async fn next_chunk(
 /// SDK's client gives every request 30 s in all, which a large file on a
 /// slow link outlasts. The answer has to start within `wait` instead, and
 /// [`next_chunk`] bounds each pause in the body.
+/// A request whose connection drops before the answer starts is sent again
+/// on a new connection ([`crate::error::RESENDS`]), within the same `wait`.
 async fn send(
     client: &reqwest::Client,
     mut request: reqwest::Request,
     wait: Duration,
 ) -> Result<Response> {
     *request.timeout_mut() = Some(Duration::MAX);
-    match tokio::time::timeout(wait, client.execute(request)).await {
-        Ok(Ok(response)) => Ok(response),
-        Ok(Err(e)) => Err(crate::error::from_reqwest(&e)),
+    let sending = async {
+        let mut resends = crate::error::RESENDS.iter();
+        loop {
+            let again = request.try_clone();
+            match client.execute(request).await {
+                Ok(response) => return Ok(response),
+                Err(e) if crate::error::dropped_reqwest(&e) => match (again, resends.next()) {
+                    (Some(again), Some(pause)) => {
+                        tokio::time::sleep(*pause).await;
+                        request = again;
+                    }
+                    _ => return Err(crate::error::from_reqwest(&e)),
+                },
+                Err(e) => return Err(crate::error::from_reqwest(&e)),
+            }
+        }
+    };
+    match tokio::time::timeout(wait, sending).await {
+        Ok(answer) => answer,
         Err(_) => Err(BackendError::new(
             ErrorCode::Network,
-            format!("the homeserver did not answer within {} s", wait.as_secs()),
+            crate::error::NO_ANSWER_IN_TIME.to_owned(),
         )),
     }
 }
@@ -876,6 +894,45 @@ mod tests {
         let mut cipher = Vec::new();
         encryptor.read_to_end(&mut cipher).unwrap();
         (cipher, encryptor.finish())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_whose_connection_drops_before_the_answer_is_asked_again() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request).await;
+                // The first connection drops before a byte of the answer.
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    continue;
+                }
+                let _ = socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile",
+                    )
+                    .await;
+            }
+        });
+        let client = crate::transport::client(None).unwrap();
+        let request = client
+            .get(format!(
+                "http://{address}/_matrix/client/v1/media/download/a.b/c"
+            ))
+            .build()
+            .unwrap();
+        let response = send(&client, request, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"file");
+        assert_eq!(asked.load(Ordering::SeqCst), 2);
     }
 
     #[test]

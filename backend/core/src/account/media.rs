@@ -68,17 +68,24 @@ impl Active {
     /// The content of a piece of media, from the account's media cache or
     /// the homeserver, decrypted when its source is encrypted. Hosts that
     /// serve media by URL (the desktop and mobile apps) answer with this.
+    /// Asked for again when the connection drops before the answer
+    /// ([`crate::error::RESENDS`]).
     pub(super) async fn media_content(&self, request: &MediaRequestParameters) -> Result<Vec<u8>> {
         if let MediaSource::Plain(uri) = &request.source
             && let Some(media_id) = local_media_id(uri.as_str())
         {
             return Ok(self.local_media(media_id).await?.0);
         }
-        self.client
-            .media()
-            .get_media_content(request, true)
-            .await
-            .context("fetching media")
+        let mut resends = crate::error::RESENDS.iter();
+        loop {
+            match self.client.media().get_media_content(request, true).await {
+                Err(error) if crate::error::dropped_sdk(&error) => match resends.next() {
+                    Some(pause) => matrix_sdk::sleep::sleep(*pause).await,
+                    None => return Err(error).context("fetching media"),
+                },
+                answer => return answer.context("fetching media"),
+            }
+        }
     }
 
     /// A file the send queue holds for a local echo, by the media ID of its

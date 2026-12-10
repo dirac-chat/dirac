@@ -3429,10 +3429,6 @@ fn not_there(room: Option<&Room>) -> Option<String> {
     }
 }
 
-/// How many times a page of history is asked for again at once when the
-/// connection drops before its answer, and how long before each.
-const PAGE_RESENDS: [Duration; 2] = [Duration::ZERO, Duration::from_secs(1)];
-
 /// Asks the homeserver for one page of a room's history from `token`,
 /// backwards: a homeserver that does not answer gets the job's
 /// back-off, and one that limits the rate holds every room of every
@@ -3440,13 +3436,13 @@ const PAGE_RESENDS: [Duration; 2] = [Duration::ZERO, Duration::from_secs(1)];
 /// rather than the SDK waiting it out behind the scenes. A connection that
 /// drops before the answer is not the homeserver's answer: the page is
 /// asked for again at once, on a new connection, a few times
-/// (`PAGE_RESENDS`) before it counts as failed.
+/// (`RESENDS`) before it counts as failed.
 async fn page_of(
     client: &matrix_sdk::Client,
     room_id: &matrix_sdk::ruma::RoomId,
     token: Option<String>,
 ) -> std::result::Result<get_message_events::v3::Response, FetchFailure> {
-    let mut resends = PAGE_RESENDS.iter();
+    let mut resends = crate::error::RESENDS.iter();
     loop {
         let mut request =
             get_message_events::v3::Request::new(room_id.to_owned(), Direction::Backward);
@@ -4919,7 +4915,10 @@ mod tests {
         let Err(failure) = failure else {
             panic!("a page came");
         };
-        assert_eq!(asked.load(Ordering::SeqCst), PAGE_RESENDS.len() + 1);
+        assert_eq!(
+            asked.load(Ordering::SeqCst),
+            crate::error::RESENDS.len() + 1
+        );
         assert_eq!(failure.message, crate::error::CONNECTION_LOST);
         assert!(!failure.limited && !failure.refused);
     }

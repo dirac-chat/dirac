@@ -24258,6 +24258,103 @@ fn urlencoding(text: &str) -> String {
         .collect()
 }
 
+/// A connection that drops before the homeserver answers is not its
+/// answer: a page of older messages and a piece of media are asked for
+/// again, as on a busy homeserver whose connections drop now and then.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_or_a_file_whose_connection_drops_is_asked_again() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    let Some((homeserver, accounts)) = live() else {
+        eprintln!("skipped: no test homeserver configured");
+        return;
+    };
+    let room_id = logbook(&homeserver, &accounts[0], "Dropped pages", 200).await;
+    // Requests whose path holds `part` are dropped unanswered, `drops` times.
+    let part = Arc::new(std::sync::Mutex::new(String::new()));
+    let drops = Arc::new(AtomicUsize::new(0));
+    let proxy = Proxy::start(&homeserver, {
+        let (part, drops) = (part.clone(), drops.clone());
+        move |request| {
+            let part = part.lock().unwrap();
+            if !part.is_empty()
+                && request.path.contains(part.as_str())
+                && drops
+                    .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+            {
+                return Verdict::Drop;
+            }
+            Verdict::Forward
+        }
+    })
+    .await;
+    let drop_next = |what: &str| {
+        *part.lock().unwrap() = what.to_owned();
+        drops.store(1, SeqCst);
+    };
+    let (backend, host) = start_with_host(&data_dir("dropped-connections")).await;
+    let mut ui = Ui::connect(&backend);
+    let account = login(&mut ui, &proxy.url, &accounts[0]).await;
+    let rooms = ui.subscribe::<p::Rooms>(Some(&account), Empty {}).await;
+    ui.wait(rooms, "the logbook", |r| r.keyed.get(&room_id).map(|_| ()))
+        .await;
+    let timeline = ui
+        .subscribe::<p::Timeline>(Some(&account), live_timeline(&room_id))
+        .await;
+    let page = PaginateParams {
+        room_id: room_id.clone(),
+        focus: Focus::Live,
+        show_hidden: false,
+        dir: Direction::Back,
+        count: 40,
+    };
+    // Past what the account warms in the background, so that the next
+    // pages come from the homeserver at the timeline's asking.
+    ui.request::<p::TimelinePaginate>(Some(&account), page.clone())
+        .await;
+
+    drop_next("/messages");
+    for _ in 0..4 {
+        let paged = ui
+            .try_request::<p::TimelinePaginate>(Some(&account), page.clone())
+            .await;
+        assert!(paged.is_ok(), "a dropped page is asked again: {paged:?}");
+        if drops.load(SeqCst) == 0 {
+            break;
+        }
+    }
+    assert_eq!(drops.load(SeqCst), 0, "a page came from the homeserver");
+    ui.unsubscribe(timeline);
+
+    host.put_file("dropped", b"a file sent over a bad link".to_vec());
+    let uploaded = ui
+        .request::<p::MediaUpload>(
+            Some(&account),
+            UploadParams {
+                file: FileRef {
+                    id: "dropped".to_owned(),
+                },
+                mime_type: "text/plain".to_owned(),
+                progress: None,
+            },
+        )
+        .await;
+    drop_next("/download/");
+    let served = backend
+        .media_content(
+            &account,
+            &MediaRequestParameters {
+                source: MediaSource::Plain(uploaded.url.as_str().into()),
+                format: MediaFormat::File,
+            },
+        )
+        .await
+        .expect("a file whose connection dropped is asked again");
+    assert_eq!(served, b"a file sent over a bad link");
+    assert_eq!(drops.load(SeqCst), 0, "the file came from the homeserver");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_search_index_keeps_what_the_rooms_say() {
     let Some((homeserver, accounts)) = live() else {

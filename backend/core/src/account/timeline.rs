@@ -1788,9 +1788,21 @@ impl Active {
         let timeline = self
             .timeline(&params.room_id, &params.focus, Some(params.show_hidden))
             .await?;
-        let reached_end = match params.dir {
-            Direction::Back => timeline.paginate_backwards(params.count).await,
-            Direction::Forward => timeline.paginate_forwards(params.count).await,
+        // A connection that drops before the page comes is not the
+        // homeserver's answer: the page is asked for again.
+        let mut resends = crate::error::RESENDS.iter();
+        let reached_end = loop {
+            let paged = match params.dir {
+                Direction::Back => timeline.paginate_backwards(params.count).await,
+                Direction::Forward => timeline.paginate_forwards(params.count).await,
+            };
+            match paged {
+                Err(error) if pagination_dropped(&error) => match resends.next() {
+                    Some(pause) => matrix_sdk::sleep::sleep(*pause).await,
+                    None => break Err(error),
+                },
+                paged => break paged,
+            }
         }
         .context("loading more events")?;
         Ok(Paginated { reached_end })
@@ -3515,9 +3527,53 @@ pub(super) fn known_copy(raw: &Value, known: Value) -> Option<TimelineEvent> {
     ))
 }
 
+/// Whether a timeline's page did not come because the connection to the
+/// homeserver dropped before its answer ([`crate::error::dropped`]).
+fn pagination_dropped(error: &matrix_sdk_ui::timeline::Error) -> bool {
+    crate::error::timeline_sdk_error(error).is_some_and(crate::error::dropped_sdk)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_page_whose_connection_dropped_is_asked_again() {
+        use std::sync::Arc;
+
+        use matrix_sdk::{HttpError, event_cache::EventCacheError, paginators::PaginatorError};
+        use matrix_sdk_ui::timeline::{Error, PaginationError};
+        async fn sdk() -> Arc<matrix_sdk::Error> {
+            let error = crate::error::a_dropped_connection().await;
+            Arc::new(matrix_sdk::Error::Http(Box::new(HttpError::Reqwest(error))))
+        }
+        // A live timeline's page, as the event cache gives it: dropped, and
+        // said in words once it is given up on.
+        let live = Error::EventCacheError(EventCacheError::PaginationError(sdk().await));
+        assert!(pagination_dropped(&live));
+        let said =
+            crate::error::Context::context(Err::<(), _>(live), "loading more events").unwrap_err();
+        assert_eq!(said.code, dirac_protocol::ErrorCode::Network);
+        assert_eq!(
+            said.message,
+            format!("loading more events: {}", crate::error::CONNECTION_LOST)
+        );
+        assert!(pagination_dropped(&Error::PaginationError(
+            PaginationError::EventCache(EventCacheError::PaginationError(sdk().await))
+        )));
+        assert!(pagination_dropped(&Error::PaginationError(
+            PaginationError::Pagination(PaginatorError::SdkError(sdk().await))
+        )));
+        // What the homeserver answered stands.
+        assert!(!pagination_dropped(&Error::PaginationError(
+            PaginationError::EventCache(EventCacheError::PaginationError(Arc::new(
+                matrix_sdk::Error::Http(Box::new(HttpError::RefreshedNotReplayed))
+            )))
+        )));
+        assert!(!pagination_dropped(&Error::PaginationError(
+            PaginationError::NotSupported
+        )));
+    }
 
     #[test]
     fn a_read_stops_at_the_seen_event() {

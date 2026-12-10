@@ -669,6 +669,9 @@ pub enum Verdict {
     Edit(Box<dyn FnOnce(u16, Value) -> (u16, Value) + Send>),
     /// Never answers, as a homeserver that hangs.
     Hang,
+    /// Closes the connection once the request is read, without an answer,
+    /// as a link that drops would.
+    Drop,
     /// As `Edit`, with a function that may take its time: a test holds the
     /// homeserver's answer there until it lets it go.
     Later(LaterAnswer),
@@ -1033,6 +1036,7 @@ async fn relay(
         }) as LaterAnswer),
         Verdict::Later(edit) => Some(edit),
         Verdict::Hang => return std::future::pending().await,
+        Verdict::Drop => return Ok(()),
         Verdict::Wait(_) => unreachable!(),
     };
     // An answer to change is asked for uncompressed.

@@ -127,14 +127,47 @@ fn causes(error: &(dyn std::error::Error + 'static)) -> String {
 /// it again, on a new connection, can be answered. A refused certificate or
 /// redirect is not, nor anything the homeserver answered.
 pub(crate) fn dropped(error: &HttpError) -> bool {
-    match error {
-        HttpError::Reqwest(reqwest) => {
-            !reqwest.is_timeout()
-                && connection_error(reqwest, String::new()).code == ErrorCode::Network
-        }
-        _ => false,
-    }
+    matches!(error, HttpError::Reqwest(reqwest) if dropped_reqwest(reqwest))
 }
+
+/// [`dropped`], for a request of the backend's own.
+pub(crate) fn dropped_reqwest(error: &matrix_sdk::reqwest::Error) -> bool {
+    !error.is_timeout() && connection_error(error, String::new()).code == ErrorCode::Network
+}
+
+/// [`dropped`], for what the SDK says of a request.
+pub(crate) fn dropped_sdk(error: &matrix_sdk::Error) -> bool {
+    matches!(error, matrix_sdk::Error::Http(http) if dropped(http))
+}
+
+/// A request to a homeserver on this device that closes each connection
+/// before answering: the error the HTTP client gives for it.
+#[cfg(all(test, not(target_family = "wasm")))]
+pub(crate) async fn a_dropped_connection() -> matrix_sdk::reqwest::Error {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut request = [0u8; 4096];
+            let _ = socket.read(&mut request).await;
+        }
+    });
+    crate::transport::client(None)
+        .unwrap()
+        .get(format!(
+            "http://{address}/_matrix/client/v3/rooms/!a:b.c/messages"
+        ))
+        .send()
+        .await
+        .unwrap_err()
+}
+
+/// When a request for something to read is sent again after its
+/// connection dropped ([`dropped`]): at once, on a new connection, then a
+/// second later; after that its failure stands.
+pub(crate) const RESENDS: [std::time::Duration; 2] =
+    [std::time::Duration::ZERO, std::time::Duration::from_secs(1)];
 
 /// A request that did not get an answer: why, when it is a reason the user
 /// can act on (a refused certificate, a refused redirect), or a network
@@ -215,27 +248,83 @@ impl IntoBackendError for HttpError {
 
 impl IntoBackendError for matrix_sdk::Error {
     fn into_backend_error(self) -> BackendError {
-        match &self {
-            matrix_sdk::Error::Http(http) => from_http(http),
-            // Larger than the homeserver says it takes: the SDK does not send
-            // it. Told as the homeserver would refuse it.
-            matrix_sdk::Error::Media(matrix_sdk::media::MediaError::MediaTooLargeToUpload {
-                max,
-                ..
-            }) => BackendError {
-                code: ErrorCode::Matrix,
-                message: format!("the homeserver takes files up to {max} bytes"),
-                matrix: Some(MatrixErrorInfo {
-                    errcode: "M_TOO_LARGE".to_owned(),
-                    status: 413,
-                    retry_after_ms: None,
-                }),
-            },
-            // Nothing was sent; trying again settles it.
-            matrix_sdk::Error::EncryptionHeld(_) => {
-                BackendError::new(ErrorCode::EncryptionPending, self.to_string())
-            }
-            other => BackendError::internal(other.to_string()),
+        from_sdk(&self)
+    }
+}
+
+fn from_sdk(error: &matrix_sdk::Error) -> BackendError {
+    match error {
+        matrix_sdk::Error::Http(http) => from_http(http),
+        // Larger than the homeserver says it takes: the SDK does not send
+        // it. Told as the homeserver would refuse it.
+        matrix_sdk::Error::Media(matrix_sdk::media::MediaError::MediaTooLargeToUpload {
+            max,
+            ..
+        }) => BackendError {
+            code: ErrorCode::Matrix,
+            message: format!("the homeserver takes files up to {max} bytes"),
+            matrix: Some(MatrixErrorInfo {
+                errcode: "M_TOO_LARGE".to_owned(),
+                status: 413,
+                retry_after_ms: None,
+            }),
+        },
+        // Nothing was sent; trying again settles it.
+        matrix_sdk::Error::EncryptionHeld(_) => {
+            BackendError::new(ErrorCode::EncryptionPending, error.to_string())
+        }
+        other => BackendError::internal(other.to_string()),
+    }
+}
+
+/// The SDK's error a timeline's error carries, when a request of the SDK's
+/// failed: a page of the timeline that did not come.
+pub(crate) fn timeline_sdk_error(
+    error: &matrix_sdk_ui::timeline::Error,
+) -> Option<&matrix_sdk::Error> {
+    use matrix_sdk::paginators::PaginatorError;
+    use matrix_sdk_ui::timeline::{Error, PaginationError};
+    match error {
+        Error::EventCacheError(error)
+        | Error::PaginationError(PaginationError::EventCache(error)) => {
+            event_cache_sdk_error(error)
+        }
+        Error::PaginationError(PaginationError::Pagination(PaginatorError::SdkError(error))) => {
+            Some(error)
+        }
+        _ => None,
+    }
+}
+
+/// The SDK's error an event cache's error carries, when a request of the
+/// SDK's failed.
+fn event_cache_sdk_error(
+    error: &matrix_sdk::event_cache::EventCacheError,
+) -> Option<&matrix_sdk::Error> {
+    use matrix_sdk::{event_cache::EventCacheError, paginators::PaginatorError};
+    match error {
+        EventCacheError::PaginationError(error)
+        | EventCacheError::InitialPaginationError(PaginatorError::SdkError(error)) => Some(error),
+        _ => None,
+    }
+}
+
+/// A timeline's error says what the homeserver or the connection said, as
+/// the request's own error would, rather than the SDK's text of it.
+impl IntoBackendError for matrix_sdk_ui::timeline::Error {
+    fn into_backend_error(self) -> BackendError {
+        match timeline_sdk_error(&self) {
+            Some(error) => from_sdk(error),
+            None => BackendError::internal(self.to_string()),
+        }
+    }
+}
+
+impl IntoBackendError for matrix_sdk::event_cache::EventCacheError {
+    fn into_backend_error(self) -> BackendError {
+        match event_cache_sdk_error(&self) {
+            Some(error) => from_sdk(error),
+            None => BackendError::internal(self.to_string()),
         }
     }
 }
@@ -263,11 +352,9 @@ internal_error!(
     serde_json::Error,
     matrix_sdk::ClientBuildError,
     matrix_sdk::StoreError,
-    matrix_sdk::event_cache::EventCacheError,
     matrix_sdk::IdParseError,
     matrix_sdk_ui::sync_service::Error,
     matrix_sdk_ui::room_list_service::Error,
-    matrix_sdk_ui::timeline::Error,
     url::ParseError,
     std::io::Error,
 );
@@ -367,6 +454,32 @@ mod tests {
         assert_eq!(said.code, ErrorCode::Network);
         // In words, without the address the client names.
         assert_eq!(said.message, CANNOT_REACH);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_connection_is_said_in_words_and_may_be_asked_again() {
+        let error = a_dropped_connection().await;
+        assert!(dropped_reqwest(&error));
+        let said = from_reqwest(&error);
+        assert_eq!(said.code, ErrorCode::Network);
+        assert_eq!(said.message, CONNECTION_LOST);
+        assert!(dropped_sdk(&matrix_sdk::Error::Http(Box::new(
+            HttpError::Reqwest(error)
+        ))));
+        // A homeserver not listening (restarting, perhaps) is asked again
+        // too, and said to be out of reach.
+        let gone = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let gone_at = gone.local_addr().unwrap();
+        drop(gone);
+        let refused = crate::transport::client(None)
+            .unwrap()
+            .get(format!("http://{gone_at}/"))
+            .send()
+            .await
+            .unwrap_err();
+        assert_eq!(from_reqwest(&refused).message, CANNOT_REACH);
+        assert!(dropped_reqwest(&refused));
+        assert!(!dropped(&HttpError::RefreshedNotReplayed));
     }
 
     #[test]
