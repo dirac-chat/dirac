@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- The room's header, with its search bar, runs across the whole room above the member list and the search results, which start below it, instead of the search bar looking like the top of the member list.
 - A link to a reply in a thread keeps the reply on screen where it was sent, instead of losing it to the newest messages when the reply is near the end of the room.
 - A key backup made before your account had its cross-signing identity, as at your first sign-in, or kept when you reset the identity, is now signed by the identity. A new sign-in that you verify with your recovery key restores your older messages from it by itself, also after the device that made the backup was signed out, and the backup no longer shows as untrusted.
 - A room with unread messages opens at its New Messages line also on homeservers that send little history at first, instead of at the bottom with the room marked as read.

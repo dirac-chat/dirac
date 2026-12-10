@@ -317,6 +317,8 @@ type RoomViewHeaderProps = {
   onMembersToggle: () => void;
 };
 const NO_PINS: string[] = [];
+/** The results column's margin (S300) and the header's right padding (S200). */
+const BAR_INSET = 20;
 
 export function RoomViewHeader({
   room,
@@ -366,18 +368,16 @@ export function RoomViewHeader({
   const rooms = useRooms();
   const spaceId = useSpaceIdOptionally();
 
-  // The search bar sits at the top of the column beside the timeline (the
-  // member list's or the results'), else at the header's right end while the
-  // header has room for it; else a button stands for it. The button opens
-  // the results column beside the timeline where both fit, else the
-  // full-page search, as on a phone. Nothing covers the messages.
+  // The search bar sits at the header's right end, above the member list or
+  // the results beside the timeline, while the header has room for it; else
+  // a button stands for it. The button opens the results column beside the
+  // timeline where both fit, else the full-page search, as on a phone.
+  // Nothing covers the messages.
   const location = useLocation();
   const sideSearch = useSideSearch();
   const roomWidth = useRoomWidth();
-  const desktop = screenSize === ScreenSize.Desktop;
   const onPhone = screenSize === ScreenSize.Mobile;
-  const barInColumn = sideSearch.shown || (desktop && membersOpen);
-  const barInHeader = !onPhone && !barInColumn && roomWidth >= HEADER_BAR_MIN;
+  const barInHeader = !onPhone && roomWidth >= HEADER_BAR_MIN;
   const sideFits = !onPhone && roomWidth >= SIDE_SEARCH_MIN;
   const handleSearchClick = () => {
     const path = spaceId ? getSpaceSearchPath(aliasOrRoomId(rooms, spaceId)) : getHomeSearchPath();
@@ -690,7 +690,7 @@ export function RoomViewHeader({
               </FocusTrap>
             }
           />
-          {!barInHeader && !(desktop && membersOpen && !sideSearch.shown) && (
+          {!barInHeader && (
             <TooltipProvider
               position="Bottom"
               offset={4}
@@ -787,7 +787,14 @@ export function RoomViewHeader({
             }
           />
           {barInHeader && (
-            <Box shrink="No" alignItems="Center" style={{ width: toRem(244) }}>
+            <Box
+              shrink="No"
+              alignItems="Center"
+              data-testid="room-header-search"
+              // Above the results it is as wide as their column, less the
+              // column's margin and the header's own.
+              style={{ width: besideWidth ? toRem(besideWidth - BAR_INSET) : toRem(244) }}
+            >
               <HeaderSearchBar key={room.roomId} room={room} direct={direct} />
             </Box>
           )}

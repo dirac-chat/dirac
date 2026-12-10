@@ -142,19 +142,27 @@ export function HeaderSearchBar({ room, direct, autoFocus, onDone }: HeaderSearc
   const [text, setText] = useState(open ? params.get('term') ?? '' : '');
   // The address changed (a search sent, a filter changed in the column):
   // the bar shows it.
+  const [anchor, setAnchor] = useState<RectCords>();
+  // Closed, the search leaves the bar as a new one finds it.
   const { search } = location;
   const lastSearch = useRef(search);
+  const wasOpen = useRef(open);
   useEffect(() => {
     if (lastSearch.current === search) return;
     lastSearch.current = search;
+    const closed = wasOpen.current && !open;
+    wasOpen.current = open;
     if (sent) {
       setDraft(draftOf(params));
       setText(params.get('term') ?? '');
+    } else if (closed) {
+      setDraft(initialDraft());
+      setText('');
+      setAnchor(undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
-  const [anchor, setAnchor] = useState<RectCords>();
   const barRef = useRef<HTMLDivElement>(null);
   // The bar's width, for the chips it has room for.
   const [barWidth, setBarWidth] = useState(0);

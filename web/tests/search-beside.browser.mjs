@@ -127,17 +127,34 @@ const run = async () => {
   await p.locator(`[data-room-id="${deck}"]`).first().click();
   await p.getByTestId('room-title').getByText('Deck', { exact: true }).waitFor(PATIENCE);
 
-  // The member column, open: the search bar heads it, then the member count
-  // with its magnifier; no title with a close button of its own.
+  // The member column, open: it starts below the room's header, which runs
+  // across above it with the search bar at its right end; the column shows
+  // the member count with its magnifier and no title of its own.
   const membersButton = p.getByRole('button', { name: 'Members', exact: true });
   const drawer = p.getByTestId('members-drawer');
   if ((await drawer.count()) === 0) await membersButton.click();
   await drawer.waitFor(PATIENCE);
-  await drawer.getByTestId('header-search-bar').waitFor(PATIENCE);
   await drawer.getByText('2 Members', { exact: true }).waitFor(PATIENCE);
   assert.equal(await drawer.getByRole('button', { name: 'Close members' }).count(), 0);
+  assert.equal(await drawer.getByTestId('header-search-bar').count(), 0);
   assert.equal(await p.getByRole('button', { name: 'Search in this room' }).count(), 0);
-  step('bar heads the member column');
+  const headerAcross = async (columnId) =>
+    p.evaluate((id) => {
+      const field = document.querySelector('[data-testid="header-search-bar"]');
+      const header = field?.closest('header');
+      const column = document.querySelector(`[data-testid="${id}"]`);
+      if (!header || !column) return 'missing';
+      const h = header.getBoundingClientRect();
+      const c = column.getBoundingClientRect();
+      const f = field.getBoundingClientRect();
+      if (column.contains(field)) return 'field in the column';
+      if (h.right < c.right - 1 || h.left > c.left) return 'header not across the column';
+      if (c.top < h.bottom - 1) return 'column not below the header';
+      if (f.left < c.left) return 'field not above the column';
+      return 'ok';
+    }, columnId);
+  assert.equal(await headerAcross('members-drawer'), 'ok');
+  step('bar in the header across the member column');
 
   const bar = () => p.getByRole('textbox', { name: 'Search messages' }).first();
   const column = p.getByTestId('search-column');
@@ -192,6 +209,7 @@ const run = async () => {
   await bar().press('Enter');
   await column.waitFor(PATIENCE);
   await drawer.waitFor({ state: 'detached', ...PATIENCE });
+  assert.equal(await headerAcross('search-column'), 'ok');
   // The homeserver indexes what was just sent in a moment, and this device's
   // index takes the encrypted room's as they come: asked again until both show.
   const lastLate = late.at(-1).id;

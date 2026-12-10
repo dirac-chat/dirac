@@ -1,7 +1,6 @@
 import React, {
   ChangeEventHandler,
   MouseEventHandler,
-  ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -183,11 +182,11 @@ type MembersDrawerProps = {
   /** Takes the width it is given instead of the width of a side panel. */
   fill?: boolean;
   /**
-   * The room header's search bar, above the list beside the room: the list
-   * then shows its member count where its name field was, and the field
-   * behind a magnifier.
+   * Beside the room, under the room's header (which has the search bar and
+   * the members button): the list has no title of its own, and shows its
+   * member count where its name field was, and the field behind a magnifier.
    */
-  topBar?: ReactNode;
+  underRoomHeader?: boolean;
 };
 function MemberList({
   roomId,
@@ -580,7 +579,7 @@ function MemberList({
  * so membership and power level changes re-render the list and not the
  * room beside it.
  */
-export function MembersDrawer({ roomId, onClose, fill, topBar }: MembersDrawerProps) {
+export function MembersDrawer({ roomId, onClose, fill, underRoomHeader }: MembersDrawerProps) {
   const summary = useRoomSummary(roomId);
   const details = useRoomDetails(roomId);
   const joinedCount = details?.summary.joinedCount || summary?.joinedCount;
@@ -596,23 +595,12 @@ export function MembersDrawer({ roomId, onClose, fill, topBar }: MembersDrawerPr
       direction="Column"
       data-testid="members-drawer"
     >
-      {topBar ? (
-        <Header
-          className={css.MembersDrawerHeader}
-          variant="Background"
-          size="600"
-          style={{ paddingRight: config.space.S300 }}
-        >
-          {topBar}
-        </Header>
-      ) : (
-        <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />
-      )}
+      {!underRoomHeader && <MemberDrawerHeader joinedCount={joinedCount} onClose={onClose} />}
       <MemberList
         key={roomId}
         roomId={roomId}
         details={details}
-        countLabel={topBar ? countLabelOf(joinedCount) : undefined}
+        countLabel={underRoomHeader ? countLabelOf(joinedCount) : undefined}
       />
     </Box>
   );

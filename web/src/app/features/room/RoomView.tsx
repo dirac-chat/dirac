@@ -16,7 +16,6 @@ import { useRoomThreadNavigation } from '../../hooks/router/useRoomThreadNavigat
 import { ThreadRootHeader } from './ThreadRootHeader';
 import { RoomViewFollowing, RoomViewFollowingPlaceholder } from './RoomViewFollowing';
 import { Page } from '../../components/page';
-import { RoomViewHeader } from './RoomViewHeader';
 import { useMarkAsRead } from '../../hooks/useMarkAsRead';
 import { editableActiveElement, overlayOpen } from '../../utils/dom';
 import { escapeTaken as escapeUsed } from '../../utils/escapeTaken';
@@ -30,7 +29,6 @@ import { useAccount, useRetainStream } from '../../../backend/hooks';
 import { EventItem, Focus, RoomDetails, RoomSummary } from '../../../backend/protocol.gen';
 import { useOwnPermissions } from '../../hooks/useRoomDetails';
 import { RoomVisit } from './timelineRows';
-import { StateEvent } from '../../../types/matrix/room';
 import { CallEndedNotice } from '../call/CallEndedNotice';
 import { CallChatHeader } from './CallChatHeader';
 import { ScreenSize, useScreenSizeContext } from '../../hooks/useScreenSize';
@@ -75,23 +73,25 @@ export function RoomView({
   details,
   direct,
   eventId,
-  membersOpen,
-  onMembersToggle,
   callChat,
   callPanel,
   callAlone,
+  header,
 }: {
   room: RoomSummary;
   details?: RoomDetails;
   direct: boolean;
   eventId?: string;
-  membersOpen: boolean;
-  onMembersToggle: () => void;
   /** Shown as the chat beside the room's call, which has the room's header. */
   callChat?: boolean;
   callPanel?: ReactNode;
   /** The call is the room's only view: no chat is shown beside or instead of it. */
   callAlone?: boolean;
+  /**
+   * The room's header, where the view carries it: beside a call's chat. The
+   * room otherwise has it above, across the view and the column beside it.
+   */
+  header?: ReactNode;
 }) {
   const roomInputRef = useRef<HTMLDivElement>(null);
   const timelineRef = useRef<RoomTimelineHandle>(null);
@@ -313,23 +313,7 @@ export function RoomView({
       ref={roomViewRef}
       style={callChat ? { width: desktop ? toRem(456) : '100%', flex: '0 0 auto' } : undefined}
     >
-      {callChat ? (
-        <CallChatHeader room={desktop ? undefined : room} />
-      ) : (
-        <PanelErrorBoundary label="Room header" variant="inline">
-          <RoomViewHeader
-            room={room}
-            direct={direct}
-            canInvite={permissions.action('invite')}
-            canCall={permissions.stateEvent(StateEvent.GroupCallMemberPrefix)}
-            callView={!!callPanel}
-            pinnedEventIds={details?.pinnedEventIds}
-            canPinEvent={permissions.stateEvent('m.room.pinned_events')}
-            membersOpen={membersOpen}
-            onMembersToggle={onMembersToggle}
-          />
-        </PanelErrorBoundary>
-      )}
+      {callChat ? <CallChatHeader room={desktop ? undefined : room} /> : header}
       {callPanel ?? (
         <>
           {!callChat && <CallEndedNotice key={roomId} roomId={roomId} />}

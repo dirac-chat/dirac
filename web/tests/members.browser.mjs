@@ -178,7 +178,7 @@ const run = async (page) => {
   assert.deepEqual(order, [me.userId, friend.userId]);
 
   // It closes and opens again from the header, and a wide window remembers
-  // which. The search bar of the room's header sits at the column's top.
+  // which. The search bar sits in the room's header, above the column.
   await page.getByTestId('header-search-bar').first().waitFor(PATIENCE);
   await membersButton.click();
   await drawer.waitFor({ state: 'detached' });

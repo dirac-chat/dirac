@@ -1,5 +1,5 @@
 import React, { KeyboardEvent, useCallback, useMemo, useRef, useState } from 'react';
-import { Box, Header, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
+import { Box, Icon, IconButton, Icons, Scroll, Text, config, toRem } from 'folds';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { memberName, useMembers } from '../../../hooks/useMembers';
 import { useRoomSummary, useRooms } from '../../../hooks/useRooms';
@@ -9,8 +9,6 @@ import { useSpaceIdOptionally } from '../../../hooks/useSpaceRooms';
 import { aliasOrRoomId } from '../../../state/rooms';
 import { getHomeSearchPath, getSpaceSearchPath } from '../../../pages/pathUtils';
 import type { RoomSummary } from '../../../../backend/protocol.gen';
-import * as membersCss from '../MembersDrawer.css';
-import { HeaderSearchBar } from './HeaderSearchBar';
 import { MergedSearch } from './MergedSearch';
 import { overlayOpen } from '../../../utils/dom';
 import { escapeTaken, takeEscape } from '../../../utils/escapeTaken';
@@ -36,7 +34,6 @@ const SEARCH_COLUMN_WIDTH = `clamp(${toRem(SEARCH_COLUMN_MIN)}, calc(100% - ${to
 
 type SearchColumnProps = {
   room: RoomSummary;
-  direct: boolean;
 };
 
 /**
@@ -45,7 +42,7 @@ type SearchColumnProps = {
  * narrows beside them, and a result opened jumps in the timeline while the
  * column stays.
  */
-export function SearchColumn({ room, direct }: SearchColumnProps) {
+export function SearchColumn({ room }: SearchColumnProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   // The list mounts once its scroll element is there: it finds it from its
   // first effects on, to put itself back where it was left.
@@ -151,20 +148,6 @@ export function SearchColumn({ room, direct }: SearchColumnProps) {
       onKeyDown={onKeyDown}
       style={{ width: SEARCH_COLUMN_WIDTH, height: '100%' }}
     >
-      <Header
-        className={membersCss.MembersDrawerHeader}
-        variant="Background"
-        size="600"
-        style={{ paddingRight: config.space.S300 }}
-      >
-        <HeaderSearchBar
-          key={room.roomId}
-          room={room}
-          direct={direct}
-          // Opened empty from the header's search button: typed into at once.
-          autoFocus={!params.has('mode')}
-        />
-      </Header>
       <Box grow="Yes" style={{ position: 'relative', minHeight: 0 }}>
         <Scroll ref={attachScroll} hideTrack visibility="Hover">
           <Box
