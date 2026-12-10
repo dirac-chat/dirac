@@ -1482,6 +1482,8 @@ export function RoomTimeline({
   // scrollbar, keys pressed in it: what can move it), and where the view
   // last was at the bottom.
   const scrollInputAtRef = useRef(-Infinity);
+  // The opening's line, when it could not be placed yet (`lineOwed` below).
+  const lineOwedRef = useRef<{ at: number }>(undefined);
   useEffect(() => {
     const scroll = scrollRef.current;
     if (!scroll) return undefined;
@@ -1784,6 +1786,13 @@ export function RoomTimeline({
           setFollowingState(false);
         }
       }
+      // The line is owed while the read marker's message is not loaded yet
+      // (a homeserver that gives little history at first): it opens there
+      // once that comes, below.
+      lineOwedRef.current =
+        !divider && !liveHandoff && !!visit.divider && visit.divider.beforeId === undefined
+          ? { at: performance.now() }
+          : undefined;
       recordAnchor();
     } else {
       restorePosition();
@@ -1805,6 +1814,7 @@ export function RoomTimeline({
     joinLiveAtEnd,
     live,
     liveHandoff,
+    visit,
   ]);
 
   // The handoff captures only the already positioned viewport. Keyed
@@ -1904,6 +1914,31 @@ export function RoomTimeline({
   // room is not marked as read either.
   const [unreadLooked, setUnreadLooked] = useState(false);
   const unreadLookedRef = useRef(false);
+  // The opening's line, placed once the history it goes in came: the room
+  // opens on it as if it had been there, unless the user has scrolled since
+  // or the room already settled what it offers. A line more than a screen
+  // above is left to the Jump to Unread offer, as when it is not loaded.
+  useLayoutEffect(() => {
+    const owed = lineOwedRef.current;
+    const scroll = scrollRef.current;
+    if (!owed || !scroll || !visitDivider?.beforeId) return;
+    if (scrollInputAtRef.current > owed.at || unreadLookedRef.current) {
+      lineOwedRef.current = undefined;
+      return;
+    }
+    const line = contentRef.current?.querySelector<HTMLElement>('[data-new-divider]');
+    if (!line) return;
+    lineOwedRef.current = undefined;
+    const view = scroll.getBoundingClientRect();
+    const box = line.getBoundingClientRect();
+    const top = box.top - view.top;
+    if (top < 0 && box.bottom > view.top - view.height) {
+      scroll.scrollTop += top - 8;
+      setFollowingState(false);
+      recordAnchor();
+    }
+  }, [visitDivider, rows, setFollowingState, recordAnchor]);
+
   const { fullyReadEventId } = details;
   const fullyReadEventIdRef = useRef(fullyReadEventId);
   fullyReadEventIdRef.current = fullyReadEventId;

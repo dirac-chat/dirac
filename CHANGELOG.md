@@ -4,6 +4,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 
 ## [Unreleased]
 
+- A room with unread messages opens at its New Messages line also on homeservers that send little history at first, instead of at the bottom with the room marked as read.
 - Escape marks a room as read also while its call fills the view without the chat.
 - A message you are editing stays open with what you typed when you scroll to the end of a room you opened at an older message; the room follows new messages again once the edit is saved or canceled.
 - When loading message keys from your key backup fails on a verified device, the Message Keys warning offers Try Again.
