@@ -1533,7 +1533,12 @@ const run = async () => {
   });
   await page.getByText('Talk', { exact: true }).last().click();
   await page.getByText(sharedName).first().waitFor(PATIENCE);
-  await page.locator('[data-editable-name="RoomInput"]').click();
+  // The draft left in this room through Android Back is kept, across the
+  // reload since too; the caption replaces it.
+  const shareComposer = page.locator('[data-editable-name="RoomInput"]');
+  await shareComposer.getByText('unsent through Android Back').waitFor(PATIENCE);
+  await shareComposer.click();
+  await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.type('shared from another app');
   await page.keyboard.press('Enter');
   const sharedEvent = await eventually(
