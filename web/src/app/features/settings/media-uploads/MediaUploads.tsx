@@ -51,6 +51,7 @@ function QualityPreset() {
 }
 
 function CategoryRow({ category }: { category: CompressionCategory }) {
+  const phone = useScreenSizeContext() === ScreenSize.Mobile;
   const [compression, setCompression] = useSetting(settingsAtom, 'imageCompression');
   const cat = compression.categories[category];
   const autoOn = cat.autoAboveMib !== null;
@@ -71,6 +72,60 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
     echo = `Over ${cat.askAboveMib} MiB: ask · Over ${cat.autoAboveMib} MiB: compress automatically.`;
   }
 
+  const thresholds = cat.enabled && (
+    <Box gap="300" wrap="Wrap" style={{ marginTop: 8 }}>
+      <Box direction="Column" gap="100" style={{ minWidth: 120 }}>
+        <Text size="T200" priority="300">
+          Ask above (MiB)
+        </Text>
+        <Input
+          type="number"
+          variant="Secondary"
+          radii="300"
+          defaultValue={String(cat.askAboveMib)}
+          onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+            const v = Number(e.target.value);
+            if (!Number.isNaN(v) && v > 0) patch({ askAboveMib: v });
+          }}
+        />
+      </Box>
+      <Box
+        direction="Column"
+        gap="100"
+        style={phone ? { minWidth: 160, flexBasis: '100%' } : { minWidth: 160 }}
+      >
+        <Box alignItems="Center" gap="200">
+          <Switch
+            variant="Primary"
+            value={autoOn}
+            onChange={(v) =>
+              patch({
+                autoAboveMib: v
+                  ? DEFAULT_IMAGE_COMPRESSION_SETTINGS.categories[category].askAboveMib * 2
+                  : null,
+              })
+            }
+          />
+          <Text size="T200" priority="300">
+            Compress automatically above (MiB)
+          </Text>
+        </Box>
+        {autoOn && (
+          <Input
+            type="number"
+            variant="Secondary"
+            radii="300"
+            defaultValue={String(cat.autoAboveMib ?? '')}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+              const v = Number(e.target.value);
+              if (!Number.isNaN(v) && v > 0) patch({ autoAboveMib: v });
+            }}
+          />
+        )}
+      </Box>
+    </Box>
+  );
+
   return (
     <SequenceCard className={SequenceCardStyle} variant="SurfaceVariant" direction="Column">
       <SettingTile
@@ -80,56 +135,10 @@ function CategoryRow({ category }: { category: CompressionCategory }) {
           <Switch variant="Primary" value={cat.enabled} onChange={(v) => patch({ enabled: v })} />
         }
       >
-        {cat.enabled && (
-          <Box gap="300" wrap="Wrap" style={{ marginTop: 8 }}>
-            <Box direction="Column" gap="100" style={{ minWidth: 120 }}>
-              <Text size="T200" priority="300">
-                Ask above (MiB)
-              </Text>
-              <Input
-                type="number"
-                variant="Secondary"
-                radii="300"
-                defaultValue={String(cat.askAboveMib)}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                  const v = Number(e.target.value);
-                  if (!Number.isNaN(v) && v > 0) patch({ askAboveMib: v });
-                }}
-              />
-            </Box>
-            <Box direction="Column" gap="100" style={{ minWidth: 160 }}>
-              <Box alignItems="Center" gap="200">
-                <Switch
-                  variant="Primary"
-                  value={autoOn}
-                  onChange={(v) =>
-                    patch({
-                      autoAboveMib: v
-                        ? DEFAULT_IMAGE_COMPRESSION_SETTINGS.categories[category].askAboveMib * 2
-                        : null,
-                    })
-                  }
-                />
-                <Text size="T200" priority="300">
-                  Compress automatically above (MiB)
-                </Text>
-              </Box>
-              {autoOn && (
-                <Input
-                  type="number"
-                  variant="Secondary"
-                  radii="300"
-                  defaultValue={String(cat.autoAboveMib ?? '')}
-                  onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                    const v = Number(e.target.value);
-                    if (!Number.isNaN(v) && v > 0) patch({ autoAboveMib: v });
-                  }}
-                />
-              )}
-            </Box>
-          </Box>
-        )}
+        {!phone && thresholds}
       </SettingTile>
+      {/* On a phone the thresholds take the card's whole width, below the switch. */}
+      {phone && thresholds}
     </SequenceCard>
   );
 }

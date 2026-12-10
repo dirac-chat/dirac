@@ -1,6 +1,7 @@
 import React, { ReactNode } from 'react';
 import { Box, Text } from 'folds';
 import { BreakWord } from '../../styles/Text.css';
+import * as css from './SettingTile.css';
 
 type SettingTileProps = {
   title?: ReactNode;
@@ -20,12 +21,14 @@ export function SettingTile({
 }: SettingTileProps) {
   return (
     <Box
+      className={stackActions ? undefined : css.SettingTileRow}
       alignItems={stackActions ? 'Start' : 'Center'}
       gap="300"
       style={stackActions ? { flexWrap: 'wrap' } : undefined}
     >
       {before && <Box shrink="No">{before}</Box>}
       <Box
+        className={stackActions ? undefined : css.SettingTileText}
         grow="Yes"
         direction="Column"
         gap="100"
@@ -44,7 +47,11 @@ export function SettingTile({
         {children}
       </Box>
       {after && (
-        <Box shrink="No" style={stackActions ? { flexBasis: '100%', minWidth: 0 } : undefined}>
+        <Box
+          className={stackActions ? undefined : css.SettingTileAfter}
+          shrink="No"
+          style={stackActions ? { flexBasis: '100%', minWidth: 0 } : undefined}
+        >
           {after}
         </Box>
       )}
