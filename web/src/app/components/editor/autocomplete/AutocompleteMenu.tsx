@@ -24,7 +24,7 @@ export function AutocompleteMenu({ headerContent, requestClose, children }: Auto
   };
 
   return (
-    <div className={css.AutocompleteMenuBase}>
+    <div className={css.AutocompleteMenuBase} data-autocomplete-menu>
       <div className={css.AutocompleteMenuContainer}>
         <FocusTrap
           focusTrapOptions={{

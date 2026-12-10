@@ -2253,7 +2253,9 @@ export function RoomTimeline({
   // user has gone past it (it is above the view), or at once when they mark
   // the room as read (Mark as Read, Escape).
   const dismissDivider = useCallback(
-    (acted?: { line: DividerBoundary | null | undefined }) => {
+    (acted?: { line: DividerBoundary | null | undefined; offer?: string }) => {
+      // The Jump to Unread offer there was when the user asked goes too.
+      if (acted?.offer && unreadTargetRef.current === acted.offer) dismissUnreadTarget();
       if (!mainTimeline || visit.divider === null) return;
       if (acted && !sameDivider(visit.divider, acted.line)) return;
       // eslint-disable-next-line no-param-reassign
@@ -2262,8 +2264,18 @@ export function RoomTimeline({
       visit.readSinceDivider = true;
       setVisitDivider(null);
     },
-    [mainTimeline, visit]
+    [mainTimeline, visit, dismissUnreadTarget]
   );
+  // The offer on screen, for a read the room view asks for (Escape).
+  useLayoutEffect(() => {
+    if (!mainTimeline) return undefined;
+    // eslint-disable-next-line no-param-reassign
+    visit.offer = unreadTarget;
+    return () => {
+      // eslint-disable-next-line no-param-reassign
+      if (visit.offer === unreadTarget) visit.offer = undefined;
+    };
+  }, [mainTimeline, visit, unreadTarget]);
   useLayoutEffect(() => {
     // eslint-disable-next-line no-param-reassign
     visit.dismiss = dismissDivider;
@@ -2273,13 +2285,16 @@ export function RoomTimeline({
     };
   }, [visit, dismissDivider]);
   // A read from anywhere (another device too) lets messages that come while
-  // the user is away place a line of their own.
+  // the user is away place a line of their own, and clears any stale offer.
   const wasUnreadRef = useRef(hasUnread);
   useEffect(() => {
-    // eslint-disable-next-line no-param-reassign
-    if (wasUnreadRef.current && !hasUnread && !provisional) visit.readSinceDivider = true;
+    if (wasUnreadRef.current && !hasUnread && !provisional) {
+      // eslint-disable-next-line no-param-reassign
+      visit.readSinceDivider = true;
+      if (unreadTargetRef.current) dismissUnreadTarget();
+    }
     wasUnreadRef.current = hasUnread;
-  }, [hasUnread, provisional, visit]);
+  }, [hasUnread, provisional, visit, dismissUnreadTarget]);
   const dividerSeenRef = useRef(false);
   useEffect(() => {
     dividerSeenRef.current = false;

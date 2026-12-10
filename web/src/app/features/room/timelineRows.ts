@@ -78,12 +78,15 @@ export type RoomVisit = {
    * marker's event), for the line it owes once the count is made.
    */
   provisionalOpening?: { untilId?: string; readId?: string };
+  /** The "Jump to Unread" offer currently shown for this visit, if any. */
+  offer?: string;
   /**
-   * Takes the line away: the user marked the room as read. Only the line
-   * there was when they did (`acted.line`, taken then): a line placed since,
-   * for a message that came while the read was on its way, stays.
+   * Takes the line (and any "Jump to Unread" offer) away: the user marked the
+   * room as read. Only the line and offer there were when they did (`acted`,
+   * taken then): a line placed since, for a message that came while the read
+   * was on its way, stays.
    */
-  dismiss?: (acted: { line: DividerBoundary | null | undefined }) => void;
+  dismiss?: (acted: { line: DividerBoundary | null | undefined; offer?: string }) => void;
 };
 
 export type RowOptions = {

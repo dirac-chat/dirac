@@ -229,7 +229,7 @@ export function RoomView({
     view.painted = true;
     if (view.markOnPaint) {
       view.markOnPaint = false;
-      const acted = { line: visit.divider };
+      const acted = { line: visit.divider, offer: visit.offer };
       markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.(acted));
     }
   }, [markAsRead, roomId, visit]);
@@ -253,9 +253,9 @@ export function RoomView({
       // suggestions, ending an edit or dropping a reply.
       if (view && isKeyHotkey('escape', evt) && !escapeTaken && !escapeUsed(evt)) {
         if (view.painted) {
-          // The line there is now goes once the read is through, not one
-          // placed meanwhile for a message that came in the background.
-          const acted = { line: visit.divider };
+          // The line and offer there are now go once the read is through, not
+          // one placed meanwhile for a message that came in the background.
+          const acted = { line: visit.divider, offer: visit.offer };
           markAsRead(roomId).then((failed) => failed.length === 0 && visit.dismiss?.(acted));
         } else view.markOnPaint = true;
       }

@@ -21,6 +21,9 @@ const refused = await room('Refused', 'marker not loaded');
 const suggested = await room('Suggested');
 await me.send(suggested.roomId, 'Suggested mine');
 const offered = await room('Offered', 'marker not loaded');
+const triggered = await room('Triggered');
+const escapeOffer = await room('Escape offer', 'marker not loaded');
+const elsewhere = await room('Read elsewhere', 'marker not loaded');
 const overlap = await room('Overlap');
 await markers(overlap.roomId, overlap.latest, overlap.latest);
 const leftRoom = await room('Left');
@@ -189,6 +192,87 @@ try {
       assert.fail('Escape with nothing to close did not read the room')
     );
     await controls('releaseReads');
+  });
+
+  // A word that starts with `:`, `@`, `#` or `/` but brings no suggestions
+  // leaves nothing for Escape to close: it reads the room at once, as in
+  // v1.9.3.
+  await check('Escape after a word with no suggestions reads the room', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    const escapes = async () =>
+      (await controls('reads')).filter(
+        ({ roomId, method }) => roomId === triggered.roomId && method === 'room.markRead'
+      ).length;
+    await controls('holdReads');
+    await open(triggered);
+    const composer = page.locator('[data-editable-name="RoomInput"]');
+    await composer.click();
+    await page.keyboard.type('see you :qqzzxx');
+    await pause(SETTLE);
+    const emojis = page.getByText('Emojis', { exact: true });
+    assert.equal(await emojis.count(), 0, 'emoji suggestions are shown');
+    await composer.focus();
+    await page.keyboard.press('Escape');
+    await eventually(async () => (await escapes()) === 1, PATIENCE).catch(() =>
+      assert.fail('Escape with no suggestions shown did not read the room')
+    );
+    await controls('releaseReads');
+    await readUpTo(triggered, triggered.latest);
+  });
+
+  // Escape reads the room: the Jump to Unread offer goes with the read, as
+  // it did in v1.9.3, also with the newest message out of view.
+  await check('Escape takes the Jump to Unread offer away', async () => {
+    const controls = (name, ...args) =>
+      page.evaluate(
+        ([method, values]) => Reflect.get(window, 'readControls')[method](...values),
+        [name, args]
+      );
+    const jump = page.getByText('Jump to Unread', { exact: true });
+    await controls('setFocus', false);
+    try {
+      await open(escapeOffer);
+      await jump.waitFor(PATIENCE);
+      // Scrolled up, back in the window: nothing reads it on its own.
+      await timeline.evaluate((scroll) => {
+        // eslint-disable-next-line no-param-reassign
+        scroll.scrollTop = scroll.scrollHeight - scroll.clientHeight - 1500;
+      });
+      await pause(1000);
+    } finally {
+      await controls('setFocus', true);
+    }
+    await pause(SETTLE);
+    assert.equal(await jump.count(), 1, 'the offer went before Escape');
+    assert.equal(await fullyRead(escapeOffer), escapeOffer.read, 'read before Escape');
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press('Escape');
+    await readUpTo(escapeOffer, escapeOffer.latest);
+    await jump
+      .waitFor({ state: 'detached', ...PATIENCE })
+      .catch(() => assert.fail('the offer stayed after Escape read the room'));
+  });
+
+  // A room read on another device takes its offer away, as in v1.9.3.
+  await check('a read elsewhere takes the Jump to Unread offer away', async () => {
+    const jump = page.getByText('Jump to Unread', { exact: true });
+    await page.evaluate(() => Reflect.get(window, 'readControls').setFocus(false));
+    try {
+      await open(elsewhere);
+      await jump.waitFor(PATIENCE);
+      await markers(elsewhere.roomId, elsewhere.latest, elsewhere.latest);
+      await jump
+        .waitFor({ state: 'detached', ...PATIENCE })
+        .catch(() => assert.fail('the offer stayed after a read elsewhere'));
+    } finally {
+      await page.evaluate(() => Reflect.get(window, 'readControls').setFocus(true));
+    }
   });
 
   // Mark as Read next to Jump to Unread, refused: the room stays unread and

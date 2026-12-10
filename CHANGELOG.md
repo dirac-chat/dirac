@@ -5,6 +5,7 @@ This file lists the user-visible changes in every Dirac release, with the newest
 ## [Unreleased]
 
 - Fetching a room’s older messages for search tries again by itself when the connection to the homeserver drops, and a request that fails for want of a connection now says so in words (“The connection to the homeserver was lost.”) instead of an error naming the server’s address.
+- Escape in a room takes the Jump to Unread and Mark as Read buttons away along with the New Messages line, and it marks the room as read at the first press when the last word in the message box starts with `:`, `@`, `#` or `/` but no suggestions are shown. A room read on another device also loses those buttons.
 - Submitting the login, registration, or password reset form twice before it finishes no longer sends a duplicate request or discards a completed sign-in.
 - Going back from a search result no longer focuses the search box or pops up the keyboard over the results on phones.
 - Logging in again after a session ends keeps your account’s place, search index, drafts, and settings on this device.

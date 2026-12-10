@@ -1066,7 +1066,9 @@ export const RoomInput = forwardRef<HTMLDivElement, RoomInputProps>(
         if (isKeyHotkey('escape', evt)) {
           evt.preventDefault();
           if (autocompleteQuery) {
-            takeEscape(evt.nativeEvent);
+            // A word that starts like a suggestion but brings none leaves
+            // nothing on screen to close: the room is read, as in v1.9.3.
+            if (document.querySelector('[data-autocomplete-menu]')) takeEscape(evt.nativeEvent);
             setAutocompleteQuery(undefined);
             return;
           }
