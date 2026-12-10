@@ -207,6 +207,8 @@ impl Tab {
         match down["t"].as_str().unwrap() {
             "res" => {
                 let id = down["id"].as_u64().unwrap() as u32;
+    /// The stream a `wait` watches, whose state a timeout reports.
+    watched: Option<u32>,
                 let result = if down["ok"] == true {
                     Ok(down.get("result").cloned().unwrap_or(Value::Null))
                 } else {
@@ -228,6 +230,7 @@ impl Tab {
                 if down["t"] == "snap" {
                     sub.snapshots += 1;
                     match sub.key {
+            watched: None,
                         Some(key) => {
                             sub.keyed = down["data"]
                                 .as_array()
@@ -281,7 +284,17 @@ impl Tab {
             }
             let frame = tokio::time::timeout_at(deadline, self.ws.next())
                 .await
-                .unwrap_or_else(|_| panic!("timed out waiting for: {what}"))
+                .unwrap_or_else(|_| {
+                    let state = self.watched.and_then(|id| self.subs.get(&id)).map(|sub| {
+                        format!(
+                            "; the stream last said: {} {} {}",
+                            serde_json::to_string(&sub.keyed).unwrap(),
+                            serde_json::to_string(&sub.list).unwrap(),
+                            sub.value
+                        )
+                    });
+                    panic!("timed out waiting for: {what}{}", state.unwrap_or_default())
+                })
                 .unwrap_or_else(|| panic!("the socket closed while waiting for: {what}"))
                 .unwrap();
             if let Message::Text(text) = frame {
@@ -352,7 +365,10 @@ impl Tab {
     }
 
     async fn wait<T>(&mut self, id: u32, what: &str, check: impl Fn(&Sub) -> Option<T>) -> T {
-        self.until(what, |tab| check(&tab.subs[&id])).await
+        self.watched = Some(id);
+        let found = self.until(what, |tab| check(&tab.subs[&id])).await;
+        self.watched = None;
+        found
     }
 }
 
